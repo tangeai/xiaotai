@@ -14,11 +14,17 @@
 static void (*uninstall_surface)(void);
 static void (*close_surface)(void);
 static bool interactive;
+static bool attempted;
 
-xiaotai_err_t xt_live_install_surface(const live_surface_io_t *io)
+bool cloud_surface_held(void) { return close_surface != NULL; }
+
+xiaotai_err_t xiaotai_cloud_live_surface(const xiaotai_cloud_live_surface_t *io)
 {
+    if (!io || !io->open || !io->install || !io->uninstall || !io->close ||
+        (!io->generation != !io->copy)) return XIAOTAI_ERR_INVALID_ARG;
     if (!interactive) return XIAOTAI_OK;
-    if (close_surface) return XIAOTAI_ERR_INVALID_STATE;
+    if (attempted || !cloud_surface_window() || xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
+    attempted = true;
     xiaotai_ui_surface_t surface = {0};
     if (io->open(&surface)) return XIAOTAI_ERR_NOT_SUPPORTED;
     close_surface = io->close;
@@ -61,11 +67,12 @@ int xiaotai_app_run_process(const xiaotai_app_process_t *hooks)
     ui.shutdown();
     /* No more UI ticks. Retire the installed surface before
      * closing provider resources, including after a failed start. */
-    interactive = false;
     if (uninstall_surface) uninstall_surface();
     uninstall_surface = NULL;
     if (close_surface) close_surface();
     close_surface = NULL;
+    attempted = false;
+    interactive = false;
     xiaotai_framework_reset();
     xiaotai_live_start_reset();
     hooks->station_close();

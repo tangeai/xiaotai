@@ -4,6 +4,7 @@
  * Stop and join it before destroying the session. Keep startup separate from
  * the bare-metal core/cloud/src probe and the desk business library. */
 #include "live_start.h"
+#include "../station/live_station.h"
 #if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
 #include "live_surface_io.h"
 #endif
@@ -14,59 +15,47 @@
 #include "live_binding_prompt.h"
 #include "xiaotai/app_start.h"
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-#include "live_station.h"
 #include "local.h"
 #endif
 #include "xiaotai/at.h"
 #include "xiaotai/preferences.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/cloud_live.h"
 #include "xiaotai/live_business.h"
 #include "xiaotai/net_link.h"
 
 static xiaotai_err_t s_last_err = XIAOTAI_OK;
 atomic_bool cloud_sync_ready;
 atomic_uint cloud_boot_health;
+static atomic_uint accepted_identity;
 
-xiaotai_app_ota_health_t xiaotai_app_ota_health(void)
+static enum { IDLE, BEGUN, PREPARING, PREPARED } attempt;
+static enum { CLEAN, SELECTED, ATTACHED, DRAINING, RETAINED } resources;
+
+/* The online worker publishes the identity before setting the acceptance bit.
+ * A later identity invalidation can precede the owner's disconnect event. */
+void cloud_accept_profile_locked(uint32_t identity)
 {
-    const unsigned flags = atomic_load(&cloud_boot_health);
-    if (flags & BOOT_FAILED) return XIAOTAI_APP_OTA_START_FAILED;
-    if (!(flags & BOOT_STARTED)) return XIAOTAI_APP_OTA_PENDING;
-    if (!(flags & (BOOT_UNBOUND | BOOT_BOUND))) return XIAOTAI_APP_OTA_PENDING;
-
-    /* A missing primary record is not a final answer. The network worker
-     * can still select an automatic fallback after the module init phase. */
-    switch (xiaotai_net_live_boot_network()) {
-    case XIAOTAI_LIVE_BOOT_NET_SAVED:
-    case XIAOTAI_LIVE_BOOT_NET_LAUNCHER:
-    case XIAOTAI_LIVE_BOOT_NET_IMPORTED:
-        if (flags & BOOT_BOUND)
-            return (flags & BOOT_PROFILE_ACCEPTED) ? XIAOTAI_APP_OTA_READY : XIAOTAI_APP_OTA_PENDING;
-        break;
-    case XIAOTAI_LIVE_BOOT_NET_NONE:
-        break;
-    default:
-        return XIAOTAI_APP_OTA_PENDING;
-    }
-    return xiaotai_time_us() >= 10000000LL ? XIAOTAI_APP_OTA_READY : XIAOTAI_APP_OTA_PENDING;
+    atomic_store(&accepted_identity, identity);
+    atomic_fetch_or(&cloud_boot_health, BOOT_PROFILE_ACCEPTED);
 }
 
-static char s_url[LIVE_START_URL_MAX];
-static xiaotai_cloud_service_session *s_cloud_session;
+xiaotai_cloud_live_health_t xiaotai_cloud_live_health(void)
+{
+    const uint32_t identity = xiaotai_identity_generation();
+    const unsigned flags = atomic_load(&cloud_boot_health);
+    return (xiaotai_cloud_live_health_t){
+        .startup = flags & BOOT_FAILED ? XIAOTAI_CLOUD_LIVE_FAILED :
+                   flags & BOOT_STARTED ? XIAOTAI_CLOUD_LIVE_STARTED : XIAOTAI_CLOUD_LIVE_PENDING,
+        .binding = flags & BOOT_BOUND ? XIAOTAI_CLOUD_LIVE_BOUND :
+                   flags & BOOT_UNBOUND ? XIAOTAI_CLOUD_LIVE_UNBOUND : XIAOTAI_CLOUD_LIVE_UNKNOWN,
+        .profile_accepted = (flags & BOOT_PROFILE_ACCEPTED) &&
+                            identity == atomic_load(&accepted_identity) &&
+                            identity == xiaotai_identity_generation(),
+    };
+}
 
-/* Static lifetime descriptors and tables required by xiaotai_framework_start(). */
-static xiaotai_module_t s_identity_mod;
-static xiaotai_module_t s_net_mod;
-static xiaotai_module_t s_live_mod;
-enum { LIVE_BUILTIN_COUNT = 3 };
-_Static_assert(XIAOTAI_FRAMEWORK_MAX_MODULES >= LIVE_BUILTIN_COUNT, "live modules exceed capacity");
-static const xiaotai_module_t *s_modules[XIAOTAI_FRAMEWORK_MAX_MODULES];
-static xiaotai_live_options_t s_options;
-static bool s_start_called;
-static bool s_video_bound;
-static xiaotai_application_t s_ui_app;
-static xiaotai_application_t s_console_app;
-static const xiaotai_application_t *s_applications[2];
+static char s_url[XIAOTAI_CLOUD_LIVE_URL_MAX];
+static xiaotai_cloud_service_session *s_cloud_session;
 
 static xiaotai_mutex_t s_coord_lock;
 static xiaotai_mutex_t s_session_lock;
@@ -351,52 +340,55 @@ const cloud_business_t cloud_business = {
 #endif
 };
 
+/* Advance ownership only after each phase succeeds. A busy destroy leaves
+ * just the session handle to retry, never the worker or hook teardown. */
 static xiaotai_err_t live_start_cleanup_session(void)
 {
+    if (resources == CLEAN) return XIAOTAI_OK;
+    if (resources == SELECTED) {
+        /* An early error can follow business installation but precede init. */
+        xiaotai_live_reset();
+        resources = CLEAN;
+        return XIAOTAI_OK;
+    }
+    if (resources == ATTACHED) {
 #ifdef XIAOTAI_LIVE_OTA_BUILD
-    live_ota_stop();
+        live_ota_stop();
 #endif
-    cloud_stop_online_worker();
-    xiaotai_live_binding_reset();
+        cloud_stop_online_worker();
+        xiaotai_live_reset();
+        xiaotai_live_binding_reset();
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-    live_local_sound_pause();
+        live_local_sound_pause();
 #endif
-    /* No worker may retain a borrowed session during destruction. */
-    if (xiaotai_live_binding_wait_workers_idle(LIVE_START_BIND_BUDGET_MS) != XIAOTAI_OK ||
-        xiaotai_live_wait_workers_idle(LIVE_START_HTTP_TIMEOUT_MS + LIVE_START_CLEANUP_MARGIN_MS) != XIAOTAI_OK)
-        return XIAOTAI_ERR_BUSY;
-    xiaotai_live_set_system_hooks(NULL);
-    xiaotai_live_set_bind_hooks(NULL);
-    xiaotai_live_set_cloud(NULL, NULL);
-    xiaotai_live_set_media(NULL);
+        resources = DRAINING;
+    }
+    if (resources == DRAINING) {
+        if (xiaotai_live_binding_wait_workers_idle(LIVE_START_BIND_BUDGET_MS) != XIAOTAI_OK ||
+            xiaotai_live_wait_workers_idle(LIVE_START_HTTP_TIMEOUT_MS + LIVE_START_CLEANUP_MARGIN_MS) != XIAOTAI_OK)
+            return XIAOTAI_ERR_BUSY;
+        xiaotai_live_set_system_hooks(NULL);
+        xiaotai_live_set_bind_hooks(NULL);
+        xiaotai_live_set_cloud(NULL, NULL);
+        xiaotai_live_set_media(NULL);
+        resources = RETAINED;
+    }
+    /* Service drains can require multiple polls. Do not hold the session
+     * lock while waiting, or repeat the worker and hook teardown above. */
+    bool busy = false;
     for (unsigned tries = 0U; tries < 50U; ++tries) {
         session_lock();
-        if (s_cloud_session == NULL) {
-            session_unlock();
-            break;
-        }
-        if (cloud_link.stop_pending) {
-            if (xiaotai_cloud_service_online_stop(s_cloud_session) == XIAOTAI_OK) {
-                cloud_link.stop_pending = false;
-            }
-        }
-        const xiaotai_err_t derr = xiaotai_cloud_service_session_destroy(&s_cloud_session);
-        if (derr == XIAOTAI_OK) {
+        if (s_cloud_session && cloud_link.stop_pending && !xiaotai_cloud_service_online_stop(s_cloud_session))
             cloud_link.stop_pending = false;
-            session_unlock();
-            break;
-        }
+        if (s_cloud_session) (void)xiaotai_cloud_service_session_destroy(&s_cloud_session);
+        busy = s_cloud_session != NULL;
         session_unlock();
+        if (!busy) break;
         (void)xiaotai_signal_take(&cloud_worker.sig, 10U);
     }
-    session_lock();
-    const bool still_busy = (s_cloud_session != NULL);
-    session_unlock();
-    if (still_busy) {
-        XIAOTAI_LOGW(TAG, "cloud session still busy during cleanup; handle retained");
-        return XIAOTAI_ERR_BUSY;
-    }
+    if (busy) return XIAOTAI_ERR_BUSY;
     cloud_link.stop_pending = false;
+    resources = CLEAN;
     return XIAOTAI_OK;
 }
 
@@ -414,12 +406,7 @@ static xiaotai_err_t live_setting_changed(xiaotai_ui_setting_key_t key, uint16_t
 static xiaotai_err_t live_module_init(void)
 {
     ensure_sync();
-    const xiaotai_err_t clean_err = live_start_cleanup_session();
-    if (clean_err != XIAOTAI_OK) {
-        XIAOTAI_LOGE(TAG, "previous cloud session still busy: %d", (int)clean_err);
-        return clean_err;
-    }
-
+    resources = ATTACHED;
     if (s_url[0] != '\0') {
         xiaotai_cloud_service_session_options opts = {
             .http_ms = LIVE_START_HTTP_TIMEOUT_MS,
@@ -515,7 +502,6 @@ static xiaotai_err_t live_module_init(void)
     }
     if (err != XIAOTAI_OK) {
         XIAOTAI_LOGE(TAG, "live module init failed: %d", (int)err);
-        live_start_cleanup_session();
         return err;
     }
 
@@ -665,181 +651,38 @@ xiaotai_err_t xiaotai_live_start_online_stats(xiaotai_cloud_service_online_stats
     return err;
 }
 
-static bool module_conflicts(const xiaotai_module_t *module,
-                             const xiaotai_module_t *const *modules, size_t count)
-{
-    const char *name = module->name;
-    if (!name || !*name || !strcmp(name, "identity") || !strcmp(name, "live")) return true;
-    for (size_t i = 0; i < count; ++i) {
-        if (module == modules[i] || !strcmp(name, modules[i]->name)) return true;
-    }
-    return false;
-}
-
-xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *options)
-{
-    if (s_start_called || s_options.ui_app || xiaotai_framework_active()) {
-        return XIAOTAI_ERR_INVALID_STATE;
-    }
-    xiaotai_live_options_t resolved;
-    const xiaotai_err_t err = xiaotai_live_options_resolve(options, &resolved);
-    if (err != XIAOTAI_OK) return err;
-    if (resolved.module_count > XIAOTAI_FRAMEWORK_MAX_MODULES - LIVE_BUILTIN_COUNT) {
-        return XIAOTAI_ERR_INVALID_SIZE;
-    }
-    /* Reserve the default network name and check the actual provider at startup. */
-    for (size_t i = 0; i < resolved.module_count; ++i) {
-        const xiaotai_module_t *module = resolved.modules[i];
-        if (!strcmp(module->name, "net") || module_conflicts(module, resolved.modules, i)) {
-            return XIAOTAI_ERR_INVALID_ARG;
-        }
-    }
-    s_options = resolved;
-    return XIAOTAI_OK;
-}
-
-/* Only after the framework has released its borrowed tables. Modules have
- * no stop callback. Drop the assembly references in reverse append order. */
-static void release_assembly(void)
-{
-    for (size_t i = 2; i > 0; --i) s_applications[i - 1] = NULL;
-    s_console_app = (xiaotai_application_t){0};
-    s_ui_app = (xiaotai_application_t){0};
-    for (size_t i = LIVE_BUILTIN_COUNT + s_options.module_count; i > 0; --i) {
-        s_modules[i - 1] = NULL;
-    }
-    s_live_mod = (xiaotai_module_t){0};
-    s_net_mod = (xiaotai_module_t){0};
-    s_identity_mod = (xiaotai_module_t){0};
-    s_options = (xiaotai_live_options_t){0};
-    if (s_video_bound) {
-        (void)xiaotai_live_video_ui_install(NULL);
-        s_video_bound = false;
-    }
-}
-
-/* For a complete reset call xiaotai_framework_reset() first. While the
- * framework is active its borrowed tables and startup selection stay live. */
-void xiaotai_live_start_reset(void)
-{
-#ifdef XIAOTAI_LIVE_OTA_BUILD
-    live_ota_stop();
-#endif
-    cloud_stop_online_worker();
-    atomic_store(&cloud_boot_health, 0U);
-    xiaotai_live_reset();
-    (void)live_start_cleanup_session();
-    /* Finalize settings after the last session writer has stopped. */
-    if (!xiaotai_framework_active()) {
-        (void)xiaotai_preferences_flush(3000);
-        xiaotai_preferences_reset();
-    }
-    xiaotai_live_start_set_contacts_retry_base_ms(0U);
-    xiaotai_live_start_set_factory_reset_timeout_ms(0U);
-    xiaotai_live_start_set_bind_local_confirm(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM != 0);
-    memset(s_url, 0, sizeof(s_url));
-    if (!xiaotai_framework_active()) {
-        release_assembly();
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-        live_station_reset();
-#endif
-        s_start_called = false;
-    }
-    s_last_err = XIAOTAI_OK;
-    s_available_needs = 0U;
-    s_has_available_needs = false;
-}
-
-static bool startup_failed(const char *step, xiaotai_err_t err)
-{
-    if (err == XIAOTAI_OK) return false;
-    s_last_err = err;
-    XIAOTAI_LOGE(TAG, "%s failed: %d", step, (int)err);
-    return true;
-}
-
-static void start_application(const char *url, void (*boot)(void))
-{
-    s_last_err = XIAOTAI_OK;
-    xiaotai_at_set_board(&s_live_at_board);
-
-    /* Step 1: Run optional board boot hook once before HAL initialization. */
-    if (boot) boot();
-
-    /* Step 2: Prepare board HAL capabilities and handle-less display/input callbacks. */
-    uint32_t available_needs = 0U;
-    xiaotai_live_display_t display = {0};
-    xiaotai_err_t err = xiaotai_hal_live_prepare(&available_needs, &display);
-    if (startup_failed("hal live prepare", err)) return;
-    s_available_needs = available_needs;
-    s_has_available_needs = true;
-
-    /* Step 3: Acquire generation-scoped L4a media frame pump callbacks. */
-    xiaotai_live_pump_t pump = {0};
-    err = xiaotai_net_live_pump_get(&pump);
-    if (startup_failed("net live pump get", err)) return;
-
-    /* Step 4: Install display/input value callbacks into L1 status_panel. */
-    err = xiaotai_live_ui_install(&display);
-    if (startup_failed("live ui install", err)) return;
-
-    /* Step 4b: Wire borrowed live video frame source from L4b into L1 UI before framework start. */
-    xiaotai_live_video_source_t video_source = {0};
-    err = xiaotai_media_live_video_source_get(&video_source);
-    const bool has_video = err == XIAOTAI_OK;
-    if (err != XIAOTAI_ERR_NOT_SUPPORTED && startup_failed("media live video source get", err)) return;
-    err = xiaotai_live_video_ui_install(has_video ? &video_source : NULL);
-    if (startup_failed("live video ui install", err)) return;
-    s_video_bound = has_video;
-
 #if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
-    const live_surface_io_t io = {
-        .open = xiaotai_live_surface_open,
-        .install = xiaotai_live_ui_surface_install,
-        .uninstall = xiaotai_live_ui_surface_uninstall,
-        .close = xiaotai_live_surface_close,
-        .generation = xiaotai_live_business_video_generation,
-        .copy = xiaotai_media_live_video_copy,
-    };
-    if (startup_failed("xt_live_install_surface", xt_live_install_surface(&io))) return;
+bool cloud_surface_window(void) { return attempt == BEGUN; }
 #endif
 
-    /* Step 5: Install L4a network snapshot and media pump callbacks into L2 business. */
-    err = xiaotai_live_business_install(xiaotai_net_live_snapshot, &pump);
-    if (startup_failed("live business install", err)) return;
+xiaotai_err_t xiaotai_cloud_live_begin(const xiaotai_station_service_t *defaults)
+{
+    if (attempt != IDLE || xiaotai_framework_active()) return s_last_err = XIAOTAI_ERR_INVALID_STATE;
+    if (defaults && !live_station_valid(defaults))
+        return s_last_err = XIAOTAI_ERR_INVALID_ARG;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    if (!defaults && !live_station_bound()) return s_last_err = XIAOTAI_ERR_INVALID_ARG;
+#endif
+    if (live_start_cleanup_session()) return s_last_err = XIAOTAI_ERR_BUSY;
+    live_station_start(defaults);
+    resources = SELECTED;
+    attempt = BEGUN;
+    atomic_store(&cloud_boot_health, 0U);
+    xiaotai_at_set_board(&s_live_at_board);
+    return s_last_err = XIAOTAI_OK;
+}
 
-    /* Step 6: Assemble static module/application descriptors and start framework. */
-    xiaotai_module_t net_mod = {0};
-    err = xiaotai_net_live_module(url, &net_mod);
-    if (err == XIAOTAI_OK && module_conflicts(&net_mod, s_options.modules, s_options.module_count)) {
-        err = XIAOTAI_ERR_INVALID_ARG;
-    }
-    if (startup_failed("net live module", err)) return;
-
-    xiaotai_application_t ui_app = {0};
-    err = s_options.ui_app(&ui_app);
-    if (err == XIAOTAI_OK && (!ui_app.name || !ui_app.name[0])) err = XIAOTAI_ERR_INVALID_ARG;
-    if (startup_failed("live ui app", err)) return;
-
-    xiaotai_application_t console_app = {0};
-    err = xiaotai_live_console_app(&console_app);
-    if (err == XIAOTAI_OK && (!console_app.name || !*console_app.name ||
-                              !strcmp(ui_app.name, console_app.name))) {
-        err = XIAOTAI_ERR_INVALID_ARG;
-    }
-    if (startup_failed("live console app", err)) return;
-
-    memset(s_url, 0, sizeof(s_url));
-    if (url != NULL && url[0] != '\0') {
-        const size_t url_len = strnlen(url, sizeof(s_url));
-        if (url_len >= sizeof(s_url)) {
-            s_last_err = XIAOTAI_ERR_INVALID_SIZE;
-            XIAOTAI_LOGE(TAG, "discovery url too long");
-            return;
-        }
-        memcpy(s_url, url, url_len + 1U);
-    }
-
+xiaotai_err_t xiaotai_cloud_live_prepare(const xiaotai_cloud_live_input_t *input,
+                                         xiaotai_module_t *identity, xiaotai_module_t *live)
+{
+    if (attempt != BEGUN || xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
+    attempt = PREPARING;
+    if (!input || !identity || !live || identity == live) return XIAOTAI_ERR_INVALID_ARG;
+    const size_t len = strnlen(input->url, sizeof input->url);
+    if (len == sizeof input->url) return XIAOTAI_ERR_INVALID_SIZE;
+    memcpy(s_url, input->url, len + 1);
+    s_available_needs = input->available_needs;
+    s_has_available_needs = true;
 #ifdef XIAOTAI_LIVE_LEGACY_IDENTITY_SPACE
     /* This board's firmware before 3.0 kept the binding as one record. Keep that
      * record in use, with the fingerprint and client id the device was bound with;
@@ -851,76 +694,62 @@ static void start_application(const char *url, void (*boot)(void))
         .client_prefix = XIAOTAI_LIVE_LEGACY_CLIENT_PREFIX,
         .storage_error_unbound = false,
     };
-    err = xiaotai_identity_configure(&k_legacy_identity);
-    if (startup_failed("identity configure", err)) return;
+    const xiaotai_err_t err = xiaotai_identity_configure(&k_legacy_identity);
+    if (err) return err;
 #endif
 
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-    if (startup_failed("live_choices_configure", live_choices_configure())) return;
+    const xiaotai_err_t choices = live_choices_configure();
+    if (choices) return choices;
 #endif
-    s_identity_mod = (xiaotai_module_t){
+    *identity = (xiaotai_module_t){
         .name = "identity",
         .init = xiaotai_engine_identity_init,
     };
-    s_net_mod = net_mod;
     static const xiaotai_priority_t k_live_priorities[] = {
         {"call", 10}, {"ai", 5}, {"room", 4}, {"view", 3}, {NULL, 0},
     };
-    s_live_mod = (xiaotai_module_t){
+    *live = (xiaotai_module_t){
         .name = "live",
         .init = live_module_init,
         .start = live_module_start,
         .activities = k_live_priorities,
     };
-    s_modules[0] = &s_identity_mod;
-    s_modules[1] = &s_net_mod;
-    s_modules[2] = &s_live_mod;
-    for (size_t i = 0; i < s_options.module_count; ++i) {
-        s_modules[LIVE_BUILTIN_COUNT + i] = s_options.modules[i];
-    }
-
-    s_ui_app = ui_app;
-    s_console_app = console_app;
-    s_applications[0] = &s_ui_app;
-    s_applications[1] = &s_console_app;
-
-    const xiaotai_framework_config_t fw_cfg = {
-        .modules = s_modules,
-        .module_count = LIVE_BUILTIN_COUNT + s_options.module_count,
-        .applications = s_applications,
-        .application_count = sizeof(s_applications) / sizeof(s_applications[0]),
-        .available_needs = available_needs,
-        .reserve_owner_terminal = true,
-    };
-    err = xiaotai_framework_start(&fw_cfg);
-    if (startup_failed("framework start", err)) {
-        live_start_cleanup_session();
-        memset(s_url, 0, sizeof(s_url));
-        return;
-    }
+    attempt = PREPARED;
+    return XIAOTAI_OK;
 }
 
-void xiaotai_app_start(const char *url, void (*boot)(void))
+xiaotai_err_t xiaotai_cloud_live_finish(xiaotai_err_t result)
 {
-    if (xiaotai_framework_active()) {
-        s_last_err = XIAOTAI_ERR_INVALID_STATE;
-        XIAOTAI_LOGE(TAG, "cannot start: framework already active");
-        return;
-    }
-    atomic_store(&cloud_boot_health, 0U);
-    s_start_called = true;
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-    live_station_start(&(xiaotai_station_service_t){
-        .profiles = xiaotai_net_live_profiles,
-        .row = xiaotai_net_live_profile_row,
-        .submit = xiaotai_net_live_profile_submit,
-        .retry = xiaotai_net_live_retry,
-    });
+    if (attempt == IDLE || (!result && attempt != PREPARED)) return XIAOTAI_ERR_INVALID_STATE;
+    attempt = IDLE;
+    s_last_err = result;
+    atomic_fetch_or(&cloud_boot_health, result ? BOOT_FAILED : BOOT_STARTED);
+    return result ? live_start_cleanup_session() : XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_cloud_live_reset(void)
+{
+    if (attempt != IDLE) return XIAOTAI_ERR_INVALID_STATE;
+#if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
+    if (cloud_surface_held()) return XIAOTAI_ERR_INVALID_STATE;
 #endif
-    if (!s_options.ui_app) (void)xiaotai_live_options_resolve(NULL, &s_options);
-    start_application(url, boot);
-    if (s_last_err != XIAOTAI_OK && !xiaotai_framework_active()) release_assembly();
-    atomic_fetch_or(&cloud_boot_health, s_last_err == XIAOTAI_OK ? BOOT_STARTED : BOOT_FAILED);
+    const xiaotai_err_t cleanup = live_start_cleanup_session();
+    atomic_store(&cloud_boot_health, 0U);
+    /* Finalize settings after the last session writer has stopped. */
+    if (!xiaotai_framework_active()) {
+        (void)xiaotai_preferences_flush(3000);
+        xiaotai_preferences_reset();
+    }
+    xiaotai_live_start_set_contacts_retry_base_ms(0U);
+    xiaotai_live_start_set_factory_reset_timeout_ms(0U);
+    xiaotai_live_start_set_bind_local_confirm(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM != 0);
+    memset(s_url, 0, sizeof(s_url));
+    if (!xiaotai_framework_active()) live_station_reset();
+    s_last_err = XIAOTAI_OK;
+    s_available_needs = 0U;
+    s_has_available_needs = false;
+    return cleanup;
 }
 
 #ifndef XIAOTAI_CUSTOM_LIVE_ENTRY

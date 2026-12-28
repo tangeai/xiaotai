@@ -373,8 +373,9 @@ endif()")
 
     _xt_prefix(_srcs "${repo_root}/core/cloud"
         src/cloud.c src/desk_ui_selftest.c src/first_bind.c src/live_binding.c
-        assembly/live_start.c assembly/online.c assembly/online_worker.c
-        assembly/binding.c assembly/contact_sync.c assembly/factory_reset.c)
+        station/live_station.c assembly/live_start.c assembly/online.c assembly/online_worker.c
+        assembly/binding.c assembly/contact_sync.c assembly/factory_reset.c
+        "${repo_root}/assembly/live_start.c")
     _xt_prefix(_incs "${repo_root}/core/cloud" include assembly)
     _xt_prefix(_priv "${repo_root}/core/cloud" src)
     _xt_write_component("${comp_root}" "xiaotai_cloud"

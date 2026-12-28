@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host regression tests for core/cloud/assembly/live_start.c:
+/* Host regression tests for assembly/live_start.c and the cloud lifecycle:
  *   1. Exact 6-step startup order: boot() -> hal_live_prepare -> net_live_pump_get
  *      -> live_ui_install -> live_business_install -> net_live_module -> live_ui_app
  *      -> live_console_app -> xiaotai_framework_start.
@@ -27,6 +27,7 @@
 #include "xiaotai/at.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/cloud_service.h"
+#include "xiaotai/cloud_live.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/hal_video_decoder.h"
 #include "xiaotai/hal_video_encoder.h"
@@ -128,6 +129,7 @@ static atomic_uint g_online_stop_ok;
 static atomic_int g_fail_online_stop_busy;
 static atomic_bool g_hold_session_destroy_busy;
 static atomic_uint g_session_destroy_calls;
+static atomic_uint g_destroy_busy_polls;
 static atomic_bool g_inject_signal_during_online_start;
 static atomic_bool g_inject_fifo_incoming_then_cancel;
 static atomic_bool g_inject_gen_busy_and_incoming;
@@ -749,7 +751,8 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_online_stop(xiaotai_cloud_service_ses
 xiaotai_err_t __real_xiaotai_cloud_service_session_destroy(xiaotai_cloud_service_session **s);
 xiaotai_err_t __wrap_xiaotai_cloud_service_session_destroy(xiaotai_cloud_service_session **s)
 {
-    atomic_fetch_add(&g_session_destroy_calls, 1U);
+    const unsigned poll = atomic_fetch_add(&g_session_destroy_calls, 1U);
+    if (poll < atomic_load(&g_destroy_busy_polls)) return XIAOTAI_ERR_BUSY;
     if (atomic_load(&g_hold_session_destroy_busy)) {
         return XIAOTAI_ERR_BUSY;
     }
@@ -849,6 +852,7 @@ static void reset_harness(void)
     atomic_store(&g_fail_online_stop_busy, 0);
     atomic_store(&g_hold_session_destroy_busy, false);
     atomic_store(&g_session_destroy_calls, 0U);
+    atomic_store(&g_destroy_busy_polls, 0U);
     atomic_store(&g_inject_signal_during_online_start, false);
     atomic_store(&g_inject_fifo_incoming_then_cancel, false);
     atomic_store(&g_inject_gen_busy_and_incoming, false);
@@ -1414,6 +1418,9 @@ static void test_live_options(void)
         modules[i] = &extras[i];
     }
     opts.module_count = XIAOTAI_FRAMEWORK_MAX_MODULES - 2;
+    modules[2] = NULL;
+    assert(xiaotai_live_options_install(&opts) == XIAOTAI_ERR_INVALID_ARG);
+    modules[2] = &extras[2];
     assert(xiaotai_live_options_install(&opts) == XIAOTAI_ERR_INVALID_SIZE);
     assert(g_step_count == 0);
     opts.module_count = XIAOTAI_FRAMEWORK_MAX_MODULES - 3;
@@ -4487,6 +4494,90 @@ static void check_fallback_health(const char *url, xiaotai_live_boot_network_t s
     const bool usable = source == XIAOTAI_LIVE_BOOT_NET_LAUNCHER ||
                         source == XIAOTAI_LIVE_BOOT_NET_IMPORTED;
     assert(xiaotai_app_ota_health() == (usable ? XIAOTAI_APP_OTA_READY : XIAOTAI_APP_OTA_PENDING));
+    assert(xiaotai_cloud_live_health().profile_accepted);
+    assert(!xiaotai_event_emit("net.down", NULL, NULL, 0U));
+    wait_owner_settled();
+    assert(!xiaotai_cloud_live_health().profile_accepted);
+    assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_PENDING);
+}
+
+static void test_cloud_lifecycle(void)
+{
+    reset_harness();
+    xiaotai_live_start_reset();
+    const xiaotai_station_service_t incomplete = {0};
+    xiaotai_cloud_live_input_t input = {0};
+    xiaotai_module_t identity = {.name = "untouched"}, live = identity;
+    assert(xiaotai_cloud_live_prepare(&input, &identity, &live) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_cloud_live_finish(XIAOTAI_FAIL) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_cloud_live_begin(NULL));
+    assert(xiaotai_cloud_live_reset() == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_cloud_live_begin(&incomplete) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_cloud_live_health().startup == XIAOTAI_CLOUD_LIVE_PENDING);
+    assert(xiaotai_cloud_live_finish(XIAOTAI_OK) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_cloud_live_finish(XIAOTAI_FAIL));
+    assert(xiaotai_live_start_last_error() == XIAOTAI_FAIL);
+    assert(xiaotai_cloud_live_begin(&incomplete) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_cloud_live_health().startup == XIAOTAI_CLOUD_LIVE_FAILED);
+    assert(xiaotai_cloud_live_finish(XIAOTAI_FAIL) == XIAOTAI_ERR_INVALID_STATE);
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(!xiaotai_cloud_live_begin(NULL));
+        memset(input.url, 'a', sizeof input.url);
+        xiaotai_err_t err = i == 0 ? xiaotai_cloud_live_prepare(NULL, &identity, &live)
+                          : i == 1 ? xiaotai_cloud_live_prepare(&input, &identity, &identity)
+                                   : xiaotai_cloud_live_prepare(&input, &identity, &live);
+        assert(err == (i == 2 ? XIAOTAI_ERR_INVALID_SIZE : XIAOTAI_ERR_INVALID_ARG));
+        assert(!strcmp(identity.name, "untouched") && !strcmp(live.name, "untouched"));
+        assert(!xiaotai_cloud_live_finish(err));
+    }
+    assert(!xiaotai_cloud_live_begin(NULL));
+    input.url[sizeof input.url - 1] = 0;
+    assert(!xiaotai_cloud_live_prepare(&input, &identity, &live));
+    assert(!strcmp(identity.name, "identity") && identity.init);
+    assert(!strcmp(live.name, "live") && live.init && live.start && live.activities);
+    assert(xiaotai_cloud_live_prepare(&input, &identity, &live) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_cloud_live_finish(XIAOTAI_FAIL));
+
+    /* The process exits after one reset. A transient drain must finish there. */
+    reset_harness();
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(!xiaotai_live_start_last_error());
+    xiaotai_framework_reset();
+    atomic_store(&g_destroy_busy_polls, 3U);
+    xiaotai_live_start_reset();
+    assert(atomic_load(&g_session_destroy_calls) == 4U);
+    xiaotai_cloud_service_online_stats stats;
+    assert(xiaotai_live_start_online_stats(&stats) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_cloud_live_reset());
+    assert(atomic_load(&g_session_destroy_calls) == 4U);
+
+    /* A persistent BUSY consumes one bounded drain per eligible attempt. */
+    const unsigned limit = 50U;
+    reset_harness();
+    g_delegate_fw_start = true;
+    g_fail_ui_app_init = true;
+    atomic_store(&g_hold_session_destroy_busy, true);
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_FAIL);
+    assert(atomic_load(&g_session_destroy_calls) == limit);
+    assert(xiaotai_cloud_live_finish(XIAOTAI_FAIL) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_cloud_live_begin(&incomplete) == XIAOTAI_ERR_INVALID_ARG);
+    assert(atomic_load(&g_session_destroy_calls) == limit);
+    xiaotai_app_start(NULL, fake_boot);
+    assert(g_boot_calls == 1 && xiaotai_live_start_last_error() == XIAOTAI_ERR_BUSY);
+    assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_START_FAILED);
+    assert(atomic_load(&g_session_destroy_calls) == 2U * limit);
+    atomic_store(&g_hold_session_destroy_busy, false);
+    assert(!xiaotai_cloud_live_begin(NULL));
+    assert(atomic_load(&g_session_destroy_calls) == 2U * limit + 1U);
+    assert(!xiaotai_cloud_live_finish(XIAOTAI_FAIL));
+    xiaotai_live_start_reset();
+    assert(atomic_load(&g_session_destroy_calls) == 2U * limit + 1U);
+    assert(!xiaotai_cloud_live_reset());
+    assert(xiaotai_cloud_live_health().startup == XIAOTAI_CLOUD_LIVE_PENDING);
 }
 
 static void test_ota_health(void)
@@ -4509,7 +4600,32 @@ static void test_ota_health(void)
     xiaotai_app_start(url, fake_boot);
     assert(xiaotai_live_start_last_error() == XIAOTAI_ERR_INVALID_STATE);
     assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_READY);
+    assert(xiaotai_cloud_live_health().startup == XIAOTAI_CLOUD_LIVE_STARTED);
+    assert(xiaotai_cloud_live_health().binding == XIAOTAI_CLOUD_LIVE_UNBOUND);
     install_bound_identity();
+
+    /* Accept a delayed response only if its original network is still current. */
+    reset_harness();
+    g_delegate_fw_start = true;
+    boot_saved = true;
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    xiaotai_app_start(url, fake_boot);
+    assert(xiaotai_cloud_live_health().binding == XIAOTAI_CLOUD_LIVE_BOUND);
+    atomic_store(&g_hold_business_profile, true);
+    const uint8_t station_mac[6] = {2, 3, 4, 5, 6, 7};
+    const xiaotai_args_t link = {.value = 1};
+    assert(!xiaotai_event_emit("net.live.mac", &link, station_mac, sizeof station_mac));
+    assert(!xiaotai_event_emit("net.up", &link, NULL, 0U));
+    assert(xiaotai_signal_take(&g_bus_entered, 3000U));
+    assert(!xiaotai_event_emit("net.down", NULL, NULL, 0U));
+    wait_owner_settled();
+    atomic_store(&g_hold_business_profile, false);
+    xiaotai_signal_give(&g_bus_release);
+    const int64_t deadline = xiaotai_time_us() + 3000000;
+    while (!atomic_load(&g_online_stop_ok) && xiaotai_time_us() < deadline) xiaotai_delay_ms(5);
+    assert(atomic_load(&g_online_stop_ok));
+    assert(!xiaotai_cloud_live_health().profile_accepted);
+    assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_PENDING);
 
     /* The same persisted identity, but different initial network facts. */
     check_fallback_health(url, XIAOTAI_LIVE_BOOT_NET_IMPORTED);
@@ -4534,6 +4650,12 @@ static void test_ota_health(void)
         assert(!xiaotai_event_emit("net.up", &up, NULL, 0U));
         assert(wait_snap(snap_resident_with_contacts, NULL, 5000U));
         assert(xiaotai_app_ota_health() == (i == 2 ? XIAOTAI_APP_OTA_PENDING : XIAOTAI_APP_OTA_READY));
+        if (i == 3) {
+            assert(xiaotai_cloud_live_health().profile_accepted);
+            (void)xiaotai_identity_generation_advance();
+            assert(!xiaotai_cloud_live_health().profile_accepted);
+            assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_PENDING);
+        }
     }
     reset_harness();
     xiaotai_kv_host_clear();
@@ -4712,6 +4834,7 @@ int main(int argc, char **argv)
         return 0;
     }
 #endif
+    if (argc == 2 && !strcmp(argv[1], "lifecycle")) { test_cloud_lifecycle(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "ota_health")) {
         test_ota_health();
         return 0;
