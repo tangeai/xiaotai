@@ -26,7 +26,6 @@ if((APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND NOT CMAKE_CROSSCOMPILING)
     xiaotai_host_test(companion_render_context
         SOURCES render_context_test.c ../src/render_context.c
         INCLUDE ../src INCLUDE_ONLY xiaotai_framework LINK xiaotai_port)
-    target_link_options(companion_render_context PRIVATE LINKER:--wrap=xiaotai_mem_alloc)
 endif()
 
 if(UNIX AND NOT CMAKE_CROSSCOMPILING)
@@ -35,9 +34,10 @@ if(UNIX AND NOT CMAKE_CROSSCOMPILING)
     xiaotai_host_require(xiaotai_json)
     xiaotai_host_test(companion_local_controls
         SOURCES "${XIAOTAI_ROOT}/tests/host/terminal/control_replay.c"
-                ../large/src/console.c ../terminal/entry.c ../large/src/foreground.c
+                ../terminal/console.c ../terminal/entry.c ../terminal/foreground.c
                 ../src/render_context.c
-        INCLUDE ../src ../large/src "${XIAOTAI_ROOT}/app/status_panel/include" INCLUDE_ONLY xiaotai_framework
+        INCLUDE ../src ../terminal ../terminal/launcher "${XIAOTAI_ROOT}/app/status_panel/include"
+        INCLUDE_ONLY xiaotai_framework
         LINK xiaotai_port xiaotai_json)
     target_compile_definitions(companion_local_controls PRIVATE XT_TERMINAL_NEEDS=0)
 endif()
@@ -121,10 +121,12 @@ target_compile_definitions(companion_trimmed PRIVATE
 
 if(TARGET lvgl::lvgl)
     xiaotai_host_test(companion_room_page
-        SOURCES room_page_test.c ../large/src/panel_state.c ../terminal/panel_state.c ../src/companion_actions.c
-        INCLUDE ../src ../large/src LINK ${companion_e2e_links})
+        SOURCES room_page_test.c ../terminal/snapshot.c ../terminal/panel_state.c
+                ../src/companion_actions.c
+        INCLUDE ../src ../terminal LINK ${companion_e2e_links})
     target_compile_definitions(companion_room_page PRIVATE
-        xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post)
+        xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post
+        xiaotai_ui_network_view=fixture_network xiaotai_ui_wifi_view=fixture_wifi)
 
     xiaotai_host_test(companion_theme_selection
         SOURCES theme_selection_test.c ../src/companion_start.c

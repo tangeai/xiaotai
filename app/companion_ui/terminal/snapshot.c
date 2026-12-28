@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Project the public value copies into the existing widgets. Never own a
+/* Project public snapshots into local console replies. Never own a
  * session, a book, hardware, a password store or a media frame here. */
 #include "panel_state.h"
 #include "companion_actions.h"
@@ -75,11 +75,10 @@ static void room_view(AppUiSnapshot *out)
         s->room.state != XIAOTAI_UI_SESSION_IDLE || !!(s->actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN));
     r->pending = room.pending;
     r->talking = s->ptt;
-    r->total_members = out->room_members = s->room_members;
+    r->total_members = s->room_members;
     r->member_count = s->room_members > APP_UI_ROOM_MEMBERS_MAX ? APP_UI_ROOM_MEMBERS_MAX : s->room_members;
     r->members_truncated = r->member_count < r->total_members;
     COPY(r->code, s->room_code);
-    COPY(out->room_id, s->room_code);
     r->error_code = s->room_error;
     r->phase = r->connected    ? APP_UI_ROOM_CONNECTED
                : r->pending    ? APP_UI_ROOM_CONNECTING
@@ -93,7 +92,6 @@ static int project(AppUiSnapshot *out)
 {
     const xiaotai_ui_snapshot_t *s = &out->live;
     out->bound = s->binding.state == XIAOTAI_UI_BOUND;
-    out->binding_saving = s->binding.state == XIAOTAI_UI_BIND_SAVING;
     if (s->binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM) out->binding_ticket = s->binding.generation;
     if (s->bind_expiry_known) out->binding_expires = (int64_t)time(NULL) + s->bind_remaining_s;
     out->phase = out->bound                               ? (s->online ? APP_UI_ONLINE : APP_UI_CONNECTING)
@@ -101,7 +99,6 @@ static int project(AppUiSnapshot *out)
                                                           : APP_UI_OFFLINE;
     out->ai_session_epoch = s->ai.generation;
     out->ai_vision_enabled = s->ai_vision_active;
-    out->contact_owner_epoch = s->contacts_generation;
     unsigned total = (unsigned)s->device_count + s->wechat_count;
     out->contact_count = total > APP_UI_CONTACTS_MAX ? APP_UI_CONTACTS_MAX : (int)total;
     out->microphone_muted = s->mic_muted || s->call_mic_muted;
@@ -118,33 +115,24 @@ static int project(AppUiSnapshot *out)
     if (s->call.state != XIAOTAI_UI_CALL_IDLE) {
         out->session = s->call_is_wechat ? APP_UI_WECHAT : APP_UI_CALL;
         out->incoming = s->call.state == XIAOTAI_UI_CALL_RINGING;
-        out->answering = s->call.state == XIAOTAI_UI_CALL_ANSWERING;
         out->connected = s->call.state == XIAOTAI_UI_CALL_TALKING;
-        out->talking = out->connected;
         scope->generation = scope->ticket_generation = s->call.generation;
-        COPY(out->peer, s->call.peer);
     } else if (s->ai.state) {
         session = &s->ai;
         out->session = APP_UI_AI;
-        out->talking = s->ai_phase == XIAOTAI_UI_AI_SPEAKING;
-        COPY(out->peer, "AI 对讲");
     } else if (s->view.state) {
         session = &s->view;
         out->session = APP_UI_STREAM;
-        COPY(out->peer, "实时查看");
     } else if (s->room.state) {
         session = &s->room;
         out->session = APP_UI_ROOM;
-        out->talking = s->ptt;
     }
     if (session) {
         scope->generation = session->generation;
         out->connected = session->state == XIAOTAI_UI_SESSION_ACTIVE;
     }
     scope->kind = out->session;
-    scope->runtime_epoch = s->binding.generation;
-    /* This is a widget invalidation key. Only the renderer resolves the
-     * current media generation, on every copy, including after reconnect. */
+    /* Local privacy commands are scoped to the displayed call. */
     out->media_generation = scope->media_generation = scope->generation;
     if (out->incoming) {
         for (uint16_t i = 0; i < sizeof out->ringing / sizeof out->ringing[0]; ++i) {
@@ -154,13 +142,31 @@ static int project(AppUiSnapshot *out)
             if (i && err == XIAOTAI_ERR_NOT_FOUND) break;
             if (err) return panel_status(err);
             AppRinging *r = &out->ringing[i];
-            *r = (AppRinging){.scope = *scope, .wechat = wechat, .video = call.video, .video_dir = call.video_dir};
+            *r = (AppRinging){.scope = *scope, .wechat = wechat, .video = call.video};
             r->scope.generation = r->scope.media_generation = r->scope.ticket_generation = call.generation;
             r->scope.kind = wechat ? APP_UI_WECHAT : APP_UI_CALL;
             COPY(r->peer, call.peer);
             ++out->incoming_count;
         }
     }
+    return 0;
+}
+
+static int panel_network(const xiaotai_ui_snapshot_t *s, AppNetworkSnapshot *out)
+{
+    if (!s->network_revision) {
+        *out = (AppNetworkSnapshot){0};
+        return 0;
+    }
+    xiaotai_ui_network_view_t net;
+    int rc = panel_status(xiaotai_ui_network_view(s->network_revision, &net));
+    if (rc) return rc;
+    xiaotai_ui_wifi_view_t info = {0};
+    rc = panel_status(xiaotai_ui_wifi_view(s->network_revision, &info));
+    if (rc && rc != -ENOTSUP) return rc;
+    AppNetworkSnapshot data = {.has_ip = net.has_ipv4, .connecting = info.connecting};
+    COPY(data.ipv4, net.ipv4);
+    *out = data;
     return 0;
 }
 
@@ -256,22 +262,12 @@ bool xt_live_ui_exit_requested(void)
     return atomic_load(&exiting);
 }
 
-int panel_release_ptt(void)
-{
-    xiaotai_ui_snapshot_t s;
-    int rc = panel_peek(&s);
-    if (rc || !s.room.generation) return rc;
-    return panel_action(XIAOTAI_UI_ROOM_LISTEN, s.room.generation, 0);
-}
-
 int panel_room_page(bool visible)
 {
     xiaotai_ui_snapshot_t s;
     int rc = panel_peek(&s);
     if (rc) return rc;
     if (!visible) {
-        /* The renderer releases media against the generation shown on screen.
-         * A fresh snapshot here may already belong to another session. */
         if (s.room.state && s.ptt) return panel_action(XIAOTAI_UI_ROOM_LISTEN, s.room.generation, 0);
         return 0;
     }

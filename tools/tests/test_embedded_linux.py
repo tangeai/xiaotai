@@ -30,6 +30,26 @@ KEY_MARKER = b"-----BEGIN %s-----" % b"PRIVATE KEY"
 
 
 class LinuxBoard(unittest.TestCase):
+    def test_surface_replay_links_fault_injection_with_both_task_ports(self):
+        import run_terminal_tests as runner
+
+        for native in (False, True):
+            argv = ["run_terminal_tests.py", "--case", "surface", "--sanitize"]
+            if native:
+                argv.append("--native")
+            with self.subTest(native=native), patch.object(sys, "argv", argv), \
+                    patch.object(build_linux, "stage"), patch.object(subprocess, "run") as run:
+                runner.main()
+                commands = [call.args[0] for call in run.call_args_list]
+                sources = {cmd[cmd.index("-c") + 1] for cmd in commands if "-c" in cmd}
+                self.assertIn("port/linux/os.c" if native else "port/host/os.c", sources)
+                self.assertIn("port/host/mem.c", sources)
+                self.assertNotIn("port/linux/mem.c", sources)
+                link, execute = commands[-2:]
+                self.assertNotIn("-Wl,--wrap=xiaotai_mem_alloc", link)
+                self.assertIn("-fsanitize=address,undefined", link)
+                self.assertEqual(execute, [link[link.index("-o") + 1]])
+
     def test_linux_does_not_block_other_board_builds(self):
         import build
         registered = boards.load_boards(ROOT)

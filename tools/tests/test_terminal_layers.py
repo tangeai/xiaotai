@@ -36,7 +36,7 @@ class TerminalLayers(unittest.TestCase):
         self.assertEqual(project.split().count("assembly/live_start.c"), 1)
         for filename in ("live_start.c", "live_process.c"):
             self.assertEqual(project.count("core/cloud/assembly/" + filename), 1)
-        fg = (ROOT / "app/companion_ui/large/src/foreground.c").read_text("utf-8")
+        fg = (ROOT / "app/companion_ui/terminal/foreground.c").read_text("utf-8")
         self.assertIn("hooks->listen(xt_console_request)", fg)
         self.assertIn("xt_live_present()", fg)
         self.assertNotRegex(boot, r"xt_console_request|xt_live_present|xt_live_ui_")
@@ -60,9 +60,9 @@ class TerminalLayers(unittest.TestCase):
         for name in ("companion_assembly.h", "surface.h", "monitor_view.h",
                      "provisioning_types.h", "ui_details.h"):
             self.assertFalse((root / name).exists(), name)
-        platform = (ROOT / "app/companion_ui/large/src/ui_platform.c").read_text("utf-8")
+        platform = (ROOT / "app/ui_core/src/lvgl/ui_lvgl_port.c").read_text("utf-8")
         self.assertIn("xiaotai_ui_surface_t", platform)
-        self.assertIn(".ops.present(", platform)
+        self.assertIn("->ops.present(", platform)
         self.assertNotIn("xt_surface_present(", platform)
         self.assertEqual(list(root.glob("terminal_*.h")), [])
         self.assertFalse((root / "video_view.h").exists())
@@ -70,14 +70,14 @@ class TerminalLayers(unittest.TestCase):
             self.assertNotRegex(path.read_text("utf-8"),
                                 r"media_(?:async|analysis)\.h|video_canvas\.h|AppVideoFrameInfo|xiaotai_media_view_copy|app_video_copy_latest|xiaotai_video_copy_latest")
         for path in (*root.glob("ui_*.h"), *self.ui_sources(),
-                     *(ROOT / "app/companion_ui/large/src").glob("panel*.h")):
+                     *(ROOT / "app/companion_ui/terminal").glob("panel*.h")):
             body = path.read_text("utf-8")
             self.assertNotRegex(body, r"port/wifi|XtWifi|XtNetworkSnapshot|XT_WIFI_", str(path))
             self.assertNotRegex(body, r"\b(?:app_model_|app_network_|app_wakeword_|app_recognition_|"
                                       r"app_ui_submit\(|app_ui_snapshot\(|vision_monitor_snapshot\()", str(path))
 
     def ui_sources(self):
-        return (ROOT / "app/companion_ui/large/src").glob("*.c")
+        return (ROOT / path for path, _ in self.sources("app/companion_ui") if path.suffix == ".c")
 
     def test_shared_impl_and_private_driver_boundary(self):
         owner = ROOT / "core/live/src/live_business.c"
@@ -85,7 +85,7 @@ class TerminalLayers(unittest.TestCase):
             definition = re.compile(rf"\bxiaotai_err_t\s+{entry}\s*\([^;{{}}]*\)\s*\{{")
             self.assertEqual([p for p, body in self.sources("core/live") if definition.search(body)],
                              [owner.relative_to(ROOT)], entry)
-        for path in ("app/companion_ui/src/companion_ui.c", "app/companion_ui/large/src/app_ui.c"):
+        for path in ("app/companion_ui/src/companion_ui.c", "app/companion_ui/terminal/snapshot.c"):
             ui = (ROOT / path).read_text("utf-8")
             self.assertIn("companion_post_action(", ui)
             self.assertNotIn("xiaotai_ui_post(", ui)
@@ -101,17 +101,21 @@ class TerminalLayers(unittest.TestCase):
             self.assertNotIn("av_driver.h", body)
         self.assertFalse((ROOT / "common/framework/src/resource_leases.inc").exists())
 
-    def test_face_metadata_tracks_the_compiled_file(self):
-        base = ROOT / "app/companion_ui/large"
-        source = json.loads((base / "third_party/xiaotai-face-source.json").read_text("utf-8"))
-        for key in ("license", "adapted"):
-            payload = (base / source[key + "_file"]).read_bytes().replace(b"\r\n", b"\n")
-            self.assertEqual(hashlib.sha256(payload).hexdigest(), source[key + "_sha256"])
+    def test_persisted_face_keys_match_the_packaged_source_record(self):
+        base = ROOT / "app/companion_ui"
+        source = json.loads((base / "large/third_party/xiaotai-face-source.json").read_text("utf-8"))
+        payload = (base / "large" / source["license_file"]).read_bytes().replace(b"\r\n", b"\n")
+        self.assertEqual(hashlib.sha256(payload).hexdigest(), source["license_sha256"])
+        self.assertFalse((base / "large" / source["adapted_file"]).exists())
+        # The final two animation states were never selectable home settings.
+        keys = re.findall(r'\{"([a-z]+)",', (base / "src/companion_faces.h").read_text("utf-8"))
+        self.assertTrue(keys)
+        self.assertEqual(keys + ["listening", "ambient"], source["expression_keys"])
 
     def test_platform_independence(self):
         for path, body in self.sources("port/linux"):
             self.assertNotIn("xiaotai_product_config.h", body, str(path))
-        for path, body in self.sources("app/companion_ui/large/src"):
+        for path, body in self.sources("app/companion_ui"):
             self.assertNotRegex(body, r"(?i)\b(?:luckfox|rv1106)\b|(?:PAGE_[WH]|width|height)\s*(?:[!=><]=?)?\s*\b720\b", str(path))
 
     def test_pcm_lock_is_scoped_to_pcm_lifecycle(self):
@@ -125,7 +129,7 @@ class TerminalLayers(unittest.TestCase):
             self.assertIn("pthread_rwlock_unlock(&g.pcm)", body, name)
 
     def test_buffers_and_capture_lifetime(self):
-        for prefix in ("app/companion_ui/large/src", "net/api/src"):
+        for prefix in ("app/companion_ui", "net/api/src"):
             for path, body in self.sources(prefix):
                 self.assertNotRegex(body, r"\b(?:calloc|malloc|free)\s*\(", str(path))
         av = (ROOT / "port/linux/rv1106/av.c").read_text(encoding="utf-8")
@@ -135,9 +139,13 @@ class TerminalLayers(unittest.TestCase):
         self.assertLess(video.index("read_video_locked("), video.index("pthread_mutex_unlock(&g.lock)"))
 
     def test_display(self):
-        for path, body in self.sources("app/companion_ui/large"):
+        for path, body in self.sources("app/companion_ui"):
             self.assertNotRegex(body, r"/dev/|/sys/|/userdata/|\b(?:pthread_|RK_MPI_|TiRtc|curl_|cJSON|mosquitto_)", str(path))
-            self.assertNotRegex(body, r'#include\s*[<"](?:linux/|xiaotai/(?:hal|port/))', str(path))
+            self.assertNotRegex(body, r'#include\s*[<"](?:linux/|xiaotai/hal)', str(path))
+            for header in re.findall(r'#include\s*[<"]xiaotai/port/([^">]+)', body):
+                self.assertIn(header, {"atomic.h", "err.h", "mem.h", "os.h", "log.h"}, str(path))
+                if "terminal" in path.parts:
+                    self.assertEqual((path.name, header), ("projector.c", "os.h"))
         profile = ROOT / "port/linux/rv1106"
         panel = (profile / "display.c").read_text(encoding="utf-8")
         self.assertIn("FBIOGET_VSCREENINFO", panel)
@@ -145,7 +153,7 @@ class TerminalLayers(unittest.TestCase):
         self.assertIn("xiaotai_hal_display", (ROOT / "hal/src/surface.c").read_text(encoding="utf-8"))
 
     def test_device_settings(self):
-        for path, body in self.sources("app/companion_ui/large"):
+        for path, body in self.sources("app/companion_ui"):
             self.assertNotRegex(body, r"\b(?:xt_surface_brightness|ui_platform_brightness|set_backlight)\b", str(path))
         capture = (ROOT / "core/media/sense/capture.c").read_text(encoding="utf-8")
         self.assertNotRegex(capture, r"\b(?:calloc|malloc|free)\s*\(")
@@ -199,11 +207,12 @@ class TerminalLayers(unittest.TestCase):
             self.assertNotRegex(body, r'\b(?:xiaotai_hal_|xiaotai_net_|xt_hal_|xt_link_|app_ui_|xt_cloud_)', str(path))
         headers = ROOT / "common/framework/include/xiaotai"
         self.assertTrue((headers / "ui_contract.h").is_file())
-        details = (ROOT / "app/companion_ui/large/src/panel_state.h").read_text("utf-8")
+        details = (ROOT / "app/companion_ui/terminal/panel_state.h").read_text("utf-8")
         self.assertIn("xiaotai_ui_snapshot_t live;", details)
         self.assertIn("xiaotai_ui_settings_view_t settings;", details)
         self.assertNotIn("XT_FOR_EACH_ACTION", details)
-        panel = (ROOT / "app/companion_ui/large/src/app_ui.c").read_text("utf-8")
+        panel = "\n".join((ROOT / "app/companion_ui/src" / name).read_text("utf-8")
+                          for name in ("companion_ui.c", "companion_modes.h"))
         for command in ("WECHAT_VIDEO_DIAL", "SETTING_SET", "ROOM_JOIN_INVITE",
                         "ROOM_CREATE_OPEN", "ROOM_CREATE_PROTECTED", "CALL_MIC_TOGGLE",
                         "CALL_CAMERA_TOGGLE", "CONTACTS_REFRESH"):
@@ -214,14 +223,13 @@ class TerminalLayers(unittest.TestCase):
 
     def test_local_panel_does_not_publish_another_command_bus(self):
         headers = ROOT / "common/framework/include/xiaotai"
-        for path in [headers / "ui_contract.h", ROOT / "app/companion_ui/large/src/panel_state.h",
-                     ROOT / "app/companion_ui/large/src/app_ui.c",
-                     ROOT / "app/companion_ui/large/src/console.c"]:
+        for path in [headers / "ui_contract.h", *self.ui_sources(),
+                     *(ROOT / "app/companion_ui/terminal").glob("*.h")]:
             text = path.read_text("utf-8")
             for token in ("AppUiRequest", "AppUiAction", "APP_UI_ACT_", "xiaotai_ui_companion_post"):
                 self.assertNotIn(token, text, f"{token} must remain private to the owner: {path}")
-        for file in ("app_ui.c", "console.c"):
-            text = (ROOT / "app/companion_ui/large/src" / file).read_text("utf-8")
+        for file in ("src/companion_ui.c", "terminal/console.c"):
+            text = (ROOT / "app/companion_ui" / file).read_text("utf-8")
             for name in ("AI_START", "HANGUP", "ROOM_TALK", "BIND_CONFIRM",
                          "ANSWER", "REJECT", "CONTACTS_REFRESH", "ROOM_SYNC"):
                 self.assertIn("XIAOTAI_UI_" + name, text)
@@ -346,8 +354,14 @@ class TerminalLayers(unittest.TestCase):
         self.assertIn("xt_peripherals", target)
         self.assertIn("xt_device", target)
         self.assertIn("target.cmake", cmake)
-        for name in ("net/rtc/tirtc", "common/framework", "hal/src", "core/desk/companion", "app/companion_ui/large"):
+        for name in ("net/rtc/tirtc", "common/framework", "hal/src", "core/desk/companion", "app/companion_ui"):
             self.assertIn(name, cmake)
+        self.assertNotIn("app/companion_ui/large", cmake)
+        self.assertNotIn("app/companion_ui/terminal", cmake)
+        assembly = (ROOT / "app/companion_ui/CMakeLists.txt").read_text("utf-8")
+        for source in ("foreground", "console", "snapshot", "panel_local", "entry", "projector", "panel_state"):
+            self.assertIn(f"terminal/{source}.c", assembly)
+        self.assertNotRegex(assembly, r"(?s)target_include_directories\([^)]*(?:PUBLIC|INTERFACE)[^)]*terminal")
 
 
 if __name__ == "__main__":

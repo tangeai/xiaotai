@@ -2,7 +2,6 @@
 #include "companion_terminal.h"
 #include "companion_actions.h"
 #include "companion_faces.h"
-#include <errno.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -43,28 +42,4 @@ void panel_choices_start(void)
 const char *panel_expression_key(unsigned id)
 {
     return (id >> 1) < COMPANION_FACE_COUNT ? companion_faces[id >> 1].key : NULL;
-}
-
-static void save_expression_owner(void *unused)
-{
-    (void)unused;
-    unsigned id = atomic_load(&shape);
-    const char *key = panel_expression_key(id);
-    if (key && !xiaotai_setting_set_text(FACE_NAME, key)) (void)xiaotai_setting_set_int(FACE_VARIANT, id & 1U);
-}
-
-int panel_expression(const char *key, int variant)
-{
-    if (!key || (unsigned)variant > 1) return -EINVAL;
-    for (unsigned i = 0; i < COMPANION_FACE_COUNT; ++i) {
-        if (strcmp(key, companion_faces[i].key)) continue;
-        int rc =
-            panel_status(companion_post_action(XIAOTAI_UI_SETTING_SET, 0, i, XIAOTAI_UI_SETTING_HOME_EMOTION, NULL));
-        if (!rc) {
-            atomic_store(&shape, (i << 1) | (unsigned)variant);
-            rc = panel_status(xiaotai_run(save_expression_owner, NULL));
-        }
-        return rc;
-    }
-    return -ENOENT;
 }

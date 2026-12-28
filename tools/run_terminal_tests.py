@@ -82,8 +82,8 @@ TESTS = {
     "tasks": ("port/linux/tests/task_lifetime_test.c", []),
     "mqtt_cycles": ("port/linux/tests/mqtt_lifecycle_test.c -Wl,--wrap=mosquitto_loop_write -Wl,--wrap=mosquitto_connect -Wl,--wrap=mosquitto_subscribe_multiple "
                     "-Wl,--wrap=mosquitto_publish -Wl,--wrap=mosquitto_publish_callback_set port/linux/mqtt.c port/common/mqtt_config.c port/common/mqtt_stop.c", ["libmosquitto"]),
-    "surface": ("-Iapp/companion_ui/src app/companion_ui/tests/render_context_test.c app/companion_ui/src/render_context.c "
-                "-Wl,--wrap=xiaotai_mem_alloc", []),
+    "surface": ("-Iapp/companion_ui/src app/companion_ui/tests/render_context_test.c "
+                "app/companion_ui/src/render_context.c", []),
     "station_values": ("net/tests/live_profiles_test.c net/src/live_profiles.c -DXIAOTAI_LIVE_LOCAL_UI=1", []),
     "cover": ("hal/tests/managed/cover_test.c hal/src/scaler.c port/linux/cover_stream.c "
               "-Ihal/adapters -Iport/linux/include -Iport/linux -DXIAOTAI_HAL_SCALER=1", []),
@@ -129,7 +129,7 @@ def main():
         build = Path(folder)
         build_linux.stage(ROOT / "boards/luckfox/pico-ultra-w/board.json",
                           ROOT / "products/companion/product.json", build)
-        include = ["net/include", "net/src", "common/at/include", "common/eventlog/include", "app/companion_ui/large/src", "port/include", "port/common", "port/host/include", "hal/include",
+        include = ["net/include", "net/src", "common/at/include", "common/eventlog/include", "port/include", "port/common", "port/host/include", "hal/include",
                    "net/api/include", "net/discovery/include", "common/json/include", "common/framework/include", "common/framework/internal", "core/media/include",
                    "core/desk/include", "core/desk/companion", "core/identity/include", "net/rtc/include",
                    "net/rtc/tirtc/include", "platforms/common/include"]
@@ -154,9 +154,10 @@ def main():
                 extra = shlex.split(found)
             cc = shlex.split(os.environ.get("CC", "cc"))
             native = args.native or name in {"tasks", "mqtt_cycles"}
-            # The in-memory MQTT broker records fixture allocations and task lifetimes
-            # in the host ledger. Exercise Linux tasks with that allocator as a pair.
-            allocator = "port/host/mem.c" if "port/host/mqtt.c" in files.split() else "port/linux/mem.c"
+            # Surface OOM injection and the in-memory MQTT broker both need
+            # the host allocation ledger, even when exercising Linux tasks.
+            host_memory = name == "surface" or "port/host/mqtt.c" in files.split()
+            allocator = "port/host/mem.c" if host_memory else "port/linux/mem.c"
             base = f"port/linux/os.c {allocator}" if native else BASE
             units = (files + " " + base).split()
             options = [f for f in units if f.startswith("-") and not f.startswith("-Wl,")]
