@@ -195,7 +195,8 @@ class MetricsTest(MetricsRepo):
         valid = config.read_text(encoding="utf-8")
         cases = [None, "{", "null", "[]", '{"red": {}, "yellow": {}}']
         for group, rule, key in (("red", "R8", "max_growth"), ("yellow", "size", "new_file_lines"),
-                                 ("yellow", "contracts", "header_growth")):
+                                 ("yellow", "contracts", "header_growth"),
+                                 ("yellow", "contracts", "monthly_growth_percent")):
             data = json.loads(valid)
             del data[group][rule][key]
             cases.append(json.dumps(data))
@@ -545,6 +546,129 @@ class MetricsTest(MetricsRepo):
         self.assertEqual(report["M3"]["max_lines"], 1501)
         self.assertEqual(report["history"]["7d"]["fix_refactor"], 1)
         self.assertIn("M12", self.cli("--format", "md"))
+
+    def test_ops_version_prefix_and_guarded_tail(self):
+        self.write(HEADER, """
+typedef struct { uint16_t major; uint16_t minor; uint32_t size; } leading_ops_t;
+typedef struct { xiaotai_ops_version_t version; int x; } canonical_ops_t;
+typedef struct { int x; xiaotai_ops_version_t ops_version; } xiaotai_demo_ops_t;
+typedef struct { int x; size_t struct_size; } xiaotai_surface_ops_t;
+typedef struct { int x; xiaotai_ops_version_t ops_version; } xiaotai_unguarded_ops_t;
+typedef struct { int x; xiaotai_ops_version_t ops_version; int y; } xiaotai_middle_ops_t;
+typedef struct { int x; size_t struct_size; } xiaotai_other_ops_t;
+""")
+        abi = "tests/host/format_ops_contract.c"
+        self.write(abi, """
+TAIL(demo_ops, 4, 4);
+FIELD(surface_ops, struct_size, 4, 8);
+// TAIL(unguarded_ops, 4, 4);
+TAIL(middle_ops, 4, 4);
+TAIL(other_ops, 4, 4);
+""")
+        self.assertEqual(json.loads(self.cli())["M8"]["unversioned_ops"], 3)
+        self.commit("ABI guards")
+        self.write(abi, 'const char *s = "TAIL(demo_ops, 4, 4);";\n')
+        out = self.cli("--diff", "HEAD")
+        self.assertIn(f"WARNING ops {HEADER} xiaotai_demo_ops_t", out)
+        self.assertIn(f"WARNING ops {HEADER} xiaotai_surface_ops_t", out)
+        self.assertIn("0 regression(s)", out)
+
+    def test_ops_chip_discovery_version_and_snapshot_required(self):
+        port = "port/include/xiaotai/port/"
+        cap = """#define XIAOTAI_CHIP_GPIO 18U
+typedef struct {
+    uint32_t struct_size;
+    uint32_t id;
+    uint32_t major, minor, patch;
+    uint32_t features;
+    uint32_t limit;
+    uint32_t ops_size;
+    const void *ops;
+} xiaotai_chip_cap_t;
+"""
+        gpio = """#define XIAOTAI_GPIO_API_VERSION_MAJOR 1U
+#define XIAOTAI_GPIO_API_VERSION_MINOR 0U
+#define XIAOTAI_GPIO_API_VERSION_PATCH 0U
+typedef struct { void (*open)(void); } xiaotai_gpio_ops_t;
+typedef struct { void (*open)(void); } xiaotai_gpio_new_ops_t;
+typedef struct { void (*open)(void); } xiaotai_bad_ops_t;
+"""
+        self.write(port + "chip.h", cap)
+        self.write(port + "gpio.h", gpio)
+        self.write("tests/host/format_ops_contract.c", """
+CHIP_OPS(gpio, open, open, 1);
+CHIP_OPS(bad, open, open, 1);
+/* CHIP_OPS(gpio_new, open, open, 1); */
+""")
+        self.assertEqual(json.loads(self.cli())["M8"]["unversioned_ops"], 2)
+        self.commit("discovery")
+        for marker in ("struct_size", "ops_size", "patch", "XIAOTAI_CHIP_GPIO"):
+            with self.subTest(marker=marker):
+                self.write(port + "chip.h", cap.replace(marker, "removed"))
+                self.assertIn("WARNING ops " + port + "gpio.h xiaotai_gpio_ops_t", self.cli("--diff", "HEAD"))
+        self.write(port + "chip.h", cap)
+        for change in ("// #define XIAOTAI_GPIO", "#define XIAOTAI_OTHER"):
+            self.write(port + "gpio.h", gpio.replace("#define XIAOTAI_GPIO_API_VERSION_PATCH",
+                                                    change + "_API_VERSION_PATCH"))
+            self.assertEqual(json.loads(self.cli())["M8"]["unversioned_ops"], 3)
+
+    def test_stream_contract_requires_a_registered_channel(self):
+        port = "port/include/xiaotai/port/"
+        self.write(port + "chip.h", """#define XIAOTAI_CHIP_PCM 32U
+typedef struct {
+    uint32_t struct_size; uint32_t id; uint32_t major, minor, patch;
+    uint32_t ops_size; const void *ops;
+} xiaotai_chip_cap_t;
+""")
+
+        def versions(name):
+            return "".join(f"#define XIAOTAI_{name}_API_VERSION_{part} 1U\n"
+                           for part in ("MAJOR", "MINOR", "PATCH"))
+
+        self.write(port + "stream.h", versions("STREAM") +
+                   "typedef struct { int (*open)(void); } xiaotai_stream_ops_t;")
+        self.write("tests/host/format_ops_contract.c", "CHIP_OPS(stream, open, open, 1);")
+        self.write(port + "pcm.h", versions("PCM") +
+                   "typedef xiaotai_stream_ops_t xiaotai_pcm_ops_t;")
+        self.assertEqual(json.loads(self.cli())["M8"]["unversioned_ops"], 0)
+        self.commit("registered channel")
+        self.write(port + "pcm.h", versions("PCM"))
+        self.assertIn("WARNING ops " + port + "stream.h xiaotai_stream_ops_t", self.cli("--diff", "HEAD"))
+
+    def test_monthly_protected_growth(self):
+        self.write(HEADER, "int x;\n" * 100)
+        self.write("hal/include/xiaotai/generated.h", "// generated by demo\n" * 50)
+        with patch.dict(os.environ, GIT_COMMITTER_DATE=f"{int(time.time()) - 31 * 86400} +0000"):
+            self.commit("monthly baseline")
+        self.git("mv", HEADER, "hal/include/xiaotai/other.h")
+        self.commit("rename")
+        for delta in (-5, 10, 11):
+            with self.subTest(delta=delta):
+                self.write("hal/include/xiaotai/other.h", "int x;\n" * (100 + delta))
+                raw, md = self.cli("--format", "json,md").split("\n\n| 指标")
+                growth = json.loads(raw)["M8"]["monthly_growth"]
+                self.assertEqual(growth["baseline_lines"], 100)
+                self.assertEqual(growth["delta_lines"], delta)
+                self.assertEqual(growth["growth_percent"], delta)
+                self.assertEqual(growth["threshold_percent"], 10)
+                self.assertEqual(growth["warning"], delta > 10)
+                self.assertIn("近 30 天受保护头", md)
+                self.assertEqual("WARNING M8" in md, delta > 10)
+
+    def test_monthly_protected_growth_missing_and_zero_baselines(self):
+        growth = json.loads(self.cli())["M8"]["monthly_growth"]
+        self.assertIsNone(growth["baseline_lines"])
+        self.assertIsNone(growth["warning"])
+        self.assertIn("缺少 30 天前的基线", self.cli("--format", "md"))
+        self.git("rm", HEADER)
+        with patch.dict(os.environ, GIT_COMMITTER_DATE=f"{int(time.time()) - 31 * 86400} +0000"):
+            self.commit("no protected headers")
+        self.write(HEADER, "int x;\n")
+        growth = json.loads(self.cli())["M8"]["monthly_growth"]
+        self.assertEqual(growth["baseline_lines"], 0)
+        self.assertIsNone(growth["growth_percent"])
+        self.assertTrue(growth["warning"])
+        self.assertIn("WARNING M8", self.cli("--format", "md"))
 
     def test_real_header_layout_and_exclusions(self):
         self.write(HEADER, '#ifdef __cplusplus\nextern "C" {\n#endif\n'

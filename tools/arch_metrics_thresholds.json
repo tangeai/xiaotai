@@ -11,7 +11,7 @@
   },
   "yellow": {
     "size": {"new_file_lines": 800, "function_lines": 150},
-    "contracts": {"header_growth": 0, "new_unversioned_ops": 0, "new_missing": 0},
+    "contracts": {"header_growth": 0, "monthly_growth_percent": 10, "new_unversioned_ops": 0, "new_missing": 0},
     "fan_in": {"file_growth": 0, "new_layers": 0}
   }
 }
