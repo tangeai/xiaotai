@@ -7,6 +7,7 @@
  * primitives in XIAOTAI_MEM_BULK. When full_ui_capable is false, delegates
  * cleanly to app/status_panel via xiaotai_live_ui_app(). */
 #include "companion_ui_internal.h"
+#include "companion_room.h"
 
 #include <string.h>
 
@@ -710,8 +711,7 @@ static bool dispatch_control(companion_ui_state_t *st, uint8_t action, uint32_t 
         break;
     case XIAOTAI_UI_ROOM_TALK:
         generation = s->room.generation;
-        if (!generation || s->room.state != XIAOTAI_UI_SESSION_ACTIVE || s->call.state != XIAOTAI_UI_CALL_IDLE ||
-            s->ptt || st->ptt_generation || !companion_ptt_allowed(s->actions)) return false;
+        if (st->ptt_generation || s->call.state != XIAOTAI_UI_CALL_IDLE || !companion_room_can_press(s)) return false;
         if (companion_post_action(action, generation, 0, 0, NULL) != XIAOTAI_OK) return false;
         st->ptt_generation = generation;
         return true;

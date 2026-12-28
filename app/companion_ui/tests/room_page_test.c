@@ -3,6 +3,7 @@
 #include "ui_expression.h"
 #include <assert.h>
 #include <errno.h>
+#include <string.h>
 
 static xiaotai_ui_snapshot_t snap;
 static unsigned posts;
@@ -30,8 +31,34 @@ xiaotai_err_t xiaotai_ui_ringing_call(uint64_t revision, uint16_t index, xiaotai
     return XIAOTAI_ERR_NOT_FOUND;
 }
 
+static void verify_room_projection(void)
+{
+    AppUiSnapshot view;
+    const AppUiRead read = {.state = &view};
+    snap = (xiaotai_ui_snapshot_t){.room_code = "001234", .room_error = XIAOTAI_UI_ROOM_ERR_FULL};
+    assert(!panel_companion_read(&read));
+    assert(view.room.assigned && view.room.known && !strcmp(view.room.code, "001234"));
+    assert(view.room.phase == APP_UI_ROOM_ERROR && !strcmp(view.room.error, "房间已满"));
+
+    snap.room_error = UINT8_MAX;
+    snap.room.state = XIAOTAI_UI_SESSION_ENDING;
+    assert(!panel_companion_read(&read));
+    assert(view.room.pending && !view.room.connected && view.room.phase == APP_UI_ROOM_CONNECTING);
+    assert(!strcmp(view.room.error, "房间操作失败"));
+
+    snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    assert(!panel_companion_read(&read));
+    assert(!view.room.pending && view.room.connected && view.room.phase == APP_UI_ROOM_CONNECTED);
+    snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    snap.room_error = XIAOTAI_UI_ROOM_ERR_NONE;
+    assert(!panel_companion_read(&read));
+    assert(view.room.phase == APP_UI_ROOM_ASSIGNED && !view.room.error[0] && !posts);
+    snap = (xiaotai_ui_snapshot_t){0};
+}
+
 int main(void)
 {
+    verify_room_projection();
     snapshot_result = XIAOTAI_ERR_BUSY;
     assert(panel_room_page(true) == -EAGAIN && !posts);
     assert(panel_room_page(false) == -EAGAIN && !posts);

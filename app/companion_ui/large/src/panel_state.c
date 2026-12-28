@@ -3,6 +3,7 @@
  * session, a book, hardware, a password store or a media frame here. */
 #include "panel_state.h"
 #include "companion_actions.h"
+#include "companion_room.h"
 #include "ui_expression.h"
 #include "panel_private.h"
 #include "xiaotai/framework.h"
@@ -66,12 +67,13 @@ static void room_view(AppUiSnapshot *out)
     AppUiRoomSnapshot *r = &out->room;
     r->revision = s->revision;
     r->action_generation = s->room.generation;
-    r->assigned = s->room_code[0] != 0;
+    const companion_room_view_t room = companion_room_view(s);
+    r->assigned = room.assigned;
     r->known = r->assigned || s->online;
-    r->connected = s->room.state == XIAOTAI_UI_SESSION_ACTIVE;
+    r->connected = room.connected;
     r->foreground =
         s->room.state != XIAOTAI_UI_SESSION_IDLE || !!(s->actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN));
-    r->pending = s->room.state == XIAOTAI_UI_SESSION_CONNECTING || s->room.state == XIAOTAI_UI_SESSION_ENDING;
+    r->pending = room.pending;
     r->talking = s->ptt;
     r->total_members = out->room_members = s->room_members;
     r->member_count = s->room_members > APP_UI_ROOM_MEMBERS_MAX ? APP_UI_ROOM_MEMBERS_MAX : s->room_members;
@@ -84,12 +86,7 @@ static void room_view(AppUiSnapshot *out)
                : r->error_code ? APP_UI_ROOM_ERROR
                : r->assigned   ? APP_UI_ROOM_ASSIGNED
                                : APP_UI_ROOM_IDLE;
-    if (r->error_code) {
-        static const char *const errors[] = {"",         "房间不存在",   "房间密码不正确", "房间已锁定",
-                                             "房间已满", "网络连接失败", "房间已关闭"};
-        COPY(r->error,
-             r->error_code < (int)(sizeof(errors) / sizeof(errors[0])) ? errors[r->error_code] : "房间操作失败");
-    }
+    COPY(r->error, companion_room_error(s->room_error, true));
 }
 
 static int project(AppUiSnapshot *out)
