@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#if XIAOTAI_FEATURE_LIVE_VIEW
+
 void companion_project_live_view(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
@@ -51,3 +53,4 @@ void companion_project_live_view(companion_ui_state_t *st)
     };
     companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_LIVE_VIEW);
 }
+#endif

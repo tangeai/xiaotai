@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#if XIAOTAI_FEATURE_ROOM
+
 void companion_project_room_menu(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
@@ -226,3 +228,4 @@ void companion_project_room_active(companion_ui_state_t *st)
         companion_wipe(subtitle, sizeof subtitle);
     }
 }
+#endif

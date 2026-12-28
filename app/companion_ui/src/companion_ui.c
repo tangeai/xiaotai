@@ -56,13 +56,17 @@ static void publish_info(const companion_ui_state_t *st)
         .settings_rev = st->settings_rev,
         .network_rev = st->network_rev,
         .diag_rev = st->diag_rev,
+#if COMPANION_PHONE
         .wechat_contacts_rev = st->contacts.revision,
         .recent_calls_rev = st->recent_calls_rev,
+#endif
         .settings_fetches = st->settings_fetches,
         .network_fetches = st->network_fetches,
         .diag_fetches = st->diag_fetches,
+#if COMPANION_PHONE
         .wechat_contacts_fetches = st->wechat_contacts_fetches,
         .recent_calls_fetches = st->recent_calls_fetches,
+#endif
         .projections = st->projections,
     };
     companion_copy(s_info_snapshot.page_id, sizeof s_info_snapshot.page_id, st->page_id);
@@ -123,11 +127,9 @@ void companion_ensure_diag_cache(companion_ui_state_t *st)
     }
 }
 
-/* Owner-only static staging buffers to avoid torn caches on mid-fetch BUSY/INVALID_STATE
- * and avoid large stack frames under strict embedded stack budgets. */
-static companion_contacts_t s_contacts_stage;
-static xiaotai_ui_recent_call_t s_recent_stage[COMPANION_MAX_RECENT];
+#if XIAOTAI_FEATURE_ROOM
 static xiaotai_ui_room_member_t s_member_stage[COMPANION_MAX_ROOM_MEMBERS];
+#endif
 
 /* UINT32_MAX is a permanent exhausted state for this UI lifetime. */
 static uint32_t next_ticket(uint32_t current, uint32_t limit)
@@ -135,110 +137,7 @@ static uint32_t next_ticket(uint32_t current, uint32_t limit)
     return current < limit ? current + 1U : UINT32_MAX;
 }
 
-static void invalidate_dial_inputs(companion_ui_state_t *st)
-{
-    st->dial_serial = next_ticket(st->dial_serial, COMP_DIAL_SERIAL_MAX);
-}
-
-static bool read_contact(const xiaotai_ui_snapshot_t *snap, bool wechat, uint16_t index,
-                         companion_contact_t *row)
-{
-    if (!snap->contacts_generation) return false;
-    row->index = index;
-    row->wechat = wechat;
-    if (wechat) {
-        xiaotai_ui_wechat_contact_t item = {0};
-        if (!COMP_HAS_WECHAT || !snap->wechat_contacts_revision || index >= snap->wechat_count ||
-            xiaotai_ui_wechat_contact(snap->wechat_contacts_revision, index, &item)) return false;
-        companion_copy(row->name, sizeof row->name, item.name);
-        row->dir = item.reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX];
-        row->presence = COMP_PRESENCE_UNKNOWN;
-    } else {
-        xiaotai_ui_contact_t item = {0};
-        if (index >= snap->device_count || xiaotai_ui_contact(snap->contacts_generation, index, &item)) return false;
-        companion_copy(row->name, sizeof row->name, item.name);
-        row->dir = item.video_dir;
-        row->presence = companion_device_presence(&item);
-    }
-    return true;
-}
-
-bool companion_current_contacts(const companion_ui_state_t *st)
-{
-    return st->contacts.generation == st->snap.contacts_generation &&
-           st->contacts.revision == (COMP_HAS_WECHAT ? st->snap.wechat_contacts_revision : 0U);
-}
-
-bool companion_ensure_contacts_cache(companion_ui_state_t *st, uint32_t position)
-{
-    const xiaotai_ui_snapshot_t *snap = &st->snap;
-    const uint32_t wx = COMP_HAS_WECHAT ? snap->wechat_count : 0U;
-    const uint32_t total = wx + snap->device_count;
-    if (position >= total) position = total ? total - 1U : 0U;
-    const uint32_t offset = position / COMPANION_CONTACT_PAGE_SIZE * COMPANION_CONTACT_PAGE_SIZE;
-    if (companion_current_contacts(st) && st->contacts.offset == offset && st->contacts.total == total) return true;
-
-    /* Publish a complete page or keep the previous one, including its tickets. */
-    companion_contacts_t *next = &s_contacts_stage;
-    next->generation = snap->contacts_generation;
-    next->revision = COMP_HAS_WECHAT ? snap->wechat_contacts_revision : 0U;
-    next->offset = offset;
-    next->total = total;
-    next->count = 0;
-    for (uint32_t pos = offset; pos < total && next->count < COMPANION_CONTACT_PAGE_SIZE; ++pos) {
-        const uint16_t index = (uint16_t)(pos < wx ? pos : pos - wx);
-        if (!read_contact(snap, pos < wx, index, &next->rows[next->count])) return false;
-        ++next->count;
-    }
-    if (offset < wx) ++st->wechat_contacts_fetches;
-    /* A subview refresh can preserve a ticket only for the same target
-     * and the same camera direction at the very same position. */
-    const uint16_t row = st->detail_row;
-    if (st->overlay != COMP_OVERLAY_CONTACT || st->contacts.generation != next->generation ||
-        st->contacts.offset + row != position || row >= next->count ||
-        st->contacts.rows[row].wechat != next->rows[row].wechat ||
-        st->contacts.rows[row].index != next->rows[row].index ||
-        st->contacts.rows[row].dir != next->rows[row].dir)
-        invalidate_dial_inputs(st);
-    st->contacts = *next;
-    return true;
-}
-
-void companion_ensure_recent_cache(companion_ui_state_t *st)
-{
-    const uint64_t rev = st->snap.recent_calls_revision;
-    if (rev == 0U) {
-        st->recent_cache_count = 0U;
-        st->recent_calls_rev = 0U;
-        st->recent_book_gen = 0U;
-        return;
-    }
-    if (rev == st->recent_calls_rev && st->recent_book_gen == st->snap.contacts_generation) return;
-    uint16_t n = 0U;
-    const uint16_t lim = st->snap.recent_calls_count < COMPANION_MAX_RECENT
-                             ? st->snap.recent_calls_count
-                             : (uint16_t)COMPANION_MAX_RECENT;
-    bool ok = true;
-    for (uint16_t i = 0U; i < lim; ++i) {
-        xiaotai_ui_recent_call_t item = {0};
-        const xiaotai_err_t e = xiaotai_ui_recent_call(rev, i, &item);
-        if (e == XIAOTAI_ERR_NOT_FOUND) break;
-        if (e != XIAOTAI_OK) {
-            ok = false;
-            break;
-        }
-        s_recent_stage[n++] = item;
-    }
-    if (ok) {
-        invalidate_dial_inputs(st);
-        if (n > 0U) memcpy(st->recent_cache, s_recent_stage, (size_t)n * sizeof(st->recent_cache[0]));
-        st->recent_cache_count = n;
-        st->recent_calls_rev = rev;
-        st->recent_book_gen = st->snap.contacts_generation;
-        ++st->recent_calls_fetches;
-    }
-}
-
+#if XIAOTAI_FEATURE_ROOM
 void companion_ensure_members_cache(companion_ui_state_t *st)
 {
     if (st->snap.room.state != XIAOTAI_UI_SESSION_ACTIVE) {
@@ -269,6 +168,7 @@ void companion_ensure_members_cache(companion_ui_state_t *st)
         st->member_cache_rev = rev;
     }
 }
+#endif
 
 /* ----------------------------------------------- View projection helpers */
 
@@ -292,7 +192,9 @@ void companion_show_overlay(companion_ui_state_t *st, const xiaotai_view_t *view
 void companion_dismiss_overlay(companion_ui_state_t *st)
 {
     if (st->overlay_id[0] != '\0') {
+#if COMPANION_PHONE
         companion_clear_detail(st);
+#endif
         st->overlay_id[0] = '\0';
         publish_info(st);
         xiaotai_view_dismiss(XIAOTAI_LAYER_OVERLAY, NULL);
@@ -315,32 +217,34 @@ static void reset_account_ui(companion_ui_state_t *st)
     st->home = HOME_FACE;
     st->overlay = COMP_OVERLAY_NONE;
     st->bind_show_qr = false;
-    companion_clear_detail(st);
-    invalidate_dial_inputs(st);
+#if COMPANION_PHONE
+    companion_reset_contacts(st);
     st->quick_ticket = next_ticket(st->quick_ticket, INT32_MAX);
     st->quick_book_gen = st->quick_revision = 0;
     st->call_ticket = next_ticket(st->call_ticket, INT32_MAX);
     st->projected_call_gen = st->notified_call_gen = 0;
+#endif
+#if XIAOTAI_FEATURE_ROOM
     st->room_ticket = next_ticket(st->room_ticket, INT32_MAX);
     st->room_page_gen = st->room_page_offset = 0;
     st->ptt_generation = 0;
     st->listen_pending = false;
+#endif
     st->ota_ticket = next_ticket(st->ota_ticket, INT32_MAX);
     st->ota_generation = st->ota_revision = 0;
     clear_invite_buffers(st);
+#if XIAOTAI_FEATURE_ROOM
     companion_wipe(st->projected_room_code, sizeof st->projected_room_code);
+#endif
     companion_wipe(&st->ended, sizeof st->ended);
     companion_wipe(&st->touch_origin, sizeof st->touch_origin);
     xiaotai_key_gesture_init(&st->key_state, st->cfg.declared_keys);
 
-    companion_wipe(&st->contacts, sizeof st->contacts);
-    companion_wipe(&s_contacts_stage, sizeof s_contacts_stage);
-    companion_wipe(st->recent_cache, sizeof st->recent_cache);
-    companion_wipe(s_recent_stage, sizeof s_recent_stage);
-    st->recent_calls_rev = st->recent_book_gen = st->recent_cache_count = 0;
+#if XIAOTAI_FEATURE_ROOM
     companion_wipe(st->member_cache, sizeof st->member_cache);
     companion_wipe(s_member_stage, sizeof s_member_stage);
     st->member_cache_rev = st->member_cache_count = 0;
+#endif
     companion_wipe(&st->diag_cache, sizeof st->diag_cache);
     st->diag_rev = 0;
     companion_dismiss_overlay(st);
@@ -369,6 +273,7 @@ static bool accept_snapshot(companion_ui_state_t *st, const xiaotai_ui_snapshot_
     return reset;
 }
 
+#if COMPANION_PHONE
 static const char *call_result(uint8_t reason)
 {
     switch (reason) {
@@ -386,8 +291,9 @@ static const char *call_result(uint8_t reason)
     default: return "通话已结束";
     }
 }
+#endif
 
-#if COMP_HAS_ROOM
+#if XIAOTAI_FEATURE_ROOM
 static bool same_room(const companion_ui_state_t *st, const xiaotai_ui_snapshot_t *s)
 {
     return st->room_page_gen == s->room.generation && !strcmp(st->projected_room_code, s->room_code);
@@ -420,15 +326,29 @@ static void update_room_context(companion_ui_state_t *st)
 }
 #endif
 
+#if XIAOTAI_FEATURE_WECHAT
 static bool wechat_guide(const companion_ui_state_t *st)
 {
     return st->overlay == COMP_OVERLAY_WECHAT_OPEN || st->overlay == COMP_OVERLAY_WECHAT_GUIDE ||
            st->overlay == COMP_OVERLAY_WECHAT_WAITING;
 }
 
-static void open_wechat_guide(companion_ui_state_t *st)
+void companion_open_wechat_guide(companion_ui_state_t *st)
 {
     if (!wechat_guide(st)) st->overlay = COMP_OVERLAY_WECHAT_OPEN;
+}
+#endif
+
+#if COMPANION_PHONE
+static void update_quick_ticket(companion_ui_state_t *st)
+{
+    const xiaotai_ui_snapshot_t *snap = &st->snap;
+    if (!st->quick_ticket || st->quick_book_gen != snap->contacts_generation ||
+        st->quick_revision != snap->wechat_contacts_revision) {
+        st->quick_ticket = next_ticket(st->quick_ticket, INT32_MAX);
+        st->quick_book_gen = snap->contacts_generation;
+        st->quick_revision = snap->wechat_contacts_revision;
+    }
 }
 
 static void update_detail(companion_ui_state_t *st)
@@ -447,6 +367,7 @@ static void update_contact_overlays(companion_ui_state_t *st, bool room_active, 
     const bool session_active = snap->call.state != XIAOTAI_UI_CALL_IDLE ||
                                 snap->ai.state != XIAOTAI_UI_SESSION_IDLE || room_active || view_active ||
                                 snap->provisioning != XIAOTAI_UI_SETUP_OFF;
+#if XIAOTAI_FEATURE_WECHAT
     if (wechat_guide(st) && session_active) {
         st->overlay = COMP_OVERLAY_NONE;
     } else if (st->overlay == COMP_OVERLAY_WECHAT_WAITING && snap->wechat_count &&
@@ -459,6 +380,7 @@ static void update_contact_overlays(companion_ui_state_t *st, bool room_active, 
         st->contacts.offset = 0;
         xiaotai_view_toast("微信授权成功", 2000U);
     }
+#endif
     /* Never project the previous peer's choices over another foreground session. */
     if (st->overlay == COMP_OVERLAY_CONTACT &&
         (session_active ||
@@ -468,21 +390,26 @@ static void update_contact_overlays(companion_ui_state_t *st, bool room_active, 
     }
     update_detail(st);
 }
+#endif
 
 static void project_current_state(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
-    const bool room_active = COMP_HAS_ROOM && snap->room.state != XIAOTAI_UI_SESSION_IDLE;
-    const bool view_active = COMP_HAS_LIVE_VIEW && snap->view.state != XIAOTAI_UI_SESSION_IDLE;
+#if COMPANION_PHONE
+    const bool room_active = snap->room.state != XIAOTAI_UI_SESSION_IDLE;
+    const bool view_active = snap->view.state != XIAOTAI_UI_SESSION_IDLE;
+#endif
     if (snap->binding.state == XIAOTAI_UI_BOUND) {
-#if COMP_HAS_ROOM
+#if XIAOTAI_FEATURE_ROOM
         update_room_context(st);
 #endif
+#if COMPANION_PHONE
         if (snap->call.generation != st->projected_call_gen) {
             st->call_ticket = next_ticket(st->call_ticket, (uint32_t)INT32_MAX);
             st->projected_call_gen = snap->call.generation;
         }
         update_contact_overlays(st, room_active, view_active);
+#endif
     } else {
         st->user_page = XIAOTAI_COMPANION_PAGE_HOME;
     }
@@ -504,6 +431,7 @@ static void project_current_state(companion_ui_state_t *st)
         return;
     }
 
+#if COMPANION_PHONE
     /* Priority 3: Active (non-ringing) 1:1 call takes foreground page. */
     if (snap->call.state != XIAOTAI_UI_CALL_IDLE &&
         snap->call.state != XIAOTAI_UI_CALL_RINGING) {
@@ -525,23 +453,31 @@ static void project_current_state(companion_ui_state_t *st)
         companion_project_call(st, false);
         return;
     }
+#endif
 
+#if XIAOTAI_FEATURE_AI_TALK
     if (snap->ai.state != XIAOTAI_UI_SESSION_IDLE) {
         st->active_page = (uint8_t)XIAOTAI_COMPANION_PAGE_AUTO;
         companion_project_ai_talk(st);
-#if COMP_HAS_ROOM
-    } else if (room_active) {
+    } else
+#endif
+#if XIAOTAI_FEATURE_ROOM
+    if (snap->room.state != XIAOTAI_UI_SESSION_IDLE) {
         st->active_page = (uint8_t)XIAOTAI_COMPANION_PAGE_AUTO;
         companion_project_room_active(st);
+    } else
 #endif
-#if COMP_HAS_LIVE_VIEW
-    } else if (view_active) {
+#if XIAOTAI_FEATURE_LIVE_VIEW
+    if (snap->view.state != XIAOTAI_UI_SESSION_IDLE) {
         st->active_page = (uint8_t)XIAOTAI_COMPANION_PAGE_AUTO;
         companion_project_live_view(st);
+    } else
 #endif
-    } else {
+    {
         /* Refresh on entry only, including back navigation, never on each sync. */
+#if COMPANION_PHONE
         const bool entering_contacts = st->active_page != XIAOTAI_COMPANION_PAGE_CONTACTS;
+#endif
         st->active_page = (uint8_t)(st->user_page == XIAOTAI_COMPANION_PAGE_AUTO
                                         ? XIAOTAI_COMPANION_PAGE_HOME
                                         : st->user_page);
@@ -549,6 +485,7 @@ static void project_current_state(companion_ui_state_t *st)
         case XIAOTAI_COMPANION_PAGE_MENU:
             companion_project_menu(st);
             break;
+#if COMPANION_PHONE
         case XIAOTAI_COMPANION_PAGE_CONTACTS:
             if (entering_contacts)
                 (void)companion_post_action(XIAOTAI_UI_CONTACTS_REFRESH, 0U, 0U, 0U, NULL);
@@ -557,7 +494,8 @@ static void project_current_state(companion_ui_state_t *st)
         case XIAOTAI_COMPANION_PAGE_RECENT_CALLS:
             companion_project_recent_calls(st);
             break;
-#if COMP_HAS_ROOM
+#endif
+#if XIAOTAI_FEATURE_ROOM
         case XIAOTAI_COMPANION_PAGE_ROOM_MENU:
             companion_project_room_menu(st);
             break;
@@ -576,33 +514,36 @@ static void project_current_state(companion_ui_state_t *st)
             break;
         case XIAOTAI_COMPANION_PAGE_HOME:
         default:
-            if (!st->quick_ticket || st->quick_book_gen != snap->contacts_generation ||
-                st->quick_revision != snap->wechat_contacts_revision) {
-                st->quick_ticket = next_ticket(st->quick_ticket, INT32_MAX);
-                st->quick_book_gen = snap->contacts_generation;
-                st->quick_revision = snap->wechat_contacts_revision;
-            }
+#if COMPANION_PHONE
+            update_quick_ticket(st);
+#endif
             companion_project_home(st);
             break;
         }
     }
 
+#if COMPANION_PHONE
     /* Incoming RINGING over an active page/session shows as an overlay without
      * preempting the underlying session until user answers. */
     if (snap->call.state == XIAOTAI_UI_CALL_RINGING) {
         companion_project_call(st, true);
-    } else {
+    } else
+#endif
+    {
         companion_project_confirm_overlay(st);
+#if COMPANION_PHONE
         if (snap->call.end_reason && snap->call.generation != st->notified_call_gen) {
             st->notified_call_gen = snap->call.generation;
             xiaotai_view_toast(call_result(snap->call.end_reason), 2400U);
         }
+#endif
     }
 }
 
 /* Owner poll with an unchanged snapshot. ID capture alone needs no paint. */
 void companion_retry_contacts(void)
 {
+#if COMPANION_PHONE
     companion_ui_state_t *st = &s_state;
     if (st->overlay == COMP_OVERLAY_CONTACT) {
         if (!companion_detail_retryable(st)) return;
@@ -613,6 +554,7 @@ void companion_retry_contacts(void)
                !companion_current_contacts(st) && companion_ensure_contacts_cache(st, st->contacts.offset)) {
         companion_project_contacts(st);
     }
+#endif
 }
 
 /* ------------------------------------------- Intent & event handlers */
@@ -644,82 +586,6 @@ static void navigate_back(companion_ui_state_t *st)
     }
 }
 
-static uint16_t dial_index(const companion_ui_state_t *st, int32_t value)
-{
-    if (value <= 0 || !st->dial_serial || (uint32_t)value / COMP_DIAL_ROWS != st->dial_serial)
-        return UINT16_MAX;
-    return (uint16_t)((uint32_t)value % COMP_DIAL_ROWS);
-}
-
-static void open_detail(companion_ui_state_t *st, bool wechat, uint16_t row)
-{
-    if (st->overlay != COMP_OVERLAY_NONE || st->snap.call.state != XIAOTAI_UI_CALL_IDLE ||
-        !companion_current_contacts(st) || row >= st->contacts.count || st->contacts.rows[row].wechat != wechat) return;
-    invalidate_dial_inputs(st);
-    companion_clear_detail(st);
-    st->detail_row = row;
-    st->detail_channel = wechat ? XIAOTAI_UI_CONTACT_WECHAT : XIAOTAI_UI_CONTACT_DEVICE;
-    (void)companion_refresh_detail(st);
-    st->overlay = COMP_OVERLAY_CONTACT;
-}
-
-static void turn_contacts_page(companion_ui_state_t *st, bool forward, int32_t value)
-{
-    const companion_contacts_t *page = &st->contacts;
-    if (st->active_page != XIAOTAI_COMPANION_PAGE_CONTACTS || st->overlay != COMP_OVERLAY_NONE ||
-        !companion_current_contacts(st) || dial_index(st, value) != 0U) return;
-    if (forward ? page->offset + page->count >= page->total : !page->offset) return;
-    const uint32_t offset = forward ? page->offset + COMPANION_CONTACT_PAGE_SIZE
-                                    : page->offset - COMPANION_CONTACT_PAGE_SIZE;
-    if (!companion_ensure_contacts_cache(st, offset)) xiaotai_view_toast("联系人暂不可用，请重试", 2000U);
-}
-
-static void open_phone(companion_ui_state_t *st)
-{
-    const unsigned wechat = COMP_HAS_WECHAT ? st->snap.wechat_count : 0;
-    const unsigned count = wechat + st->snap.device_count;
-    if (!count && !COMP_HAS_WECHAT) {
-        st->user_page = XIAOTAI_COMPANION_PAGE_CONTACTS;
-        return;
-    }
-    if (!count) {
-        open_wechat_guide(st);
-    } else if (count > 1) {
-        st->user_page = XIAOTAI_COMPANION_PAGE_CONTACTS;
-    } else {
-        if (companion_ensure_contacts_cache(st, 0)) open_detail(st, wechat != 0, 0);
-        if (st->overlay == COMP_OVERLAY_NONE) xiaotai_view_toast("联系人暂不可用，请重试", 2000U);
-    }
-}
-
-static bool dial_peer(companion_ui_state_t *st, const companion_contact_t *row, bool video)
-{
-    const uint8_t action = companion_dial_action(st->snap.actions, row->wechat, row->presence, video, row->dir);
-    return action && companion_post_action(action, st->snap.contacts_generation, row->index, 0, NULL) == XIAOTAI_OK;
-}
-
-static void dial_detail(companion_ui_state_t *st, int32_t value, bool video)
-{
-    if (st->overlay != COMP_OVERLAY_CONTACT || st->snap.call.state != XIAOTAI_UI_CALL_IDLE ||
-        dial_index(st, value) != st->detail_row || st->detail_pending ||
-        !companion_current_contacts(st) || st->detail_row >= st->contacts.count) return;
-    if (dial_peer(st, &st->contacts.rows[st->detail_row], video)) st->overlay = COMP_OVERLAY_NONE;
-    else xiaotai_view_toast("暂不可呼叫", 2000U);
-}
-
-/* Shortcuts and recent calls refer to global indices, independent of the page. */
-static bool quick_call(companion_ui_state_t *st)
-{
-    if (!st->snap.wechat_count) {
-        open_wechat_guide(st);
-        return true;
-    }
-    companion_contact_t *row = &s_contacts_stage.rows[0];
-    if (!read_contact(&st->snap, true, 0, row)) return false;
-    const bool video = companion_dial_action(st->snap.actions, true, row->presence, true, row->dir) != 0;
-    return dial_peer(st, row, video);
-}
-
 static bool handle_navigation(companion_ui_state_t *st, const char *n)
 {
     const xiaotai_companion_ui_page_t previous = st->user_page;
@@ -735,12 +601,14 @@ static bool handle_navigation(companion_ui_state_t *st, const char *n)
     } else if (strcmp(n, COMP_INTENT_NAV_MENU) == 0) {
         st->menu = MENU_ROOT;
         st->user_page = XIAOTAI_COMPANION_PAGE_MENU;
+#if COMPANION_PHONE
     } else if (strcmp(n, COMP_INTENT_NAV_CONTACTS) == 0) {
         st->overlay = COMP_OVERLAY_NONE;
         st->user_page = XIAOTAI_COMPANION_PAGE_CONTACTS;
     } else if (strcmp(n, COMP_INTENT_NAV_RECENT) == 0) {
         st->user_page = XIAOTAI_COMPANION_PAGE_RECENT_CALLS;
-#if COMP_HAS_ROOM
+#endif
+#if XIAOTAI_FEATURE_ROOM
     } else if (strcmp(n, COMP_INTENT_NAV_ROOM_MENU) == 0) {
         st->user_page = XIAOTAI_COMPANION_PAGE_ROOM_MENU;
         /* Profile §6.4: explicit entry into Room page refreshes room assignment. */
@@ -762,11 +630,14 @@ static bool handle_navigation(companion_ui_state_t *st, const char *n)
     }
     if (previous != st->user_page) {
         if (previous == XIAOTAI_COMPANION_PAGE_ROOM_INVITE) clear_invite_buffers(st);
+#if XIAOTAI_FEATURE_WECHAT
         if (wechat_guide(st)) st->overlay = COMP_OVERLAY_NONE;
+#endif
     }
     return true;
 }
 
+#if XIAOTAI_FEATURE_AI_TALK
 static bool start_ai(const xiaotai_ui_snapshot_t *snap)
 {
     if (snap->mic_muted) {
@@ -775,7 +646,9 @@ static bool start_ai(const xiaotai_ui_snapshot_t *snap)
     }
     return companion_post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U, NULL) == XIAOTAI_OK;
 }
+#endif
 
+#if XIAOTAI_FEATURE_ROOM
 /* Release belongs to the hold, even when a call takes over the controls.
  * A queued TALK need not be visible in the snapshot yet. */
 static bool release_ptt(companion_ui_state_t *st)
@@ -786,12 +659,16 @@ static bool release_ptt(companion_ui_state_t *st)
     if (!st->listen_pending) st->ptt_generation = 0;
     return err == XIAOTAI_OK;
 }
+#endif
 
 void companion_retry_listen(void)
 {
+#if XIAOTAI_FEATURE_ROOM
     if (s_state.listen_pending) (void)release_ptt(&s_state);
+#endif
 }
 
+#if XIAOTAI_FEATURE_ROOM
 static bool update_ptt(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *s = &st->snap;
@@ -805,6 +682,7 @@ static bool update_ptt(companion_ui_state_t *st)
                            !xiaotai_key_gesture_room_hold_active(&st->key_state);
     return (st->listen_pending || preempted) && release_ptt(st);
 }
+#endif
 
 static void update_end_guard(companion_ui_state_t *st, uint32_t now)
 {
@@ -822,6 +700,7 @@ static void update_end_guard(companion_ui_state_t *st, uint32_t now)
     }
 }
 
+#if COMPANION_PHONE || XIAOTAI_FEATURE_AI_TALK || XIAOTAI_FEATURE_ROOM
 /* Physical gestures and touch intents share the same session controls.
  * Touch call tickets are checked separately against the projected view. */
 static bool dispatch_control(companion_ui_state_t *st, uint8_t action, uint32_t key)
@@ -829,6 +708,7 @@ static bool dispatch_control(companion_ui_state_t *st, uint8_t action, uint32_t 
     const xiaotai_ui_snapshot_t *s = &st->snap;
     uint64_t generation = 0;
     switch (action) {
+#if XIAOTAI_FEATURE_AI_TALK
     case XIAOTAI_UI_AI_START:
         return start_ai(s);
     case XIAOTAI_UI_AI_INTERRUPT:
@@ -838,15 +718,20 @@ static bool dispatch_control(companion_ui_state_t *st, uint8_t action, uint32_t 
     case XIAOTAI_UI_AI_STOP:
         generation = s->ai.generation;
         break;
+#endif
+#if COMPANION_PHONE
     case XIAOTAI_UI_ANSWER:
     case XIAOTAI_UI_REJECT:
     case XIAOTAI_UI_HANGUP:
     case XIAOTAI_UI_CALL_MIC_TOGGLE:
+#if XIAOTAI_FEATURE_VIDEO_CALL
     case XIAOTAI_UI_CALL_CAMERA_TOGGLE:
     case XIAOTAI_UI_CALL_VIDEO_ROTATE:
+#endif
         generation = s->call.generation;
         break;
-#if COMP_HAS_ROOM
+#endif
+#if XIAOTAI_FEATURE_ROOM
     case XIAOTAI_UI_ROOM_JOIN_ASSIGNED:
         break;
     case XIAOTAI_UI_ROOM_LEAVE:
@@ -873,8 +758,9 @@ static bool dispatch_control(companion_ui_state_t *st, uint8_t action, uint32_t 
     }
     return true;
 }
+#endif
 
-#if COMP_HAS_ROOM
+#if XIAOTAI_FEATURE_ROOM
 static void room_submit(companion_ui_state_t *st)
 {
     if (st->active_page != XIAOTAI_COMPANION_PAGE_ROOM_INVITE) return;
@@ -932,7 +818,7 @@ static bool handle_room_intent(companion_ui_state_t *st, const char *n, const xi
         xiaotai_ui_snapshot_t fresh = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(fresh)};
         if (a->value > 0 && (uint32_t)a->value == st->room_ticket &&
             st->active_page == XIAOTAI_COMPANION_PAGE_ROOM_MENU && !st->overlay_id[0] &&
-            !xiaotai_ui_snapshot(&fresh) && same_room(st, &fresh) && companion_room_can_connect(&fresh))
+            !companion_snapshot(&fresh) && same_room(st, &fresh) && companion_room_can_connect(&fresh))
             (void)dispatch_control(st, XIAOTAI_UI_ROOM_JOIN_ASSIGNED, 0);
         return true;
     }
@@ -973,7 +859,7 @@ static bool handle_room_intent(companion_ui_state_t *st, const char *n, const xi
             st->overlay = COMP_OVERLAY_NONE;
             companion_dismiss_overlay(st);
             xiaotai_ui_snapshot_t fresh = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(fresh)};
-            if (!xiaotai_ui_snapshot(&fresh) && same_room(st, &fresh) && can_leave_room(&fresh))
+            if (!companion_snapshot(&fresh) && same_room(st, &fresh) && can_leave_room(&fresh))
                 (void)dispatch_control(st, XIAOTAI_UI_ROOM_LEAVE, 0);
         }
     } else {
@@ -983,6 +869,7 @@ static bool handle_room_intent(companion_ui_state_t *st, const char *n, const xi
 }
 #endif
 
+#if COMPANION_PHONE || XIAOTAI_FEATURE_AI_TALK
 static bool handle_touch_control(companion_ui_state_t *st, const char *intent, const xiaotai_args_t *args)
 {
     static const struct {
@@ -990,28 +877,42 @@ static bool handle_touch_control(companion_ui_state_t *st, const char *intent, c
         uint8_t action;
         bool call_ticket;
     } routes[] = {
+#if XIAOTAI_FEATURE_AI_TALK
         {COMP_INTENT_AI_START, XIAOTAI_UI_AI_START, false},
         {COMP_INTENT_AI_INTERRUPT, XIAOTAI_UI_AI_INTERRUPT, false},
         {COMP_INTENT_AI_STOP, XIAOTAI_UI_AI_STOP, false},
+#endif
+#if COMPANION_PHONE
         {COMP_INTENT_CALL_ANSWER, XIAOTAI_UI_ANSWER, true},
         {COMP_INTENT_CALL_REJECT, XIAOTAI_UI_REJECT, true},
         {COMP_INTENT_CALL_HANGUP, XIAOTAI_UI_HANGUP, true},
         {COMP_INTENT_CALL_MIC_TOGGLE, XIAOTAI_UI_CALL_MIC_TOGGLE, true},
+#if XIAOTAI_FEATURE_VIDEO_CALL
         {COMP_INTENT_CALL_CAM_TOGGLE, XIAOTAI_UI_CALL_CAMERA_TOGGLE, true},
         {COMP_INTENT_CALL_ROTATE, XIAOTAI_UI_CALL_VIDEO_ROTATE, true},
+#endif
+#endif
     };
+#if !COMPANION_PHONE
+    (void)args;
+#endif
     for (size_t i = 0; i < sizeof routes / sizeof routes[0]; ++i) {
         if (strcmp(intent, routes[i].intent)) continue;
+#if COMPANION_PHONE
         /* Key polling can replace snap without projecting a new call view. */
         if (routes[i].call_ticket && (args->value <= 0 || (uint32_t)args->value != st->call_ticket ||
             !st->projected_call_gen || st->projected_call_gen != st->snap.call.generation)) return true;
         if (routes[i].action == XIAOTAI_UI_ANSWER || routes[i].action == XIAOTAI_UI_REJECT) {
             /* Withdrawal can precede both the next poll and the next paint. */
             xiaotai_ui_snapshot_t fresh = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(fresh)};
-            if (xiaotai_ui_snapshot(&fresh) || fresh.call.state != XIAOTAI_UI_CALL_RINGING ||
+            if (companion_snapshot(&fresh) || fresh.call.state != XIAOTAI_UI_CALL_RINGING ||
                 fresh.call.generation != st->projected_call_gen) return true;
         }
+#endif
+#if XIAOTAI_FEATURE_VIDEO_CALL
         if (routes[i].action == XIAOTAI_UI_CALL_CAMERA_TOGGLE && !companion_camera_control(&st->snap)) return true;
+#endif
+#if XIAOTAI_FEATURE_AI_TALK
         /* Injected taps can reach us without a physical pointer sample. */
         if (routes[i].action == XIAOTAI_UI_AI_START && !st->touch_origin.pressed) {
             const uint32_t now = (uint32_t)(xiaotai_time_us() / 1000);
@@ -1020,11 +921,13 @@ static bool handle_touch_control(companion_ui_state_t *st, const char *intent, c
                 return true;
             }
         }
+#endif
         (void)dispatch_control(st, routes[i].action, 0);
         return true;
     }
     return false;
 }
+#endif
 
 static void handle_system_intent(companion_ui_state_t *st, const char *intent, int32_t value)
 {
@@ -1055,7 +958,11 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
     /* A new code or revocation can arrive between paint and dispatch. */
     const bool binding = !strncmp(n, "companion.bind.", sizeof "companion.bind." - 1);
     const bool system = !strncmp(n, "companion.sys.", sizeof "companion.sys." - 1);
-    const bool detail = !strcmp(n, COMP_INTENT_DETAIL_AUDIO) || !strcmp(n, COMP_INTENT_DETAIL_VIDEO);
+#if COMPANION_PHONE
+    const bool detail = companion_detail_intent(n);
+#else
+    const bool detail = false;
+#endif
     if ((!st->has_snap || st->snap.binding.state != XIAOTAI_UI_BOUND || binding || system || detail) &&
         xiaotai_companion_ui_sync() != XIAOTAI_OK) return;
     const xiaotai_ui_snapshot_t *snap = &st->snap;
@@ -1079,15 +986,23 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
         !strcmp(n, COMP_INTENT_BIND_RETRY)) {
         if (a->value <= 0 || (uint32_t)a->value != st->bind_ticket) return;
     }
-    bool handled = handle_navigation(st, n) || handle_touch_control(st, n, a);
-#if COMP_HAS_ROOM
+    bool handled = handle_navigation(st, n);
+#if COMPANION_PHONE || XIAOTAI_FEATURE_AI_TALK
+    if (!handled) handled = handle_touch_control(st, n, a);
+#endif
+#if COMPANION_PHONE
+    if (!handled) handled = companion_contact_intent(st, n, a);
+#endif
+#if XIAOTAI_FEATURE_ROOM
     if (!handled) handled = handle_room_intent(st, n, a);
 #endif
     if (handled) {
+#if XIAOTAI_FEATURE_ROOM
         /* A refused release changed no snapshot. Let the next owner tick
          * retry it instead of resubmitting from the same intent. */
         if (st->listen_pending && !strcmp(n, COMP_INTENT_ROOM_PTT) &&
             !strcmp(a->text, XIAOTAI_ARG_RELEASE)) return;
+#endif
         (void)xiaotai_companion_ui_sync();
         return;
     }
@@ -1109,36 +1024,12 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
             st->home = HOME_FACE;
             st->user_page = XIAOTAI_COMPANION_PAGE_HOME;
         }
+#if XIAOTAI_FEATURE_WECHAT
     } else if (strcmp(n, COMP_INTENT_CALL_WECHAT_GUIDE) == 0) {
-        open_wechat_guide(st);
-    } else if (strcmp(n, COMP_INTENT_CALL_QUICK) == 0) {
-        if (st->active_page == XIAOTAI_COMPANION_PAGE_HOME && st->overlay == COMP_OVERLAY_NONE &&
-            snap->call.state == XIAOTAI_UI_CALL_IDLE && a->value > 0 && (uint32_t)a->value == st->quick_ticket &&
-            st->quick_book_gen == snap->contacts_generation && st->quick_revision == snap->wechat_contacts_revision)
-            open_phone(st);
-    } else if (detail) {
-        dial_detail(st, a->value, !strcmp(n, COMP_INTENT_DETAIL_VIDEO));
-    } else if (!strcmp(n, COMP_INTENT_CALL_WECHAT) || !strcmp(n, COMP_INTENT_CALL_DEVICE)) {
-        if (st->active_page == XIAOTAI_COMPANION_PAGE_CONTACTS)
-            open_detail(st, !strcmp(n, COMP_INTENT_CALL_WECHAT), dial_index(st, a->value));
-    } else if (strcmp(n, COMP_INTENT_CALL_REDIAL) == 0) {
-        const uint16_t ridx = dial_index(st, a->value);
-        if (st->active_page == XIAOTAI_COMPANION_PAGE_RECENT_CALLS &&
-            ridx < st->recent_cache_count && st->recent_cache[ridx].contact_index_valid &&
-            st->recent_book_gen != 0U) {
-            const xiaotai_ui_recent_call_t *rc = &st->recent_cache[ridx];
-            companion_contact_t *row = &s_contacts_stage.rows[0];
-            if (st->recent_book_gen != snap->contacts_generation ||
-                !read_contact(snap, rc->is_wechat, rc->contact_index, row) || !dial_peer(st, row, rc->video))
-                xiaotai_view_toast("暂不可呼叫", 2000U);
-        }
-    } else if (!strcmp(n, COMP_INTENT_CONTACTS_NEXT) || !strcmp(n, COMP_INTENT_CONTACTS_PREV)) {
-        turn_contacts_page(st, !strcmp(n, COMP_INTENT_CONTACTS_NEXT), a->value);
-    } else if (strcmp(n, COMP_INTENT_CONTACTS_REFRESH) == 0) {
-        if (st->overlay != COMP_OVERLAY_CONTACT) invalidate_dial_inputs(st);
-        (void)companion_post_action(XIAOTAI_UI_CONTACTS_REFRESH, 0U, 0U, 0U, NULL);
-        xiaotai_view_toast("正在刷新联系人…", 0U);
-#if COMP_HAS_LIVE_VIEW
+        companion_open_wechat_guide(st);
+#endif
+
+#if XIAOTAI_FEATURE_LIVE_VIEW
     } else if (strcmp(n, COMP_INTENT_VIEW_TB_STOP) == 0) {
         (void)companion_post_action(XIAOTAI_UI_VIEW_TALKBACK_STOP, snap->view.generation, 0U, 0U, NULL);
     } else if (strcmp(n, COMP_INTENT_VIEW_CLOSE) == 0) {
@@ -1172,9 +1063,11 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
     } else if (strcmp(n, COMP_INTENT_SETTING_VOICE_GUIDE) == 0) {
         (void)companion_post_action(XIAOTAI_UI_SETTING_SET, 0U, a->value ? 1U : 0U,
                                     (uint8_t)XIAOTAI_UI_SETTING_VOICE_GUIDE, NULL);
+#if XIAOTAI_FEATURE_AI_TALK
     } else if (strcmp(n, COMP_INTENT_SETTING_VOICE_WAKE) == 0) {
         (void)companion_post_action(XIAOTAI_UI_SETTING_SET, 0U, a->value ? 1U : 0U,
                                     (uint8_t)XIAOTAI_UI_SETTING_VOICE_WAKE, NULL);
+#endif
     } else if (strcmp(n, COMP_INTENT_SETTING_BRIGHTNESS) == 0) {
         const uint16_t v = (a->value < 10) ? 10U : (a->value > 100 ? 100U : (uint16_t)a->value);
         (void)companion_post_action(XIAOTAI_UI_SETTING_SET, 0U, v, (uint8_t)XIAOTAI_UI_SETTING_BRIGHTNESS, NULL);
@@ -1185,9 +1078,11 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
     } else if (strcmp(n, COMP_INTENT_SETTING_ACK_TONE) == 0) {
         const uint16_t v = (a->value >= 0 && a->value <= 2) ? (uint16_t)a->value : 0U;
         (void)companion_post_action(XIAOTAI_UI_SETTING_SET, 0U, v, (uint8_t)XIAOTAI_UI_SETTING_ACK_TONE, NULL);
+#if XIAOTAI_FEATURE_AI_TALK
     } else if (strcmp(n, COMP_INTENT_SETTING_AI_VISION) == 0) {
         (void)companion_post_action(XIAOTAI_UI_SETTING_SET, 0U, a->value ? 1U : 0U,
                                     (uint8_t)XIAOTAI_UI_SETTING_AI_VISION, NULL);
+#endif
     }
 
     (void)xiaotai_companion_ui_sync();
@@ -1202,38 +1097,55 @@ static void on_ui_state_event(const xiaotai_event_t *event, void *ctx)
 
 static const char *const k_intents[] = {
     COMP_INTENT_CLOCK, COMP_INTENT_ABOUT, COMP_INTENT_UPGRADE, COMP_INTENT_FACES, COMP_INTENT_PREVIEW, COMP_INTENT_APPLY,
+#if XIAOTAI_FEATURE_AI_TALK
     COMP_INTENT_AI_START, COMP_INTENT_AI_INTERRUPT, COMP_INTENT_AI_STOP,
-    COMP_INTENT_NAV_HOME, COMP_INTENT_NAV_MENU, COMP_INTENT_NAV_CONTACTS,
-    COMP_INTENT_NAV_RECENT,
-#if COMP_HAS_ROOM
+#endif
+    COMP_INTENT_NAV_HOME, COMP_INTENT_NAV_MENU,
+#if COMPANION_PHONE
+    COMP_INTENT_NAV_CONTACTS, COMP_INTENT_NAV_RECENT,
+#endif
+#if XIAOTAI_FEATURE_ROOM
     COMP_INTENT_NAV_ROOM_MENU, COMP_INTENT_NAV_ROOM_INVITE,
 #endif
     COMP_INTENT_NAV_SETTINGS, COMP_INTENT_NAV_NETWORK, COMP_INTENT_NAV_DIAG,
     COMP_INTENT_NAV_BACK,
-    COMP_INTENT_CALL_DEVICE, COMP_INTENT_CALL_REDIAL,
-#if COMP_HAS_WECHAT
+#if COMPANION_DEVICE_CALL
+    COMP_INTENT_CALL_DEVICE,
+#endif
+#if XIAOTAI_FEATURE_WECHAT
     COMP_INTENT_CALL_WECHAT, COMP_INTENT_CALL_WECHAT_GUIDE,
 #endif
+#if COMPANION_PHONE
     COMP_INTENT_CALL_ANSWER, COMP_INTENT_CALL_REJECT, COMP_INTENT_CALL_HANGUP,
-    COMP_INTENT_CALL_MIC_TOGGLE, COMP_INTENT_CALL_CAM_TOGGLE, COMP_INTENT_CALL_ROTATE,
+    COMP_INTENT_CALL_MIC_TOGGLE, COMP_INTENT_CALL_REDIAL,
     COMP_INTENT_CONTACTS_REFRESH, COMP_INTENT_CONTACTS_PREV, COMP_INTENT_CONTACTS_NEXT,
-#if COMP_HAS_ROOM
+#endif
+#if XIAOTAI_FEATURE_VIDEO_CALL
+    COMP_INTENT_CALL_CAM_TOGGLE, COMP_INTENT_CALL_ROTATE, COMP_INTENT_DETAIL_VIDEO,
+#endif
+#if XIAOTAI_FEATURE_ROOM
     COMP_INTENT_ROOM_CREATE_OPEN, COMP_INTENT_ROOM_CREATE_PROT, COMP_INTENT_ROOM_JOIN_ASSIGNED,
     COMP_INTENT_ROOM_INVITE_CODE, COMP_INTENT_ROOM_INVITE_PASS, COMP_INTENT_ROOM_INVITE_SUBMIT,
     COMP_INTENT_ROOM_KEY, COMP_INTENT_ROOM_PREV, COMP_INTENT_ROOM_PTT, COMP_INTENT_ROOM_PAGE_NEXT, COMP_INTENT_ROOM_DISCONNECT,
     COMP_INTENT_ROOM_LEAVE_ASK, COMP_INTENT_ROOM_LEAVE_CONFIRM,
 #endif
-    COMP_INTENT_DETAIL_AUDIO, COMP_INTENT_DETAIL_VIDEO,
+#if XIAOTAI_FEATURE_CALL || XIAOTAI_FEATURE_WECHAT
+    COMP_INTENT_DETAIL_AUDIO,
+#endif
+#if COMPANION_PHONE
     COMP_INTENT_CALL_QUICK,
-#if COMP_HAS_LIVE_VIEW
+#endif
+#if XIAOTAI_FEATURE_LIVE_VIEW
     COMP_INTENT_VIEW_TB_STOP, COMP_INTENT_VIEW_CLOSE,
 #endif
     COMP_INTENT_BIND_REPLAY, COMP_INTENT_BIND_CONFIRM, COMP_INTENT_BIND_RETRY,
     COMP_INTENT_BIND_CANCEL, COMP_INTENT_BIND_QR_TOGGLE,
     COMP_INTENT_SETTING_VOLUME, COMP_INTENT_SETTING_SPEAKER, COMP_INTENT_SETTING_MIC,
-    COMP_INTENT_SETTING_MIC_SENS, COMP_INTENT_SETTING_VOICE_GUIDE, COMP_INTENT_SETTING_VOICE_WAKE,
+    COMP_INTENT_SETTING_MIC_SENS, COMP_INTENT_SETTING_VOICE_GUIDE,
     COMP_INTENT_SETTING_BRIGHTNESS, COMP_INTENT_SETTING_AUTO_SLEEP, COMP_INTENT_SETTING_ACK_TONE,
-    COMP_INTENT_SETTING_AI_VISION,
+#if XIAOTAI_FEATURE_AI_TALK
+    COMP_INTENT_SETTING_AI_VISION, COMP_INTENT_SETTING_VOICE_WAKE,
+#endif
     COMP_INTENT_SYS_REPROVISION_ASK, COMP_INTENT_SYS_REPROVISION_GO,
     COMP_INTENT_SYS_RESET_ASK, COMP_INTENT_SYS_RESET_GO,
     COMP_INTENT_OVERLAY_DISMISS,
@@ -1255,7 +1167,9 @@ static xiaotai_err_t companion_app_init(void)
             .declared_keys = k_default_declared_keys,
         };
         companion_copy(st->bind_url, sizeof st->bind_url, COMPANION_BIND_URL_DEFAULT);
+#if XIAOTAI_FEATURE_WECHAT
         companion_copy(st->wechat_qr, sizeof st->wechat_qr, COMPANION_WECHAT_QR_DEFAULT);
+#endif
         st->configured = true;
     }
     st->using_status_panel = false;
@@ -1267,9 +1181,11 @@ static xiaotai_err_t companion_app_init(void)
         const xiaotai_err_t err = xiaotai_intent_handle(k_intents[i], on_intent, (void *)k_intents[i]);
         if (err != XIAOTAI_OK) return err;
     }
-    xiaotai_err_t serr = companion_register_wechat_code(st);
-    if (serr != XIAOTAI_OK) return serr;
-    serr = xiaotai_event_subscribe(XIAOTAI_EVENT_ACTIVITY, on_ui_state_event, NULL);
+#if XIAOTAI_FEATURE_WECHAT
+    const xiaotai_err_t registration = companion_register_wechat_code(st);
+    if (registration != XIAOTAI_OK) return registration;
+#endif
+    xiaotai_err_t serr = xiaotai_event_subscribe(XIAOTAI_EVENT_ACTIVITY, on_ui_state_event, NULL);
     if (serr == XIAOTAI_OK) {
         serr = xiaotai_event_subscribe(XIAOTAI_EVENT_STARTED, on_ui_state_event, NULL);
     }
@@ -1286,10 +1202,14 @@ static void companion_app_foreground(bool foreground)
     if (foreground) {
         (void)xiaotai_companion_ui_sync();
     } else {
+#if XIAOTAI_FEATURE_WECHAT
         if (wechat_guide(&s_state)) s_state.overlay = COMP_OVERLAY_NONE;
+#endif
+#if XIAOTAI_FEATURE_ROOM
         if (s_state.ptt_generation) (void)release_ptt(&s_state);
         xiaotai_key_gesture_cancel_room_hold(&s_state.key_state);
         clear_invite_buffers(&s_state);
+#endif
     }
 }
 
@@ -1299,14 +1219,21 @@ static xiaotai_key_ctx_t key_ctx_from_snapshot(const xiaotai_ui_snapshot_t *snap
 {
     if (snap->provisioning != XIAOTAI_UI_SETUP_OFF) return XIAOTAI_KEY_CTX_PROVISIONING;
     if (snap->binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM) return XIAOTAI_KEY_CTX_BIND_CONFIRM;
+#if COMPANION_PHONE
     if (snap->call.state == XIAOTAI_UI_CALL_RINGING) return XIAOTAI_KEY_CTX_RINGING;
     if (snap->call.state != XIAOTAI_UI_CALL_IDLE) return XIAOTAI_KEY_CTX_IN_CALL;
-    if (COMP_HAS_ROOM && snap->room.state == XIAOTAI_UI_SESSION_ACTIVE) return XIAOTAI_KEY_CTX_ROOM_ACTIVE;
-    if (COMP_HAS_ROOM && snap->room.state != XIAOTAI_UI_SESSION_IDLE) return XIAOTAI_KEY_CTX_ROOM_CONNECTING;
+#endif
+#if XIAOTAI_FEATURE_ROOM
+    if (snap->room.state == XIAOTAI_UI_SESSION_ACTIVE) return XIAOTAI_KEY_CTX_ROOM_ACTIVE;
+    if (snap->room.state != XIAOTAI_UI_SESSION_IDLE) return XIAOTAI_KEY_CTX_ROOM_CONNECTING;
+#endif
+#if XIAOTAI_FEATURE_AI_TALK
     if (snap->ai.state != XIAOTAI_UI_SESSION_IDLE) return XIAOTAI_KEY_CTX_AI;
+#endif
     return XIAOTAI_KEY_CTX_IDLE;
 }
 
+#if COMPANION_PHONE || XIAOTAI_FEATURE_AI_TALK || XIAOTAI_FEATURE_ROOM
 typedef struct {
     uint8_t ctx, keys, gesture, action;
 } key_route_t;
@@ -1318,15 +1245,19 @@ enum {
 };
 
 static const key_route_t key_routes[] = {
+#if XIAOTAI_FEATURE_AI_TALK
     {XIAOTAI_KEY_CTX_IDLE, MAIN_KEY, XIAOTAI_KEY_GESTURE_SHORT, XIAOTAI_UI_AI_START},
     {XIAOTAI_KEY_CTX_AI, MAIN_KEY, XIAOTAI_KEY_GESTURE_SHORT, XIAOTAI_UI_AI_INTERRUPT},
     {XIAOTAI_KEY_CTX_AI, MAIN_KEY, XIAOTAI_KEY_GESTURE_DOUBLE, XIAOTAI_UI_AI_STOP},
     {XIAOTAI_KEY_CTX_AI, MAIN_KEY, XIAOTAI_KEY_GESTURE_LONG_700, XIAOTAI_UI_AI_STOP},
+#endif
+#if COMPANION_PHONE
     {XIAOTAI_KEY_CTX_RINGING, CALL_KEYS, XIAOTAI_KEY_GESTURE_SHORT, XIAOTAI_UI_ANSWER},
     {XIAOTAI_KEY_CTX_RINGING, CALL_KEYS, XIAOTAI_KEY_GESTURE_DOUBLE, XIAOTAI_UI_REJECT},
     {XIAOTAI_KEY_CTX_RINGING, CALL_KEYS, XIAOTAI_KEY_GESTURE_LONG_700, XIAOTAI_UI_REJECT},
     {XIAOTAI_KEY_CTX_IN_CALL, CALL_KEYS, XIAOTAI_KEY_GESTURE_SHORT, XIAOTAI_UI_HANGUP},
-#if COMP_HAS_ROOM
+#endif
+#if XIAOTAI_FEATURE_ROOM
     {XIAOTAI_KEY_CTX_IDLE, MAIN_KEY, XIAOTAI_KEY_GESTURE_DOUBLE, XIAOTAI_UI_ROOM_JOIN_ASSIGNED},
     {XIAOTAI_KEY_CTX_IDLE, PTT_KEY, XIAOTAI_KEY_GESTURE_SHORT, XIAOTAI_UI_ROOM_JOIN_ASSIGNED},
     {XIAOTAI_KEY_CTX_ROOM_ACTIVE, MAIN_KEY, XIAOTAI_KEY_GESTURE_DOUBLE, XIAOTAI_UI_ROOM_LEAVE},
@@ -1334,12 +1265,15 @@ static const key_route_t key_routes[] = {
     {XIAOTAI_KEY_CTX_ROOM_ACTIVE, MAIN_KEY | PTT_KEY, XIAOTAI_KEY_GESTURE_HOLD_START, XIAOTAI_UI_ROOM_TALK},
 #endif
 };
+#endif
 
 static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gesture_event_t *ev)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
 
+#if XIAOTAI_FEATURE_ROOM
     if (ev->kind == XIAOTAI_KEY_GESTURE_HOLD_END) return release_ptt(st);
+#endif
     if (ev->kind == XIAOTAI_KEY_GESTURE_REPROVISION) {
         return companion_post_action(XIAOTAI_UI_REPROVISION, 0U, 0U, 0U, NULL) == XIAOTAI_OK;
     }
@@ -1379,24 +1313,32 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
             return companion_post_action(XIAOTAI_UI_BIND_RETRY, snap->binding.generation, 0U, 0U, NULL) == XIAOTAI_OK;
         return false;
     }
+#if COMPANION_PHONE || XIAOTAI_FEATURE_AI_TALK || XIAOTAI_FEATURE_ROOM || XIAOTAI_FEATURE_LIVE_VIEW
     const xiaotai_key_ctx_t ctx = key_ctx_from_snapshot(snap);
-    if (COMP_HAS_LIVE_VIEW && ctx == XIAOTAI_KEY_CTX_IDLE && snap->view.state != XIAOTAI_UI_SESSION_IDLE) {
+#endif
+#if XIAOTAI_FEATURE_LIVE_VIEW
+    if (ctx == XIAOTAI_KEY_CTX_IDLE && snap->view.state != XIAOTAI_UI_SESSION_IDLE) {
         return main && short_press &&
                companion_post_action(snap->view_talkback ? XIAOTAI_UI_VIEW_TALKBACK_STOP : XIAOTAI_UI_VIEW_CLOSE,
                                      snap->view.generation, 0U, 0U, NULL) == XIAOTAI_OK;
     }
+#endif
+#if XIAOTAI_FEATURE_WECHAT
     /* The physical shortcut dials the first WeChat peer. The home phone
      * button instead opens the appropriate contact picker (#759). */
-    if (COMP_HAS_WECHAT && ctx == XIAOTAI_KEY_CTX_IDLE && ev->key == XIAOTAI_KEY_ID_CALL && short_press) {
-        const bool handled = quick_call(st);
+    if (ctx == XIAOTAI_KEY_CTX_IDLE && ev->key == XIAOTAI_KEY_ID_CALL && short_press) {
+        const bool handled = companion_quick_call(st);
         if (wechat_guide(st)) project_current_state(st);
         return handled;
     }
+#endif
+#if COMPANION_PHONE || XIAOTAI_FEATURE_AI_TALK || XIAOTAI_FEATURE_ROOM
     for (size_t i = 0; i < sizeof key_routes / sizeof key_routes[0]; ++i) {
         const key_route_t *route = &key_routes[i];
         if (ctx == route->ctx && (route->keys & (1U << ev->key)) && ev->kind == route->gesture)
             return dispatch_control(st, route->action, main ? XIAOTAI_LIVE_KEY_PRESSED : XIAOTAI_LIVE_KEY_CALL_PRESSED);
     }
+#endif
     return false;
 }
 
@@ -1419,13 +1361,17 @@ static void configure(const xiaotai_companion_ui_config_t *config)
             .declared_keys = k_default_declared_keys,
         };
         companion_copy(st->bind_url, sizeof st->bind_url, COMPANION_BIND_URL_DEFAULT);
+#if XIAOTAI_FEATURE_WECHAT
         companion_copy(st->wechat_qr, sizeof st->wechat_qr, COMPANION_WECHAT_QR_DEFAULT);
+#endif
     } else {
         st->cfg = *config;
         companion_copy(st->bind_url, sizeof st->bind_url,
                        (config->bind_url && config->bind_url[0]) ? config->bind_url : COMPANION_BIND_URL_DEFAULT);
+#if XIAOTAI_FEATURE_WECHAT
         companion_copy(st->wechat_qr, sizeof st->wechat_qr,
                        (config->wechat_qr && config->wechat_qr[0]) ? config->wechat_qr : COMPANION_WECHAT_QR_DEFAULT);
+#endif
     }
     st->using_status_panel = xiaotai_companion_ui_should_use_status_panel(&st->cfg);
     st->configured = true;
@@ -1491,12 +1437,14 @@ xiaotai_err_t xiaotai_companion_ui_sync(void)
         .version = XIAOTAI_UI_CONTRACT_VERSION,
         .size = (uint16_t)sizeof(snap),
     };
-    const xiaotai_err_t err = xiaotai_ui_snapshot(&snap);
+    const xiaotai_err_t err = companion_snapshot(&snap);
     if (err != XIAOTAI_OK) return err;
 
     companion_live_sync(&snap);
     (void)accept_snapshot(st, &snap);
+#if XIAOTAI_FEATURE_ROOM
     (void)update_ptt(st);
+#endif
     update_end_guard(st, (uint32_t)(xiaotai_time_us() / 1000));
     project_current_state(st);
     return XIAOTAI_OK;
@@ -1505,8 +1453,14 @@ xiaotai_err_t xiaotai_companion_ui_sync(void)
 xiaotai_err_t xiaotai_companion_ui_navigate(xiaotai_companion_ui_page_t page)
 {
     if (!xiaotai_on_owner()) return XIAOTAI_ERR_INVALID_STATE;
-    if (!COMP_HAS_ROOM && (page == XIAOTAI_COMPANION_PAGE_ROOM_MENU ||
-                           page == XIAOTAI_COMPANION_PAGE_ROOM_INVITE)) return XIAOTAI_ERR_NOT_SUPPORTED;
+#if !COMPANION_PHONE
+    if (page == XIAOTAI_COMPANION_PAGE_CONTACTS ||
+        page == XIAOTAI_COMPANION_PAGE_RECENT_CALLS) return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
+#if !XIAOTAI_FEATURE_ROOM
+    if (page == XIAOTAI_COMPANION_PAGE_ROOM_MENU ||
+        page == XIAOTAI_COMPANION_PAGE_ROOM_INVITE) return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
     if (page > XIAOTAI_COMPANION_PAGE_DIAG) return XIAOTAI_ERR_INVALID_ARG;
     companion_ui_state_t *st = &s_state;
     if (!st->started) return XIAOTAI_ERR_INVALID_STATE;
@@ -1517,9 +1471,11 @@ xiaotai_err_t xiaotai_companion_ui_navigate(xiaotai_companion_ui_page_t page)
     if (page == XIAOTAI_COMPANION_PAGE_HOME) st->home = HOME_FACE;
     if (page == XIAOTAI_COMPANION_PAGE_MENU) st->menu = MENU_ROOT;
     st->user_page = page;
-    if (COMP_HAS_ROOM && page == XIAOTAI_COMPANION_PAGE_ROOM_MENU) {
+#if XIAOTAI_FEATURE_ROOM
+    if (page == XIAOTAI_COMPANION_PAGE_ROOM_MENU) {
         (void)companion_post_action(XIAOTAI_UI_ROOM_SYNC, 0U, 0U, 0U, NULL);
     }
+#endif
     return xiaotai_companion_ui_sync();
 }
 
@@ -1534,12 +1490,15 @@ xiaotai_err_t xiaotai_companion_ui_poll_keys(uint32_t raw_keys, uint32_t now_ms,
         .version = XIAOTAI_UI_CONTRACT_VERSION,
         .size = (uint16_t)sizeof(snap),
     };
-    const xiaotai_err_t serr = xiaotai_ui_snapshot(&snap);
+    const xiaotai_err_t serr = companion_snapshot(&snap);
     if (serr == XIAOTAI_ERR_BUSY) {
         const uint32_t filtered = xiaotai_key_gesture_filter_keys(st->cfg.declared_keys, raw_keys);
-        if (xiaotai_key_gesture_consume_busy(&st->key_state, filtered, now_ms) || st->listen_pending) {
-            (void)release_ptt(st);
-        }
+        const bool released = xiaotai_key_gesture_consume_busy(&st->key_state, filtered, now_ms);
+#if XIAOTAI_FEATURE_ROOM
+        if (released || st->listen_pending) (void)release_ptt(st);
+#else
+        (void)released;
+#endif
         return XIAOTAI_ERR_BUSY;
     }
     if (serr != XIAOTAI_OK) return serr;
@@ -1550,7 +1509,10 @@ xiaotai_err_t xiaotai_companion_ui_poll_keys(uint32_t raw_keys, uint32_t now_ms,
     }
 
     const xiaotai_key_ctx_t ctx = key_ctx_from_snapshot(&snap);
-    size_t dispatched = update_ptt(st);
+    size_t dispatched = 0;
+#if XIAOTAI_FEATURE_ROOM
+    dispatched = update_ptt(st);
+#endif
     update_end_guard(st, now_ms);
     /* Reject the down edge before the classifier starts a delayed single click. */
     if (st->ended.generation && ctx == XIAOTAI_KEY_CTX_IDLE &&

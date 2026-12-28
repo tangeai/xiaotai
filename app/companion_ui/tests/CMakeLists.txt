@@ -43,8 +43,28 @@ if(XIAOTAI_HOST_COMPANION_LARGE AND NOT TARGET lvgl::lvgl)
     message(FATAL_ERROR "Terminal replay requires XIAOTAI_HOST_LVGL9")
 endif()
 
+# Existing full-product replays inspect private call state and require all six features.
+# Keep them intact even in a reduced build. The configured test below uses the product flags.
+set(replay_features "")
+set(reduced_product OFF)
+foreach(feature IN LISTS ui_feature_names)
+    list(APPEND replay_features XIAOTAI_FEATURE_${feature}=1)
+    if(NOT "${XIAOTAI_FEATURE_${feature}}")
+        set(reduced_product ON)
+    endif()
+endforeach()
+set(replay_ui xiaotai_companion_ui)
+if(reduced_product)
+    set(replay_ui companion_full_fixture)
+    list(TRANSFORM companion_ui_sources PREPEND "../" OUTPUT_VARIABLE replay_sources)
+    add_library(companion_full_fixture STATIC ${replay_sources})
+    target_include_directories(companion_full_fixture PUBLIC ../include)
+    target_link_libraries(companion_full_fixture PRIVATE
+        xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel)
+endif()
+
 set(companion_e2e_links
-    xiaotai_companion_ui xiaotai_desk xiaotai_ui_core
+    ${replay_ui} xiaotai_desk xiaotai_ui_core
     xiaotai_theme_mono128 xiaotai_status_panel xiaotai_framework xiaotai_port)
 if(TARGET lvgl::lvgl)
     list(APPEND companion_e2e_links
@@ -90,7 +110,7 @@ if((APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND TARGET lvgl::lvgl)
 endif()
 
 xiaotai_host_test(companion_interaction
-    SOURCES companion_interaction_test.c ../src/companion_ui.c ../src/companion_actions.c
+    SOURCES companion_interaction_test.c ../src/companion_ui.c ../src/companion_actions.c ../src/companion_contacts.c
             ../src/companion_pages_home.c ../src/companion_pages_sys.c ../src/companion_live.c
     INCLUDE ../src
     LINK ${companion_e2e_links})
@@ -106,12 +126,13 @@ set(trimmed_sources ${companion_ui_sources})
 list(REMOVE_ITEM trimmed_sources src/companion_pages_room.c src/companion_pages_live_view.c)
 list(TRANSFORM trimmed_sources PREPEND "../")
 set(direct_page_links ${companion_e2e_links})
-list(REMOVE_ITEM direct_page_links xiaotai_companion_ui)
+list(REMOVE_ITEM direct_page_links ${replay_ui})
 xiaotai_host_test(companion_trimmed
     SOURCES companion_trimmed_test.c ${trimmed_sources}
     INCLUDE ../src ../include LINK ${direct_page_links})
 target_compile_definitions(companion_trimmed PRIVATE
-    COMP_HAS_ROOM=0 COMP_HAS_LIVE_VIEW=0 COMP_HAS_WECHAT=0 COMP_HAS_VIDEO_CALL=0
+    XIAOTAI_FEATURE_CALL=1 XIAOTAI_FEATURE_AI_TALK=1 XIAOTAI_FEATURE_ROOM=0
+    XIAOTAI_FEATURE_LIVE_VIEW=0 XIAOTAI_FEATURE_WECHAT=0 XIAOTAI_FEATURE_VIDEO_CALL=0
     xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post
     xiaotai_ui_recent_call=fixture_recent)
 
@@ -154,7 +175,7 @@ if(TARGET lvgl::lvgl)
 endif()
 
 xiaotai_host_test(companion_contacts
-    SOURCES companion_contacts_test.c ../src/companion_ui.c ../src/companion_actions.c
+    SOURCES companion_contacts_test.c ../src/companion_ui.c ../src/companion_actions.c ../src/companion_contacts.c
             ../src/companion_pages_comms.c ../src/companion_live.c
     INCLUDE ../src LINK ${companion_e2e_links})
 target_compile_definitions(companion_contacts PRIVATE
@@ -163,3 +184,39 @@ target_compile_definitions(companion_contacts PRIVATE
     xiaotai_ui_contact=fixture_device xiaotai_ui_wechat_contact=fixture_wechat
     xiaotai_ui_contact_id=fixture_id xiaotai_ui_find_contact=fixture_find
     xiaotai_ui_recent_call=fixture_recent)
+
+get_property(replay_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(target IN LISTS replay_targets)
+    if(NOT target STREQUAL "companion_trimmed")
+        target_compile_definitions(${target} PRIVATE ${replay_features})
+    endif()
+endforeach()
+
+# Compile the actual projectors in isolation so a full archive cannot fill missing symbols.
+list(TRANSFORM companion_ui_sources PREPEND "../" OUTPUT_VARIABLE feature_sources)
+list(APPEND feature_sources companion_features_test.c)
+xiaotai_host_test(companion_features_111111 SOURCES ${feature_sources}
+    INCLUDE ../src ../include LINK ${direct_page_links})
+xiaotai_host_test(companion_features_001000 SOURCES ${feature_sources}
+    INCLUDE ../src ../include LINK ${direct_page_links})
+xiaotai_host_test(companion_features_111100 SOURCES ${feature_sources}
+    INCLUDE ../src ../include LINK ${direct_page_links})
+xiaotai_host_test(companion_features_100010 SOURCES ${feature_sources}
+    INCLUDE ../src ../include LINK ${direct_page_links})
+xiaotai_host_test(companion_features_configured SOURCES ${feature_sources}
+    INCLUDE ../src ../include LINK ${direct_page_links})
+target_compile_definitions(companion_features_configured PRIVATE ${ui_features})
+foreach(bits 111111 001000 111100 100010)
+    set(index 0)
+    foreach(feature IN LISTS ui_feature_names)
+        string(SUBSTRING "${bits}" ${index} 1 value)
+        target_compile_definitions(companion_features_${bits} PRIVATE XIAOTAI_FEATURE_${feature}=${value})
+        math(EXPR index "${index}+1")
+    endforeach()
+endforeach()
+foreach(bits configured 111111 001000 111100 100010)
+    target_compile_definitions(companion_features_${bits} PRIVATE
+        xiaotai_ui_contact=fixture_device xiaotai_ui_wechat_contact=fixture_wechat
+        xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post)
+    set_property(TARGET companion_features_${bits} PROPERTY C_EXTENSIONS OFF)
+endforeach()

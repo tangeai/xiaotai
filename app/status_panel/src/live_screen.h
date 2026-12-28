@@ -9,6 +9,30 @@
 #include "xiaotai/ui_live.h"
 #include "xiaotai/ui_contract.h"
 
+/* Direct C11 builds have no generated product manifest. */
+#ifndef XIAOTAI_FEATURE_CALL
+#define XIAOTAI_FEATURE_CALL 1
+#endif
+#ifndef XIAOTAI_FEATURE_WECHAT
+#define XIAOTAI_FEATURE_WECHAT 1
+#endif
+#ifndef XIAOTAI_FEATURE_AI_TALK
+#define XIAOTAI_FEATURE_AI_TALK 1
+#endif
+#ifndef XIAOTAI_FEATURE_ROOM
+#define XIAOTAI_FEATURE_ROOM 1
+#endif
+#ifndef XIAOTAI_FEATURE_LIVE_VIEW
+#define XIAOTAI_FEATURE_LIVE_VIEW 1
+#endif
+#ifndef XIAOTAI_FEATURE_VIDEO_CALL
+#define XIAOTAI_FEATURE_VIDEO_CALL 1
+#endif
+
+#define PANEL_DEVICE_CALL (XIAOTAI_FEATURE_CALL || XIAOTAI_FEATURE_VIDEO_CALL)
+#define PANEL_PHONE (PANEL_DEVICE_CALL || XIAOTAI_FEATURE_WECHAT)
+#define PANEL_VIDEO (XIAOTAI_FEATURE_VIDEO_CALL || XIAOTAI_FEATURE_LIVE_VIEW)
+
 #ifdef __cplusplus
 extern "C" {
 #endif

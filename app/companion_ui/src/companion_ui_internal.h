@@ -150,7 +150,9 @@ typedef struct {
 typedef struct {
     xiaotai_companion_ui_config_t cfg;
     char bind_url[96];
+#if XIAOTAI_FEATURE_WECHAT
     char wechat_qr[96];
+#endif
     bool configured;
     bool started;
     bool using_status_panel;
@@ -158,6 +160,7 @@ typedef struct {
     /* Owner-only transient UI navigation state (never authoritative business state). */
     xiaotai_companion_ui_page_t user_page;
     companion_overlay_kind_t overlay;
+#if COMPANION_PHONE
     uint16_t detail_row;
     uint8_t detail_channel;
     bool detail_id_valid, detail_pending;
@@ -168,14 +171,17 @@ typedef struct {
     uint64_t notified_call_gen;
     uint32_t call_ticket;
     uint64_t projected_call_gen;
+#endif
     enum { MENU_ROOT, MENU_ABOUT, MENU_FACES, MENU_PREVIEW } menu;
     uint8_t face, ota_action;
     uint32_t ota_ticket;
     uint64_t ota_generation, ota_revision;
     uint32_t bind_ticket, system_ticket;
     bool bind_show_qr;
+#if XIAOTAI_FEATURE_ROOM
     uint64_t ptt_generation;
     bool listen_pending;
+#endif
     xiaotai_ui_pointer_sample_t touch_origin;
     struct {
         uint64_t generation;
@@ -184,10 +190,12 @@ typedef struct {
         xiaotai_ui_pointer_sample_t touch;
     } ended;
     enum { HOME_FACE, HOME_CLOCK } home;
+#if XIAOTAI_FEATURE_ROOM
     uint32_t room_ticket;
     char projected_room_code[sizeof(((xiaotai_ui_snapshot_t *)0)->room_code)];
     uint16_t room_page_offset;
     uint64_t room_page_gen;
+#endif
     companion_room_input_t room_input;
     char invite_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
     char invite_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
@@ -208,6 +216,7 @@ typedef struct {
     uint64_t diag_rev;
     uint32_t diag_fetches;
 
+#if COMPANION_PHONE
     companion_contacts_t contacts;
     uint32_t wechat_contacts_fetches;
 
@@ -216,10 +225,13 @@ typedef struct {
     uint64_t recent_calls_rev;
     uint64_t recent_book_gen;
     uint32_t recent_calls_fetches;
+#endif
 
+#if XIAOTAI_FEATURE_ROOM
     xiaotai_ui_room_member_t member_cache[COMPANION_MAX_ROOM_MEMBERS];
     uint16_t member_cache_count;
     uint64_t member_cache_rev;
+#endif
 
     /* Shared 3.0 three-channel physical key gesture state (owner-only). */
     xiaotai_key_gesture_state_t key_state;
@@ -265,6 +277,11 @@ void companion_project_home(companion_ui_state_t *st);
 void companion_project_menu(companion_ui_state_t *st);
 void companion_project_ai_talk(companion_ui_state_t *st);
 
+void companion_reset_contacts(companion_ui_state_t *st);
+void companion_open_wechat_guide(companion_ui_state_t *st);
+bool companion_quick_call(companion_ui_state_t *st);
+bool companion_detail_intent(const char *intent);
+bool companion_contact_intent(companion_ui_state_t *st, const char *intent, const xiaotai_args_t *args);
 void companion_clear_detail(companion_ui_state_t *st);
 bool companion_detail_retryable(const companion_ui_state_t *st);
 xiaotai_err_t companion_refresh_detail(companion_ui_state_t *st);

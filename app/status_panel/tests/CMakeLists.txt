@@ -77,3 +77,53 @@ if(TEST app_live_call_hangup)
     set_tests_properties(app_live_call_hangup_twice_key
                          app_live_call_hangup_twice_ai PROPERTIES TIMEOUT 60)
 endif()
+
+# Existing full-product replays assert call labels, key actions and session state.
+# Keep them intact even in a reduced build. The configured test below uses the product flags.
+set(replay_features "")
+set(reduced_product OFF)
+foreach(feature IN LISTS ui_feature_names)
+    list(APPEND replay_features XIAOTAI_FEATURE_${feature}=1)
+    if(NOT "${XIAOTAI_FEATURE_${feature}}")
+        set(reduced_product ON)
+    endif()
+endforeach()
+if(reduced_product)
+    # These replays normally use the library's live screen, which may omit call / AI keys.
+    foreach(target app_live_call_hangup live_assembly_smoke app_live_video_display)
+        target_sources(${target} PRIVATE ../src/live_screen.c)
+    endforeach()
+endif()
+foreach(target live_screen app_live_key_under_touch_failure app_live_key_under_touch_failure_standalone
+               app_live_call_hangup live_assembly_smoke app_live_video_display)
+    target_compile_definitions(${target} PRIVATE ${replay_features})
+endforeach()
+foreach(target status_panel touch_ui key_gesture)
+    target_compile_definitions(${target} PRIVATE ${ui_features})
+endforeach()
+
+set(feature_sources live_features_test.c ${live_screen_sources})
+xiaotai_host_test(live_features_111111 SOURCES ${feature_sources}
+    INCLUDE ../include ../src ../../ui_core/include LINK xiaotai_framework xiaotai_port)
+xiaotai_host_test(live_features_001000 SOURCES ${feature_sources}
+    INCLUDE ../include ../src ../../ui_core/include LINK xiaotai_framework xiaotai_port)
+xiaotai_host_test(live_features_111100 SOURCES ${feature_sources}
+    INCLUDE ../include ../src ../../ui_core/include LINK xiaotai_framework xiaotai_port)
+xiaotai_host_test(live_features_100010 SOURCES ${feature_sources}
+    INCLUDE ../include ../src ../../ui_core/include LINK xiaotai_framework xiaotai_port)
+xiaotai_host_test(live_features_configured SOURCES ${feature_sources}
+    INCLUDE ../include ../src ../../ui_core/include LINK xiaotai_framework xiaotai_port)
+target_compile_definitions(live_features_configured PRIVATE ${ui_features})
+foreach(bits 111111 001000 111100 100010)
+    set(index 0)
+    foreach(feature IN LISTS ui_feature_names)
+        string(SUBSTRING "${bits}" ${index} 1 value)
+        target_compile_definitions(live_features_${bits} PRIVATE XIAOTAI_FEATURE_${feature}=${value})
+        math(EXPR index "${index}+1")
+    endforeach()
+endforeach()
+foreach(bits configured 111111 001000 111100 100010)
+    target_compile_definitions(live_features_${bits} PRIVATE
+        xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post)
+    set_property(TARGET live_features_${bits} PROPERTY C_EXTENSIONS OFF)
+endforeach()

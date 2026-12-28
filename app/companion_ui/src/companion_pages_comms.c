@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#if COMPANION_PHONE
 void companion_clear_detail(companion_ui_state_t *st)
 {
     companion_wipe(&st->detail_id, sizeof st->detail_id);
@@ -49,7 +50,7 @@ xiaotai_err_t companion_refresh_detail(companion_ui_state_t *st)
     if (err != XIAOTAI_OK) return err;
     const bool wechat = st->detail_channel == XIAOTAI_UI_CONTACT_WECHAT;
     if (index >= (wechat ? snap->wechat_count : snap->device_count)) return XIAOTAI_ERR_INVALID_STATE;
-    const uint32_t pos = (uint32_t)index + (!wechat && COMP_HAS_WECHAT ? snap->wechat_count : 0U);
+    const uint32_t pos = (uint32_t)index + (!wechat ? snap->wechat_count : 0U);
     if (!companion_ensure_contacts_cache(st, pos)) return XIAOTAI_ERR_INVALID_STATE;
     st->detail_row = (uint16_t)(pos - st->contacts.offset);
     st->detail_pending = false;
@@ -65,7 +66,7 @@ void companion_project_detail(companion_ui_state_t *st)
         return;
     }
     const companion_contact_t *row = &page->rows[st->detail_row];
-    const bool wechat = row->wechat;
+    const bool wechat = XIAOTAI_FEATURE_WECHAT && row->wechat;
     const companion_presence_t presence = row->presence;
     const int32_t ticket = companion_dial_value(st->dial_serial, st->detail_row);
     static xiaotai_view_item_t items[2];
@@ -78,14 +79,18 @@ void companion_project_detail(companion_ui_state_t *st)
             .label = st->detail_id_valid ? "联系人更新中…" : "联系人已更新，请重新选择",
             .state = XIAOTAI_STATE_DISABLED,
         };
+#if XIAOTAI_FEATURE_CALL || XIAOTAI_FEATURE_WECHAT
     if (!st->detail_pending && companion_dial_action(st->snap.actions, wechat, presence, false, 0))
         items[count++] = (xiaotai_view_item_t){
             .label = "语音通话", .intent = COMP_INTENT_DETAIL_AUDIO, .value = ticket,
         };
+#endif
+#if XIAOTAI_FEATURE_VIDEO_CALL
     if (!st->detail_pending && companion_dial_action(st->snap.actions, wechat, presence, true, row->dir))
         items[count++] = (xiaotai_view_item_t){
             .label = companion_mode_label(row->dir, true), .intent = COMP_INTENT_DETAIL_VIDEO, .value = ticket,
         };
+#endif
     if (!count)
         items[count++] = (xiaotai_view_item_t){.label = "暂不可呼叫", .state = XIAOTAI_STATE_DISABLED};
     const xiaotai_view_t view = {
@@ -109,22 +114,25 @@ void companion_project_contacts(companion_ui_state_t *st)
         {.label = "返回", .icon = XIAOTAI_ICON_BACK, .intent = COMP_INTENT_NAV_BACK, .role = XIAOTAI_ROLE_BACK},
     };
     size_t count = 0;
-    if (COMP_HAS_WECHAT && !st->snap.wechat_count && !page->offset) {
+#if XIAOTAI_FEATURE_WECHAT
+    if (!st->snap.wechat_count && !page->offset) {
         items[count++] = (xiaotai_view_item_t){
             .label = "微信联系人(未授权)", .detail = "点击查看绑定引导",
             .intent = COMP_INTENT_CALL_WECHAT_GUIDE, .icon = XIAOTAI_ICON_PHONE,
         };
     }
+#endif
     for (uint16_t i = 0; ready && i < page->count; ++i) {
         const companion_contact_t *row = &page->rows[i];
+        const bool wechat = XIAOTAI_FEATURE_WECHAT && row->wechat;
         const bool offline = row->presence == COMP_PRESENCE_OFFLINE;
         items[count++] = (xiaotai_view_item_t){
-            .label = row->name[0] ? row->name : row->wechat ? "微信联系人" : "设备联系人",
-            .detail = row->wechat ? "微信" : offline ? "设备离线" :
+            .label = row->name[0] ? row->name : wechat ? "微信联系人" : "设备联系人",
+            .detail = wechat ? "微信" : offline ? "设备离线" :
                       row->presence == COMP_PRESENCE_ONLINE ? "设备在线" : "设备",
-            .intent = row->wechat ? COMP_INTENT_CALL_WECHAT : COMP_INTENT_CALL_DEVICE,
+            .intent = wechat ? COMP_INTENT_CALL_WECHAT : COMP_INTENT_CALL_DEVICE,
             .value = companion_dial_value(st->dial_serial, i),
-            .icon = row->wechat ? XIAOTAI_ICON_PHONE : XIAOTAI_ICON_CONTACTS,
+            .icon = wechat ? XIAOTAI_ICON_PHONE : XIAOTAI_ICON_CONTACTS,
             .state = offline ? XIAOTAI_STATE_DISABLED : 0U,
         };
     }
@@ -168,7 +176,7 @@ void companion_project_recent_calls(companion_ui_state_t *st)
     size_t count = 0U;
     for (uint16_t i = 0U; i < st->recent_cache_count && count < COMPANION_MAX_RECENT; ++i) {
         const xiaotai_ui_recent_call_t *rc = &st->recent_cache[i];
-        if (!COMP_HAS_WECHAT && rc->is_wechat) continue;
+        if (!companion_call_enabled(rc->is_wechat, rc->video)) continue;
         const char *icon = XIAOTAI_ICON_CALL_OUT;
         const char *dir = "去电";
         if (rc->direction == XIAOTAI_UI_CALL_DIR_INCOMING) {
@@ -227,6 +235,7 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
     static xiaotai_view_action_t actions[4];
     memset(actions, 0, sizeof actions);
 
+#if XIAOTAI_FEATURE_VIDEO_CALL
     const uint8_t dir = snap->call.video_dir;
     const bool video = snap->call.video || dir || snap->call_video_dir;
     const bool downlink = companion_downlink(snap) && companion_video_available();
@@ -234,6 +243,11 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
     const char *direction = title;
     if (snap->call.state == XIAOTAI_UI_CALL_RINGING && companion_sends(dir))
         direction = "接听后对方可见画面";
+#else
+    const bool video = false, downlink = false;
+    const char *title = "语音通话";
+    const char *direction = title;
+#endif
     const char *peer = snap->call.peer[0] ? snap->call.peer : "对方";
     const char *state_text = "通话中";
     const char *emotion = XIAOTAI_EMOTION_NEUTRAL;
@@ -283,6 +297,7 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
                 .role = (uint8_t)XIAOTAI_ROLE_AUX,
                 .state = snap->call_mic_muted ? (uint8_t)XIAOTAI_STATE_CHECKED : 0U,
             };
+#if XIAOTAI_FEATURE_VIDEO_CALL
             if (companion_camera_control(snap)) {
                 actions[n_act++] = (xiaotai_view_action_t){
                     .label = snap->call_camera_off ? "摄像头已关" : "摄像头已开",
@@ -299,6 +314,7 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
                     .intent = COMP_INTENT_CALL_ROTATE,
                 };
             }
+#endif
         }
         actions[n_act++] = (xiaotai_view_action_t){
             .label = "挂断",
@@ -337,3 +353,4 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
         companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_CALL);
     }
 }
+#endif

@@ -23,12 +23,16 @@ static struct {
     uint32_t epoch;
     xiaotai_signal_t request, done;
     bool scheduled, stopping;
+#if COMPANION_VIDEO
     terminal_video_t frame;
+#endif
     bool installed, touch, keyed;
 } panel;
 
 static void project(void);
+#if COMPANION_VIDEO
 static void unbind(void);
+#endif
 
 /* Retain the application's owner scope even with a full ordinary job
  * queue. A one-shot timer releases its slot before entering this handler. */
@@ -37,7 +41,9 @@ static void on_owner(void *ctx)
     (void)ctx;
     const bool requested = xiaotai_signal_take(&panel.request, 0);
     if (requested && panel.stopping) {
+#if COMPANION_VIDEO
         unbind();
+#endif
     } else {
         uint32_t timer;
         (void)xiaotai_timer_start(XIAOTAI_UI_VIDEO_POLL_MS, on_owner, NULL, &timer);
@@ -80,9 +86,14 @@ static xiaotai_err_t init(void)
 xiaotai_err_t terminal_prepare(xiaotai_application_t *app, const xiaotai_ui_surface_t *d,
                                const xiaotai_live_display_t *input, bool video)
 {
+#if COMPANION_VIDEO
     xiaotai_ui_surface_rect_t area;
     xiaotai_err_t err = xiaotai_theme_lcd480_video_area(d, &area);
     if (err) return err;
+#else
+    (void)video;
+    xiaotai_err_t err;
+#endif
     if (xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
     /* Uninstall may precede framework shutdown. Only the next inactive
      * preparation can safely discard the previous application's state. */
@@ -108,6 +119,7 @@ xiaotai_err_t terminal_prepare(xiaotai_application_t *app, const xiaotai_ui_surf
         xiaotai_signal_deinit(&panel.request);
         return err;
     }
+#if COMPANION_VIDEO
     if (video) {
         const uint32_t stride = 4U * area.width;
         panel.frame.buffer = (xiaotai_ui_surface_buffer_t){
@@ -119,6 +131,7 @@ xiaotai_err_t terminal_prepare(xiaotai_application_t *app, const xiaotai_ui_surf
             return XIAOTAI_ERR_NO_MEM;
         }
     }
+#endif
     app->init = init;
     app->foreground = panel.pages.foreground;
     return XIAOTAI_OK;
@@ -135,6 +148,7 @@ xiaotai_err_t terminal_start(void)
     return XIAOTAI_OK;
 }
 
+#if COMPANION_VIDEO
 static bool pending(void *ctx)
 {
     terminal_video_t *frame = ctx;
@@ -183,7 +197,7 @@ static void unbind(void)
 
 static void bind_picture(const xiaotai_ui_snapshot_t *s)
 {
-    const bool stream = s->call.state == XIAOTAI_UI_CALL_IDLE && s->view_video &&
+    const bool stream = XIAOTAI_FEATURE_LIVE_VIEW && s->call.state == XIAOTAI_UI_CALL_IDLE && s->view_video &&
                         s->view.state == XIAOTAI_UI_SESSION_ACTIVE;
     const bool call = s->call.state == XIAOTAI_UI_CALL_TALKING && !s->call.ringing &&
                       companion_downlink(s) && s->call_video_rotation <= 3;
@@ -204,6 +218,7 @@ static void bind_picture(const xiaotai_ui_snapshot_t *s)
         panel.frame.viewing = stream;
     }
 }
+#endif
 
 static void project(void)
 {
@@ -217,7 +232,7 @@ static void project(void)
     }
     xiaotai_ui_snapshot_t s = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(s)};
     xiaotai_companion_ui_info_t info;
-    bool valid = !xiaotai_ui_snapshot(&s) && s.revision;
+    bool valid = !companion_snapshot(&s) && s.revision;
     if (valid && panel.snapshot.revision != s.revision) valid = !xiaotai_companion_ui_sync();
     else {
         if (valid) companion_retry_contacts();
@@ -225,10 +240,14 @@ static void project(void)
     }
     if (valid) valid = !xiaotai_companion_ui_inspect(&info) && info.last_snapshot_rev == s.revision;
     if (!valid) {
+#if COMPANION_VIDEO
         unbind();
+#endif
         panel.snapshot.revision = 0;
     } else {
+#if COMPANION_VIDEO
         if (panel.frame.buffer.pixels) bind_picture(&s);
+#endif
         panel.snapshot = s;
     }
 }
@@ -253,7 +272,9 @@ bool terminal_stop(void)
     if (xiaotai_ui_external_close()) return false;
     xiaotai_signal_deinit(&panel.request);
     xiaotai_signal_deinit(&panel.done);
+#if COMPANION_VIDEO
     xt_surface_free(panel.frame.buffer.pixels);
+#endif
     memset(&panel, 0, sizeof(panel));
     return true;
 }

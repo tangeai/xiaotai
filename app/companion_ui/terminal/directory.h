@@ -26,17 +26,25 @@ static inline int read_contact(const AppUiSnapshot *s, unsigned row, AppUiContac
         panel_contact_meta(generation,(uint16_t)row,&meta)) return -1;
     AppUiContact item={.index=meta.index,.wechat=meta.wechat,.token=meta.token};
     if (meta.wechat) {
+#if XIAOTAI_FEATURE_WECHAT
         xiaotai_ui_wechat_contact_t wx;
         if (xiaotai_ui_wechat_contact(s->live.wechat_contacts_revision,meta.index,&wx)) return -1;
         memcpy(item.name,wx.name,sizeof(wx.name));
         item.presence=meta.online?COMP_PRESENCE_ONLINE:COMP_PRESENCE_UNKNOWN;
         item.video_dir=wx.reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX];
+#else
+        return -1;
+#endif
     } else {
+#if COMPANION_DEVICE_CALL
         xiaotai_ui_contact_t device;
         if (xiaotai_ui_contact(generation,meta.index,&device)) return -1;
         memcpy(item.name,device.name,sizeof(device.name));
         item.presence=companion_device_presence(&device);
         item.video_dir=device.video_dir;
+#else
+        return -1;
+#endif
     }
     if (meta.long_alias[0]) memcpy(item.name,meta.long_alias,sizeof(item.name));
     *out=item;

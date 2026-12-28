@@ -38,9 +38,13 @@ xiaotai_err_t xiaotai_live_ui_companion_bind(
     if (xiaotai_framework_active() || binding != UNBOUND || companion_live_installed() ||
         !xiaotai_live_ui_installed(&display)) return XIAOTAI_ERR_INVALID_STATE;
     if (!display.present) return XIAOTAI_ERR_NOT_SUPPORTED;
+#if COMPANION_VIDEO
     xiaotai_live_video_source_t video;
     const bool has_video = xiaotai_live_video_ui_installed(&video);
     const xiaotai_err_t err = companion_ui_install(&display, has_video ? &video : NULL, accel, accel_ctx);
+#else
+    const xiaotai_err_t err = companion_ui_install(&display, NULL, accel, accel_ctx);
+#endif
     if (err) return err;
 
     static const xiaotai_module_t engine = {

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#if XIAOTAI_FEATURE_WECHAT
 /* mono128 has no QR encoder. Sample product/assets/qr/wx_xiaotai.png
  * at module centres, with four white modules on each side. Set bits
  * light up the monochrome display. */
@@ -50,6 +51,7 @@ xiaotai_err_t companion_register_wechat_code(const companion_ui_state_t *st)
         return XIAOTAI_OK;
     return xiaotai_ui_image_register(&wechat_mono);
 }
+#endif
 
 static int32_t auto_sleep_to_choice(uint16_t s)
 {
@@ -116,6 +118,7 @@ void companion_project_settings(companion_ui_state_t *st)
             .value = sv->voice_guide ? 1 : 0,
         };
     }
+#if XIAOTAI_FEATURE_AI_TALK
     if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_VOICE_WAKE)) {
         fields[nf++] = (xiaotai_view_field_t){
             .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
@@ -124,6 +127,7 @@ void companion_project_settings(companion_ui_state_t *st)
             .value = sv->voice_wake ? 1 : 0,
         };
     }
+#endif
     if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_BRIGHTNESS)) {
         fields[nf++] = (xiaotai_view_field_t){
             .kind = (uint8_t)XIAOTAI_FIELD_STEPPER,
@@ -154,6 +158,7 @@ void companion_project_settings(companion_ui_state_t *st)
             .option_count = sizeof(k_tone_opts) / sizeof(k_tone_opts[0]),
         };
     }
+#if XIAOTAI_FEATURE_AI_TALK
     if (sv->supported_mask & (1U << XIAOTAI_UI_SETTING_AI_VISION)) {
         fields[nf++] = (xiaotai_view_field_t){
             .kind = (uint8_t)XIAOTAI_FIELD_SWITCH,
@@ -162,6 +167,7 @@ void companion_project_settings(companion_ui_state_t *st)
             .value = sv->ai_vision ? 1 : 0,
         };
     }
+#endif
 
     /* Product rule: BOTH "重新配网" (REPROVISION) and "重置设备" (FACTORY_RESET)
      * MUST coexist on Settings page at the same time. */
@@ -351,10 +357,12 @@ void companion_project_diag(companion_ui_state_t *st)
         .label = "硬件状态",
         .detail = hw_buf,
     };
+#if XIAOTAI_FEATURE_AI_TALK
     items[7] = (xiaotai_view_item_t){
         .label = "AI角色",
         .detail = dv->ai_role[0] ? dv->ai_role : "暂无",
     };
+#endif
 
     actions[0] = (xiaotai_view_action_t){
         .label = "返回",
@@ -370,7 +378,7 @@ void companion_project_diag(companion_ui_state_t *st)
         .status = !available ? "待同步" : dv->bound ? "已绑定" : "未绑定",
         .text = available ? NULL : "暂无运行数据",
         .items = items,
-        .item_count = available ? 8U : 0U,
+        .item_count = available ? 7U + XIAOTAI_FEATURE_AI_TALK : 0U,
         .actions = actions,
         .action_count = 1U,
         .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
@@ -389,6 +397,7 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
     view.display = st->cfg.display;
 
     switch (st->overlay) {
+#if XIAOTAI_FEATURE_ROOM
     case COMP_OVERLAY_ROOM_LEAVE:
         view.kind = XIAOTAI_VIEW_NOTICE;
         view.id = "confirm.room_leave";
@@ -410,6 +419,7 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
         view.action_count = 2U;
         companion_show_overlay(st, &view);
         return;
+#endif
 
     case COMP_OVERLAY_REPROVISION:
         view.kind = XIAOTAI_VIEW_NOTICE;
@@ -455,10 +465,13 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
         companion_show_overlay(st, &view);
         return;
 
+#if COMPANION_PHONE
     case COMP_OVERLAY_CONTACT:
         companion_project_detail(st);
         return;
+#endif
 
+#if XIAOTAI_FEATURE_WECHAT
     case COMP_OVERLAY_WECHAT_OPEN:
     case COMP_OVERLAY_WECHAT_GUIDE:
     case COMP_OVERLAY_WECHAT_WAITING:
@@ -482,6 +495,7 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
         view.action_count = 2U;
         companion_show_overlay(st, &view);
         return;
+#endif
 
     default:
         companion_dismiss_overlay(st);
