@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -23,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build as dispatcher  # noqa: E402
 import generate_3_0_config as gen  # noqa: E402
 from firmware import board_smoke, platforms  # noqa: E402
+from firmware.platforms import config  # noqa: E402
 import build_3_0 as build  # noqa: E402
 from build_3_0 import stage  # noqa: E402
 
@@ -62,6 +64,108 @@ def quiet_main(argv):
 
 
 class PlatformConfigTests(unittest.TestCase):
+    def test_unspecified_stack_does_not_prefer_a_missing_stack(self):
+        board = {"coprocessors": {"a": {"firmware": {"stack": "custom-rpc"}}, "b": {}}}
+        self.assertEqual(gen._select_primary_coprocessor(board, None)[0], "a")
+
+    def test_component_catalog_matches_shared_build_and_follows_plugin(self):
+        # first-use lists components by evaluating the public table against BoardFacts.
+        def catalog():
+            facts = gen.BoardFacts(gen.read_json(P4_BOARD))
+            return [name for name, wanted in gen.COMPONENTS if wanted(facts)]
+
+        cmake = gen.render(REPO, P4_BOARD, P4_PRODUCT)[gen.CMAKE_NAME].decode()
+        components = re.search(r"set\(XIAOTAI_COMPONENTS\n([^)]*)\)", cmake).group(1).split()
+        self.assertIn("xiaotai_esp_app", components)
+        self.assertEqual(catalog(), components)
+        replacement = config.ConfigPlugin(mock.Mock(return_value=gen.PlatformConfig()),
+                                          shared_components=lambda caps, network: ("xiaotai_fixture",))
+        with mock.patch.dict(gen.CONFIG_PLUGINS, {"esp-idf": replacement}):
+            self.assertNotIn("xiaotai_esp_app", catalog())
+            cmake = gen.render(REPO, P4_BOARD, P4_PRODUCT)[gen.CMAKE_NAME]
+            self.assertNotIn(b"xiaotai_esp_app", cmake)
+            self.assertIn(b"xiaotai_fixture", cmake)
+
+    def test_new_mcu_uses_only_registry_entries_for_standalone_generation(self):
+        # A new SDK need not describe IDF buses, use its app directory or link its components.
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            root = Path(tmp).resolve()
+            for name in ("product/interaction/profiles.json", gen.NEEDS_HEADER, gen.VERSION_FILE):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO / name, root / name)
+            project = root / "firmware/acme/app"
+            project.mkdir(parents=True)
+            (project / "CMakeLists.txt").touch()
+            path = root / "board.json"
+            (root / "README.md").touch()
+            board = dict(HOST_BOARD, id="acme-demo", platform="acme", target="m33", revision=None,
+                         sdk={"name": "Acme", "version": "1"}, project_dir="firmware/acme/app",
+                         resources={"flash_bytes": 4 << 20, "ram_bytes": 512 << 10, "psram_bytes": 0},
+                         migration={"stage": "board-adapter"},
+                         keys=[{"name": "main", "role": "user", "software_readable": True}],
+                         wiring={"devices": {"audio": {}, "display": {}}})
+            path.write_text(json.dumps(board))
+            product = root / "product.json"
+            ui = {"profile": "headless-key", "layout": "none"}
+            product.write_text(json.dumps(dict(HOST_PRODUCT, interaction=ui)))
+
+            def validate_drivers(physical):
+                self.assertEqual(physical["project_dir"], "firmware/acme/app")
+                self.assertIn("display", physical["wiring"]["devices"])
+
+            def prune_wiring(wiring, disabled):
+                for role in disabled:
+                    wiring["devices"].pop(role, None)
+
+            def configure(directory, selected):
+                (directory / "routes.txt").write_text(",".join(selected["wiring"]["devices"]))
+
+            def adjust_costs(selected, costs):
+                self.assertNotIn("display", selected["wiring"]["devices"])
+                costs["acme"] = {"ram_bytes": 4096}
+
+            def render(selected, quote):
+                routes = ",".join(selected["wiring"]["devices"])
+                return gen.PlatformConfig(files={
+                    "acme.defaults": b"ACME_AUDIO=y\n",
+                    "xiaotai_board_gen.c": f"const char routes[] = {quote(routes)};\n".encode(),
+                })
+
+            # Count the real registry owners, including target admission. No dispatcher is patched.
+            drivers = mock.Mock(side_effect=validate_drivers)
+            capacity = mock.Mock(return_value=1)
+            registrations = (
+                (gen.board_registry, "PLATFORM_TARGETS", {"m33"}),
+                (platforms, "WIRING_PLUGINS", SimpleNamespace(validate_drivers=drivers, button_capacity=capacity)),
+                (platforms, "PROJECT_PLUGINS", SimpleNamespace(prune_wiring=prune_wiring, configure=configure)),
+                (platforms, "BUDGET_PLUGINS", adjust_costs),
+                (config, "CONFIG_PLUGINS", config.ConfigPlugin(render)),
+            )
+            self.assertLessEqual(len({owner.__file__ for owner, _, _ in registrations}), 6)
+            for owner, registry, entry in registrations:
+                stack.enter_context(mock.patch.dict(getattr(owner, registry), {"acme": entry}))
+            files = gen.render(root, path, product)
+            drivers.assert_called_once()
+            capacity.assert_called_once()
+            self.assertRegex(files[gen.HEADER_NAME], rb'XIAOTAI_BOARD_TITLE\s+"Test M33"')
+            self.assertEqual(files["acme.defaults"], b"ACME_AUDIO=y\n")
+            self.assertEqual(files["xiaotai_board_gen.c"], b'const char routes[] = "audio";\n')
+            self.assertNotIn(b"xiaotai_esp_app", files[gen.CMAKE_NAME])
+            self.assertNotIn(b"xiaotai_hal_drivers", files[gen.CMAKE_NAME])
+            report = json.loads(files["budget.json"])
+            costs = report["components"]
+            self.assertEqual(costs["acme"], {"ram_bytes": 4096})
+            self.assertNotIn("display", costs)
+            physical, resolved = gen.validate(root, path, product)
+            gen.product_build.configure(project, gen.product_build.select(physical, resolved))
+            self.assertEqual((project / "routes.txt").read_text(), "audio")
+            self.assertIn("display", physical["wiring"]["devices"])
+            board["resources"]["ram_bytes"] = report["total"]["ram_bytes"] - 1
+            path.write_text(json.dumps(board))
+            with self.assertRaises(gen.BudgetError):
+                gen.run(root, path, product, root / "out", check=False)
+            self.assertFalse((root / "out").exists())
+
     def test_registered_board_requires_a_config_plugin(self):
         with mock.patch.dict(gen.CONFIG_PLUGINS, clear=True):
             for entry in (gen.validate, gen.render):
@@ -69,7 +173,7 @@ class PlatformConfigTests(unittest.TestCase):
                     entry(REPO, P4_BOARD, P4_PRODUCT)
 
     def test_plugin_validates_physical_board_and_renders_only_selected_devices(self):
-        plugin = mock.Mock()
+        plugin = config.ConfigPlugin(render=mock.Mock(), validate=mock.Mock())
         plugin.render.return_value = gen.PlatformConfig(
             files={"fixture.defaults": b"CONFIG_FIXTURE=y\n"},
             board_cmake=["set(FIXTURE_BOARD ON)"],
@@ -91,7 +195,7 @@ class PlatformConfigTests(unittest.TestCase):
         self.assertIn(b"set(FIXTURE_SDK ON)\n", files[gen.CMAKE_NAME])
 
     def test_plugin_rejection_stops_generation_before_any_write(self):
-        plugin = mock.Mock()
+        plugin = config.ConfigPlugin(render=mock.Mock(), validate=mock.Mock())
         plugin.validate.side_effect = gen.ConfigError("fixture rejected")
         with mock.patch.dict(gen.CONFIG_PLUGINS, {"esp-idf": plugin}), \
                 tempfile.TemporaryDirectory() as tmp:

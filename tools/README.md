@@ -89,8 +89,8 @@ ESP-Mosaico V3 不走上述验证包流程，只写 [`main_app` 应用槽](../do
 
 | 脚本 | 用途 |
 | --- | --- |
-| [generate_product_font.py](generate_product_font.py) | 生成指定字号的 LVGL 中文字形及常用符号。 |
-| [generate_ui_icons.py](generate_ui_icons.py) | 生成共用界面图标资源及 PNG 预览。 |
+| [legacy/generate_product_font.py](legacy/generate_product_font.py) | 为 2.x 产品生成 LVGL 中文字形及常用符号。原命令 [generate_product_font.py](generate_product_font.py) 仍可使用。 |
+| [legacy/generate_ui_icons.py](legacy/generate_ui_icons.py) | 为 2.x 产品生成微信通话图标及 PNG 预览。原命令 [generate_ui_icons.py](generate_ui_icons.py) 仍可使用。 |
 
 ## 子目录
 

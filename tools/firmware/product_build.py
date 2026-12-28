@@ -3,9 +3,9 @@
 from copy import deepcopy
 
 from . import product_registry
-from .firmware_version import BK7258_BASELINES
 from .platforms import BUDGET_PLUGINS, PROJECT_PLUGINS
-from .platforms._common import ConfigError
+from .platforms._common import RESOURCE_KEYS as KEYS, ConfigError
+from .platforms.beken import managed_values  # Re-export for existing callers.
 # Preserve the existing imports used by IDF staging and image verification.
 from .platforms.esp_idf_budget import FACTORY_OFFSET, NO_EXTERNAL_RAM, TIRTC_INTERNAL_KIB, partition_overhead
 from .platforms.esp_idf_project import (
@@ -22,22 +22,6 @@ ALLOWANCES = {
     "room": (48, 12, 0), "video_call": (96, 8, 0), "live_view": (64, 8, 0),
     "lua": (256, 8, 256), "tirtc": (1024, 48, 512),
 }
-KEYS = ("flash_bytes", "ram_bytes", "psram_bytes")
-
-
-def managed_values(board, quote):
-    """Keep SDK capacity facts separate from IDF DMA/partition estimates."""
-    for key in KEYS:
-        capacity = board["resources"].get(key)
-        yield "BOARD_" + key.upper(), str(capacity if capacity is not None else -1)
-    display = board["peripherals"].get("display", {})
-    for axis in ("width", "height"):
-        yield "SCREEN_" + axis.upper(), str(display.get(axis, 0))
-    baseline = BK7258_BASELINES.get(board["id"].removesuffix("-v3"))
-    if baseline:
-        version, build = baseline
-        yield "MIGRATION_VERSION", quote(version)
-        yield "MIGRATION_BUILD", f"{build}u"
 
 
 def _project_plugin(board):

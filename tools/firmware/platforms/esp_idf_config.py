@@ -300,6 +300,27 @@ def _p4_defaults(board, output):
         output.sdk_cmake.append("set(XIAOTAI_APP_P4_DEFAULTS ON)")
 
 
+def board_title(board):
+    chip = board["target"].upper()
+    return f"{board['vendor']} {chip[5:] if chip.startswith('ESP32') and len(chip) > 5 else chip}"
+
+
+def shared_components(caps, network):
+    return ("xiaotai_esp_app",) if "display" in caps and network else ()
+
+
+def standalone_requires(selected):
+    # IDF must register link dependencies even when a capability is absent.
+    required = {"xiaotai_hal_drivers"}
+    if selected & {"xiaotai_call", "xiaotai_intercom"}:
+        # Intercom shares the call worker. Both require the full cloud API.
+        required.update(("xiaotai_call", "xiaotai_media", "xiaotai_rtc", "xiaotai_api",
+                         "xiaotai_json", "xiaotai_discovery", "xiaotai_signaling"))
+    if selected & {"xiaotai_ai_chat", "xiaotai_contacts"}:
+        required.add("xiaotai_json")
+    return required
+
+
 def render_config(board, quote):
     output = PlatformConfig()
     for cap, name in (("camera-h264", "H264"), ("camera-mjpeg", "MJPEG"),
@@ -310,6 +331,9 @@ def render_config(board, quote):
         return output
     output.files["xiaotai_board_gen.c"] = board_codegen.render(board, quote)
     output.board_cmake.append("set(XIAOTAI_GENERATED_BOARD ON)")
+    sdio = board["wiring"]["buses"].get("sdio")
+    if sdio and "slave_version" in sdio:
+        output.header_values.append(("HOSTED_SLAVE_VERSION", quote(sdio["slave_version"])))
     _hosted_defaults(board, output)
     _p4_defaults(board, output)
     s3 = board["wiring"].get("s3")

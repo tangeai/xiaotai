@@ -90,13 +90,15 @@ int main(void)
             converter = path / 'converter'
             converter.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\nexit 1\n')
             converter.chmod(0o755)
-            result = subprocess.run(
-                [sys.executable, str(ROOT / 'tools/generate_product_font.py'),
-                 '--size', '16', '--font', str(font), '--converter', str(converter)],
-                capture_output=True, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertFalse(marker.exists(), 'Unverified font reached converter')
-            self.assertIn('SHA-256', result.stderr)
+            for tools in ('tools', 'tools/legacy'):
+                with self.subTest(tools=tools):
+                    result = subprocess.run(
+                        [sys.executable, '-I', str(ROOT / tools / 'generate_product_font.py'),
+                         '--size', '16', '--font', str(font), '--converter', str(converter)],
+                        capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(marker.exists(), 'Unverified font reached converter')
+                    self.assertIn('SHA-256', result.stderr)
 
     def test_distributed_fonts_identify_licensed_source(self):
         paths = list((ROOT / 'platforms/esp-idf/components/starter_product/src').glob('ui_font_cn_*.c'))

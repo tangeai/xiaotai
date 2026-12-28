@@ -4,7 +4,23 @@
 import json
 
 from .. import board_codegen
-from ._common import SCHEMA_DIR, PlatformConfig, WiringError, button_capacity, gpio_fields
+from ..firmware_version import BK7258_BASELINES
+from ._common import RESOURCE_KEYS, SCHEMA_DIR, PlatformConfig, WiringError, button_capacity, gpio_fields
+
+
+def managed_values(board, quote):
+    """Keep SDK capacity facts separate from IDF DMA/partition estimates."""
+    for key in RESOURCE_KEYS:
+        capacity = board["resources"].get(key)
+        yield "BOARD_" + key.upper(), str(capacity if capacity is not None else -1)
+    display = board["peripherals"].get("display", {})
+    for axis in ("width", "height"):
+        yield "SCREEN_" + axis.upper(), str(display.get(axis, 0))
+    baseline = BK7258_BASELINES.get(board["id"].removesuffix("-v3"))
+    if baseline:
+        version, build = baseline
+        yield "MIGRATION_VERSION", quote(version)
+        yield "MIGRATION_BUILD", f"{build}u"
 
 
 def render_config(board, quote):
@@ -12,6 +28,7 @@ def render_config(board, quote):
         files={"xiaotai_board_gen.c": board_codegen.render(board, quote),
                "xiaotai_sdk_managed.h": board_codegen.managed_header(board, quote)},
         board_cmake=["set(XIAOTAI_GENERATED_BOARD ON)", "set(XIAOTAI_SDK_MANAGED ON)"],
+        header_values=list(managed_values(board, quote)),
     )
 
 

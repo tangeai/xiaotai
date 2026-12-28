@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import re
 
+RESOURCE_KEYS = ("flash_bytes", "ram_bytes", "psram_bytes")
 SCHEMA_DIR = Path(__file__).resolve().parents[3] / "boards/schema"
 SLAVE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+\Z")
 COPROCESSOR_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]*\Z")
@@ -32,6 +33,7 @@ class PlatformConfig:
     files: dict[str, bytes] = field(default_factory=dict)
     board_cmake: list[str] = field(default_factory=list)
     sdk_cmake: list[str] = field(default_factory=list)
+    header_values: list[tuple[str, str]] = field(default_factory=list)
 
 
 class WiringError(ValueError):
