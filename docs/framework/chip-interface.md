@@ -17,6 +17,7 @@ ID 永不复用。未知或未实现返回 NULL。每项描述及其 ops 为进�
 | 1–5 | 系统、网络链路、存储、HTTP、MQTT。网络按 Wi-Fi、有线、TLS，存储按 KV、Flash 置位 | 0 |
 | 8 | hash，增量摘要，须有 XIAOTAI_HASH_SHA256 位 | 一次 update 最大字节数 |
 | 9 | cache，见 `mem.h`，须有 XIAOTAI_CACHE_BULK 位 | 地址和长度共用的对齐字节数，须为 2 的幂 |
+| 10 | coprocessor，须有 XIAOTAI_COPROCESSOR_IDENTITY 位 | 每个文本字段最大字节数（含结尾 NUL） |
 | 16、17 | i2c、spi，基础事务 | 一次事务最大总字节，SPI 双工只计时钟字节 |
 | 18 | gpio，按 ISR、任务分发、虚拟桥置位 | 最大虚拟绑定引脚数，未支持为 0 |
 | 19 | pwm | 最大频率 Hz |
@@ -70,6 +71,32 @@ timeout_ms 为含排队时间的单次总预算，0 只尝试，UINT32_MAX 永�
 长度或容量越界 INVALID_SIZE，顺序错误 INVALID_STATE，实例不存在 NOT_FOUND，
 分配失败 NO_MEM，不支持 NOT_SUPPORTED，设备拒答 INVALID_RESPONSE，
 其他硬件故障 XIAOTAI_FAIL。失败不发布结果，特殊状态转换见下文。
+
+## 可选协处理器链路与固件身份
+
+Refs #731 #174。发现协议 1.8.0 新增 ID 10（`XIAOTAI_CHIP_COPROCESSOR`），
+`coprocessor.h` 定义 1.0.0 族。⑤ 适配器经发现表读取，不向 ⑥ 增加非总线依赖。
+发现入口为空、发现协议低于 1.8 或主版本不兼容、未提供该族、族版本不兼容、
+缺少身份位（值 1）、limit 为零、ops 为空或两个回调任一缺失时，按 NOT_SUPPORTED
+降级，不调用回调，也不要求旧端口链接新函数。描述或非空操作表短于 v1 前缀时返回
+INVALID_SIZE。使用者忽略未知报告位，按通用版本规则检查。
+
+端口在启动时管理单条链路，调用方在任务中串行调用，不持有链路句柄，不负责复位、
+建链或关闭。两个操作均同步，空指针返回 INVALID_ARG，任何失败都不改写输出。
+
+- `wait_ready(timeout_ms, chip_id)` 可重复调用，成功时写入仅供诊断的 32 位芯片标识。
+  0 轮询，UINT32_MAX 永久等待，超时返回 TIMEOUT 并允许重试。就绪不保证固件身份可用。
+- `identify(out)` 每次现场读取，端口为整次读取设置有限事务期限。尚未成功等待就绪
+  或检测到断链返回 INVALID_STATE，须重新等待。超时返回 TIMEOUT，其他传输失败返回
+  XIAOTAI_FAIL。缺少项目名、应用版本、链路协议版本或 ELF SHA-256 返回 NOT_FOUND，
+  不以协议版本代替应用版本，不回填缓存。身份读取失败本身不关闭链路。
+- 调用方预置 `xiaotai_coprocessor_identity_t.struct_size`（v1 为 40 字节加四个指针宽度）、
+  `capacity` 和四个互不重叠的可写缓冲区指针，每个缓冲区至少有 capacity 字节。
+  先检查结构长度。结构过短或任一文本放不下时返回 INVALID_SIZE，不截断。
+  按 limit 分配每个缓冲区即可容纳最长文本。成功时 project、version、platform、protocol
+  分别写入以 NUL 结尾的项目名、应用版本、构建平台版本（未知时为空串）、链路协议版本，
+  elf_sha256 写入 32 字节原始摘要。长度、容量、指针和未知尾部不变。端口仅在调用期
+  借用内存。进度通知、诊断格式化、缓存及重试策略由上层负责。
 
 ## 可选数据缓存同步
 

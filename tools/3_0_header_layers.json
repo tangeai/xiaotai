@@ -103,6 +103,7 @@
     "xiaotai/port/clock.h": "port_public",
     "xiaotai/port/codec.h": "port_public",
     "xiaotai/port/console.h": "port_public",
+    "xiaotai/port/coprocessor.h": "port_public",
     "xiaotai/port/display.h": "port_public",
     "xiaotai/port/dsi.h": "port_public",
     "xiaotai/port/err.h": "port_public",
