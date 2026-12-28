@@ -1,7 +1,15 @@
 # SPDX-License-Identifier: MIT
 """Embedded Linux delegates physical wiring to the device tree."""
 
-from ._common import WiringError
+from .. import board_codegen
+from ._common import PlatformConfig, WiringError
+
+
+def render_config(board, quote):
+    return PlatformConfig(
+        files={"xiaotai_board_gen.c": board_codegen.render_integrated(board, quote)},
+        sdk_cmake=["set(XIAOTAI_GENERATED_BOARD ON)"],
+    )
 
 
 def button_capacity(board):

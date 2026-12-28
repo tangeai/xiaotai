@@ -3,7 +3,16 @@
 
 import json
 
-from ._common import SCHEMA_DIR, WiringError, button_capacity, gpio_fields
+from .. import board_codegen
+from ._common import SCHEMA_DIR, PlatformConfig, WiringError, button_capacity, gpio_fields
+
+
+def render_config(board, quote):
+    return PlatformConfig(
+        files={"xiaotai_board_gen.c": board_codegen.render(board, quote),
+               "xiaotai_sdk_managed.h": board_codegen.managed_header(board, quote)},
+        board_cmake=["set(XIAOTAI_GENERATED_BOARD ON)", "set(XIAOTAI_SDK_MANAGED ON)"],
+    )
 
 
 def validate_drivers(board):

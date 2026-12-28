@@ -61,6 +61,47 @@ def quiet_main(argv):
     return code, out.getvalue()
 
 
+class PlatformConfigTests(unittest.TestCase):
+    def test_registered_board_requires_a_config_plugin(self):
+        with mock.patch.dict(gen.CONFIG_PLUGINS, clear=True):
+            for entry in (gen.validate, gen.render):
+                with self.subTest(entry=entry.__name__), self.assertRaisesRegex(gen.ConfigError, "esp-idf"):
+                    entry(REPO, P4_BOARD, P4_PRODUCT)
+
+    def test_plugin_validates_physical_board_and_renders_only_selected_devices(self):
+        plugin = mock.Mock()
+        plugin.render.return_value = gen.PlatformConfig(
+            files={"fixture.defaults": b"CONFIG_FIXTURE=y\n"},
+            board_cmake=["set(FIXTURE_BOARD ON)"],
+            sdk_cmake=["set(FIXTURE_SDK ON)"],
+        )
+        product = gen.read_json(REPO / "products/doorbell/product.json")
+        product["optional_features"] = []
+        with mock.patch.dict(gen.CONFIG_PLUGINS, {"esp-idf": plugin}), \
+                mock.patch.object(gen, "read_json", side_effect=[gen.read_json(P4_BOARD), product]):
+            files = gen.render(REPO, P4_BOARD, REPO / "products/doorbell/product.json")
+        plugin.validate.assert_called_once()
+        plugin.render.assert_called_once()
+        self.assertIn("camera", plugin.validate.call_args.args[1]["wiring"]["devices"])
+        self.assertNotIn("camera", plugin.render.call_args.args[0]["wiring"]["devices"])
+        self.assertEqual(files["fixture.defaults"], b"CONFIG_FIXTURE=y\n")
+        self.assertNotIn("xiaotai_p4.defaults", files)
+        self.assertNotIn("xiaotai_hosted.defaults", files)
+        self.assertIn(b"set(FIXTURE_BOARD ON)\n", files[gen.CMAKE_NAME])
+        self.assertIn(b"set(FIXTURE_SDK ON)\n", files[gen.CMAKE_NAME])
+
+    def test_plugin_rejection_stops_generation_before_any_write(self):
+        plugin = mock.Mock()
+        plugin.validate.side_effect = gen.ConfigError("fixture rejected")
+        with mock.patch.dict(gen.CONFIG_PLUGINS, {"esp-idf": plugin}), \
+                tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "generated"
+            with self.assertRaisesRegex(gen.ConfigError, "fixture rejected"):
+                gen.run(REPO, P4_BOARD, P4_PRODUCT, out, check=False)
+            self.assertFalse(out.exists())
+            plugin.render.assert_not_called()
+
+
 class UiRoutingTests(unittest.TestCase):
     def build_companion_fixture(self, fixture, tmp, compile_sources):
         configure = ["cmake", "-S", fixture, "-B", tmp]
@@ -2130,7 +2171,7 @@ class Platforms(unittest.TestCase):
             self.assertIn("小写字母", self.rejected(board=self.changed(RTOS_BOARD, target=target)))
 
     def test_unknown_platform_is_blocked(self):
-        for platform in ("zephyr", "linux-unregistered", "freertos", None):
+        for platform in ("zephyr", "linux-unregistered", "freertos", None, ["esp-idf"], {"name": "linux"}):
             message = self.rejected(board=self.changed(RTOS_BOARD, platform=platform))
             self.assertIn("不认识的平台", message)
             self.assertIn("rtos", message)
