@@ -91,6 +91,14 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
         break;
     }
     case XIAOTAI_CHIP_SPI: {
+        if (bits & XIAOTAI_SPI_PANEL) {
+            NEED(cap->minor >= 1U);
+            LOAD(xiaotai_spi_panel_ops_t);
+            NEED(ops->base.open && ops->base.transfer && ops->base.close &&
+                 ops->open_panel && ops->control && ops->init && ops->binding &&
+                 ops->submit && ops->wait && ops->cancel && ops->close_panel);
+            break;
+        }
         LOAD(xiaotai_spi_ops_t);
         NEED(ops->open && ops->transfer && ops->close);
         break;

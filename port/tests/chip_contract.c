@@ -58,6 +58,26 @@ CHECK_LAYOUT(offsetof(xiaotai_cache_ops_t, clean) == 0 &&
              offsetof(xiaotai_cache_ops_t, invalidate) == sizeof(void *), "cache v1 order");
 TABLE(i2c, 3);
 TABLE(spi, 3);
+TABLE(spi_panel, 11);
+CHECK_LAYOUT(XIAOTAI_CHIP_SPI == 17U && XIAOTAI_SPI_API_VERSION_MAJOR == 1U &&
+             XIAOTAI_SPI_API_VERSION_MINOR >= 1U && XIAOTAI_SPI_PANEL == 1U, "SPI panel discovery");
+CHECK_LAYOUT(XIAOTAI_SPI_PANEL_DCS == 0 && XIAOTAI_SPI_PANEL_ST7789 == 1 &&
+             XIAOTAI_SPI_PANEL_ST7796 == 2 && XIAOTAI_SPI_PANEL_CO5300 == 3, "panel profiles");
+CHECK_LAYOUT(XIAOTAI_SPI_PANEL_BGR == 1 && XIAOTAI_SPI_PANEL_INVERT == 2 &&
+             XIAOTAI_SPI_PANEL_SWAP_XY == 4 && XIAOTAI_SPI_PANEL_MIRROR_X == 8 &&
+             XIAOTAI_SPI_PANEL_MIRROR_Y == 16, "panel flags");
+CHECK_LAYOUT(offsetof(xiaotai_spi_panel_ops_t, base) == 0 &&
+             offsetof(xiaotai_spi_panel_ops_t, open_panel) == sizeof(xiaotai_spi_ops_t) &&
+             offsetof(xiaotai_spi_panel_ops_t, close_panel) == 10 * sizeof(void *), "SPI v1 prefix");
+CHECK_LAYOUT(sizeof(xiaotai_spi_panel_config_t) == 72 &&
+             ALIGN(xiaotai_spi_panel_config_t) == ALIGN(uint32_t) &&
+             offsetof(xiaotai_spi_panel_config_t, data) == 32 &&
+             offsetof(xiaotai_spi_panel_config_t, max_bytes) == 68, "panel config v1");
+CHECK_LAYOUT(sizeof(xiaotai_spi_panel_cmd_t) == 2 * sizeof(void *) &&
+             ALIGN(xiaotai_spi_panel_cmd_t) == ALIGN(void *) &&
+             offsetof(xiaotai_spi_panel_cmd_t, params) == sizeof(void *), "command stride");
+CHECK_LAYOUT(sizeof(xiaotai_spi_panel_rect_t) == 16 &&
+             ALIGN(xiaotai_spi_panel_rect_t) == ALIGN(uint32_t), "panel region");
 TABLE(gpio, 8);
 TABLE(kv_ro, 1);
 CHECK_LAYOUT(XIAOTAI_CHIP_KV_RO == 7U && XIAOTAI_KV_RO_API_VERSION_MAJOR == 1U, "read-only KV");
@@ -360,6 +380,213 @@ static int test_spi(void)
     late_reject = 1;
     REQUIRE(chip_check_spi(&cap, &f) != 0);
     occupied = selected = 0;
+    return 0;
+}
+
+/* A manually completed transfer. The observer counts releases separately
+ * from notifications so an early return is detectable even after DMA stops. */
+struct xiaotai_spi_panel {
+    const uint8_t *loan;
+    xiaotai_spi_panel_done_t done;
+    void *ctx;
+    uint32_t drained, cancelling, closing, releases;
+};
+static xiaotai_spi_panel_t panel;
+static int release_on_timeout;
+
+static xiaotai_err_t panel_open(const xiaotai_spi_panel_config_t *cfg, xiaotai_spi_panel_t **out,
+                                uint32_t *alignment)
+{
+    if (cfg->struct_size < sizeof(*cfg)) return XIAOTAI_ERR_INVALID_SIZE;
+    if (occupied) return XIAOTAI_ERR_BUSY;
+    occupied = 1;
+    *out = &panel;
+    *alignment = 1;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t panel_control(xiaotai_spi_panel_t *p, uint32_t op, uint32_t value, uint32_t ms)
+{
+    (void)ms;
+    if (op > XIAOTAI_SPI_PANEL_BRIGHTNESS || (op == XIAOTAI_SPI_PANEL_RESET && value) ||
+        value > (op == XIAOTAI_SPI_PANEL_BRIGHTNESS ? 100U : 1U)) return XIAOTAI_ERR_INVALID_ARG;
+    if (p->closing) return XIAOTAI_ERR_INVALID_STATE;
+    return p->loan ? XIAOTAI_ERR_BUSY : XIAOTAI_OK;
+}
+
+static xiaotai_err_t panel_init(xiaotai_spi_panel_t *p, const xiaotai_spi_panel_cmd_t *cmds,
+                                uint32_t count, uint32_t ms)
+{
+    (void)ms;
+    if (count > UINT16_MAX) return XIAOTAI_ERR_INVALID_SIZE;
+    if ((cmds == NULL) != (count == 0)) return XIAOTAI_ERR_INVALID_ARG;
+    for (uint32_t i = 0; i < count; ++i)
+        if (cmds[i].bytes && !cmds[i].params) return XIAOTAI_ERR_INVALID_ARG;
+    if (p->closing) return XIAOTAI_ERR_INVALID_STATE;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t panel_binding(xiaotai_spi_panel_t *p, void **device, void **io)
+{
+    if (p->closing) return XIAOTAI_ERR_INVALID_STATE;
+    if (p->loan) return XIAOTAI_ERR_BUSY;
+    *device = p;
+    *io = &p->done;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t panel_submit(xiaotai_spi_panel_t *p, const xiaotai_spi_panel_rect_t *r,
+                                  const uint8_t *pixels, uint32_t bytes,
+                                  xiaotai_spi_panel_done_t done, void *ctx)
+{
+    if (r->x >= 2 || r->y >= 2 || !r->width || !r->height ||
+        r->width > 2 - r->x || r->height > 2 - r->y) return XIAOTAI_ERR_INVALID_ARG;
+    if (bytes != 2 * r->width * r->height) return XIAOTAI_ERR_INVALID_SIZE;
+    if (p->closing) return XIAOTAI_ERR_INVALID_STATE;
+    if (p->loan) return XIAOTAI_ERR_BUSY;
+    p->loan = pixels;
+    p->done = done;
+    p->ctx = ctx;
+    p->drained = 0;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t panel_collect(xiaotai_spi_panel_t *p, int cancel)
+{
+    if (!p->loan || (!cancel && p->cancelling)) return XIAOTAI_ERR_INVALID_STATE;
+    if (cancel) p->cancelling = 1;
+    if (!p->drained && !release_on_timeout) return XIAOTAI_ERR_TIMEOUT;
+    p->loan = NULL;
+    p->ctx = NULL;
+    p->done = NULL;
+    p->cancelling = 0;
+    ++p->releases;
+    return p->drained ? XIAOTAI_OK : XIAOTAI_ERR_TIMEOUT;
+}
+
+static xiaotai_err_t panel_cancel(xiaotai_spi_panel_t *p, uint32_t ms)
+{
+    (void)ms;
+    return panel_collect(p, 1);
+}
+
+static xiaotai_err_t panel_wait(xiaotai_spi_panel_t *p, uint32_t ms, xiaotai_err_t *result)
+{
+    (void)ms;
+    xiaotai_err_t err = panel_collect(p, 0);
+    if (!err) *result = XIAOTAI_OK;
+    return err;
+}
+
+static xiaotai_err_t panel_close(xiaotai_spi_panel_t *p, uint32_t ms)
+{
+    p->closing = 1;
+    if (p->loan) return XIAOTAI_ERR_BUSY;
+    if (!ms) return XIAOTAI_ERR_TIMEOUT; /* fixture needs one blocking cleanup step */
+    occupied = p->closing = 0;
+    return XIAOTAI_OK;
+}
+
+static void panel_done(void *ctx)
+{
+    ++*(uint32_t *)ctx;
+}
+
+static int check_panel_loan(const xiaotai_spi_panel_ops_t *ops, int cancel)
+{
+    xiaotai_spi_panel_config_t cfg = {
+        sizeof(cfg), XIAOTAI_SPI_PANEL_ST7789, 0, 0, 1000000, 1, 2, 3,
+        {4, UINT32_MAX, UINT32_MAX, UINT32_MAX}, UINT32_MAX, 2, 2, 0, 0, 8
+    };
+    xiaotai_spi_panel_t *p = NULL;
+    uint32_t alignment = 0, calls = 0;
+    --cfg.struct_size;
+    REQUIRE(ops->open_panel(&cfg, &p, &alignment) == XIAOTAI_ERR_INVALID_SIZE && !p && !alignment);
+    ++cfg.struct_size;
+    REQUIRE(ops->open_panel(&cfg, &p, &alignment) == XIAOTAI_OK && p && alignment == 1);
+    xiaotai_spi_t *other = NULL;
+    REQUIRE(ops->base.open(0, 2, 0, cfg.hz, &other) == XIAOTAI_ERR_BUSY && !other);
+    REQUIRE(ops->control(p, XIAOTAI_SPI_PANEL_RESET, 0, 100) == XIAOTAI_OK);
+    const uint8_t format = 0x55;
+    xiaotai_spi_panel_cmd_t seq[] = {{0x11, 0, 120, NULL}, {0x3a, 1, 0, NULL}};
+    REQUIRE(ops->init(p, seq, UINT32_MAX, 200) == XIAOTAI_ERR_INVALID_SIZE);
+    REQUIRE(ops->init(p, seq, 2, 200) == XIAOTAI_ERR_INVALID_ARG);
+    seq[1].params = &format;
+    REQUIRE(ops->init(p, seq, 2, 200) == XIAOTAI_OK);
+    const uint8_t pixels[8] = {0};
+    xiaotai_spi_panel_rect_t r = {UINT32_MAX, 0, 2, 2};
+    REQUIRE(ops->submit(p, &r, pixels, 8, panel_done, &calls) == XIAOTAI_ERR_INVALID_ARG);
+    r.x = 0;
+    REQUIRE(ops->submit(p, &r, pixels, 7, panel_done, &calls) == XIAOTAI_ERR_INVALID_SIZE);
+    REQUIRE(!p->loan && !calls);
+    const uint32_t start = p->releases;
+    REQUIRE(ops->submit(p, &r, pixels, 8, panel_done, &calls) == XIAOTAI_OK);
+    REQUIRE(ops->submit(p, &r, pixels, 8, panel_done, &calls) == XIAOTAI_ERR_BUSY);
+    void *device = NULL, *io = NULL;
+    REQUIRE(ops->binding(p, &device, &io) == XIAOTAI_ERR_BUSY && !device && !io);
+    REQUIRE(ops->control(p, XIAOTAI_SPI_PANEL_BRIGHTNESS, 101, 0) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(ops->control(p, XIAOTAI_SPI_PANEL_SLEEP, 1, 0) == XIAOTAI_ERR_BUSY);
+    xiaotai_err_t result = XIAOTAI_FAIL;
+    REQUIRE(ops->wait(p, 0, &result) == XIAOTAI_ERR_TIMEOUT && result == XIAOTAI_FAIL);
+    REQUIRE(p->loan == pixels && p->releases == start);
+    if (cancel) {
+        REQUIRE(ops->cancel(p, 0) == XIAOTAI_ERR_TIMEOUT);
+        REQUIRE(ops->wait(p, 0, &result) == XIAOTAI_ERR_INVALID_STATE && result == XIAOTAI_FAIL);
+    }
+    REQUIRE(ops->close_panel(p, 0) == XIAOTAI_ERR_BUSY && occupied);
+    REQUIRE(ops->control(p, XIAOTAI_SPI_PANEL_DISPLAY, 1, 0) == XIAOTAI_ERR_INVALID_STATE);
+    REQUIRE(!calls && p->loan == pixels && p->releases == start);
+    REQUIRE(p->done == panel_done && p->ctx == &calls);
+    p->drained = 1;
+    p->done(p->ctx);
+    REQUIRE(calls == 1 && p->loan == pixels && p->releases == start);
+    REQUIRE(ops->close_panel(p, 0) == XIAOTAI_ERR_BUSY);
+    if (cancel) REQUIRE(ops->cancel(p, 100) == XIAOTAI_OK);
+    else REQUIRE(ops->wait(p, 100, &result) == XIAOTAI_OK && result == XIAOTAI_OK);
+    REQUIRE(ops->cancel(p, 0) == XIAOTAI_ERR_INVALID_STATE);
+    REQUIRE(!p->loan && p->releases == start + 1 && calls == 1);
+    REQUIRE(ops->close_panel(p, 0) == XIAOTAI_ERR_TIMEOUT && occupied);
+    REQUIRE(ops->submit(p, &r, pixels, 8, panel_done, &calls) == XIAOTAI_ERR_INVALID_STATE);
+    REQUIRE(ops->close_panel(p, 100) == XIAOTAI_OK && !occupied);
+    return 0;
+}
+
+static int test_spi_panel(void)
+{
+    xiaotai_spi_panel_ops_t ops = {{spi_open, spi_transfer, spi_close}, panel_open, panel_control,
+        panel_init, panel_binding, panel_submit, panel_wait, panel_cancel, panel_close};
+    const uint32_t id = XIAOTAI_CHIP_SPI;
+    xiaotai_chip_cap_t cap = {sizeof(cap), id, 1, 1, 0, 0, 8, sizeof(ops.base), &ops.base};
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_OK);
+    cap.features = XIAOTAI_SPI_PANEL;
+    cap.minor = 0;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor = 1;
+    REQUIRE(chip_check_cap(&cap, id, 1) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops = &ops;
+    cap.ops_size = sizeof(ops) - 1;
+    REQUIRE(chip_check_cap(&cap, id, 1) == XIAOTAI_ERR_INVALID_SIZE);
+    ++cap.ops_size;
+    REQUIRE(chip_check_cap(&cap, id, 1) == XIAOTAI_OK);
+    const xiaotai_spi_panel_ops_t valid = ops;
+#define MISSING_PANEL(member) do { ops.member = NULL; \
+    REQUIRE(chip_check_cap(&cap, id, 1) == XIAOTAI_ERR_NOT_SUPPORTED); ops = valid; } while (0)
+    MISSING_PANEL(base.transfer);
+    MISSING_PANEL(open_panel);
+    MISSING_PANEL(control);
+    MISSING_PANEL(init);
+    MISSING_PANEL(binding);
+    MISSING_PANEL(submit);
+    MISSING_PANEL(wait);
+    MISSING_PANEL(cancel);
+    MISSING_PANEL(close_panel);
+#undef MISSING_PANEL
+    REQUIRE(!check_panel_loan(&ops, 0));
+    REQUIRE(!check_panel_loan(&ops, 1));
+    release_on_timeout = 1;
+    REQUIRE(check_panel_loan(&ops, 0) != 0);
+    release_on_timeout = 0;
+    REQUIRE(ops.close_panel(&panel, 100) == XIAOTAI_OK);
     return 0;
 }
 
@@ -1631,6 +1858,7 @@ int main(void)
     REQUIRE(test_ota_observe_cap() == 0);
     REQUIRE(test_i2c() == 0);
     REQUIRE(test_spi() == 0);
+    REQUIRE(test_spi_panel() == 0);
     REQUIRE(test_jpeg_quality() == 0);
     REQUIRE(test_aec_config() == 0);
     REQUIRE(test_h264_config() == 0);
