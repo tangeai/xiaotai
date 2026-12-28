@@ -1444,6 +1444,8 @@ class WiringTests(unittest.TestCase):
             self.assertEqual(dispatcher.contract_errors(REPO, path), [])
         files = gen.render(REPO, path, P4_PRODUCT)
         self.assertIn(b".xclk_pin = -1,", files["xiaotai_board_gen.c"])
+        self.assertIn(b"{19, 20, 21, 11, 12, 13, 38, 39}, 16, 17, 18, -1, 24000000, 0, 1",
+                      files["xiaotai_dvp_route.h"])
         self.assertIn(b".xclk_hz = 24000000,", files["xiaotai_board_gen.c"])
         for field, value in (("xclk_pin", -2), ("xclk_pin", 16), ("pclk_pin", -1), ("xclk_hz", 0)):
             with self.subTest(field=field, value=value):
@@ -1604,6 +1606,11 @@ class WiringTests(unittest.TestCase):
 
     def test_szpi_s3_camera_rotation_is_zero(self):
         files = gen.render(REPO, SZPI_BOARD, P4_PRODUCT)
+        self.assertIn(b"{16, 18, 8, 17, 15, 6, 4, 9}, 3, 46, 7, 5, 20000000, 1, 1",
+                      files["xiaotai_dvp_route.h"])
+        self.assertIn(b"const xiaotai_chip_query_t xiaotai_camera_query = xiaotai_chip_query;",
+                      files["xiaotai_board_gen.c"])
+        self.assertNotIn("xiaotai_dvp_route.h", gen.render(REPO, P4_BOARD, P4_PRODUCT))
         dvp = re.search(r"xiaotai_camera_dvp_config_t\s+camera\s*=\s*\{(?P<body>.*?)\n    \};",
                         files["xiaotai_board_gen.c"].decode("ascii"), re.S)
         self.assertIsNotNone(dvp)

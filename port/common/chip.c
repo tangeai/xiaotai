@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
+#ifdef BUS_DVP_CAPTURE
+#include "dvp_internal.h"
+#endif
 #ifdef BUS_SPI_PANEL
 #include "panel_internal.h"
 #endif
@@ -59,7 +62,12 @@ static const xiaotai_chip_cap_t caps[] = {
 #ifdef BUS_HASH
     BUS(HASH, XIAOTAI_HASH_SHA256, HASH_UPDATE_LIMIT, bus_hash),
 #endif
-#ifdef BUS_CSI_QUEUE
+#if defined(BUS_DVP_CAPTURE) && defined(BUS_CSI_QUEUE)
+    BUS(CAMERA, XIAOTAI_CAMERA_CAPTURE | XIAOTAI_CAMERA_DVP_CAPTURE | XIAOTAI_CAMERA_CSI_QUEUE,
+        DVP_LIMIT, bus_camera_dvp),
+#elif defined(BUS_DVP_CAPTURE)
+    BUS(CAMERA, XIAOTAI_CAMERA_CAPTURE | XIAOTAI_CAMERA_DVP_CAPTURE, DVP_LIMIT, bus_camera_dvp),
+#elif defined(BUS_CSI_QUEUE)
     BUS(CAMERA, XIAOTAI_CAMERA_CAPTURE | XIAOTAI_CAMERA_CSI_QUEUE, CSI_LIMIT, bus_camera_csi),
 #elif defined(BUS_CAMERA_DVP) || defined(BUS_CAMERA_CSI)
     BUS(CAMERA, XIAOTAI_CAMERA_CAPTURE, IDF_CAMERA_LIMIT, bus_camera),

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
+#ifdef BUS_DVP_CAPTURE
+#include "dvp_internal.h"
+#endif
 #ifdef BUS_SPI_PANEL
 #include "panel_internal.h"
 #endif
@@ -29,6 +32,38 @@ int bus_reserve_route(int a, int b, int optional)
         pins[optional] = true;
     return 0;
 }
+#if defined(BUS_DVP_CAPTURE) && defined(BUS_CAMERA_DVP)
+/* Reserve the whole parallel route atomically against GPIO, SPI and PWM.
+ * An external oscillator consumes neither a clock pin nor a timer/channel. */
+int dvp_route_claim(const dvp_route_t *r)
+{
+    int signals[] = {r->data[0], r->data[1], r->data[2], r->data[3], r->data[4], r->data[5],
+                     r->data[6], r->data[7], r->vsync, r->href, r->pclk, r->xclk};
+    unsigned count = r->xclk < 0 ? 11 : 12;
+    if (r->xclk >= 0 && (r->timer >= bus_wave_limits.timers || r->channel >= bus_wave_limits.channels))
+        return XIAOTAI_ERR_INVALID_STATE;
+    int err = bus_registry_lock();
+    if (err) return err;
+    for (unsigned i = 0; i < count && !err; ++i) {
+        if (signals[i] < 0 || signals[i] >= BUS_PINS) err = XIAOTAI_ERR_INVALID_STATE;
+        else if (pins[signals[i]]) err = XIAOTAI_ERR_BUSY;
+    }
+    if (!err && r->xclk >= 0 && (timers[r->timer] || channels[r->channel])) err = XIAOTAI_ERR_BUSY;
+    if (!err) {
+        for (unsigned i = 0; i < count; ++i) pins[signals[i]] = true;
+        if (r->xclk >= 0) timers[r->timer] = channels[r->channel] = true;
+    }
+    bus_registry_unlock();
+    return err;
+}
+
+void dvp_route_release(const dvp_route_t *r)
+{
+    for (unsigned i = 0; i < 8; ++i) pins[r->data[i]] = false;
+    pins[r->vsync] = pins[r->href] = pins[r->pclk] = false;
+    if (r->xclk >= 0) pins[r->xclk] = timers[r->timer] = channels[r->channel] = false;
+}
+#endif
 static controller i2c[BUS_PORTS], spi[BUS_PORTS];
 static int manage(controller *c)
 {
@@ -54,6 +89,33 @@ static int leave(controller *c, bus_budget b, int err)
     xiaotai_mutex_unlock(&c->lock);
     return expired(b) ? XIAOTAI_ERR_TIMEOUT : err;
 }
+#if defined(BUS_DVP_CAPTURE) && defined(BUS_CSI_QUEUE)
+/* The host sensor shares the same lock as transfers and last-close. */
+static bool dvp_pinned[BUS_PORTS];
+bool dvp_controller_exists(uint32_t port) { return port < BUS_PORTS; }
+
+int dvp_bus_begin(uint32_t port, uint32_t ms)
+{
+    controller *c = &i2c[port];
+    int err = bus_registry_lock();
+    if (err) return err;
+    bool ready = c->initialized;
+    bus_registry_unlock();
+    if (!ready) return XIAOTAI_ERR_INVALID_STATE;
+    err = enter(c, budget_start(ms));
+    if (err) return err;
+    if (c->refs) return XIAOTAI_OK;
+    xiaotai_mutex_unlock(&c->lock);
+    return XIAOTAI_ERR_INVALID_STATE;
+}
+
+void dvp_bus_end(uint32_t port, bool bound)
+{
+    dvp_pinned[port] = bound;
+    xiaotai_mutex_unlock(&i2c[port].lock);
+}
+#endif
+
 static int i_open(uint32_t port, uint32_t hz, xiaotai_i2c_t **out)
 {
     if (!out || !hz)
@@ -94,6 +156,12 @@ static int i_close(xiaotai_i2c_t *d)
     controller *c = i2c + d->port;
     if (!xiaotai_mutex_lock(&c->lock, 0))
         return XIAOTAI_ERR_BUSY;
+#if defined(BUS_DVP_CAPTURE) && defined(BUS_CSI_QUEUE)
+    if (c->refs == 1 && dvp_pinned[d->port]) {
+        xiaotai_mutex_unlock(&c->lock);
+        return XIAOTAI_ERR_BUSY;
+    }
+#endif
     int err = c->refs == 1 ? bus_i2c_stop(d->port) : 0;
     if (!err) {
         c->refs--;

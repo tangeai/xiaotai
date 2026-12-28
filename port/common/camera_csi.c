@@ -27,9 +27,7 @@ static struct {
 
 #define STREAM ((xiaotai_stream_t *)&q)
 
-#ifdef BUS_CAMERA_CSI
 bool csi_bound(void) { return q.prepared; }
-#endif
 
 static int prepare(uint32_t endpoint, uint32_t port, uint32_t hz)
 {

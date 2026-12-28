@@ -155,6 +155,15 @@ endforeach()
 target_compile_definitions(port_camera_csi_idf_unicore PRIVATE portNUM_PROCESSORS=1)
 target_compile_definitions(backend_port_camera_csi_idf_unicore PRIVATE portNUM_PROCESSORS=1)
 
+foreach(target port_camera_dvp_idf port_camera_dvp_idf_external)
+    xiaotai_host_test(${target} SOURCES camera_dvp_idf_test.c ../bus_idf.c ../camera_idf.c
+                      ../camera_dvp.c ../../common/camera_dvp.c
+                      ../../common/chip.c ../../common/bus.c
+                      INCLUDE_ONLY xiaotai_port INCLUDE dvp_idf camera_idf dsi_idf ../include ../../common)
+    target_compile_definitions(${target} PRIVATE BUS_CAMERA_DVP=1 BUS_DVP_CAPTURE=1)
+endforeach()
+target_compile_definitions(port_camera_dvp_idf_external PRIVATE EXTERNAL_XCLK=1)
+
 # Exercise discovery through the production archive boundary. Compiling all
 # sources into the executable hides backwards references on single-pass linkers.
 include(../pcm.cmake)
