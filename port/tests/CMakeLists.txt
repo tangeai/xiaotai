@@ -241,5 +241,6 @@ endif()
 
 xiaotai_host_test(port_spi_panel SOURCES spi_panel_test.c LINK xiaotai_port)
 xiaotai_host_test(port_camera_csi SOURCES camera_csi_test.c LINK xiaotai_port)
+xiaotai_host_test(port_camera_dvp SOURCES camera_dvp_test.c LINK xiaotai_port)
 
 xiaotai_host_test(port_pcm_duplex SOURCES pcm_duplex_test.c LINK xiaotai_port)

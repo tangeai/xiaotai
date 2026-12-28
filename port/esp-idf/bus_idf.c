@@ -5,10 +5,14 @@
 #ifdef BUS_CSI_QUEUE
 #include "csi_internal.h"
 #endif
+#ifdef BUS_DVP_CAPTURE
+#include "dvp_internal.h"
+#endif
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/spi_master.h"
 #include <limits.h>
+#include <stdatomic.h>
 #include <string.h>
 
 static struct {
@@ -16,9 +20,9 @@ static struct {
     i2c_master_bus_config_t cfg;
     i2c_master_bus_handle_t bus;
     xiaotai_mutex_t io_lock;
-    bool io_lock_ready;
-#ifdef BUS_CSI_QUEUE
-    bool csi_bound;
+    atomic_bool io_lock_ready;
+#if defined(BUS_DVP_CAPTURE) || defined(BUS_CSI_QUEUE)
+    bool camera_bound;
 #endif
 } wires[BUS_PORTS];
 static struct {
@@ -29,8 +33,20 @@ static struct {
 static int i2c_io_lock_ensure(uint32_t p)
 {
     if (wires[p].io_lock_ready) return XIAOTAI_OK;
+#ifdef BUS_DVP_CAPTURE
+    /* First camera borrow can race the port's first bus open. Never
+     * wait for a controller while holding the reservation registry. */
+    int err = bus_registry_lock();
+    if (err) return err;
+    if (!wires[p].io_lock_ready) {
+        err = xiaotai_mutex_init(&wires[p].io_lock);
+        if (!err) wires[p].io_lock_ready = true;
+    }
+    bus_registry_unlock();
+#else
     int err = xiaotai_mutex_init(&wires[p].io_lock);
-    if (err == XIAOTAI_OK) wires[p].io_lock_ready = true;
+    if (!err) wires[p].io_lock_ready = true;
+#endif
     return err;
 }
 
@@ -68,17 +84,19 @@ int bus_route_i2c(uint32_t p, int sda, int scl, bus_i2c_topology topology)
     wires[p].topology = topology;
     return 0;
 }
-#ifdef BUS_CSI_QUEUE
+#if defined(BUS_DVP_CAPTURE) || defined(BUS_CSI_QUEUE)
 /* Board assembly may already own the master for the whole boot. Borrow
  * that handle, never create a second master or delete the board's one.
  * The native master serializes transactions with legacy devices. Port
  * transfers and video control sequences additionally share io_lock. */
-int csi_bus_lock(uint32_t p, void **native)
+static int camera_bus_lock(uint32_t p, void **native, uint32_t ms)
 {
     if (p >= BUS_PORTS || p >= SOC_I2C_NUM) return XIAOTAI_ERR_NOT_FOUND;
+    bus_budget budget = budget_start(ms);
     int err = i2c_io_lock_ensure(p);
     if (err) return err;
-    if (!xiaotai_mutex_lock(&wires[p].io_lock, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_ERR_TIMEOUT;
+    err = i2c_io_enter(p, budget);
+    if (err) return err;
     i2c_master_bus_handle_t bus = NULL;
     if (i2c_master_get_bus_handle(p, &bus) != ESP_OK || !bus ||
         (wires[p].bus && wires[p].bus != bus)) {
@@ -89,17 +107,38 @@ int csi_bus_lock(uint32_t p, void **native)
     return XIAOTAI_OK;
 }
 
-void csi_bus_unlock(uint32_t p, bool bind)
+#ifdef BUS_DVP_CAPTURE
+bool dvp_controller_exists(uint32_t p) { return p < BUS_PORTS && p < SOC_I2C_NUM; }
+
+int dvp_bus_begin(uint32_t p, uint32_t ms)
 {
-    if (bind) wires[p].csi_bound = true;
+    void *native;
+    return camera_bus_lock(p, &native, ms);
+}
+
+void dvp_bus_end(uint32_t p, bool bound)
+{
+    wires[p].camera_bound = bound;
     xiaotai_mutex_unlock(&wires[p].io_lock);
 }
+#else
+int csi_bus_lock(uint32_t p, void **native)
+{
+    return camera_bus_lock(p, native, XIAOTAI_WAIT_FOREVER);
+}
+
+void csi_bus_unlock(uint32_t p, bool bind)
+{
+    if (bind) wires[p].camera_bound = true;
+    xiaotai_mutex_unlock(&wires[p].io_lock);
+}
+#endif
 #endif
 
 int bus_i2c_start(uint32_t p)
 {
 #ifdef BUS_CSI_QUEUE
-    if (wires[p].csi_bound) {
+    if (wires[p].camera_bound) {
         void *bus = NULL;
         int err = csi_bus_lock(p, &bus);
         if (err) return err;
@@ -125,8 +164,8 @@ int bus_i2c_stop(uint32_t p)
         return XIAOTAI_ERR_INVALID_STATE;
     if (!xiaotai_mutex_lock(&wires[p].io_lock, XIAOTAI_WAIT_FOREVER))
         return XIAOTAI_ERR_BUSY;
-#ifdef BUS_CSI_QUEUE
-    if (wires[p].csi_bound) {
+#if defined(BUS_CSI_QUEUE) || defined(BUS_DVP_CAPTURE)
+    if (wires[p].camera_bound) {
         xiaotai_mutex_unlock(&wires[p].io_lock);
         return XIAOTAI_ERR_BUSY;
     }

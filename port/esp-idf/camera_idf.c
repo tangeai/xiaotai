@@ -10,6 +10,9 @@
 #endif
 #ifdef BUS_CAMERA_DVP
 #include "esp_camera.h"
+#ifdef BUS_DVP_CAPTURE
+#include "dvp_internal.h"
+#endif
 static camera_fb_t *frame;
 #else
 #include <errno.h>
@@ -28,12 +31,18 @@ static bus_camera_route_t route;
 static bool active, stopping, held;
 static uint32_t image_bytes;
 
+#ifdef BUS_DVP_CAPTURE
+bool dvp_base_routed(void) { return route.width != 0; }
+#endif
 #ifdef BUS_CSI_QUEUE
 bool csi_base_routed(void) { return route.width != 0; }
 #endif
 
 int bus_route_camera(const bus_camera_route_t *r)
 {
+#ifdef BUS_DVP_CAPTURE
+    if (dvp_bound()) return XIAOTAI_ERR_BUSY;
+#endif
 #ifdef BUS_CSI_QUEUE
     if (csi_bound()) return XIAOTAI_ERR_BUSY;
 #endif

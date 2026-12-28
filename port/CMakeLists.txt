@@ -23,6 +23,18 @@ if(ESP_PLATFORM)
         endif()
         return()
     endif()
+    if(COMPONENT_NAME STREQUAL "xiaotai_dvp_backend")
+        # Keep native camera includes and flags off mqtt.c and all HAL consumers.
+        idf_component_register(
+            SRCS "${dir}/esp-idf/camera_idf.c" "${dir}/esp-idf/camera_dvp.c" "${dir}/common/camera_dvp.c"
+            PRIV_INCLUDE_DIRS "${dir}/include" "${dir}/common" "${dir}/esp-idf/include" "${PROJECT_DIR}/generated"
+            PRIV_REQUIRES espressif__esp32-camera soc)
+        if(CONFIG_CAMERA_PSRAM_DMA OR CONFIG_SCCB_HARDWARE_I2C_DRIVER_LEGACY)
+            message(FATAL_ERROR "DVP requires internal DMA staging and the shared I2C master")
+        endif()
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_CAMERA_DVP=1 BUS_DVP_CAPTURE=1)
+        return()
+    endif()
     if(COMPONENT_NAME STREQUAL "xiaotai_panel_backend")
         # A private IDF static library. No exported include directory, definitions
         # or native compile options on the port (in particular mqtt.c) or HAL.
@@ -97,10 +109,10 @@ if(ESP_PLATFORM)
     if(CONFIG_SOC_I2S_SUPPORTED)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_PCM=1)
     endif()
-    if(IDF_TARGET STREQUAL "esp32s3" AND "espressif__esp32-camera" IN_LIST build_components)
-        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/camera_idf.c")
-        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_CAMERA_DVP=1)
-        idf_component_optional_requires(PRIVATE espressif__esp32-camera)
+    if(IDF_TARGET STREQUAL "esp32s3" AND "xiaotai_dvp_backend" IN_LIST build_components)
+        idf_component_optional_requires(PRIVATE xiaotai_dvp_backend)
+        set_property(SOURCE "${dir}/common/chip.c" "${dir}/common/bus.c" "${dir}/esp-idf/bus_idf.c"
+                     APPEND PROPERTY COMPILE_DEFINITIONS BUS_CAMERA_DVP=1 BUS_DVP_CAPTURE=1)
         if("espressif__esp_new_jpeg" IN_LIST build_components)
             # Keep all native JPEG usage requirements away from mqtt.c.
             idf_component_get_property(jpeg_lib espressif__esp_new_jpeg COMPONENT_LIB)
@@ -213,7 +225,8 @@ endif()
 set(port_common common/clock_gate.c common/clock_ntp.c common/console_text.c common/http_rules.c
     common/kv_worker.c common/mqtt_stop.c common/mqtt_config.c common/log_gate.c common/log_store.c)
 set(port_host common/pcm_stream.c host/pcm.c
-    common/panel.c host/panel_host.c common/camera_csi.c host/camera_csi.c host/coprocessor.c host/cache.c
+    common/panel.c host/panel_host.c common/camera_csi.c host/camera_csi.c
+    common/camera_dvp.c host/camera_dvp.c host/coprocessor.c host/cache.c
     common/bus.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/kv_ro_host.c host/digest.c
     host/clock.c host/console.c host/http.c host/mqtt.c host/scratch.c)
 find_package(Threads REQUIRED)
@@ -237,7 +250,7 @@ function(xiaotai_port_host_library name)
         target_compile_definitions(${name} PRIVATE BUS_CODEC_JPEG=1)
         target_link_libraries(${name} PRIVATE JPEG::JPEG)
     endif()
-    target_compile_definitions(${name} PRIVATE BUS_SPI_PANEL=1 BUS_CSI_QUEUE=1 XIAOTAI_CLOCK_TEST_CONTROLS=1 BUS_HASH=1 BUS_CACHE=1 BUS_COPROCESSOR=1)
+    target_compile_definitions(${name} PRIVATE BUS_SPI_PANEL=1 BUS_CSI_QUEUE=1 BUS_DVP_CAPTURE=1 XIAOTAI_CLOCK_TEST_CONTROLS=1 BUS_HASH=1 BUS_CACHE=1 BUS_COPROCESSOR=1)
     target_link_libraries(${name} PUBLIC Threads::Threads)
     target_compile_features(${name} PUBLIC c_std_11)
 endfunction()

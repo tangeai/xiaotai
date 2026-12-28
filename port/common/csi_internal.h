@@ -29,9 +29,9 @@ int csi_device_start(void);
 int csi_device_poll(csi_completion_t *done);
 int csi_device_close(uint32_t ms);
 
+bool csi_bound(void);
 #ifdef BUS_CAMERA_CSI
 bool csi_base_routed(void);
-bool csi_bound(void);
 int csi_bus_lock(uint32_t port, void **native);
 void csi_bus_unlock(uint32_t port, bool bind);
 #endif

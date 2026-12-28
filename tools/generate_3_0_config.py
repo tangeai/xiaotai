@@ -449,6 +449,23 @@ def ui_stack(board: dict[str, Any], product: dict[str, Any], *, isolated: bool) 
     return "status"
 
 
+def _dvp_route(board: dict, files: dict[str, bytes]) -> None:
+    # Use the selected wiring, including external boards and product pruning.
+    # The port needs only electrical facts, never the HAL camera descriptor.
+    camera = board.get("wiring", {}).get("devices", {}).get("camera", {})
+    if camera.get("driver") == "dvp" and "xiaotai_board_gen.c" in files:
+        fields = ("data_pins", "vsync_pin", "href_pin", "pclk_pin", "xclk_pin",
+                  "xclk_hz", "xclk_timer", "xclk_channel")
+        route = board_codegen.literal([camera[key] for key in fields])
+        files["xiaotai_dvp_route.h"] = (
+            "// SPDX-License-Identifier: MIT\n#pragma once\n#define XIAOTAI_DVP_ROUTE " + route + "\n"
+        ).encode("ascii")
+        files["xiaotai_board_gen.c"] += (
+            b'\n#include "bus_idf.h"\n#include "camera_query.h"\n'
+            b'const xiaotai_chip_query_t xiaotai_camera_query = xiaotai_chip_query;\n'
+        )
+
+
 def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
            variant: str | None = None, ota_identity: tuple[str, int] | None = None) -> dict[str, bytes]:
     physical_board, product, board, report, isolated, plugin = _validate_assembly(
@@ -617,6 +634,7 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
     for key, enabled in flags.items():
         cmake.insert(-1, f'set(XIAOTAI_ENABLE_{key.upper()} {int(enabled)})')
     files.update(config.files)
+    _dvp_route(board, files)
     cmake[-1:-1] = config.board_cmake
     cmake[-1:-1] = legacy_storage_lines(board)
     if primary_co is not None:

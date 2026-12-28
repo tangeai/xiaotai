@@ -6,6 +6,10 @@
 #include "xiaotai/drivers/jpeg_encoder.h"
 
 #include "bus_host.h"
+#include "camera_query.h"
+
+const xiaotai_chip_query_t xiaotai_camera_query = xiaotai_chip_query;
+int xiaotai_i2c_bus_port(const xiaotai_i2c_bus_t *bus) { (void)bus; assert(0); return -1; }
 
 const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
 {
