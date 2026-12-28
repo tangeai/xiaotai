@@ -1,18 +1,18 @@
 # SPDX-License-Identifier: MIT
 # Monochrome status fallback and live display binding. Standalone home
-# pages still use touch_ui and share the live screen's bitmap fonts.
+# pages use touch_ui with optional CJK glyphs.
 # Disable the optional 16x16 glyphs on products short of flash.
 if(NOT DEFINED XIAOTAI_STATUS_PANEL_CJK)
     set(XIAOTAI_STATUS_PANEL_CJK ON)
 endif()
-set(panel_live_sources src/live_screen.c src/status_panel_font.c src/status_panel_cjk.c)
+set(panel_live_sources src/live_screen.c src/status_panel_font.c)
+set(panel_sources src/status_panel.c src/touch_ui.c src/status_panel_cjk.c ${panel_live_sources})
 if(XIAOTAI_STATUS_PANEL_CJK)
-    list(APPEND panel_live_sources src/status_panel_cjk16.c)
+    list(APPEND panel_sources src/status_panel_cjk16.c)
     set(panel_cjk 1)
 else()
     set(panel_cjk 0)
 endif()
-set(panel_sources src/status_panel.c src/touch_ui.c ${panel_live_sources})
 if(ESP_PLATFORM)
     list(TRANSFORM panel_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     set(panel_includes "${CMAKE_CURRENT_LIST_DIR}/include")
