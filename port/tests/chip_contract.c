@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "chip_suite.h"
 #include "xiaotai/port/chip.h"
+#include "xiaotai/port/coprocessor.h"
 #include "xiaotai/port/i2c.h"
 #include "xiaotai/port/spi.h"
 #include "xiaotai/port/gpio.h"
@@ -42,6 +43,13 @@ CHECK_LAYOUT(XIAOTAI_FORMAT_NV12 == 6U && XIAOTAI_CAMERA_API_VERSION_MAJOR == 1U
              XIAOTAI_CAMERA_API_VERSION_MINOR >= 1U, "optional NV12 capture");
 CHECK_LAYOUT(XIAOTAI_FORMAT_XRGB8888 == 7U && XIAOTAI_DISPLAY_API_VERSION_MAJOR == 1U &&
              XIAOTAI_DISPLAY_API_VERSION_MINOR >= 1U, "optional XRGB8888 display");
+TABLE(coprocessor, 2);
+CHECK_LAYOUT(offsetof(xiaotai_coprocessor_ops_t, wait_ready) == 0 &&
+             offsetof(xiaotai_coprocessor_ops_t, identify) == sizeof(void *), "coprocessor v1 order");
+CHECK_LAYOUT(ALIGN(xiaotai_coprocessor_identity_t) == ALIGN(void *) &&
+             offsetof(xiaotai_coprocessor_identity_t, project) == 8 &&
+             offsetof(xiaotai_coprocessor_identity_t, elf_sha256) == 8 + 4 * sizeof(void *),
+             "coprocessor identity v1");
 TABLE(cache, 2);
 CHECK_LAYOUT(XIAOTAI_CHIP_API_VERSION_MINOR >= 7U && XIAOTAI_CHIP_CACHE == 9U &&
              XIAOTAI_CACHE_API_VERSION_MAJOR == 1U && XIAOTAI_CACHE_BULK == 1U &&

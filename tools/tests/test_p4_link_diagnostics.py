@@ -48,7 +48,7 @@ class LinkDiagnostics(unittest.TestCase):
         self.assertIn("CONFIG_ESP_HOSTED_CP_TARGET_ESP32C6=y\n", hosted)
 
     def test_coprocessor_hosted_driver_logs_expected_protocol_with_and_without_macro(self):
-        driver = ROOT / "hal/drivers/hosted/esp-idf/coprocessor_hosted.c"
+        driver = ROOT / "hal/adapters/coprocessor_hosted.c"
         self.assertTrue(driver.is_file())
         cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
         compiler = [cc] if cc else [sys.executable, "-m", "ziglang", "cc"]
@@ -58,85 +58,31 @@ class LinkDiagnostics(unittest.TestCase):
         ):
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
-                inc = work / "stubs"
-                inc.mkdir()
-                (inc / "eh_host_core.h").write_text(
-                    "int eh_host_wait_auto_init_ready(unsigned timeout_ms);\n",
-                    encoding="ascii",
-                )
-                (inc / "eh_host_mcu_transport_init_event.h").write_text(
-                    "#include <stdint.h>\nuint16_t eh_host_mcu_transport_get_chip_id(void);\n",
-                    encoding="ascii",
-                )
-                (inc / "eh_host_sys.h").write_text(
-                    "#include <stdint.h>\n"
-                    "typedef struct { uint32_t major1, minor1, patch1; } eh_host_coprocessor_fwver_t;\n"
-                    "typedef struct { char project_name[32]; char version[32]; char idf_ver[32]; "
-                    "uint8_t app_elf_sha256[32]; } esp_hosted_app_desc_t;\n"
-                    "int eh_host_sys_get_cp_fw_version(eh_host_coprocessor_fwver_t *out);\n"
-                    "int eh_host_sys_get_cp_app_desc(esp_hosted_app_desc_t *out);\n",
-                    encoding="ascii",
-                )
-                harness = work / "harness.c"
-                harness.write_text(
-                    '#include <assert.h>\n'
-                    '#include <stdio.h>\n'
-                    '#include <string.h>\n'
-                    '#include "xiaotai/port/log.h"\n'
-                    '#include "eh_host_sys.h"\n'
-                    '#include "xiaotai/drivers/coprocessor_hosted.h"\n'
-                    'static unsigned warnings;\n'
-                    'bool xiaotai_log_enabled(uint8_t level, const char *tag) {\n'
-                    '    assert(level == XIAOTAI_LOG_LEVEL_WARN && !strcmp(tag, "xiaotai_hosted"));\n'
-                    '    ++warnings; return true;\n'
-                    '}\n'
-                    'static char g_report[512];\n'
-                    'static int g_fw_err = XIAOTAI_ERR_TIMEOUT, g_app_err = XIAOTAI_ERR_NO_MEM;\n'
-                    'int64_t xiaotai_time_us(void) { return 1000; }\n'
-                    'int eh_host_wait_auto_init_ready(unsigned timeout_ms) { (void)timeout_ms; return 0; }\n'
-                    'uint16_t eh_host_mcu_transport_get_chip_id(void) { return 0x0du; }\n'
-                    'int eh_host_sys_get_cp_fw_version(eh_host_coprocessor_fwver_t *out) {\n'
-                    '    if (g_fw_err != XIAOTAI_OK) return g_fw_err;\n'
-                    '    out->major1 = 2; out->minor1 = 13; out->patch1 = 1; return XIAOTAI_OK;\n'
-                    '}\n'
-                    'int eh_host_sys_get_cp_app_desc(esp_hosted_app_desc_t *out) {\n'
-                    '    memset(out, 0, sizeof(*out)); return g_app_err;\n'
-                    '}\n'
-                    'static void capture(void *ctx, const char *line) {\n'
-                    '    (void)ctx; snprintf(g_report, sizeof(g_report), "%s", line);\n'
-                    '}\n'
-                    'int main(void) {\n'
-                    '    const xiaotai_coprocessor_hosted_config_t cfg = { .link_timeout_ms = 100 };\n'
-                    '    const xiaotai_network_t *net = NULL;\n'
-                    '    assert(xiaotai_coprocessor_hosted_create(&cfg, &net) == XIAOTAI_OK);\n'
-                    '    assert(net->prepare(net->self, false, NULL, NULL) == XIAOTAI_FAIL);\n'
-                    '    g_fw_err = XIAOTAI_OK;\n'
-                    '    assert(net->prepare(net->self, false, NULL, NULL) == XIAOTAI_FAIL);\n'
-                    '    g_app_err = XIAOTAI_OK;\n'
-                    '    assert(net->prepare(net->self, false, NULL, NULL) == XIAOTAI_ERR_NOT_FOUND);\n'
-                    '    assert(warnings == 3);\n'
-                    '    xiaotai_coprocessor_hosted_report(net, capture, NULL);\n'
-                    f'    assert(strstr(g_report, "{expected_proto}") != NULL);\n'
-                    '    return 0;\n'
-                    '}\n',
-                    encoding="ascii",
-                )
+                harness = ROOT / "hal/tests/coprocessor_diagnostics.c"
                 exe = work / f"hosted_diag_{label}"
                 subprocess.run(
                     [
                         *compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
                         *extra_defs,
-                        f"-I{inc}", "-Ihal/include", "-Ihal/drivers/hosted/include", "-Iport/include", "-Iport/host/include",
+                        "-Ihal/include", "-Ihal/drivers/hosted/include", "-Iport/include", "-Iport/host/include",
                         str(driver), str(harness), "-o", str(exe),
                     ],
                     cwd=ROOT, check=True,
                 )
                 run = subprocess.run([str(exe)], cwd=ROOT, check=True, capture_output=True, text=True)
+                missing, success = run.stdout.splitlines()
+                self.assertIn(f"expected protocol {expected_proto}", missing)
+                self.assertIn("no identity", missing)
+                self.assertIn("chip 0x1234000d", success)
+                self.assertIn("eh_cp_wifi_sta v1.4", success)
+                self.assertIn("sdk sdk6", success)
+                self.assertIn("protocol 2.13.1", success)
+                self.assertIn("elf abababababababab", success)
                 lines = run.stderr.splitlines()
                 self.assertEqual(len(lines), 3)
                 self.assertIn("err=0x107", lines[0])
-                self.assertIn("err=0x101, got protocol 2.13.1", lines[1])
-                self.assertIn("empty coprocessor app desc", lines[2])
+                self.assertIn("err=0xffffffff", lines[1])
+                self.assertIn("err=0x105", lines[2])
                 for line in lines:
                     self.assertIn(f"expected protocol {expected_proto}", line)
 
