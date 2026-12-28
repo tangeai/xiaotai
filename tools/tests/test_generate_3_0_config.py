@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import build as dispatcher  # noqa: E402
 import generate_3_0_config as gen  # noqa: E402
-from firmware import board_smoke  # noqa: E402
+from firmware import board_smoke, platforms  # noqa: E402
 import build_3_0 as build  # noqa: E402
 from build_3_0 import stage  # noqa: E402
 
@@ -100,6 +100,57 @@ class PlatformConfigTests(unittest.TestCase):
                 gen.run(REPO, P4_BOARD, P4_PRODUCT, out, check=False)
             self.assertFalse(out.exists())
             plugin.render.assert_not_called()
+
+
+class PlatformBudgetTests(unittest.TestCase):
+    def test_wiring_alone_does_not_select_an_esp_budget(self):
+        board, product = gen.validate(REPO, C3_BOARD, P4_PRODUCT)
+        for platform in ("linux", "beken", "unknown", None, [], {}):
+            with self.subTest(platform=platform), self.assertRaisesRegex(gen.ConfigError, "预算"):
+                gen.product_build.budget(dict(board, platform=platform), product, True)
+
+    def test_missing_budget_plugin_blocks_validation_and_output(self):
+        with mock.patch.dict(platforms.BUDGET_PLUGINS, clear=True), tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "generated"
+            with self.assertRaisesRegex(gen.ConfigError, "esp-idf"):
+                gen.validate(REPO, P4_BOARD, P4_PRODUCT)
+            with self.assertRaisesRegex(gen.ConfigError, "esp-idf"):
+                gen.run(REPO, C3_BOARD, P4_PRODUCT, out, check=False)
+            self.assertFalse(out.exists())
+
+    def test_platform_costs_apply_after_selection_and_before_capacity_check(self):
+        def charge(board, costs):
+            self.assertNotIn("camera", board["wiring"]["devices"])
+            self.assertNotIn("camera", costs)
+            self.assertIn("tirtc", costs)
+            costs["fixture"] = {"flash_bytes": board["resources"]["flash_bytes"]}
+
+        product_path = REPO / "products/doorbell/product.json"
+        product = dict(gen.read_json(product_path), optional_features=[])
+        with mock.patch.dict(platforms.BUDGET_PLUGINS, {"esp-idf": charge}), \
+                mock.patch.object(gen, "read_json", side_effect=[gen.read_json(P4_BOARD), product]), \
+                self.assertRaises(gen.BudgetError) as failure:
+            gen.render(REPO, P4_BOARD, product_path, tirtc=True)
+        error, = failure.exception.errors
+        self.assertEqual(error["path"], "/resources/flash_bytes")
+        self.assertIn("fixture=", error["message"])
+
+    def test_factory_partition_and_budget_agree_at_sector_boundaries(self):
+        board = gen.read_json(C3_BOARD)
+        for reserved in (4095, 4096, 4097):
+            with self.subTest(reserved=reserved), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "board.json"
+                board["resources"]["reserved_bytes"] = {"flash_bytes": reserved}
+                path.write_text(json.dumps(board), encoding="utf-8")
+                _, project = stage(path, P4_PRODUCT, Path(tmp) / "out", None)
+                report = gen.read_json(project / "generated/budget.json")
+                rows = csv.reader((project / "partitions.csv").read_text().splitlines(), skipinitialspace=True)
+                factory, = (row for row in rows if row and row[0] == "factory")
+                size = int(factory[4], 0)
+                self.assertEqual(size, board["resources"]["flash_bytes"] - 0x10000
+                                 - (4096 if reserved <= 4096 else 8192))
+                overhead = report["components"]["partitions"]["flash_bytes"]
+                self.assertEqual(size + overhead + reserved, report["capacity"]["flash_bytes"])
 
 
 class UiRoutingTests(unittest.TestCase):
