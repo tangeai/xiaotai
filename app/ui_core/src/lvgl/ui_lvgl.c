@@ -17,6 +17,11 @@ typedef struct {
     ui_lvgl_input_t input;
     lv_obj_t *region;
     xiaotai_ui_video_source_t source;
+    /* External displays consume owner changes on the bound task. */
+    xiaotai_ui_video_source_t staged;
+    atomic_bool changed, has_region;
+    bool reading, retiring;
+    xiaotai_signal_t idle;
     void (*release)(void);
     uint32_t generation, due;
     bool polled, placed, present_busy;
@@ -49,10 +54,21 @@ static xiaotai_err_t ensure_mutex(void)
 static void enter(void) { (void)xiaotai_mutex_lock(&lvgl_lock, XIAOTAI_WAIT_FOREVER); }
 static void leave(void) { xiaotai_mutex_unlock(&lvgl_lock); }
 
-void ui_lvgl_enter(const ui_display_t *display)
+static void source_state(ui_display_t *display, bool active);
+
+void ui_lvgl_enter(ui_display_t *display)
 {
     if (!display->lvgl) return;
-    enter();
+    ui_lvgl_t *backend = display->lvgl;
+    if (!display->driver.external) {
+        enter();
+    } else if (!display->driver.stop && atomic_load(&backend->changed)) {
+        enter();
+        backend->source = backend->staged;
+        atomic_store(&backend->changed, false);
+        leave();
+        source_state(display, backend->source.pending != NULL);
+    }
     atomic_store(&callback_owner, display);
     lv_display_set_default(display->host.root);
 }
@@ -60,7 +76,7 @@ void ui_lvgl_leave(const ui_display_t *display)
 {
     if (!display->lvgl) return;
     atomic_store(&callback_owner, NULL);
-    leave();
+    if (!display->driver.external) leave();
 }
 
 void ui_lvgl_shutdown(void)
@@ -132,6 +148,15 @@ xiaotai_err_t ui_lvgl_open(ui_display_t *display)
     if (err != XIAOTAI_OK) return err;
     ui_lvgl_t *backend = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*backend));
     if (!backend) return XIAOTAI_ERR_NO_MEM;
+    atomic_init(&backend->changed, false);
+    atomic_init(&backend->has_region, false);
+    if (display->driver.external) {
+        err = xiaotai_signal_init(&backend->idle);
+        if (err) {
+            xiaotai_mem_free(backend);
+            return err;
+        }
+    }
 
     enter();
     if (!open_displays) {
@@ -179,6 +204,7 @@ fail:
         ui_lvgl_port_reset();
     }
     leave();
+    if (display->driver.external) xiaotai_signal_deinit(&backend->idle);
     xiaotai_mem_free(backend);
     return err;
 }
@@ -186,7 +212,7 @@ fail:
 void ui_lvgl_close(ui_display_t *display)
 {
     if (!display->lvgl) return;
-    enter();
+    if (!display->driver.external) enter();
     ui_lvgl_t *backend = display->lvgl;
     ui_coast_stop(&backend->input.coast);
     if (backend->pointer) lv_indev_delete(backend->pointer);
@@ -197,13 +223,14 @@ void ui_lvgl_close(ui_display_t *display)
     display->lvgl_delay = 0;
     display->host.root = NULL;
     display->lvgl = NULL;
+    if (display->driver.external) xiaotai_signal_deinit(&backend->idle);
     xiaotai_mem_free(backend);
     if (!--open_displays) {
         lv_deinit();
         ui_lvgl_draw_reset();
         ui_lvgl_port_reset();
     }
-    leave();
+    if (!display->driver.external) leave();
 }
 
 void ui_lvgl_report(char *words, size_t capacity) { ui_lvgl_port_report(words, capacity); }
@@ -239,15 +266,58 @@ static bool area_of(const lv_obj_t *widget, xiaotai_ui_surface_rect_t *area)
     return true;
 }
 
+/* A retired source cannot start another callback. The owner waits only
+ * for a callback already using it, never for another display iteration. */
+static bool video_begin(const ui_display_t *display)
+{
+    if (!display->driver.external) return true;
+    ui_lvgl_t *backend = display->lvgl;
+    enter();
+    const bool current = !atomic_load(&backend->changed);
+    backend->reading = current;
+    leave();
+    return current;
+}
+
+static void video_end(const ui_display_t *display)
+{
+    if (!display->driver.external) return;
+    ui_lvgl_t *backend = display->lvgl;
+    enter();
+    backend->reading = false;
+    if (backend->retiring) {
+        backend->retiring = false;
+        xiaotai_signal_give(&backend->idle);
+    }
+    leave();
+}
+
+/* Publish under lvgl_lock and release it before awaiting a provider. */
+static void publish_video(ui_display_t *display, bool change)
+{
+    ui_lvgl_t *backend = display->lvgl;
+    bool wait = false;
+    if (change && display->driver.external) {
+        atomic_store(&backend->changed, true);
+        wait = backend->retiring = backend->reading;
+    } else if (change) {
+        source_state(display, backend->source.pending != NULL);
+    }
+    leave();
+    if (wait) (void)xiaotai_signal_take(&backend->idle, XIAOTAI_WAIT_FOREVER);
+}
+
 static bool video_paint(void *ctx, const xiaotai_ui_draw_target_t *surface, int16_t x, int16_t y)
 {
     (void)x;
     (void)y;
     const ui_display_t *display = ctx;
-    const ui_lvgl_t *backend = display->lvgl;
+    ui_lvgl_t *backend = display->lvgl;
     xiaotai_ui_surface_rect_t area;
-    if (backend->source.paint && video_scene(display) && area_of(backend->region, &area))
+    if (backend->source.paint && video_scene(display) && area_of(backend->region, &area) && video_begin(display)) {
         (void)backend->source.paint(backend->source.ctx, surface, area.x, area.y, area.width, area.height);
+        video_end(display);
+    }
     /* Beside the picture, or without one, there is nothing to draw: the
      * widget's own image is a clear placeholder, and drawing it would first
      * decode a whole screen of it. */
@@ -259,6 +329,7 @@ static void deleted_region(lv_event_t *event)
     ui_lvgl_t *backend = lv_event_get_user_data(event);
     if (backend && lv_event_get_target_obj(event) == backend->region) {
         backend->region = NULL;
+        atomic_store(&backend->has_region, false);
         backend->polled = backend->placed = false;
     }
 }
@@ -287,9 +358,10 @@ xiaotai_err_t xiaotai_ui_host_video_region(const xiaotai_ui_host_t *host, void *
     if (!display || host != &display->host) return XIAOTAI_ERR_INVALID_ARG;
     ui_lvgl_t *backend = display->lvgl;
     if (!backend) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!ui_driver_context(display)) return XIAOTAI_ERR_INVALID_STATE;
     if (widget == backend->region) return XIAOTAI_OK;
     if (widget) {
-        const xiaotai_err_t err = xiaotai_ui_host_painter(host, widget, video_paint, display);
+        const xiaotai_err_t err = ui_lvgl_video_painter(display, widget, video_paint);
         if (err != XIAOTAI_OK) return err;
         if (!lv_obj_add_event_cb(widget, deleted_region, LV_EVENT_DELETE, backend)) {
             (void)xiaotai_ui_host_painter(host, widget, NULL, NULL);
@@ -308,6 +380,7 @@ xiaotai_err_t xiaotai_ui_host_video_region(const xiaotai_ui_host_t *host, void *
         lv_obj_invalidate(backend->region);
     }
     backend->region = widget;
+    atomic_store(&backend->has_region, widget != NULL);
     backend->polled = backend->placed = false;
     if (widget) lv_obj_invalidate(widget);
     return XIAOTAI_OK;
@@ -347,6 +420,7 @@ xiaotai_err_t ui_video_install(uint8_t index, const xiaotai_ui_video_source_t *s
     ui_display_t *display = ui_display_at(index);
     if (!display) return XIAOTAI_ERR_NOT_FOUND;
     if (!active_lvgl(display)) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (display->driver.external && !xiaotai_on_owner()) return XIAOTAI_ERR_INVALID_STATE;
     if (display->driver.driven && ui_driver_context(display)) return XIAOTAI_ERR_INVALID_STATE;
 
     enter();
@@ -360,29 +434,32 @@ xiaotai_err_t ui_video_install(uint8_t index, const xiaotai_ui_video_source_t *s
         leave();
         return XIAOTAI_ERR_INVALID_STATE;
     }
-    if (!backend->region) {
+    if (!atomic_load(&backend->has_region)) {
         leave();
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
-    if (generation != backend->generation ||
-        source->pending != backend->source.pending || source->paint != backend->source.paint ||
-        source->placement != backend->source.placement || source->ctx != backend->source.ctx ||
-        release != backend->release) {
-        if (backend->release) backend->release();
+    const bool external = display->driver.external;
+    xiaotai_ui_video_source_t *slot = external ? &backend->staged : &backend->source;
+    const bool change = generation != backend->generation || source->pending != slot->pending ||
+        source->paint != slot->paint || source->placement != slot->placement || source->ctx != slot->ctx ||
+        release != backend->release;
+    void (*retire)(void) = change ? backend->release : NULL;
+    if (change) {
         backend->generation = generation;
-        backend->source = *source;
+        *slot = *source;
         backend->release = release;
-        source_state(display, true);
     }
-    leave();
+    publish_video(display, change);
+    if (retire) retire();
     (void)ui_driver_kick(display);
     return XIAOTAI_OK;
 }
 
-void xiaotai_ui_video_clear(uint8_t index, uint32_t generation)
+static void clear_video(uint8_t index, uint32_t generation)
 {
     ui_display_t *display = ui_display_at(index);
     if (!display || !generation || !active_lvgl(display) ||
+        (display->driver.external && !xiaotai_on_owner()) ||
         (display->driver.driven && ui_driver_context(display))) return;
     enter();
     ui_lvgl_t *backend = display->lvgl;
@@ -390,16 +467,28 @@ void xiaotai_ui_video_clear(uint8_t index, uint32_t generation)
         leave();
         return;
     }
+    const bool external = display->driver.external;
+    xiaotai_ui_video_source_t *slot = external ? &backend->staged : &backend->source;
+    void (*retire)(void) = NULL;
+    bool change = false;
     if (backend->generation && generation != backend->generation) {
         mark_stale(display);
-    } else if (backend->source.pending) {
-        if (backend->release) backend->release();
-        backend->source = (xiaotai_ui_video_source_t){0};
+    } else if (slot->pending) {
+        retire = backend->release;
+        *slot = (xiaotai_ui_video_source_t){0};
         backend->release = NULL;
-        source_state(display, false);
+        change = true;
     }
-    leave();
+    publish_video(display, change);
+    if (retire) retire();
     (void)ui_driver_kick(display);
+}
+
+void xiaotai_ui_video_clear(uint8_t index, uint32_t generation)
+{
+    if (!ui_access_begin()) return;
+    clear_video(index, generation);
+    ui_access_end();
 }
 
 static void poll_video(ui_display_t *display, uint32_t now)
@@ -410,11 +499,13 @@ static void poll_video(ui_display_t *display, uint32_t now)
     if (backend->polled && (int32_t)(now - backend->due) < 0) return;
     backend->polled = true;
     backend->due = now + XIAOTAI_UI_VIDEO_POLL_MS;
-    if (!backend->source.pending(backend->source.ctx)) return;
-
-    if (backend->source.placement &&
-        backend->source.placement(backend->source.ctx, area.x, area.y, area.width, area.height, &picture) &&
-        picture.width && picture.height) {
+    if (!video_begin(display)) return;
+    const bool pending = backend->source.pending(backend->source.ctx);
+    const bool placed_picture = pending && backend->source.placement &&
+        backend->source.placement(backend->source.ctx, area.x, area.y, area.width, area.height, &picture);
+    video_end(display);
+    if (!pending) return;
+    if (placed_picture && picture.width && picture.height) {
         const lv_area_t placed = {.x1 = picture.x, .y1 = picture.y,
                                    .x2 = (int32_t)picture.x + picture.width - 1,
                                    .y2 = (int32_t)picture.y + picture.height - 1};
@@ -454,6 +545,7 @@ xiaotai_err_t xiaotai_ui_host_defer_refresh(const xiaotai_ui_host_t *host, void 
     if (!display->lvgl) return XIAOTAI_ERR_NOT_SUPPORTED;
     /* Global timers can run on another panel's task under the same lock. */
     const ui_display_t *owner = atomic_load(&callback_owner);
+    if (display->driver.external && !ui_driver_context(display)) return XIAOTAI_ERR_INVALID_STATE;
     if (display->driver.driven && (!owner || !owner->driver.driven || !ui_driver_context(owner)))
         return XIAOTAI_ERR_INVALID_STATE;
     if (!lv_obj_is_valid(widget) || !lv_obj_get_parent(widget) || lv_obj_get_display(widget) != host->root)

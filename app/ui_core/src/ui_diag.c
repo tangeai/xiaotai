@@ -404,11 +404,9 @@ void ui_diag_shutdown(ui_display_t *d)
 #endif
 }
 
-xiaotai_err_t xiaotai_ui_controls(uint8_t display, xiaotai_ui_control_t *out, size_t capacity,
-                                  size_t *count, uint32_t timeout_ms)
+static xiaotai_err_t controls(uint8_t display, xiaotai_ui_control_t *out, size_t capacity,
+                              size_t *count, uint32_t timeout_ms)
 {
-    if (!count) return XIAOTAI_ERR_INVALID_ARG;
-    *count = 0;
     if (capacity && !out) return XIAOTAI_ERR_INVALID_ARG;
     ui_display_t *d = ui_display_at(display);
     const xiaotai_err_t guard = ui_driver_wait_guard(d);
@@ -426,11 +424,20 @@ xiaotai_err_t xiaotai_ui_controls(uint8_t display, xiaotai_ui_control_t *out, si
     return err;
 }
 
-xiaotai_err_t ui_capture_named(uint8_t display, const xiaotai_ui_capture_area_t *area, xiaotai_ui_capture_t *out,
+xiaotai_err_t xiaotai_ui_controls(uint8_t display, xiaotai_ui_control_t *out, size_t capacity,
+                                  size_t *count, uint32_t timeout_ms)
+{
+    if (!count) return XIAOTAI_ERR_INVALID_ARG;
+    *count = 0;
+    if (!ui_access_begin()) return XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t result = controls(display, out, capacity, count, timeout_ms);
+    ui_access_end();
+    return result;
+}
+
+static xiaotai_err_t capture_named(uint8_t display, const xiaotai_ui_capture_area_t *area, xiaotai_ui_capture_t *out,
                                char view[32], uint32_t timeout_ms)
 {
-    if (!out) return XIAOTAI_ERR_INVALID_ARG;
-    *out = (xiaotai_ui_capture_t){0};
     if (view) view[0] = '\0';
 #if XIAOTAI_UI_CAPTURE
     ui_display_t *d = ui_display_at(display);
@@ -458,6 +465,17 @@ xiaotai_err_t ui_capture_named(uint8_t display, const xiaotai_ui_capture_area_t 
     (void)timeout_ms;
     return XIAOTAI_ERR_NOT_SUPPORTED;
 #endif
+}
+
+xiaotai_err_t ui_capture_named(uint8_t display, const xiaotai_ui_capture_area_t *area, xiaotai_ui_capture_t *out,
+                               char view[32], uint32_t timeout_ms)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    *out = (xiaotai_ui_capture_t){0};
+    if (!ui_access_begin()) return XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t result = capture_named(display, area, out, view, timeout_ms);
+    ui_access_end();
+    return result;
 }
 
 xiaotai_err_t xiaotai_ui_capture(uint8_t display, xiaotai_ui_capture_t *out, uint32_t timeout_ms)

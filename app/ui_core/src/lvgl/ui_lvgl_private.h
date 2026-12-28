@@ -35,3 +35,7 @@ bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pi
 bool ui_lvgl_defer_if_busy(ui_display_t *display, const lv_area_t *area, bool busy);
 bool ui_lvgl_capture_flush(ui_display_t *display, const lv_area_t *area,
                           const uint8_t *pixels, size_t stride);
+
+/* Validate the full synchronous strip before lending any row. */
+int ui_lvgl_present_strip(const xiaotai_ui_surface_t *d, const xiaotai_ui_surface_rect_t *r,
+                          const xiaotai_ui_surface_buffer_t *src);

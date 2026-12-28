@@ -761,14 +761,14 @@ static void first_character(const char *name, char out[8])
 }
 
 /* The state of a call, and its timer beside it once it runs, centred as a pair. */
-static void call_state(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, int y)
+static void call_state(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, int y, int h)
 {
     const xiaotai_view_t *v = &layer->view;
     const char *state = v->text ? v->text : v->status;
     const bool timed = v->timer_mode != XIAOTAI_TIMER_NONE;
     lcd_visible(p->timer, timed);
     if (!timed) {
-        line(p, p->status, state, 16, y, p->w - 32, 22);
+        line(p, p->status, state, 16, y, p->w - 32, h);
         return;
     }
     char value[20];
@@ -780,8 +780,8 @@ static void call_state(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, int y)
     const int timer_w = to_logical_x(p, timer_size.x) + 4, gap = text_some(state) ? 10 : 0;
     const int state_w = min(to_logical_x(p, state_size.x) + 2, p->w - 32 - timer_w - gap);
     const int x = (p->w - state_w - gap - timer_w) / 2;
-    line(p, p->status, state, x, y, max(1, state_w), 22);
-    line(p, p->timer, value, x + state_w + gap, y, timer_w + 40, 22);
+    line(p, p->status, state, x, y, max(1, state_w), h);
+    line(p, p->timer, value, x + state_w + gap, y, timer_w + 40, h);
     lv_obj_set_style_text_align(p->timer, LV_TEXT_ALIGN_LEFT, 0);
 }
 
@@ -793,8 +793,15 @@ static void call(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, const layout_t
     const int touch = lcd_touch(s)->circle;
     const lcd_box_t unit = box(p, 0, 0, touch, touch);
     /* Circles grow with the display, but not past what the text beside them carries. */
-    const int32_t circle = min(min(unit.width, unit.height), lcd_line_height(s) * 17 / 5);
+    const bool video = (v->flags & XIAOTAI_VIEW_VIDEO) != 0;
+    const bool inset = video && s->video && lv_obj_get_style_y(s->video, 0) > 0;
     const int label_h = to_logical(p, lcd_line_height(s)) + 2;
+    int32_t circle = min(min(unit.width, unit.height), lcd_line_height(s) * 17 / 5);
+    if (inset) {
+        const int bottom = lv_obj_get_style_y(s->video, 0) + lv_obj_get_style_height(s->video, 0);
+        const int space = p->h - to_logical(p, bottom) - 6 - label_h - 2;
+        circle = min(circle, max(1, space * p->layout.height / p->h));
+    }
     const int buttons_h = to_logical(p, circle) + 2 + label_h;
     const int buttons_y = p->h - 6 - buttons_h;
     if (a->count) {
@@ -828,8 +835,11 @@ static void call(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, const layout_t
             x += fit ? width + 2 : stride;
             const lcd_box_t area = box(p, left, buttons_y, width, buttons_h);
             if (symbol) lcd_round_update(control, area, circle, action->label, symbol, action_enabled(action), tone);
-            else lcd_control_update(control, box(p, left, buttons_y + (buttons_h - FOOT_H) / 2,
-                                    width, FOOT_H), action->label, NULL, true, action_enabled(action), tone);
+            else {
+                const int h = inset ? min(FOOT_H, buttons_h) : FOOT_H;
+                lcd_control_update(control, box(p, left, buttons_y + (buttons_h - h) / 2, width, h),
+                                   action->label, NULL, true, action_enabled(action), tone);
+            }
         }
     }
     const int bottom = a->count ? buttons_y - 4 : p->h - 8;
@@ -837,7 +847,6 @@ static void call(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, const layout_t
     const int text_h = 24 + 22;
     const int badge = min(min(64, to_logical(p, lcd_line_height(s) * 10 / 3)), max(36, bottom - 34 - text_h - 8));
     const int column = badge + 8 + text_h, top = 34 + max(0, (bottom - 34 - column) / 2);
-    const bool video = (v->flags & XIAOTAI_VIEW_VIDEO) != 0;
     /* A call that carries an expression shows the face instead of a badge. */
     const bool face = !video && !p->overlay && text_some(v->emotion) && s->emotion;
     if (!face && p->layer->face) {
@@ -859,16 +868,18 @@ static void call(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, const layout_t
     if (video) {
         /* Over a picture: name and state at the top, on a shade that keeps
          * them readable, the buttons on one of their own. */
-        lcd_place(p->shade, (lcd_box_t){0, 0, p->layer->canvas.width, box(p, 0, 58, 0, 0).y});
-        line(p, p->subtitle, v->subtitle, 16, 6, p->w - 32, 24);
-        call_state(p, layer, 30);
+        const int header = inset ? lv_obj_get_style_y(s->video, 0) : box(p, 0, 58, 0, 0).y;
+        const int row = inset ? header * p->h / p->layout.height / 2 : 0;
+        lcd_place(p->shade, (lcd_box_t){0, 0, p->layer->canvas.width, header});
+        line(p, p->subtitle, v->subtitle, 16, inset ? 0 : 6, p->w - 32, inset ? row : 24);
+        call_state(p, layer, inset ? row : 30, inset ? row : 22);
         lcd_move_drop(s, p->ring);
         return;
     }
     line(p, p->title, v->title, 16, 6, p->w - 32, 24);
     if (!badged) {
         line(p, p->subtitle, v->subtitle, 16, bottom - text_h, p->w - 32, 24);
-        call_state(p, layer, bottom - 22);
+        call_state(p, layer, bottom - 22, 22);
         lcd_move_drop(s, p->ring);
         return;
     }
@@ -882,7 +893,7 @@ static void call(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, const layout_t
     first_character(v->subtitle, initial);
     lcd_text(p->initial, initial);
     line(p, p->subtitle, v->subtitle, 16, top + badge + 8, p->w - 32, 24);
-    call_state(p, layer, top + badge + 32);
+    call_state(p, layer, top + badge + 32, 22);
     /* Until the call runs its timer, somebody is waiting: the badge breathes.
      * A contact's page is drawn the same way but has nothing to end. */
     bool ends = false;

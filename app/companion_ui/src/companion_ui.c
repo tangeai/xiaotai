@@ -940,6 +940,10 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
     if (!handled) handled = handle_room_intent(st, n, a);
 #endif
     if (handled) {
+        /* A refused release changed no snapshot. Let the next owner tick
+         * retry it instead of resubmitting from the same intent. */
+        if (st->listen_pending && !strcmp(n, COMP_INTENT_ROOM_PTT) &&
+            !strcmp(a->text, XIAOTAI_ARG_RELEASE)) return;
         (void)xiaotai_companion_ui_sync();
         return;
     }

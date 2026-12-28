@@ -12,16 +12,11 @@
 
 **首次准备**　在 Linux 上按[环境与依赖](#环境与依赖)编好幸狐 SDK。已有匹配的 SDK 可直接用，默认目录为 `~/luckfox-pico`，其他位置请设置 `export SDK_ROOT=/实际路径`。首次编译需要联网。
 
-从 GitHub 选择 **Code → Download ZIP** 并解压，或使用已有的检出目录。进入仓库根目录。首次运行以下命令准备字体工具，适用于 Ubuntu x86_64 的 Python 3.10 或 3.12。
+在仓库根目录执行下列命令。方屏的 lcd480 主题使用[内置 LCD 字库](../../../app/ui_themes/lcd_kit/assets)。
 
 ```bash
-python3 -m venv --system-site-packages build/rv1106-venv
-. build/rv1106-venv/bin/activate
-python3 -m pip install --only-binary=:all: --require-hashes -r app/companion_ui/large/tools/requirements.txt
 python3 tools/build_rv1106.py
 ```
-
-再次打开终端时，激活环境后执行最后两行。脚本先校验 [Noto Sans SC 原文件](../../../app/companion_ui/large/assets/fonts/manifest.json)和字形覆盖。使用上述固定版本时，脚本还会核对 5 个生成文件的 SHA-256。其他渲染库生成的像素如有差异，构建会提示并在输出目录的 `fonts/rendered.json` 中记录实际摘要。已有匹配的 TTF 时，可设置 `XIAOTAI_UI_FONT` 指向它。
 
 小钛复用板端的系统根证书。请按[烧录与安装指南](../../../boards/luckfox/pico-ultra-w/flash.md)先检查系统证书，原版 250607 可能需要单独配置。
 
@@ -237,7 +232,7 @@ python3 port/linux/rv1106/scripts/pack_emmc.py --sdk "$SDK_ROOT" \
 
 ## 测试
 
-AI 字幕使用本产品的 28 像素字库。可用“欸，我在呢。诶，你好呀！😊”核对两个不同的语气词、中文标点和表情。缺少字形的常见表情显示为“[微笑]”等文字，其他无字形的汉字显示 Unicode 编号。原始消息保持不变。[字库来源与复现方法](../../../app/companion_ui/large/third_party/ui-notices.md)。
+在实板上用“欸，我在呢。诶，你好呀！😊”检查字幕的标点、缺字和表情显示。
 
 主机测试需要 C 编译器、Python 3、pkg-config、jsonschema 以及 cJSON、curl、JPEG、Mosquitto 和 Opus 的开发包。[终端测试工作流](../../../.github/workflows/rv1106-terminal.yml)在两种系统接口实现上运行全部终端测试，缺少依赖时会报错。常规仓库检查可能跳过本机缺少依赖的测试，请以两条完整测试命令的结果为准。
 

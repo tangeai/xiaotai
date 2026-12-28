@@ -8,15 +8,15 @@
 #include "lcd_pages.h"
 #include "xiaotai/port/mem.h"
 
-LV_FONT_DECLARE(ui_font_cn_18);
-LV_FONT_DECLARE(lcd_icons_20);
-LV_FONT_DECLARE(lcd_font_num_48);
-LV_FONT_DECLARE(lcd_font_num_64);
+LV_FONT_DECLARE(ui_font_cn_18)
+LV_FONT_DECLARE(lcd_icons_20)
+LV_FONT_DECLARE(lcd_font_num_48)
+LV_FONT_DECLARE(lcd_font_num_64)
 #if XIAOTAI_THEME_LCD_LARGE_TEXT
-LV_FONT_DECLARE(lcd_font_cn_26);
-LV_FONT_DECLARE(lcd_icons_28);
-LV_FONT_DECLARE(lcd_font_num_96);
-LV_FONT_DECLARE(lcd_font_num_160);
+LV_FONT_DECLARE(lcd_font_cn_26)
+LV_FONT_DECLARE(lcd_icons_28)
+LV_FONT_DECLARE(lcd_font_num_96)
+LV_FONT_DECLARE(lcd_font_num_160)
 #endif
 
 /* The faces of a display class. A display of 800 x 480 and more is read from
@@ -71,7 +71,12 @@ xiaotai_err_t xiaotai_theme_lcd_start(const xiaotai_ui_host_t *host, const xiaot
     if (!host) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_ui_surface_t *desc = xiaotai_ui_host_display(host);
     lv_display_t *display = xiaotai_ui_host_root(host);
-    if (!display || !desc || desc->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565 || desc->width < XIAOTAI_THEME_LCD_LOGICAL_WIDTH ||
+    const bool square = desc && desc->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_XRGB8888 &&
+        desc->width == desc->height && desc->width > 480 && desc->width <= UINT16_MAX / 4U &&
+        !desc->rotation && desc->mode == XIAOTAI_UI_SURFACE_PARTIAL && !desc->ops.flush &&
+        !(desc->flags & (XIAOTAI_UI_SURFACE_ROUND | XIAOTAI_UI_SURFACE_SWAP_BYTES));
+    if (!display || !desc || (!square && desc->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565) ||
+        desc->width < XIAOTAI_THEME_LCD_LOGICAL_WIDTH ||
         desc->height < XIAOTAI_THEME_LCD_LOGICAL_HEIGHT || (desc->flags & XIAOTAI_UI_SURFACE_SLOW_REFRESH))
         return XIAOTAI_ERR_NOT_SUPPORTED;
     lcd_state_t *s = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof(*s));
@@ -170,6 +175,7 @@ enum { COLUMN_UNITS = 400 };
 lcd_layout_t lcd_page_unit(const lcd_state_t *s)
 {
     const int32_t lw = XIAOTAI_THEME_LCD_LOGICAL_WIDTH, lh = XIAOTAI_THEME_LCD_LOGICAL_HEIGHT;
+    if (s->layout.width == s->layout.height) return s->layout;
     if (s->layout.width <= 2 * lw || s->layout.height <= 2 * lh) return s->layout;
     const int32_t quarters = s->m.dp > 16 ? 8 : 7;
     return (lcd_layout_t){(uint16_t)(lw * quarters / 4), (uint16_t)(lh * quarters / 4)};
@@ -270,7 +276,7 @@ static void update_video(lcd_state_t *s, lcd_layer_t *out, bool requested)
     const xiaotai_err_t err = bind_video(s, true);
     if (!requested || err != XIAOTAI_OK) { park_video(s); return; }
     if (lv_obj_get_parent(s->video) != out->root) lv_obj_set_parent(s->video, out->root);
-    lv_obj_set_pos(s->video, 0, 0);
+    /* The variant owns the position, including any inset on this page. */
     lv_obj_move_to_index(s->video, out->background ? 1 : 0);
     lcd_visible(s->video, true);
 }

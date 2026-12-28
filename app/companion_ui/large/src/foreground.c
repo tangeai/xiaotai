@@ -3,7 +3,7 @@
  * coalescing tick, never from console or display callbacks. */
 #include "foreground.h"
 #include "companion_console.h"
-#include "panel_private.h"
+#include "xiaotai/ui_contract.h"
 #include "render_context.h"
 #include <errno.h>
 

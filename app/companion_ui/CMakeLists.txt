@@ -28,6 +28,24 @@ foreach(feature ROOM LIVE_VIEW)
     endif()
 endforeach()
 
+if(XIAOTAI_TERMINAL)
+    set(terminal_sources ${companion_ui_sources} src/render_context.c
+        terminal/entry.c terminal/projector.c terminal/panel_state.c
+        large/src/panel_state.c large/src/panel_local.c
+        large/src/console.c)
+    list(TRANSFORM terminal_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    xt_module(xt_companion ${terminal_sources})
+    target_include_directories(xt_companion PRIVATE include src)
+    target_compile_definitions(xt_companion PRIVATE XT_TERMINAL_NEEDS=${XIAOTAI_PRODUCT_NEEDS_MASK})
+    target_link_libraries(xt_companion PRIVATE xt_ui_core)
+    target_include_directories(xt_panel_replay PRIVATE src)
+    if(TARGET "${XT_LINUX_PROGRAM}")
+        target_sources(${XT_LINUX_PROGRAM} PRIVATE large/src/foreground.c)
+        target_include_directories(${XT_LINUX_PROGRAM} PRIVATE src)
+    endif()
+    return()
+endif()
+
 if(ESP_PLATFORM)
     list(APPEND companion_ui_sources src/companion_start.c)
     list(TRANSFORM companion_ui_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")

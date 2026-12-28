@@ -27,46 +27,24 @@ if((APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND NOT CMAKE_CROSSCOMPILING)
         SOURCES render_context_test.c ../src/render_context.c
         INCLUDE ../src INCLUDE_ONLY xiaotai_framework LINK xiaotai_port)
     target_link_options(companion_render_context PRIVATE LINKER:--wrap=xiaotai_mem_alloc)
+endif()
 
+if(UNIX AND NOT CMAKE_CROSSCOMPILING)
     # The controller uses only by-value snapshots and the renderer callbacks.
     # This test also runs where no host graphics library is installed.
     xiaotai_host_require(xiaotai_json)
-    set(config "${CMAKE_CURRENT_BINARY_DIR}/control-fixture")
-    file(MAKE_DIRECTORY "${config}")
-    file(WRITE "${config}/xiaotai_product_config.h"
-        "#define XIAOTAI_PRODUCT_HOME \"test\"\n#define XIAOTAI_PRODUCT_NEEDS_MASK 0\n")
     xiaotai_host_test(companion_local_controls
         SOURCES "${XIAOTAI_ROOT}/tests/host/terminal/control_replay.c"
-                ../large/src/console.c ../large/src/entry.c ../large/src/foreground.c
+                ../large/src/console.c ../terminal/entry.c ../large/src/foreground.c
                 ../src/render_context.c
-        INCLUDE ../src ../large/src "${config}" "${XIAOTAI_ROOT}/app/status_panel/include" INCLUDE_ONLY xiaotai_framework
+        INCLUDE ../src ../large/src "${XIAOTAI_ROOT}/app/status_panel/include" INCLUDE_ONLY xiaotai_framework
         LINK xiaotai_port xiaotai_json)
+    target_compile_definitions(companion_local_controls PRIVATE XT_TERMINAL_NEEDS=0)
 endif()
 
-option(XIAOTAI_HOST_COMPANION_LARGE "Replay the large panel with the pinned LVGL 9.5 source and fonts" OFF)
-if(XIAOTAI_HOST_COMPANION_LARGE)
-    if(NOT UNIX OR CMAKE_CROSSCOMPILING OR NOT TARGET lvgl)
-        message(FATAL_ERROR "Large-panel replay requires a Unix host and XIAOTAI_HOST_LVGL9")
-    endif()
-    find_package(Python3 COMPONENTS Interpreter REQUIRED)
-    get_target_property(LVGL lvgl SOURCE_DIR)
-    set(XT_ROOT "${XIAOTAI_ROOT}")
-    set(UI "${XT_ROOT}/app/companion_ui/large")
-    include("${UI}/renderer.cmake")
-    xiaotai_host_test(companion_large_panel
-        SOURCES "${XT_ROOT}/tests/host/terminal/panel_replay.c"
-                ../src/render_context.c ../src/companion_actions.c
-                ../large/src/app_ui.c ../large/src/ui_caption.c
-                ../large/src/ui_expression.c ../large/src/ui_platform.c
-        INCLUDE ../src ../large/src "${font_dir}" INCLUDE_ONLY xiaotai_framework
-        LINK xt_fonts xiaotai_port m TIMEOUT 180)
-    add_dependencies(companion_large_panel xt_fonts)
-    if(APPLE)
-        # The Linux provisioning backend is stubbed in this touch replay.
-        target_compile_definitions(companion_large_panel PRIVATE EKEYREJECTED=EACCES ESHUTDOWN=ECANCELED)
-    endif()
-    target_link_options(companion_large_panel PRIVATE LINKER:--wrap=time
-        LINKER:--wrap=localtime_r LINKER:--wrap=ui_platform_millis)
+option(XIAOTAI_HOST_COMPANION_LARGE "Require the terminal LVGL replay" OFF)
+if(XIAOTAI_HOST_COMPANION_LARGE AND NOT TARGET lvgl::lvgl)
+    message(FATAL_ERROR "Terminal replay requires XIAOTAI_HOST_LVGL9")
 endif()
 
 set(companion_e2e_links
@@ -143,8 +121,8 @@ target_compile_definitions(companion_trimmed PRIVATE
 
 if(TARGET lvgl::lvgl)
     xiaotai_host_test(companion_room_page
-        SOURCES room_page_test.c ../large/src/panel_state.c ../src/companion_actions.c
-        INCLUDE ../large/src ../src LINK ${companion_e2e_links})
+        SOURCES room_page_test.c ../large/src/panel_state.c ../terminal/panel_state.c ../src/companion_actions.c
+        INCLUDE ../src ../large/src LINK ${companion_e2e_links})
     target_compile_definitions(companion_room_page PRIVATE
         xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post)
 
@@ -166,4 +144,13 @@ if(TARGET lvgl::lvgl)
         xiaotai_ui_snapshot=replay_snapshot xiaotai_ui_post=replay_post
         xiaotai_timer_start=replay_timer xiaotai_ui_room_member=replay_member
         xiaotai_ui_settings_view=replay_settings xiaotai_ui_wechat_contact=replay_peer)
+
+    xiaotai_host_test(companion_large_panel
+        SOURCES "${XIAOTAI_ROOT}/tests/host/terminal/square_replay.c"
+                ../terminal/entry.c ../terminal/projector.c ../src/render_context.c
+        INCLUDE ../src
+        LINK xiaotai_ui_core xiaotai_theme_lcd480 xiaotai_framework xiaotai_port
+        INCLUDE_ONLY xiaotai_status_panel xiaotai_companion_ui)
+    target_sources(companion_large_panel PRIVATE ${replay_pages})
+    target_compile_definitions(companion_large_panel PRIVATE XT_TERMINAL_NEEDS=0)
 endif()

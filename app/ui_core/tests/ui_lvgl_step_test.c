@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "ui_internal.h"
 #include "lvgl.h"
+#include "lvgl/ui_lvgl_draw.h"
 #include "xiaotai/framework.h"
 #include "xiaotai_mem_host.h"
 
@@ -226,6 +227,9 @@ static void partial_replay(void)
     xiaotai_engine_ui_start();
     panel_t *a = panels;
     lv_obj_t *image = lv_image_create(a->screen);
+    assert(ui_lvgl_video_painter(ui_display_at(0), NULL, fill) == XIAOTAI_ERR_INVALID_ARG);
+    assert(ui_lvgl_video_painter(ui_display_at(0), a->screen, fill) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!ui_lvgl_video_painter(ui_display_at(0), image, NULL));
     lv_obj_set_size(image, 64, 64);
     lv_obj_update_layout(image);
     assert(xiaotai_ui_host_painter(a->host, image, fill, NULL) == XIAOTAI_OK);

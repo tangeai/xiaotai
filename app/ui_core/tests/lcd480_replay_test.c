@@ -21,8 +21,9 @@ static int present(void *ctx, const xiaotai_ui_surface_rect_t *rect, const xiaot
     (void)ctx;
     assert(rect->width && rect->height && rect->height <= 32);
     assert(rect->x + rect->width <= width && rect->y + rect->height <= height);
-    assert(src->size_bytes == rect->width * rect->height * 2U);
-    assert(src->stride_bytes == rect->width * 2U);
+    const unsigned bytes = width == height ? 4U : 2U;
+    assert(src->size_bytes == rect->width * rect->height * bytes);
+    assert(src->stride_bytes == rect->width * bytes);
     return XIAOTAI_UI_SURFACE_OK;
 }
 
@@ -158,6 +159,16 @@ static void replay(void)
     step();
     assert(hits == before);
     tap(key, 11);
+    if (width == height) {
+        xiaotai_view_t video = call;
+        video.flags = XIAOTAI_VIEW_VIDEO;
+        const xiaotai_ui_control_t button = show(&video, XIAOTAI_UI_ELEMENT_ACTION, 0);
+        assert(button.y >= (int)(594U * height / 720U));
+        tap(button, 11);
+        answer.icon = NULL;
+        const xiaotai_ui_control_t text = show(&video, XIAOTAI_UI_ELEMENT_ACTION, 0);
+        assert(text.y >= (int)(594U * height / 720U));
+    }
 
     const xiaotai_view_action_t hold = {.label = "按住说话", .trigger = XIAOTAI_TRIGGER_HOLD,
                                         .intent = "test.select", .value = 12};
@@ -176,7 +187,7 @@ static void run(uint16_t w, uint16_t h)
     height = h;
     hits = starts = ends = 0;
     const xiaotai_ui_surface_t surface = {.version = XIAOTAI_UI_SURFACE_VERSION, .size = sizeof(surface),
-        .width = w, .height = h, .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565, .strip_rows = 32,
+        .width = w, .height = h, .pixel_format = w == h ? XIAOTAI_UI_SURFACE_PIXEL_XRGB8888 : XIAOTAI_UI_SURFACE_PIXEL_RGB565, .strip_rows = 32,
         .flags = XIAOTAI_UI_SURFACE_HAS_TOUCH, .mode = XIAOTAI_UI_SURFACE_PARTIAL, .ops.present = present};
     const xiaotai_ui_pointer_ops_t pointer = {.read = read_touch};
     assert(xiaotai_ui_surface_register(&surface, &pointer, NULL) == XIAOTAI_OK);
@@ -187,6 +198,8 @@ static void run(uint16_t w, uint16_t h)
     assert(xiaotai_framework_start(&(xiaotai_framework_config_t){
         .modules = mods, .module_count = 1, .applications = apps, .application_count = 1}) == XIAOTAI_OK);
     now = ui_now_ms();
+    assert(xiaotai_theme_lcd480.match(&surface) > 0);
+    assert(xiaotai_ui_tap(0, w, h - 1) == XIAOTAI_ERR_INVALID_ARG);
     replay();
     xiaotai_ui_reset();
     xiaotai_framework_reset();
@@ -204,6 +217,10 @@ int main(void)
     run(1024, 600);
     assert(xiaotai_mem_host_outstanding() == outstanding);
     run(800, 480);
+    assert(xiaotai_mem_host_outstanding() == outstanding);
+    run(720, 720);
+    assert(xiaotai_mem_host_outstanding() == outstanding);
+    run(481, 481);
     assert(xiaotai_mem_host_outstanding() == outstanding);
     ui_driver_manual(false);
     xiaotai_signal_deinit(&done);

@@ -15,6 +15,8 @@
  * its views are dropped and counted. Views shown between init and start are
  * kept and drawn after start. */
 #include <stdio.h>
+#include <stdatomic.h>
+#include <limits.h>
 #include <string.h>
 #include "ui_internal.h"
 #include "xiaotai/eventlog.h"
@@ -37,28 +39,89 @@ typedef struct {
 
 static ui_surface_slot_t s_surfaces[UI_SURFACES_MAX];
 static size_t s_surface_count;
-static int16_t s_tz_offset_min;
+static atomic_int s_tz_offset_min;
+
+/* This gate outlives g_ui and its mutex. One atomic transition withdraws
+ * admission without losing a reader between its lookup and its increment.
+ * Only the bound task touches busy, including inside nested callbacks. */
+#define UI_CLOSING (UINT_MAX / 2U + 1U)
+static atomic_uint accesses;
+static struct {
+    xiaotai_task_t task;
+    bool registered, busy;
+    bool barrier;
+    xiaotai_signal_t drained;
+} external;
+
+bool ui_access_begin(void)
+{
+    unsigned count = atomic_load(&accesses);
+    do {
+        if (count >= UI_CLOSING - 1U) return false;
+    } while (!atomic_compare_exchange_weak(&accesses, &count, count + 1U));
+    return true;
+}
+
+void ui_access_end(void)
+{
+    if (atomic_fetch_sub(&accesses, 1U) == UI_CLOSING + 1U)
+        xiaotai_signal_give(&external.drained);
+}
+
+bool ui_external_bound(void)
+{
+    return external.registered && xiaotai_task_is_current(&external.task);
+}
+
+bool ui_external_enter(void)
+{
+    if (!ui_external_bound() || external.busy) return false;
+    external.busy = true;
+    return true;
+}
+
+void ui_external_leave(void) { external.busy = false; }
+
+/* The sink belongs to the framework owner. Reserve a teardown rendezvous
+ * at init, independent of the ordinary dispatch queue. Never render here.
+ * A one-shot has freed its own timer slot before calling us. */
+static void owner_barrier(void *ctx)
+{
+    (void)ctx;
+    if (atomic_load(&accesses) & UI_CLOSING) {
+        xiaotai_view_set_sink(NULL, NULL);
+        ui_access_end(); /* Release the owner pin reserved by close. */
+        return;
+    }
+    uint32_t id;
+    (void)xiaotai_timer_start(XIAOTAI_UI_VIDEO_POLL_MS, owner_barrier, NULL, &id);
+}
 
 void xiaotai_ui_set_tz_offset_min(int16_t minutes)
 {
+    if (!ui_access_begin()) return;
     if (minutes < -720) minutes = -720;
     if (minutes > 840) minutes = 840;
     s_tz_offset_min = minutes;
+    ui_access_end();
 }
 
 int16_t ui_tz_offset_min(void) { return s_tz_offset_min; }
+
+static bool valid_surface(const xiaotai_ui_surface_t *surface)
+{
+    return surface && surface->version == XIAOTAI_UI_SURFACE_VERSION &&
+           surface->size == sizeof(*surface) && surface->width && surface->height &&
+           surface->pixel_format <= XIAOTAI_UI_SURFACE_PIXEL_XRGB8888 &&
+           surface->mode <= XIAOTAI_UI_SURFACE_DIRECT && surface->rotation <= 3U && surface->ops.present;
+}
 
 xiaotai_err_t xiaotai_ui_surface_register(const xiaotai_ui_surface_t *surface,
                                           const xiaotai_ui_pointer_ops_t *pointer,
                                           uint8_t *out_index)
 {
-    if (!surface || surface->version != XIAOTAI_UI_SURFACE_VERSION ||
-        surface->size != sizeof(*surface) || !surface->width || !surface->height ||
-        surface->pixel_format > XIAOTAI_UI_SURFACE_PIXEL_XRGB8888 ||
-        surface->mode > XIAOTAI_UI_SURFACE_DIRECT || surface->rotation > 3U ||
-        !surface->ops.present) {
-        return XIAOTAI_ERR_INVALID_ARG;
-    }
+    if (!valid_surface(surface)) return XIAOTAI_ERR_INVALID_ARG;
+    if ((atomic_load(&accesses) & UI_CLOSING) || external.registered) return XIAOTAI_ERR_INVALID_STATE;
     if (g_ui.initialized) return XIAOTAI_ERR_INVALID_STATE;
     if (s_surface_count >= UI_SURFACES_MAX) return XIAOTAI_ERR_NO_MEM;
     const size_t idx = s_surface_count++;
@@ -72,6 +135,34 @@ xiaotai_err_t xiaotai_ui_surface_register(const xiaotai_ui_surface_t *surface,
     }
     if (out_index) *out_index = (uint8_t)idx;
     return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_external_register(const xiaotai_ui_surface_t *surface,
+                                           const xiaotai_ui_pointer_ops_t *pointer)
+{
+    if (!valid_surface(surface) || (ui_surface_has_touch(surface) && (!pointer || !pointer->read)))
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (surface->mode != XIAOTAI_UI_SURFACE_PARTIAL || surface->ops.flush) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if ((atomic_load(&accesses) & UI_CLOSING) || g_ui.initialized || s_surface_count ||
+        xiaotai_framework_active() || xiaotai_on_owner())
+        return XIAOTAI_ERR_INVALID_STATE;
+#if XIAOTAI_UI_LVGL
+    xiaotai_task_t task = {0};
+    xiaotai_err_t err = xiaotai_task_borrow_current(&task);
+    if (err) return err;
+    err = xiaotai_signal_init(&external.drained);
+    if (err) return err;
+    err = xiaotai_ui_surface_register(surface, pointer, NULL);
+    if (err) {
+        xiaotai_signal_deinit(&external.drained);
+        return err;
+    }
+    external.task = task;
+    external.registered = true;
+    return XIAOTAI_OK;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 void *ui_alloc_aligned(xiaotai_mem_kind_t kind, size_t alignment, size_t size)
@@ -282,8 +373,11 @@ void ui_view_accept(const xiaotai_view_t *view)
 
     /* The overlay's buffers are taken when a dialog is first shown, and kept. */
     uint8_t *block = NULL;
-    if (display && display->state != UI_DISPLAY_CLOSED && layer == XIAOTAI_LAYER_OVERLAY && !dismiss &&
-        !display->slots[layer].block) {
+    lock();
+    const bool allocate = display && display->state != UI_DISPLAY_CLOSED && layer == XIAOTAI_LAYER_OVERLAY &&
+                          !dismiss && !display->slots[layer].block;
+    unlock();
+    if (allocate) {
         block = slot_allocate(layer_capacity(layer));
     }
 
@@ -316,7 +410,9 @@ void ui_view_accept(const xiaotai_view_t *view)
 static void view_sink(const xiaotai_view_t *view, void *ctx)
 {
     (void)ctx;
+    if (!ui_access_begin()) return;
     ui_view_accept(view);
+    ui_access_end();
 }
 
 void ui_local_rejection_toast(ui_display_t *display, const char *text, uint32_t now)
@@ -438,7 +534,7 @@ xiaotai_err_t xiaotai_ui_configure(const xiaotai_ui_config_t *config)
     if (config->theme && ui_strnlen(config->theme, UI_THEME_NAME_MAX + 1U) > UI_THEME_NAME_MAX) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
-    if (g_ui.started) return XIAOTAI_ERR_INVALID_STATE;
+    if ((atomic_load(&accesses) & UI_CLOSING) || g_ui.started) return XIAOTAI_ERR_INVALID_STATE;
     /* The glue configures before any init. From an init after the engine's
      * own, layer_bytes no longer applies: the page buffers are already taken
      * (the other members are read later and do apply). */
@@ -472,7 +568,7 @@ static void engine_free(void)
 
 xiaotai_err_t xiaotai_engine_ui_init(void)
 {
-    if (g_ui.initialized) return XIAOTAI_ERR_INVALID_STATE;
+    if ((atomic_load(&accesses) & UI_CLOSING) || g_ui.initialized) return XIAOTAI_ERR_INVALID_STATE;
     memset(&g_ui, 0, sizeof(g_ui));
     if (++next_generation > (UINT32_MAX >> 8U)) next_generation = 1U;
     g_ui.generation = next_generation;
@@ -501,6 +597,7 @@ xiaotai_err_t xiaotai_engine_ui_init(void)
     }
     for (size_t i = 0; i < count; ++i) {
         ui_display_t *display = &g_ui.displays[i];
+        display->driver.external = external.registered;
         display->surface = s_surfaces[i].surface;
         display->pointer_ops = s_surfaces[i].pointer;
         display->has_pointer = s_surfaces[i].has_pointer;
@@ -524,6 +621,11 @@ xiaotai_err_t xiaotai_engine_ui_init(void)
         err = ui_input_register();
         if (err == XIAOTAI_OK) err = ui_diag_init();
         if (err == XIAOTAI_OK) err = ui_commands_init();
+        if (!err && external.registered) {
+            uint32_t id;
+            err = xiaotai_timer_start(XIAOTAI_UI_VIDEO_POLL_MS, owner_barrier, NULL, &id);
+            external.barrier = !err;
+        }
         if (err != XIAOTAI_OK) {
             engine_free();
             return err;
@@ -623,13 +725,13 @@ void ui_display_stop(ui_display_t *display)
     ui_power_shutdown(display);
     ui_diag_shutdown(display);
     lock();
-    const bool ready = display->state == UI_DISPLAY_READY;
+    const bool ready = display->state == UI_DISPLAY_READY || display->state == UI_DISPLAY_RETIRING;
     if (ready) display->state = UI_DISPLAY_IDLE;
     display->rejected.ticket = 0U;
     display->rejected.pending = false;
     unlock();
     if (ready) {
-        if (display->surface.ops.set_backlight) {
+        if (!display->driver.external && display->surface.ops.set_backlight) {
             (void)display->surface.ops.set_backlight(display->surface.ctx, 0);
         }
 #if XIAOTAI_UI_LVGL
@@ -670,15 +772,23 @@ static void display_start(size_t index, ui_display_t *display)
 
 void xiaotai_engine_ui_start(void)
 {
-    if (!g_ui.initialized || g_ui.started) return;
-    g_ui.started = true;
-    for (size_t i = 0; i < g_ui.display_count; ++i) display_start(i, &g_ui.displays[i]);
+    if (!ui_access_begin()) return;
+    if (!g_ui.initialized || (external.registered && !ui_external_enter())) {
+        ui_access_end();
+        return;
+    }
+    if (!g_ui.started) {
+        g_ui.started = true;
+        for (size_t i = 0; i < g_ui.display_count; ++i) display_start(i, &g_ui.displays[i]);
+    }
+    if (external.registered) ui_external_leave();
+    ui_access_end();
 }
 
 static void reset_ui(void *arg)
 {
     if (g_ui.initialized) {
-        xiaotai_view_set_sink(NULL, NULL);
+        if (!external.registered) xiaotai_view_set_sink(NULL, NULL);
         for (size_t i = 0; i < g_ui.display_count; ++i) {
             ui_driver_stop(&g_ui.displays[i]);
 #if XIAOTAI_UI_LVGL
@@ -694,8 +804,72 @@ static void reset_ui(void *arg)
     if (arg) xiaotai_signal_give(arg);
 }
 
+xiaotai_err_t xiaotai_ui_external_step(size_t reads)
+{
+    if (reads > XIAOTAI_UI_EXTERNAL_MAX_READS) return XIAOTAI_ERR_INVALID_ARG;
+    if (!ui_access_begin()) return XIAOTAI_ERR_INVALID_STATE;
+    ui_display_t *d = ui_display_at(0);
+    xiaotai_err_t err = XIAOTAI_ERR_INVALID_STATE;
+    if (d && ui_external_enter()) {
+        if (d->state == UI_DISPLAY_READY) {
+            err = reads && (!d->touch || !d->has_pointer) ? XIAOTAI_ERR_INVALID_ARG : XIAOTAI_OK;
+            if (!err) {
+                for (size_t i = 0; i < reads; ++i) {
+                    const ui_sample_t sample = ui_pointer_read(d, xiaotai_time_us());
+                    ui_pointer_push(d, &sample);
+                }
+                ui_driver_step(d, ui_now_ms());
+            }
+        }
+        ui_external_leave();
+    }
+    ui_access_end();
+    return err;
+}
+
+xiaotai_err_t xiaotai_ui_external_close(void)
+{
+    if (!ui_access_begin()) return XIAOTAI_ERR_INVALID_STATE;
+    if (!external.registered) {
+        const bool automatic = s_surface_count || g_ui.initialized;
+        ui_access_end();
+        return automatic ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_OK;
+    }
+    if (!ui_external_enter()) {
+        ui_access_end();
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    ui_display_t *d = ui_display_at(0);
+    /* The reserved timer drops one reference after detaching the sink.
+     * Reset and close are serialized, so a stopped owner needs no fence. */
+    if (external.barrier && xiaotai_framework_active()) atomic_fetch_add(&accesses, 1U);
+    if (d) lock();
+    atomic_fetch_or(&accesses, UI_CLOSING);
+    if (d) {
+        d->driver.stop = true;
+        if (d->state == UI_DISPLAY_READY) d->state = UI_DISPLAY_RETIRING;
+        unlock();
+        /* A console reader may itself be holding up owner dispatch. */
+        ui_diag_shutdown(d);
+    }
+    ui_access_end();
+    (void)xiaotai_signal_take(&external.drained, XIAOTAI_WAIT_FOREVER);
+    xiaotai_signal_deinit(&external.drained);
+    reset_ui(NULL);
+    external.registered = false;
+    external.task = (xiaotai_task_t){0};
+    external.barrier = false;
+    ui_external_leave();
+    atomic_store(&accesses, 0);
+    return XIAOTAI_OK;
+}
+
 void xiaotai_ui_reset(void)
 {
+    if (external.registered) {
+        (void)xiaotai_ui_external_close();
+        return;
+    }
     /* Host-test entry: cancel owner timers and release presenter pins on the
      * owner. After the framework stopped no queued timer can still run. */
     if (!xiaotai_on_owner()) {
@@ -739,7 +913,7 @@ void ui_view_name(const xiaotai_view_t *view, char *out, size_t capacity)
     out[length] = '\0';
 }
 
-xiaotai_err_t xiaotai_ui_inspect(uint8_t index, xiaotai_ui_info_t *out)
+static xiaotai_err_t inspect(uint8_t index, xiaotai_ui_info_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     ui_display_t *display = ui_display_at(index);
@@ -783,6 +957,14 @@ xiaotai_err_t xiaotai_ui_inspect(uint8_t index, xiaotai_ui_info_t *out)
     out->stack_free = display->stack_free;
     unlock();
     return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_inspect(uint8_t index, xiaotai_ui_info_t *out)
+{
+    if (!ui_access_begin()) return XIAOTAI_ERR_NOT_FOUND;
+    xiaotai_err_t result = inspect(index, out);
+    ui_access_end();
+    return result;
 }
 
 /* ---------------------------------------------------------------- host */

@@ -2,9 +2,9 @@
 /* Drive the actual local console and display adapter using by-value fixtures. */
 #include "companion_console.h"
 #include "foreground.h"
-#include "companion_ui.h"
 #include "xiaotai/ui_live.h"
 #include "panel_private.h"
+#include "render_context.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -137,11 +137,17 @@ bool xiaotai_framework_active(void) { return false; }
 xiaotai_err_t panel_choices_init(void) { abort(); }
 void panel_choices_start(void) { abort(); }
 static unsigned starts, stops;
-void app_ui_stop(void) { assert(starts == stops + 1); ++stops; }
-unsigned app_ui_tick(void) { abort(); }
-int app_ui_start(const xiaotai_ui_surface_t *s, const xiaotai_live_display_t *d)
+bool terminal_stop(void) { assert(starts == stops + 1); ++stops; return true; }
+unsigned terminal_tick(void) { abort(); }
+xiaotai_err_t terminal_prepare(xiaotai_application_t *app, const xiaotai_ui_surface_t *s,
+                               const xiaotai_live_display_t *d, bool video)
 {
+    assert(app && video);
     assert(s && s->ops.present && d && !d->present && !d->poll && starts == stops);
+    return XIAOTAI_OK;
+}
+xiaotai_err_t terminal_start(void)
+{
     ++starts;
     return 0;
 }
@@ -219,9 +225,11 @@ static void rebind(void)
     bad.width = bad.height = bad.strip_rows = UINT16_MAX;
     assert(xiaotai_live_ui_surface_install(&bad, NULL, NULL) == XIAOTAI_ERR_INVALID_SIZE);
     assert(!xiaotai_live_ui_surface_install(&s, query, copy));
+    xiaotai_application_t app;
+    assert(!xiaotai_live_ui_app(&app));
     assert(!xt_live_ui_begin());
     xiaotai_ui_snapshot_t state = {.revision=9, .call={.generation=12,.state=XIAOTAI_UI_CALL_TALKING}};
-    AppUiVideo f = {.session=APP_UI_WECHAT, .generation=12, .buffer={.width=32,.height=32}};
+    terminal_video_t f = { .generation=12, .buffer={.width=32,.height=32}};
     assert(!panel_video(&state, &f) && f.visible && f.sequence == 42 && seen == 0);
     copy_busy = true;
     assert(panel_video(&state, &f) == -EAGAIN && f.visible && seen == 42);

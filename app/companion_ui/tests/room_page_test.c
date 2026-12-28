@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "panel_private.h"
+#include "companion_faces.h"
 #include "companion_room_input.h"
-#include "ui_expression.h"
 #include <assert.h>
 #include <errno.h>
 #include <string.h>
@@ -20,10 +20,7 @@ xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *req)
 }
 
 /* Other panel projections are not used by navigation. */
-unsigned ui_expression_count(void) { return 0; }
-const char *ui_expression_key_at(unsigned index) { (void)index; return NULL; }
 int panel_network(const xiaotai_ui_snapshot_t *s, AppNetworkSnapshot *n) { (void)s; (void)n; return 0; }
-int panel_video(const xiaotai_ui_snapshot_t *s, AppUiVideo *v) { (void)s; (void)v; return 0; }
 int panel_sensors(const xiaotai_ui_snapshot_t *s, const AppUiRead *r) { (void)s; (void)r; return 0; }
 
 xiaotai_err_t xiaotai_ui_ringing_call(uint64_t revision, uint16_t index, xiaotai_ui_call_t *out, uint8_t *wechat)
@@ -81,6 +78,9 @@ static void verify_room_projection(void)
 
 int main(void)
 {
+    assert(!panel_expression_key(COMPANION_FACE_COUNT << 1));
+    assert(!panel_expression_key(UINT32_MAX));
+    assert(!strcmp(panel_expression_key(1), companion_faces[0].key));
     verify_room_input();
     verify_room_projection();
     snapshot_result = XIAOTAI_ERR_BUSY;

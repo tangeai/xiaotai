@@ -21,6 +21,7 @@ typedef struct {
     xiaotai_ui_paint_fn_t paint;
     xiaotai_ui_paint_prepare_fn_t prepare_fallback;
     void *ctx;
+    bool video;
 } painter_t;
 
 typedef struct {
@@ -76,7 +77,7 @@ static void removed(lv_event_t *event)
 
 static bool plain(const lv_draw_task_t *task, const lv_draw_image_dsc_t *image)
 {
-    if (!image || !image->base.obj || !task->target_layer || task->target_layer->color_format != LV_COLOR_FORMAT_RGB565)
+    if (!image || !image->base.obj || !task->target_layer)
         return false;
 #if LV_DRAW_TRANSFORM_USE_MATRIX
     if (!lv_matrix_is_identity(&task->matrix)) return false;
@@ -88,9 +89,11 @@ static bool plain(const lv_draw_task_t *task, const lv_draw_image_dsc_t *image)
            image->blend_mode == LV_BLEND_MODE_NORMAL;
 }
 
-static bool direct(const lv_draw_task_t *task, const lv_draw_image_dsc_t *image)
+static bool direct(const lv_draw_task_t *task, const lv_draw_image_dsc_t *image, const painter_t *entry)
 {
     if (!plain(task, image)) return false;
+    const lv_color_format_t cf = task->target_layer->color_format;
+    if (cf != LV_COLOR_FORMAT_RGB565 && !(entry->video && cf == LV_COLOR_FORMAT_XRGB8888)) return false;
     /* The widget and its styled background can use the same source and part.
      * Keep both with LVGL when their descriptors cannot identify the owner. */
     return lv_obj_get_style_bg_image_src(image->base.obj, LV_PART_MAIN) != image->src ||
@@ -106,7 +109,7 @@ static int32_t evaluate(lv_draw_unit_t *self, lv_draw_task_t *task)
     const painter_t *entry = for_image(image, &d);
     if (!entry) return 0;
     painters_t *list = d->drawing;
-    if (task->preference_score < 80 || !direct(task, image) || (list->capture && entry->prepare_fallback)) {
+    if (task->preference_score < 80 || !direct(task, image, entry) || (list->capture && entry->prepare_fallback)) {
         if (entry->prepare_fallback) entry->prepare_fallback(entry->ctx);
         return 0;
     }
@@ -117,26 +120,29 @@ static int32_t evaluate(lv_draw_unit_t *self, lv_draw_task_t *task)
 
 static bool paint(lv_draw_task_t *task, const lv_draw_image_dsc_t *image, const ui_display_t *d, const painter_t *entry)
 {
-    if (!entry || !direct(task, image)) return false;
+    if (!entry || !direct(task, image, entry)) return false;
     const lv_layer_t *layer = task->target_layer;
     const lv_draw_buf_t *buf = layer->draw_buf;
-    if (!buf || !buf->data || (buf->header.stride & 1U)) return false;
+    const bool native = layer->color_format == LV_COLOR_FORMAT_XRGB8888;
+    const size_t bpp = native ? 4U : 2U;
+    if (!buf || !buf->data || (uintptr_t)buf->data % bpp || buf->header.stride % bpp) return false;
     const lv_area_t logical = {0, 0, d->surface.width - 1, d->surface.height - 1};
     lv_area_t clip;
     if (!lv_area_intersect(&clip, &task->clip_area, &task->area) ||
         !lv_area_intersect(&clip, &clip, &layer->buf_area) || !lv_area_intersect(&clip, &clip, &logical)) return false;
     const size_t stride = buf->header.stride;
-    const size_t x = (size_t)(clip.x1 - layer->buf_area.x1) * 2U;
+    const size_t x = (size_t)(clip.x1 - layer->buf_area.x1) * bpp;
     const size_t y = (size_t)(clip.y1 - layer->buf_area.y1);
     const size_t width = (size_t)lv_area_get_width(&clip), height = (size_t)lv_area_get_height(&clip);
-    if (!stride || x + 2U * width > stride) return false;
-    const uint64_t end = (uint64_t)(y + height - 1U) * stride + x + width * 2U;
+    if (!stride || x + bpp * width > stride) return false;
+    const uint64_t end = (uint64_t)(y + height - 1U) * stride + x + width * bpp;
     if (end > buf->data_size || task->area.x1 < INT16_MIN || task->area.x1 > INT16_MAX ||
         task->area.y1 < INT16_MIN || task->area.y1 > INT16_MAX) return false;
 
     const xiaotai_ui_draw_target_t target = {.pixels = buf->data + y * stride + x,
         .x = (uint16_t)clip.x1, .y = (uint16_t)clip.y1, .width = (uint16_t)width, .height = (uint16_t)height,
-        .stride = (uint32_t)stride, .pixel = XIAOTAI_UI_SURFACE_PIXEL_RGB565};
+        .stride = (uint32_t)stride,
+        .pixel = native ? XIAOTAI_UI_SURFACE_PIXEL_XRGB8888 : XIAOTAI_UI_SURFACE_PIXEL_RGB565};
     return entry->paint(entry->ctx, &target, (int16_t)task->area.x1, (int16_t)task->area.y1);
 }
 
@@ -164,7 +170,7 @@ xiaotai_err_t ui_lvgl_draw_start(void)
     if (unit) return XIAOTAI_OK;
     unit = lv_draw_create_unit(sizeof(*unit));
     if (!unit) return XIAOTAI_ERR_NO_MEM;
-    unit->name = "xt_ui_rgb565";
+    unit->name = "xt_ui";
     unit->evaluate_cb = evaluate;
     unit->dispatch_cb = dispatch;
     return XIAOTAI_OK;
@@ -221,6 +227,14 @@ xiaotai_err_t xiaotai_ui_host_painter_ex(const xiaotai_ui_host_t *host, void *wi
     }
     lv_obj_invalidate(widget);
     return XIAOTAI_OK;
+}
+
+xiaotai_err_t ui_lvgl_video_painter(ui_display_t *d, lv_obj_t *widget, xiaotai_ui_paint_fn_t fn)
+{
+    const xiaotai_err_t err = xiaotai_ui_host_painter(&d->host, widget, fn, d);
+    painter_t *entry = !err && fn ? find(d, widget) : NULL;
+    if (entry) entry->video = true;
+    return err;
 }
 
 xiaotai_err_t xiaotai_ui_host_painter(const xiaotai_ui_host_t *host, void *widget,

@@ -12,7 +12,7 @@ static bool inside(const xiaotai_ui_surface_t *desc, int16_t x, int16_t y)
     return x >= 0 && y >= 0 && (uint16_t)x < desc->width && (uint16_t)y < desc->height;
 }
 
-static xiaotai_err_t submit(uint8_t index, int16_t x0, int16_t y0, int16_t x1, int16_t y1,
+static xiaotai_err_t inject(uint8_t index, int16_t x0, int16_t y0, int16_t x1, int16_t y1,
                              uint32_t duration, ui_pointer_mode_t mode, bool down)
 {
     ui_display_t *d = ui_display_at(index);
@@ -38,6 +38,15 @@ static xiaotai_err_t submit(uint8_t index, int16_t x0, int16_t y0, int16_t x1, i
     if (err != XIAOTAI_OK) *p = before;
     unlock();
     return err;
+}
+
+static xiaotai_err_t submit(uint8_t index, int16_t x0, int16_t y0, int16_t x1, int16_t y1,
+                             uint32_t duration, ui_pointer_mode_t mode, bool down)
+{
+    if (!ui_access_begin()) return XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t result = inject(index, x0, y0, x1, y1, duration, mode, down);
+    ui_access_end();
+    return result;
 }
 
 xiaotai_err_t xiaotai_ui_tap(uint8_t display, int16_t x, int16_t y)
@@ -86,6 +95,19 @@ static void deliver(ui_display_t *d, const ui_contact_t *c, uint32_t now)
     t->queue[t->queued++].down = down;
 }
 
+/* External batches contain edges in display pixels, possibly several
+ * within one clock tick. Never filter out the final point or defer a lift. */
+static size_t external_contact(const ui_display_t *d, const ui_sample_t *sample, ui_contact_t *out)
+{
+    if (!sample->down && !d->touch->contact) return 0;
+    *out = (ui_contact_t){
+        .at_us = sample->at_us, .down = sample->down, .cancelled = sample->failed,
+        .x = sample->down ? sample->x : d->pointer.point.x,
+        .y = sample->down ? sample->y : d->pointer.point.y,
+    };
+    return 1;
+}
+
 void ui_pointer_step(ui_display_t *d, uint32_t now, bool poll_real)
 {
     ui_touch_state_t *t = d->touch;
@@ -127,9 +149,12 @@ void ui_pointer_step(ui_display_t *d, uint32_t now, bool poll_real)
     }
     for (size_t i = 0; i < count; ++i) {
         ui_contact_t contacts[2];
-        const size_t n = ui_touch_feed(&t->filter, &samples[i], contacts);
+        const size_t n = d->driver.external ? external_contact(d, &samples[i], contacts)
+                                            : ui_touch_feed(&t->filter, &samples[i], contacts);
         if (samples[i].failed) {
+            lock();
             ++t->failed_reads;
+            unlock();
             /* LVGL cancels in contact order, after any earlier release. */
             if (d->theme->backend != XIAOTAI_UI_BACKEND_LVGL) ui_input_cancel_press(d);
         }
@@ -139,8 +164,10 @@ void ui_pointer_step(ui_display_t *d, uint32_t now, bool poll_real)
                 t->ended_us = c->at_us;
                 t->ended_failed = samples[i].failed;
             } else if (t->ended_us && c->at_us - t->ended_us < UI_SPLIT_US) {
+                lock();
                 if (t->ended_failed) ++t->splits_failed;
                 else ++t->splits_empty;
+                unlock();
                 t->ended_us = 0;
             }
             deliver(d, c, now);

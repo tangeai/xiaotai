@@ -147,9 +147,30 @@ static void stop(void *state)
 
 static int match(const xiaotai_ui_surface_t *desc)
 {
-    if (!desc || desc->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565 || desc->width < 480 || desc->height < 320 ||
-        desc->width <= desc->height || (desc->flags & XIAOTAI_UI_SURFACE_SLOW_REFRESH)) return 0;
-    return desc->width == 480 && desc->height == 320 ? 100 : 60;
+    if (!desc || (desc->flags & XIAOTAI_UI_SURFACE_SLOW_REFRESH)) return 0;
+    if (desc->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565) {
+        if (desc->width < 480 || desc->height < 320 || desc->width <= desc->height) return 0;
+        return desc->width == 480 && desc->height == 320 ? 100 : 60;
+    }
+    if (desc->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_XRGB8888 ||
+        desc->width != desc->height || desc->width < XIAOTAI_THEME_LCD480_SQUARE_MIN ||
+        desc->width > XIAOTAI_THEME_LCD480_SQUARE_MAX || desc->rotation ||
+        desc->mode != XIAOTAI_UI_SURFACE_PARTIAL || desc->ops.flush ||
+        (desc->flags & (XIAOTAI_UI_SURFACE_ROUND | XIAOTAI_UI_SURFACE_SWAP_BYTES))) return 0;
+    return desc->width == XIAOTAI_THEME_LCD480_SQUARE_DESIGN ? 100 : 60;
+}
+
+xiaotai_err_t xiaotai_theme_lcd480_video_area(const xiaotai_ui_surface_t *d, xiaotai_ui_surface_rect_t *out)
+{
+    if (!d || !out || !d->width || !d->height || d->rotation > 3) return XIAOTAI_ERR_INVALID_ARG;
+    if (!match(d)) return XIAOTAI_ERR_NOT_SUPPORTED;
+    uint32_t top = 0, bottom = d->height;
+    if (d->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_XRGB8888) {
+        top = 82U * d->height / XIAOTAI_THEME_LCD480_SQUARE_DESIGN;
+        bottom = 594U * d->height / XIAOTAI_THEME_LCD480_SQUARE_DESIGN;
+    }
+    *out = (xiaotai_ui_surface_rect_t){0, (uint16_t)top, d->width, (uint16_t)(bottom - top)};
+    return XIAOTAI_OK;
 }
 
 static void page_built(void *self, const xiaotai_ui_host_t *host, void *page, const xiaotai_ui_layer_t *layer)
@@ -175,23 +196,25 @@ static void *video_region(void *self, const xiaotai_ui_host_t *host, void *paren
 {
     lcd480_t *s = self;
     const xiaotai_ui_surface_t *desc = xiaotai_ui_host_display(host);
+    xiaotai_ui_surface_rect_t area;
+    if (xiaotai_theme_lcd480_video_area(desc, &area)) return NULL;
     if (!s->video.data) {
-        /* A true-size image gives the RGB565 painter its complete destination
+        /* A true-size image gives the video painter its complete destination
          * without a scaling transform or a second full-colour frame. */
-        const uint32_t stride = lv_draw_buf_width_to_stride(desc->width, LV_COLOR_FORMAT_A1);
-        const uint64_t bytes = (uint64_t)stride * desc->height;
+        const uint32_t stride = lv_draw_buf_width_to_stride(area.width, LV_COLOR_FORMAT_A1);
+        const uint64_t bytes = (uint64_t)stride * area.height;
         if (!bytes || stride > UINT16_MAX || bytes > UINT32_MAX || bytes > SIZE_MAX) return NULL;
         const uint8_t *blank = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, (size_t)bytes);
         if (!blank) return NULL;
         s->video = (lv_image_dsc_t){.header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A1,
-            .w = desc->width, .h = desc->height, .stride = stride}, .data_size = (uint32_t)bytes, .data = blank};
+            .w = area.width, .h = area.height, .stride = stride}, .data_size = (uint32_t)bytes, .data = blank};
     }
     lv_obj_t *widget = lv_image_create(parent);
     if (!widget) return NULL;
     lv_image_set_src(widget, &s->video);
     lv_image_set_inner_align(widget, LV_IMAGE_ALIGN_TOP_LEFT);
-    lv_obj_set_pos(widget, 0, 0);
-    lv_obj_set_size(widget, desc->width, desc->height);
+    lv_obj_set_pos(widget, area.x, area.y);
+    lv_obj_set_size(widget, area.width, area.height);
     lv_obj_remove_flag(widget, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     return widget;
 }
@@ -210,10 +233,15 @@ static xiaotai_err_t start(const xiaotai_ui_host_t *host, void **state)
 {
     if (!state) return XIAOTAI_ERR_INVALID_ARG;
     *state = NULL;
+    if (!host) return XIAOTAI_ERR_INVALID_ARG;
+    const xiaotai_ui_surface_t *d = xiaotai_ui_host_display(host);
+    if (!match(d)) return XIAOTAI_ERR_NOT_SUPPORTED;
     lcd480_t *s = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof(*s));
     if (!s) return XIAOTAI_ERR_NO_MEM;
     s->variant = (xiaotai_theme_lcd_variant_t){
-        .features = XIAOTAI_THEME_LCD_EMOTION | XIAOTAI_THEME_LCD_DIRECT_EMOTION | (xiaotai_theme_lcd480.clock_on_home ? XIAOTAI_THEME_LCD_HOME_CLOCK : 0),
+        .features = XIAOTAI_THEME_LCD_EMOTION |
+            (d->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565 ? XIAOTAI_THEME_LCD_DIRECT_EMOTION : 0) |
+            (xiaotai_theme_lcd480.clock_on_home ? XIAOTAI_THEME_LCD_HOME_CLOCK : 0),
         .page_built = page_built, .video_region = video_region, .stop = drop, .self = s,
         .emotion_background = emotion_background};
     const xiaotai_err_t err = xiaotai_theme_lcd_start(host, &s->variant, &s->kit);

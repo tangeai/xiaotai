@@ -168,6 +168,7 @@ struct xiaotai_ui_host {
 typedef enum {
     UI_DISPLAY_IDLE = 0,       /* initialized, not started: views are kept */
     UI_DISPLAY_READY,          /* part open and theme running */
+    UI_DISPLAY_RETIRING,        /* closed to readers, still needs theme teardown */
     UI_DISPLAY_CLOSED,         /* no theme, or opening failed: views are dropped */
 } ui_display_state_t;
 
@@ -179,7 +180,7 @@ typedef struct {
     xiaotai_signal_t lifecycle;
     const char *start_stage;
     xiaotai_err_t start_result;
-    bool driven, owner_timer, stop, stopped, kick_pending;
+    bool driven, external, owner_timer, stop, stopped, kick_pending;
     uint32_t id, due, tick_due, pointer_due, periodic_due, periodic_source;
     uint32_t unpainted[UI_LAYER_COUNT];
     bool tick, periodic, rebased, busy;
@@ -428,6 +429,13 @@ xiaotai_err_t ui_driver_kick(ui_display_t *display);
 /* Engine mutex held: queue a wake without dropping the publisher's lock. */
 xiaotai_err_t ui_driver_post_locked(ui_display_t *display);
 bool ui_driver_context(const ui_display_t *display);
+/* Pin before looking up engine-owned storage, including from callbacks
+ * that survive engine close. Pins are nestable and hold no mutex. */
+bool ui_access_begin(void);
+void ui_access_end(void);
+bool ui_external_bound(void);
+bool ui_external_enter(void);
+void ui_external_leave(void);
 /* Refuse an operation that would wait for the current display context. */
 xiaotai_err_t ui_driver_wait_guard(const ui_display_t *display);
 void ui_driver_step(ui_display_t *display, uint32_t now);
@@ -498,7 +506,7 @@ int ui_registry_score(const xiaotai_theme_t *theme, const xiaotai_ui_surface_t *
 /* Backend attaches to the opened part. Enter/leave serialize calls into LVGL,
  * including callbacks; they are no-ops on the independent FRAME backend. */
 xiaotai_err_t ui_lvgl_open(ui_display_t *display);
-void ui_lvgl_enter(const ui_display_t *display);
+void ui_lvgl_enter(ui_display_t *display);
 void ui_lvgl_leave(const ui_display_t *display);
 void ui_lvgl_close(ui_display_t *display);
 void ui_lvgl_shutdown(void);

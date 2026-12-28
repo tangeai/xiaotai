@@ -3,10 +3,16 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Foreground loop on the installing task. */
+xiaotai_err_t xt_live_ui_begin(void);
+unsigned xt_live_present(void);
+bool xt_live_ui_exit_requested(void);
 
 /* One serialized renderer. Borrow the caller identity for a view lifetime.
  * No task token or display handle is passed to a widget. */

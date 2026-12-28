@@ -12,7 +12,6 @@ endif()
 # Keep terminal assembly here. The selected platform provides only the
 # toolchain settings, dependencies, supervisor and peripheral targets.
 get_filename_component(XT_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
-set(UI "${XT_ROOT}/app/companion_ui/large")
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -74,20 +73,6 @@ if(XT_KWS)
         FLATBUFFERS_LOCALE_INDEPENDENT=0 FLATBUFFERS_PREFER_PRINTF=1)
 endif()
 
-include("${UI}/renderer.cmake")
-set_target_properties(xt_fonts PROPERTIES JOB_POOL_COMPILE large_source)
-xt_module(xt_ui app/desk_console/assembly/live_console_app.c app/desk_console/src/live_commands.c
-    app/companion_ui/src/companion_actions.c app/companion_ui/src/render_context.c app/companion_ui/large/src/entry.c app/companion_ui/large/src/panel_state.c
-    app/companion_ui/large/src/panel_local.c app/companion_ui/large/src/foreground.c
-    app/companion_ui/large/src/console.c app/companion_ui/large/src/app_ui.c
-    app/companion_ui/large/src/ui_caption.c app/companion_ui/large/src/ui_expression.c app/companion_ui/large/src/ui_platform.c)
-target_include_directories(xt_ui PRIVATE "${XT_ROOT}/app/desk_console/include"
-    "${XT_ROOT}/app/status_panel/include"
-    "${XT_ROOT}/app/desk_console/src" "${XT_ROOT}/app/companion_ui/src" "${font_dir}" "${XT_ROOT}/common/json/include" "${UI}/src"
-    "${XT_ROOT}/common/framework/include")
-add_dependencies(xt_ui xt_fonts)
-target_link_libraries(xt_ui PUBLIC xt_fonts)
-
 xt_module(xt_common
     common/at/src/at_console.c common/at/src/at_diag.c common/at/src/at_framework.c
     common/at/src/at_guarded_force.c common/at/src/at_guarded_intent.c common/at/src/at_guarded_restart.c
@@ -101,6 +86,35 @@ xt_module(xt_common
 target_include_directories(xt_common PUBLIC "${XT_ROOT}/common/at/include" "${XT_ROOT}/common/eventlog/include"
     "${XT_ROOT}/common/framework/include" "${XT_ROOT}/common/json/include"
     PRIVATE "${XT_ROOT}/common/framework/internal")
+
+# Use the same pinned LVGL configuration, page sources and checked-in
+# glyphs as the foreground replay. Each component owns its private roots.
+set(XIAOTAI_TERMINAL ON)
+file(GLOB_RECURSE lv_src CONFIGURE_DEPENDS "${LVGL}/src/*.c")
+add_library(xt_lvgl STATIC ${lv_src})
+target_include_directories(xt_lvgl PUBLIC "${LVGL}")
+add_library(xt_ui_base INTERFACE)
+target_compile_definitions(xt_ui_base INTERFACE CONFIG_XIAOTAI_UI_LVGL=1 XIAOTAI_UI_HOST_PREVIEW=0)
+target_include_directories(xt_ui_base INTERFACE
+    "${XT_ROOT}/app/status_panel/include" "${XT_ROOT}/app/ui_themes/lcd480/include")
+target_link_libraries(xt_ui_base INTERFACE xt_lvgl xt_common)
+add_executable(xt_panel_replay EXCLUDE_FROM_ALL "${XT_ROOT}/tests/host/terminal/square_replay.c")
+add_subdirectory("${XT_ROOT}/app/ui_core" ui_core)
+add_subdirectory("${XT_ROOT}/app/ui_themes/lcd_kit" lcd_kit)
+# main and the foreground loop form the Linux launcher. Keep its hook
+# record private to the executable.
+set(UI "${XT_ROOT}/app/companion_ui/large")
+add_executable(${XT_LINUX_PROGRAM} "${XT_ROOT}/firmware/linux/app/main.c")
+add_subdirectory("${XT_ROOT}/app/companion_ui" companion_ui)
+xt_module(xt_ui app/ui_themes/lcd480/src/theme_lcd480.c app/ui_themes/lcd480/src/lcd480_background.c
+    app/desk_console/assembly/live_console_app.c app/desk_console/src/live_commands.c)
+target_include_directories(xt_ui PRIVATE "${XT_ROOT}/app/desk_console/include" "${XT_ROOT}/app/desk_console/src")
+target_link_libraries(xt_ui PRIVATE xt_ui_core xt_lcd_kit)
+target_include_directories(xt_panel_replay PRIVATE "${XT_ROOT}/port/linux/include"
+    "${XT_ROOT}/port/include" "${XT_ROOT}/app/ui_core/include")
+target_compile_options(xt_panel_replay PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+target_link_libraries(xt_panel_replay PRIVATE -Wl,--start-group xt_ui xt_companion xt_lcd_kit xt_ui_core xt_ui_base xt_common xt_platform xt_lvgl
+    -Wl,--end-group m pthread atomic)
 
 xt_module(xt_hal hal/src/integrated_entry.c hal/src/hal.c hal/src/surface.c hal/src/tensor.c hal/src/integrated_av.c hal/src/panel.c hal/src/scaler.c
     "${XT_GENERATED}/xiaotai_board_gen.c")
@@ -211,10 +225,8 @@ set_property(SOURCE "${XT_ROOT}/core/live/src/live_session_observe.c" APPEND PRO
 foreach(module desk live cloud identity contacts call intercom ai_chat protocol)
     target_include_directories(xt_core PRIVATE "${XT_ROOT}/core/${module}/include")
 endforeach()
-target_link_libraries(xt_ui PRIVATE xt_common)
 target_link_libraries(xt_core PUBLIC xt_common xt_media PRIVATE xt_net)
 
-add_executable(${XT_LINUX_PROGRAM} "${XT_ROOT}/firmware/linux/app/main.c")
 add_dependencies(${XT_LINUX_PROGRAM} xt_peripherals)
 target_compile_options(${XT_LINUX_PROGRAM} PRIVATE -Wall -Wextra -Werror)
 target_include_directories(${XT_LINUX_PROGRAM} PRIVATE "${XT_ROOT}/port/include" "${XT_ROOT}/port/linux"
@@ -223,7 +235,7 @@ target_link_directories(${XT_LINUX_PROGRAM} PRIVATE "${DEPS}/lib" "${MEDIA}/lib"
 target_link_options(${XT_LINUX_PROGRAM} PRIVATE "LINKER:-u,xiaotai_media_prompt_start"
     "-Wl,-rpath-link,${DEPS}/lib" "-Wl,-rpath-link,${MEDIA}/lib")
 target_link_libraries(${XT_LINUX_PROGRAM} PRIVATE -Wl,--start-group
-    xt_ui xt_core xt_media xt_common xt_hal xt_net xt_rtc xt_platform xt_device xt_fonts xt_lvgl
+    xt_ui xt_companion xt_lcd_kit xt_ui_core xt_ui_base xt_core xt_media xt_common xt_hal xt_net xt_rtc xt_platform xt_device xt_lvgl
     "${TIRTC}/lib/libTiRTC.a" -Wl,--end-group
     cjson mosquitto curl ssl crypto opus jpeg atomic dl rt m pthread)
 
@@ -245,15 +257,6 @@ add_custom_target(xt_receipt ALL
         "${KWS_RUNTIME}/build-manifest.txt"
     DEPENDS ${XT_LINUX_PROGRAM} xt_peripherals tirtc-supervisor
     BYPRODUCTS "${CMAKE_BINARY_DIR}/features.json" VERBATIM)
-
-# Public surface/pointer replay using the same LVGL and fonts as the device.
-add_executable(xt_panel_replay EXCLUDE_FROM_ALL "${XT_ROOT}/tests/host/terminal/panel_replay.c")
-target_include_directories(xt_panel_replay PRIVATE "${XT_ROOT}/port/linux/include" "${XT_GENERATED}" "${UI}/src" "${XT_ROOT}/common/framework/include"
-    "${XT_ROOT}/port/include")
-target_compile_options(xt_panel_replay PRIVATE -Wall -Wextra -Werror -UNDEBUG)
-target_link_options(xt_panel_replay PRIVATE "LINKER:--wrap=time" "LINKER:--wrap=localtime_r"
-    "LINKER:--wrap=ui_platform_millis")
-target_link_libraries(xt_panel_replay PRIVATE xt_ui xt_common xt_platform m pthread atomic)
 
 # Standalone integration tests. They reuse the exact release archives and ABI.
 # None is a dependency of the program, the default build or the package.
