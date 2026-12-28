@@ -117,15 +117,24 @@ void live_sess_room_ptt_action_owner(uint64_t generation, bool talk)
         live_snap_locked()->room.generation == generation) {
         match = true;
         rtc_gen = g_live.fg_rtc_gen;
-        live_view_set_ptt_locked(talk ? 1U : 0U);
         mops = live_media_ops();
-        live_publish_locked();
     }
     live_lock_release();
     if (match && rtc_gen && mops && mops->set_capture) {
         xiaotai_media_status_t status = mops->set_capture(rtc_gen, talk);
-        if (status != XIAOTAI_MEDIA_OK) live_sess_fail_room_owner(rtc_gen, "capture", status);
-        else room_command(rtc_gen, false);
+        if (status != XIAOTAI_MEDIA_OK) {
+            live_sess_fail_room_owner(rtc_gen, "capture", status);
+            return;
+        }
+        live_lock_acquire();
+        match = g_live.fg_rtc_gen == rtc_gen && g_live.room.phase == ROOM_ACTIVE &&
+                live_snap_locked()->room.generation == generation;
+        if (match) {
+            live_view_set_ptt_locked(talk ? 1U : 0U);
+            live_publish_locked();
+        }
+        live_lock_release();
+        if (match) room_command(rtc_gen, false);
     } else if (match) {
         live_sess_fail_room_owner(rtc_gen, "capture", XIAOTAI_ERR_NOT_SUPPORTED);
     } else {
@@ -154,15 +163,27 @@ static void room_exit_action_owner(uint64_t generation, bool preserve_assignment
         live_lock_release();
         return;
     }
-    live_view_set_ptt_locked(0);
     const xiaotai_live_media_ops_t *mops = live_media_ops();
     live_ai_io_op_t op = {.kind = LIVE_ROOM_LEAVE, .biz_gen = generation, .rtc_gen = g_live.fg_rtc_gen,
                           .cs = g_live.cloud_session, .cops = g_live.cloud_ops};
     op.request.generation = op.rtc_gen;
     op.request.action = XIAOTAI_CLOUD_SERVICE_RTC_LEAVE_ROOM;
+    live_lock_release();
+    const xiaotai_media_status_t status = mops->set_capture ? mops->set_capture(op.rtc_gen, false)
+                                                          : XIAOTAI_MEDIA_UNSUPPORTED;
+    if (status != XIAOTAI_MEDIA_OK) {
+        live_sess_fail_room_owner(op.rtc_gen, "capture", status);
+        return;
+    }
+    live_lock_acquire();
+    if (g_live.fg_rtc_gen != op.rtc_gen || g_live.room.phase != ROOM_LEAVING ||
+        live_snap_locked()->room.generation != generation) {
+        live_lock_release();
+        return;
+    }
+    live_view_set_ptt_locked(0);
     live_publish_locked();
     live_lock_release();
-    if (mops->set_capture) (void)mops->set_capture(op.rtc_gen, false);
     void *ctx = (void *)(uintptr_t)op.rtc_gen;
     uint32_t tid;
     if (xiaotai_timer_start(500, room_left, ctx, &tid)) {

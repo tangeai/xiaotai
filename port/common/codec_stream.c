@@ -60,7 +60,7 @@ static xiaotai_err_t open_jpeg(const xiaotai_stream_config_t *c, uint32_t qualit
     }
     e->width = c->width;
     e->height = c->height;
-    *alignment = 1;
+    *alignment = codec_jpeg_alignment();
     *out = (void *)e;
     return XIAOTAI_OK;
 }

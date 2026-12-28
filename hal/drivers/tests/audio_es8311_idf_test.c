@@ -293,6 +293,8 @@ static int capture_open(xiaotai_stream_t *s, xiaotai_stream_t **r, uint32_t *ali
 }
 
 static atomic_int observing;
+static bool congested;
+static unsigned close_ms;
 static int snapshot(xiaotai_stream_t *s, xiaotai_pcm_status_t *st)
 {
     assert(s == (xiaotai_stream_t *)&fault.tx && fault.tx.enabled && st->struct_size == sizeof(*st));
@@ -304,6 +306,7 @@ static int snapshot(xiaotai_stream_t *s, xiaotai_pcm_status_t *st)
         atomic_store(&observing, 2);
         while (atomic_load(&observing) == 2) sched_yield();
     }
+    if (congested) now += 37000;
     *st = status;
     return 0;
 }
@@ -405,6 +408,14 @@ static int stream_close(xiaotai_stream_t *s, uint32_t ms)
             if (aw.fail_mute || fault.fail_codec_stop) return XIAOTAI_FAIL;
             aw.muted = true;
         }
+    }
+    if (congested && rx) {
+        if (!close_ms) {
+            now += 1000LL * ms;
+            return XIAOTAI_ERR_TIMEOUT;
+        }
+        assert(ms >= close_ms);
+        now += 1000LL * close_ms;
     }
     ++ch->disables;
     if (ch->disable_error) return ch->disable_error;
@@ -786,10 +797,31 @@ static void es7210_probe_and_tdm4_slots(void)
     status.rx_overruns += 3;
     int16_t tdm_frame[4];
     size_t got = 0;
+    /* A delayed status query and RX shutdown share one read budget. */
+    congested = true;
+    int64_t start_us = now;
+    assert(in->read(in->self, tdm_frame, sizeof(tdm_frame), &got) == XIAOTAI_ERR_TIMEOUT);
+    fprintf(stderr, "overflow recovery elapsed_us=%lld\n", (long long)(now - start_us));
+    assert(now - start_us == 100000 && !got && fault.tx.enabled && !fault.tx.disables);
+    /* A synchronous snapshot can outlast the remaining 3 ms. Do not
+     * re-enable RX on that expired read or close the same handle twice. */
+    close_ms = 60;
+    start_us = now;
+    assert(in->read(in->self, tdm_frame, sizeof(tdm_frame), &got) == XIAOTAI_ERR_TIMEOUT);
+    fprintf(stderr, "overflow snapshot elapsed_us=%lld enabled=%d\n", (long long)(now - start_us), fault.rx.enabled);
+    assert(now - start_us == 134000 && !got && !fault.rx.enabled && fault.rx.disables == 1u);
+    assert(fault.rx.enables == 1u && fault.tx.enabled && !fault.tx.disables);
+    close_ms = 0;
+    congested = false;
     assert(in->read(in->self, tdm_frame, sizeof(tdm_frame), &got) == XIAOTAI_ERR_TIMEOUT);
     assert(fault.rx.disables == 1u && fault.rx.enables == 2u && fault.tx.disables == 0u && fault.tx.enables == 1u);
     assert(in->read(in->self, tdm_frame, sizeof(tdm_frame), &got) == XIAOTAI_ERR_TIMEOUT);
     assert(fault.rx.disables == 1u && fault.rx.enables == 2u);
+
+    pcm_data = true;
+    assert(!in->read(in->self, tdm_frame, sizeof(tdm_frame), &got));
+    assert(got == sizeof(tdm_frame) && !memcmp(tdm_frame, "abcdefgh", got));
+    pcm_data = false;
 
     /* MIC2 gets mic_gain_db (24 dB); MIC3 reference gets 0 dB to prevent clipping. */
     assert(adc_regs[0x44] == 0x18 && adc_regs[0x45] == 0x10);
@@ -834,6 +866,14 @@ static void es7210_probe_and_tdm4_slots(void)
     assert(in->read(in->self, tdm_frame, sizeof(tdm_frame), &got) == XIAOTAI_ERR_TIMEOUT);
     assert(fault.rx.disables == 1u && fault.rx.enables == 2u);
     assert(in->close(in->self) == XIAOTAI_OK);
+    /* A shared output keeps the clock alive across a microphone gate.
+     * No overrun is necessary for stale descriptors to remain queued. */
+    assert(!in->open(in->self));
+    pcm_data = true;
+    assert(!in->read(in->self, tdm_frame, sizeof(tdm_frame), &got));
+    pcm_data = false;
+    assert(fault.rx.disables == 2u && fault.rx.enables == 3u && !fault.tx.disables && fault.tx.enables == 1u);
+    assert(!in->close(in->self));
     assert(out->close(out->self) == XIAOTAI_OK);
     assert(!handles);
 
@@ -1143,6 +1183,35 @@ static void missing_capability(void)
     finish();
 }
 
+static void duplex_rx_restart(void)
+{
+    memset(&fault, 0, sizeof fault);
+    create(-1, false, false);
+    assert(in->desc.channels == 2 && in->info.settle_ms == 100);
+    assert(!in->open(in->self) && !out->open(out->self));
+    uint8_t frame[4];
+    size_t got;
+    pcm_data = true;
+    assert(!in->read(in->self, frame, sizeof frame, &got) && loan_live);
+    assert(!in->close(in->self) && !loan_live);
+    fault.rx.disable_error = XIAOTAI_ERR_TIMEOUT;
+    assert(in->open(in->self) == XIAOTAI_ERR_TIMEOUT);
+    assert(in->read(in->self, frame, sizeof frame, &got) == XIAOTAI_ERR_INVALID_STATE);
+    fault.rx.disable_error = 0;
+    fault.rx.enable_error = XIAOTAI_ERR_NO_MEM;
+    assert(in->open(in->self) == XIAOTAI_ERR_NO_MEM && !fault.rx.enabled);
+    assert(in->read(in->self, frame, sizeof frame, &got) == XIAOTAI_ERR_INVALID_STATE);
+    fault.rx.enable_error = 0;
+    assert(!in->open(in->self));
+    assert(!in->read(in->self, frame, sizeof frame, &got) && got == sizeof frame);
+    assert(!memcmp(frame, "abcd", 4)); /* Not the previous loan's efgh. */
+    assert(fault.tx.enabled && fault.tx.enables == 1 && !fault.tx.disables);
+    assert(fault.rx.enables == 2 && fault.rx.disables == 2); /* Includes the failed disable. */
+    pcm_data = false;
+    assert(!in->close(in->self));
+    finish();
+}
+
 int main(void)
 {
     portable_codec();
@@ -1165,6 +1234,7 @@ int main(void)
     es7210_reference_gain();
     es7210_probe_list_validation();
     es7210_probe_and_tdm4_slots();
+    duplex_rx_restart();
 
     create(-1, false, false);
     assert(out->open(out->self) == XIAOTAI_OK);

@@ -39,7 +39,7 @@
 | `check_i2s_resource_policy.sh` | `board_adapter.c` 与旧媒体共用 I2S0 时钟、收发资源 | [ES8311 驱动测试](../../../hal/drivers/tests/audio_es8311_idf_test.c)使用测试配置；待按本板生成参数核并发开停与共享时钟 |
 | `check_audio_capture_policy.sh` **读** | 媒体、启动、平台和 RTC：MIC1、发送返回值、发现地址、TLS、发送缓冲与背压 | [音频驱动](../../../hal/drivers/esp-idf/audio_es8311.c)与 [RTC 适配](../../../net/rtc/tirtc/src/rtc_tirtc.c)分层；发送仍认非负值，缓冲按 SDK 和外存分档，采集与背压用例待分开迁 |
 | `check_downlink_audio_policy.sh` | 旧 RTC、媒体和控制台：订阅代次、解码、播放、阻塞、写失败及铃声抢占 | [媒体音频](../../../core/media/src/audio.c)与会话分工；各阶段失败及可观测性待迁，不能只看收帧数 |
-| `check_camera_realtime_policy.sh` | 默认及生效配置、旧媒体：相机任务 CPU1、目标 8 fps | 共享 S3 默认选 CPU0；旧绑核常量可退役，帧率与网络并发需按新调度验证 |
+| `check_camera_realtime_policy.sh` | 默认及生效配置、旧媒体：相机任务 CPU1、目标 8 fps | 共享 S3 默认配置为 `CONFIG_CAMERA_CORE1=y`，本地媒体相机任务也绑定 CPU1。实战派 H5 对讲查看目标 12 fps，通话 8 fps，实际帧率与网络并发待实板验证 |
 | `check_media_cpu_fairness_policy.sh` | 旧媒体和语音循环让出 CPU，保护双核空闲任务看门狗 | 新媒体与 JPEG 驱动分离；负载下调度和看门狗检查待迁 |
 | `check_memory_placement_policy.sh` **读** | 旧配置、启动、平台和媒体：内外存分配、相机 DMA、动态 Wi-Fi TX | 共享 S3 默认静态 TX、DMA 上限 8 KiB；内存预算待按新配置迁，旧 TX 断言可退役 |
 | `check_realtime_connect_memory_policy.sh` **读** | 旧会话和平台：连接预留、WHIP 栈、MQTT 释放与恢复 | [共享启动](../../../core/cloud/assembly/live_start.c)和会话测试区分有无外存；并发连接失败后的资源恢复待迁 |

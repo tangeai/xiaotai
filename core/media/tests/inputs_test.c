@@ -64,6 +64,14 @@ static xiaotai_frame_result_t accept_frame(uint64_t g, const xiaotai_media_frame
     return XIAOTAI_FRAME_OK;
 }
 
+/* Arm the next borrow while the first frame is still pinned. Once the
+ * sink returns, the producer may already be waiting on the second frame. */
+static xiaotai_frame_result_t arm_fault(uint64_t g, const xiaotai_media_frame_t *frame)
+{
+    atomic_store(&transient_fault_state, 1);
+    return accept_frame(g, frame);
+}
+
 /* Issue #818: a transient camera error that recovered via reopen must not
  * poison subsequent set_inputs(OFF/LIVE), while stop still reports IO. */
 static void transient_fault_then_toggle(uint64_t g)
@@ -79,8 +87,7 @@ static void transient_fault_then_toggle(uint64_t g)
     unsigned opens_before = opened;
     assert(!xiaotai_media_prepare(g, &cfg));
     assert(!xiaotai_media_start(g));
-    assert(poll_video(g, accept_frame) == XIAOTAI_FRAME_OK);
-    atomic_store(&transient_fault_state, 1);
+    assert(poll_video(g, arm_fault) == XIAOTAI_FRAME_OK);
     int64_t deadline = xiaotai_time_us() + 3000000;
     while (atomic_load(&transient_fault_state) != 3) {
         assert(xiaotai_time_us() < deadline);

@@ -12,9 +12,41 @@ static xiaotai_camera_mode_t mode;
 xiaotai_camera_desc_t camera_desc;
 static _Alignas(16) uint8_t raw[320 * 240 * 2];
 static xiaotai_task_t owner;
+#ifdef CAMERA_TEST_CLOCK
+/* Advance only the capture worker's clock. Test deadlines still use real time. */
+bool use_camera_clock;
+static _Thread_local int64_t camera_us;
+int64_t __real_xiaotai_time_us(void);
+
+int64_t __wrap_xiaotai_time_us(void)
+{
+    return camera_us ? camera_us : __real_xiaotai_time_us();
+}
+
+void __real_xiaotai_delay_ms(uint32_t ms);
+void __wrap_xiaotai_delay_ms(uint32_t ms)
+{
+    if (camera_us) camera_us += (int64_t)ms * 1000;
+    else __real_xiaotai_delay_ms(ms);
+}
+
+bool __real_xiaotai_signal_take(xiaotai_signal_t *, uint32_t);
+bool __wrap_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
+{
+    if (!camera_us || !ms || ms == XIAOTAI_WAIT_FOREVER)
+        return __real_xiaotai_signal_take(signal, ms);
+    if (__real_xiaotai_signal_take(signal, 0)) return true;
+    camera_us += (int64_t)ms * 1000;
+    return false;
+}
+#endif
+
 static xiaotai_err_t power(void *p, bool on)
 {
     (void)p;
+#ifdef CAMERA_TEST_CLOCK
+    camera_us = on && use_camera_clock ? __real_xiaotai_time_us() : 0;
+#endif
     if (on) {
         assert(!powered);
         ++powered;
@@ -87,9 +119,38 @@ static const xiaotai_camera_t *camera(void *p, size_t i)
     if (camera_desc.formats) c.desc = camera_desc;
     return i ? NULL : &c;
 }
+#ifdef CAMERA_TEST_PLAYOUT
+static xiaotai_err_t speaker_ok(void *p) { (void)p; return XIAOTAI_OK; }
+static xiaotai_err_t speaker_volume(void *p, uint8_t v) { (void)p; (void)v; return XIAOTAI_OK; }
+static xiaotai_err_t speaker_write(void *p, void *data, size_t n)
+{
+    (void)p;
+    (void)data;
+    (void)n;
+    xiaotai_delay_ms(5);
+    return XIAOTAI_OK;
+}
+
+static const xiaotai_audio_output_t *speaker(void *p, size_t i)
+{
+    (void)p;
+    static const xiaotai_audio_output_t out = {
+        .desc = {.rate_hz = 16000, .channels = 1, .encoding = XIAOTAI_AUDIO_PCM16},
+        .info = {.max_write_frames = 160, .flags = XIAOTAI_AUDIO_OUTPUT_PACED},
+        .open = speaker_ok, .close = speaker_ok, .write = speaker_write, .set_volume = speaker_volume,
+    };
+    return i ? NULL : &out;
+}
+#endif
+
 const xiaotai_board_ops_t *xiaotai_board_selected(void)
 {
-    static const xiaotai_board_ops_t board = {.camera = camera};
+    static const xiaotai_board_ops_t board = {
+        .camera = camera,
+#ifdef CAMERA_TEST_PLAYOUT
+        .audio_output = speaker,
+#endif
+    };
     return &board;
 }
 

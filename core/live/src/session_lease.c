@@ -169,10 +169,23 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     rtc_gen = g_live.fg_rtc_gen;
     rtc_started = g_live.fg_rtc_started;
     const bool guarded = live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE;
-    if (guarded) ++g_sess.view_depth;
+    if (guarded) {
+        ++g_sess.view_depth;
+        /* Remote closure, command failure and system teardown bypass the
+         * explicit leave handler. Revoke uplink before publishing ROOM_END.
+         * The owner serializes teardown. Never wait on a loan under live_lock. */
+        if (rtc_gen && g_live.room.phase != ROOM_LEAVING &&
+            live_snap_locked()->room.state == XIAOTAI_UI_SESSION_ACTIVE) {
+            const xiaotai_live_media_ops_t media = *live_media_ops();
+            live_lock_release();
+            if (media.set_capture) (void)media.set_capture(rtc_gen, false);
+            live_lock_acquire();
+        }
+    }
     g_live.fg_rtc_gen = 0U;
     g_live.fg_rtc_started = false;
     if (live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE) {
+        live_sess_hold_final_audio_locked(rtc_gen);
         biz_gen = live_snap_locked()->ai.generation;
         if (rtc_gen != 0U && rtc_started && worker_live(g_live.ai.worker)) {
             g_live.ai.cancel_drain_rtc_gen = rtc_gen;

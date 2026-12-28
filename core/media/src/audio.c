@@ -114,7 +114,41 @@ static bool close_filter(media_session_t *s)
 }
 #endif
 
-static bool capture_pcm(media_session_t *s, unsigned epoch)
+/* Only the input worker owns these buffers. Preserve AEC cadence and
+ * priming, but never carry a partial mic block or pending output across a
+ * privacy boundary. The decimator primes itself from the first new sample. */
+static void capture_boundary(media_session_t *s, xiaotai_media_bridge_t *bridge)
+{
+    xiaotai_media_down2_reset(&bridge->down);
+#if MEDIA_HAS_DEVICES
+    media_aec_t *a = s->aec;
+    if (a) {
+        memset(a->samples, 0, a->filled * sizeof(int16_t));
+        memset(a->samples + a->block, 0, a->filled * sizeof(int16_t));
+        memset(a->samples + 2 * a->block, 0, a->ready * sizeof(int16_t));
+    }
+#else
+    (void)s;
+#endif
+}
+
+#if MEDIA_HAS_DEVICES
+/* Incomplete samples cycle in steps of gcd(block, frame). Reserving
+ * the largest residue (448 for 512/320) covers every later read. */
+static size_t resume_lag(size_t block, size_t frame)
+{
+    size_t step = block;
+    while (frame) {
+        size_t next = step % frame;
+        step = frame;
+        frame = next;
+    }
+    return block - step;
+}
+#endif
+
+/* Number of filter or mic samples, right-aligned in the transmitted frame. */
+static size_t capture_pcm(media_session_t *s, unsigned epoch, bool resuming)
 {
     const size_t frame = XIAOTAI_MEDIA_BOARD_FRAME;
     const unsigned channels = s->mic->desc.channels;
@@ -142,28 +176,35 @@ static bool capture_pcm(media_session_t *s, unsigned epoch)
         if (a->failed) {
             media_lock();
             if (s->phase == RUNNING && epoch == s->epoch) {
-                media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
-                media_add(&s->diag.audio_drops, pending + 1 + lane->ready);
-                lane->ready = false;
+                media_add(&s->diag.audio_drops, pending + 1 + media_clear_capture_locked(s));
             }
             media_unlock();
             a->ready = a->filled = 0;
-            return false;
+            return 0;
         }
-        /* At most block - 1 samples are incomplete. Once primed, every
-         * subsequent read guarantees another full output frame. */
-        if (!a->primed && frame % a->block && a->ready + a->filled < frame + a->block - 1) return false;
+        size_t count = frame;
+        if (!a->primed && frame % a->block) {
+            size_t total = a->ready + a->filled;
+            if (resuming) {
+                /* Earlier synthetic ticks already covered whole frames. */
+                size_t lag = resume_lag(a->block, frame);
+                if (total <= lag) return 0;
+                count = total - lag;
+            } else if (total < frame + a->block - 1) return 0;
+        }
         a->primed = true;
-        memcpy(s->input, clean, frame * sizeof *clean);
-        a->ready -= frame;
-        memmove(clean, clean + frame, a->ready * sizeof *clean);
-        return true;
+        if (count < frame) memset(s->input, 0, (frame - count) * sizeof *clean);
+        memcpy(s->input + frame - count, clean, count * sizeof *clean);
+        a->ready -= count;
+        memmove(clean, clean + count, a->ready * sizeof *clean);
+        return count;
     }
 #else
     (void)epoch;
+    (void)resuming;
 #endif
     for (size_t i = 0; i < frame; ++i) s->input[i] = s->input[i * channels + s->slot];
-    return true;
+    return frame;
 }
 
 static bool pcm(const xiaotai_audio_desc_t *d)
@@ -270,14 +311,55 @@ static void capture_backoff(media_session_t *s, unsigned epoch, xiaotai_err_t er
     media_unlock();
 }
 
+static bool publish_capture_locked(media_session_t *s, const uint8_t *data, uint32_t stamp)
+{
+    media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
+    const unsigned capacity = sizeof s->capture_frames / sizeof s->capture_frames[0];
+    if (s->capture_count == s->capture_limit) {
+        media_add(&s->diag.audio_drops, 1);
+        /* Keep the newest audio unless the oldest slot is still on loan. */
+        if (lane->busy) return false;
+        media_pop_capture_locked(s);
+    }
+    const unsigned tail = (s->capture_head + s->capture_count) % capacity;
+    if (data) memcpy(s->capture_frames[tail].bytes, data, XIAOTAI_PCMA_UP_BYTES);
+    else memset(s->capture_frames[tail].bytes, xiaotai_media_alaw_encode_sample(0), XIAOTAI_PCMA_UP_BYTES);
+    s->capture_frames[tail].stamp = stamp;
+    ++s->capture_count;
+    lane->ready = true;
+    return true;
+}
+
+/* Commit once, after all unlocked processing. A privacy change during
+ * read, filtering or encoding invalidates the payload, never its clock.
+ * Synthetic ticks have no PCM and must not contribute to level or RMS. */
+static bool commit_capture(media_session_t *s, unsigned epoch, const uint8_t *data, bool priming, size_t valid)
+{
+    const uint32_t stamp = (uint32_t)(xiaotai_time_us() / 1000);
+    media_lock();
+    bool delivered = false;
+    if (s->phase == RUNNING && s->cfg.transmit) {
+        if (epoch != s->epoch) {
+            if (s->silence) publish_capture_locked(s, NULL, stamp);
+        } else if (data && !s->silence) {
+            measure(&s->input_energy, &s->diag.input_samples, &s->diag.input_rms,
+                    s->input + XIAOTAI_MEDIA_BOARD_FRAME - valid, valid);
+            delivered = publish_capture_locked(s, data, stamp);
+        } else if (data || priming) {
+            publish_capture_locked(s, NULL, stamp);
+        }
+    }
+    media_unlock();
+    return delivered;
+}
+
 static void capture(void *arg)
 {
     media_session_t *s = arg;
     const xiaotai_audio_input_t *m = s->mic;
     const size_t bytes = XIAOTAI_MEDIA_BOARD_FRAME * m->desc.channels * sizeof(int16_t);
-    unsigned settle = 0;
     uint32_t last = 0;
-    unsigned consec_read_err = 0;
+    unsigned consec_read_err = 0, immediate_reads = 0;
     int64_t next_err_log_us = 0;
     int64_t next_summary_us = 0;
     uint64_t slot_sum_sq[4] = {0};
@@ -287,16 +369,22 @@ static void capture(void *arg)
     uint32_t win_read_err = 0;
     uint32_t win_overruns = 0;
     uint32_t win_pub_cnt = 0;
+    unsigned filter_epoch = 0;
     xiaotai_media_bridge_t bridge = {0};
-    media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
     media_lock();
     while (s->phase == STARTING || s->launching) media_wait_locked(MEDIA_INPUT, XIAOTAI_WAIT_FOREVER);
+    bool resuming = s->resuming;
+    unsigned settle = s->settle_remaining;
     while (s->phase == RUNNING && !s->park_input) {
         unsigned epoch = s->epoch;
         bool transmit = s->cfg.transmit;
+        bool silence = s->silence;
         media_unlock();
+        if (epoch != filter_epoch) {
+            capture_boundary(s, &bridge);
+            filter_epoch = epoch;
+        }
         if (transmit && !bridge.open) {
-            settle = (m->info.settle_ms + 19U) / 20U;
             xiaotai_media_bridge_open(&bridge);
             if (!settle) last = overruns(m);
             next_summary_us = 0;
@@ -309,8 +397,13 @@ static void capture(void *arg)
             win_pub_cnt = 0;
         }
         size_t got = 0;
+        const int64_t read_start = xiaotai_time_us();
         xiaotai_err_t err = m->read(m->self, s->input, bytes, &got);
         bool bad = err || got != bytes;
+        /* A backlog can make every read immediately ready. Bound the run
+         * of synchronous AEC work without delaying normally paced reads. */
+        const bool immediate = !bad && transmit && s->aec && xiaotai_time_us() - read_start < 1000;
+        immediate_reads = immediate ? immediate_reads + 1U : 0U;
         bool settling = settle != 0;
         uint32_t delta = 0;
         if (transmit) {
@@ -358,34 +451,27 @@ static void capture(void *arg)
                 }
                 slot_samples += XIAOTAI_MEDIA_BOARD_FRAME;
             }
-            if (admit && capture_pcm(s, epoch)) {
-                for (size_t i = 0; i < XIAOTAI_MEDIA_BOARD_FRAME; ++i) {
+            /* Keep the physical read and reference clock running. Muted
+             * speech must not enter the stateful filter or its FIFO. */
+            if (admit && silence) memset(s->input, 0, bytes);
+            size_t valid = admit ? capture_pcm(s, epoch, resuming) : 0;
+            uint8_t data[XIAOTAI_PCMA_UP_BYTES];
+            size_t n = 0;
+#if MEDIA_HAS_DEVICES
+            if (s->aec && s->aec->failed) resuming = false;
+#endif
+            if (valid) {
+                resuming = false;
+                for (size_t i = XIAOTAI_MEDIA_BOARD_FRAME - valid; i < XIAOTAI_MEDIA_BOARD_FRAME; ++i) {
                     const int32_t v = s->input[i];
                     aec_out_sum_sq += (uint32_t)(v * v);
                 }
-                aec_out_samples += XIAOTAI_MEDIA_BOARD_FRAME;
-                uint8_t data[XIAOTAI_PCMA_UP_BYTES];
-                size_t n = 0;
+                aec_out_samples += valid;
                 xiaotai_media_bridge_uplink(&bridge, s->input, XIAOTAI_MEDIA_BOARD_FRAME, data, sizeof data, &n);
-                uint32_t stamp = (uint32_t)(xiaotai_time_us() / 1000);
-                media_lock();
-                bool current = s->phase == RUNNING && epoch == s->epoch;
-                if (current) {
-                    measure(&s->input_energy, &s->diag.input_samples, &s->diag.input_rms, s->input,
-                            XIAOTAI_MEDIA_BOARD_FRAME);
-                    if (lane->ready || lane->busy) media_add(&s->diag.audio_drops, 1);
-                }
-                bool publish = current && !lane->busy;
-                if (publish) {
-                    memcpy(s->encoded, data, n);
-                    lane->frame = (xiaotai_media_frame_t){XIAOTAI_FRAME_PCMA, s->encoded, n, stamp, false};
-                    lane->ready = true;
-                }
-                media_unlock();
-                if (publish) {
-                    ++win_pub_cnt;
-                    report_level(s, s->input, XIAOTAI_MEDIA_BOARD_FRAME, true);
-                }
+            }
+            if (transmit && commit_capture(s, epoch, n == sizeof data ? data : NULL, resuming, valid)) {
+                ++win_pub_cnt;
+                report_level(s, s->input + XIAOTAI_MEDIA_BOARD_FRAME - valid, valid, true);
             }
         }
         if (transmit) {
@@ -419,8 +505,13 @@ static void capture(void *arg)
             }
         }
         media_lock();
+        if (immediate_reads == 4U) {
+            immediate_reads = 0;
+            if (s->phase == RUNNING && !s->park_input && epoch == s->epoch) media_wait_locked(MEDIA_INPUT, 1);
+        }
     }
     xiaotai_media_bridge_close(&bridge);
+    s->settle_remaining = settle;
     s->capturing = false;
     media_unlock();
     media_finished(s);
@@ -725,6 +816,11 @@ static xiaotai_media_status_t open_input(media_session_t *s)
 #endif
     xiaotai_err_t err = s->mic->open(s->mic->self);
     if (err == XIAOTAI_ERR_INVALID_STATE) input_terminal = true;
+    /* A live output in the same nonzero group keeps the converter and
+     * its clock running. RX still closes to discard DMA, but only the
+     * unfinished part of the original cold settle interval remains. */
+    if (!s->speaker_open || !s->mic->info.group || s->mic->info.group != s->speaker->info.group)
+        s->settle_remaining = (s->mic->info.settle_ms + 19U) / 20U;
     s->mic_open = !err;
     return media_error(err);
 }
@@ -792,11 +888,12 @@ static xiaotai_media_status_t start_reader(media_session_t *s)
 }
 
 /* The epoch alone cannot date samples queued below read(). Park the reader,
- * then use the HAL close/drop guarantee. A shared clock keeps capture alive
- * until the last part closes, so park and cycle that output as well. */
+ * then use the HAL close/drop guarantee. For an in-call unmute only
+ * cycle the input. PTT keeps its existing full group restart. */
 xiaotai_media_status_t media_refresh_capture_locked(media_session_t *s)
 {
-    bool shared = s->speaker && s->mic->info.group && s->mic->info.group == s->speaker->info.group;
+    s->resuming = s->cfg.transmit;
+    bool shared = !s->resuming && s->speaker && s->mic->info.group && s->mic->info.group == s->speaker->info.group;
     if (input_terminal || (shared && xt_output_terminal())) return XIAOTAI_MEDIA_IO;
     s->park_input = true;
     s->park_output = shared;

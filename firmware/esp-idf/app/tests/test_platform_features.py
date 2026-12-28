@@ -20,7 +20,7 @@ COMPONENTS = ("api identity media call ai_chat intercom protocol contacts desk b
 
 
 class PlatformFeatures(unittest.TestCase):
-    def configure(self, sdk, bits, zero="0"):
+    def configure(self, sdk, bits, zero="0", board=""):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()
             gen = work / "generated"
@@ -28,6 +28,7 @@ class PlatformFeatures(unittest.TestCase):
             (gen / "xiaotai_board_gen.c").touch()
             config = ["set(XIAOTAI_GENERATED_BOARD ON)", "set(XIAOTAI_UI_STACK lvgl)",
                       "set(XIAOTAI_COMPONENTS " + " ".join("xiaotai_" + c for c in COMPONENTS) + ")"]
+            config.append(f'set(XIAOTAI_BOARD_ID "{board}")')
             for name, bit in zip(FEATURES, bits):
                 config.append(f"set(XIAOTAI_FEATURE_{name} {zero if bit == '0' else bit})")
             (gen / "xiaotai_3_0.cmake").write_text("\n".join(config) + "\n")
@@ -59,6 +60,10 @@ class PlatformFeatures(unittest.TestCase):
                 src = path.relative_to(ROOT).as_posix()
                 sources.add(src)
                 args = shlex.split(item["command"])
+                budget = {arg for arg in args if arg.startswith("-DXIAOTAI_MJPEG_VIEW_FPS=")}
+                fast = (sdk == "esp-idf" and board == "lckfb-szpi-esp32s3" and
+                        (bits or "111111")[4] == "1" and src.startswith("core/media/"))
+                self.assertEqual(budget, {"-DXIAOTAI_MJPEG_VIEW_FPS=12"} if fast else set(), src)
                 flags = {arg for arg in args if arg.startswith("-DXIAOTAI_FEATURE_")}
                 if src.startswith(("core/", "app/", "net/api/", "assembly/")):
                     self.assertEqual(flags, expected, src)
@@ -87,6 +92,12 @@ class PlatformFeatures(unittest.TestCase):
             else:
                 self.assertEqual("net/rtc/src/rtc_loopback.c" in sources, "1" in (call, wechat, video))
             return sources
+
+    def test_view_budget(self):
+        for board in ("lckfb-szpi-esp32s3", "m5stack-cores3-lite", "waveshare-esp32p4-touch-lcd-43c-v10"):
+            for bits in ("111111", "111101"):
+                with self.subTest(board=board, bits=bits):
+                    self.assertIn("core/media/src/video.c", self.configure("esp-idf", bits, board=board))
 
     def test_platforms(self):
         for sdk in ("esp-idf", "beken"):

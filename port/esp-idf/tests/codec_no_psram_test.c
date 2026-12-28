@@ -35,6 +35,11 @@ xiaotai_err_t codec_jpeg_destroy(jpeg_backend_t *e)
     return XIAOTAI_FAIL;
 }
 
+uint32_t codec_jpeg_alignment(void)
+{
+    return 16U;
+}
+
 int main(void)
 {
     const xiaotai_chip_cap_t *cap = codec_query();

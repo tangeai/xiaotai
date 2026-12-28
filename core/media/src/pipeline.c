@@ -145,24 +145,36 @@ xiaotai_media_status_t media_spawn(media_session_t *s, const char *name, xiaotai
      * on their stacks; on boards with external RAM place their stacks in BULK
      * to preserve internal SRAM, and keep INTERNAL on internal-only boards. */
     const bool has_ext = xiaotai_mem_has_external();
-#if !defined(XIAOTAI_MEDIA_STREAM_IO) || !XIAOTAI_MEDIA_STREAM_IO
-    const bool camera_bulk = (fn == media_camera_task) && has_ext;
-#endif
-    const xiaotai_task_config_t cfg = {.name = name,
-                                       .entry = fn,
-                                       .arg = s,
-#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
-                                       .stack_bytes = 256U * 1024U,
-#else
-                                       .stack_bytes = camera_bulk ? 9216U : 6144U,
-#endif
-                                       .stack = has_ext ? XIAOTAI_MEM_BULK : XIAOTAI_MEM_INTERNAL,
-                                       .priority = 5,
-                                       .core = XIAOTAI_CORE_ANY};
+    /* S9: input/output must preempt even a continually ready RTC owner.
+     * Separate creation sites keep both priorities visible to the inventory. */
     media_lock();
     ++s->workers;
     media_unlock();
-    xiaotai_err_t err = xiaotai_task_create(&cfg, &task);
+    xiaotai_err_t err;
+    if (fn == media_camera_task) {
+        const xiaotai_task_config_t camera = {
+            .name = name, .entry = media_camera_task, .arg = s, .priority = 5U,
+#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
+            .stack_bytes = 256U * 1024U, .core = XIAOTAI_CORE_ANY,
+#else
+            .stack_bytes = has_ext ? 9216U : 6144U, .core = 1,
+#endif
+            .stack = has_ext ? XIAOTAI_MEM_BULK : XIAOTAI_MEM_INTERNAL,
+        };
+        err = xiaotai_task_create(&camera, &task);
+    } else {
+        const xiaotai_task_config_t audio = {
+            .name = name, .entry = fn, .arg = s, .priority = 7U,
+#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
+            .stack_bytes = 256U * 1024U,
+#else
+            .stack_bytes = 6144U,
+#endif
+            .stack = has_ext ? XIAOTAI_MEM_BULK : XIAOTAI_MEM_INTERNAL,
+            .core = XIAOTAI_CORE_ANY,
+        };
+        err = xiaotai_task_create(&audio, &task);
+    }
     if (err) {
         media_lock();
         --s->workers;
@@ -291,6 +303,12 @@ xiaotai_media_status_t xiaotai_media_prepare_audio_profile(uint64_t g, const xia
         dispose(s);
         return result;
     }
+    /* Freeze capacity before PTT can change transmit. Rooms start listening
+     * and must keep the newest block only, including after a re-open. */
+    const bool preview = cfg->video == XIAOTAI_VIDEO_MJPEG && !s->cfg.down_video && cfg->decode_audio;
+    const bool voice = policy == XIAOTAI_PLAYBACK_CONTINUOUS && cfg->transmit && cfg->playback &&
+                       !cfg->video && !cfg->down_video;
+    s->capture_limit = preview || voice ? sizeof s->capture_frames / sizeof s->capture_frames[0] : 1U;
     media_lock();
     active = s;
     return leave(XIAOTAI_MEDIA_OK);
@@ -395,11 +413,21 @@ xiaotai_media_status_t xiaotai_media_start(uint64_t g)
 #if !defined(XIAOTAI_MEDIA_STREAM_IO) || !XIAOTAI_MEDIA_STREAM_IO
 static void set_silence_locked(media_session_t *s, bool silence)
 {
-    if (s->silence == silence) return;
+    if (!silence && !s->silence) return;
+    /* A repeated mute can coincide with a borrowed silent frame. The
+     * caller must be able to release its transport hold on return. */
     media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
     while (lane->busy) media_pause_locked();
+    if (s->silence == silence) return;
     ++s->epoch;
-    lane->ready = false;
+    media_clear_capture_locked(s);
+    /* A read may predate unmute even when it starts after the switch.
+     * The controller drains the reader and retires the device backlog and
+     * filter handle. A closed capture gate already does this on reopen. */
+    if (!silence && s->phase == RUNNING && s->cfg.transmit && media_refresh_capture_locked(s)) {
+        s->inputs_io = s->io = true;
+        return;
+    }
     if (silence || !s->inputs_io) s->silence = silence;
 }
 
@@ -464,14 +492,19 @@ xiaotai_media_status_t xiaotai_media_set_capture(uint64_t g, bool transmit)
         ++s->epoch;
         s->cfg.transmit = transmit;
         media_wake(MEDIA_INPUT);
+        media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
         xt_stream_gate(s, transmit);
-#endif
-        media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
         lane->ready = false;
+        /* A concurrent input switch can be waiting on the very same loan.
+         * Binary control notifications cannot be shared between waiters. */
+        while (lane->busy) media_wait_locked(MEDIA_CAPTURE_DRAIN, XIAOTAI_WAIT_FOREVER);
+#else
+        media_clear_capture_locked(s);
         /* Fence publication immediately, but let an admitted device counter
          * sample commit before returning or establishing a fresh baseline. */
         while (lane->busy || s->sampling_overruns) media_pause_locked();
+#endif
     }
     return leave(XIAOTAI_MEDIA_OK);
 }
@@ -716,6 +749,9 @@ xiaotai_frame_result_t xiaotai_media_take(uint64_t g, xiaotai_frame_kind_t kind,
     if (kind == XIAOTAI_FRAME_VIDEO && !xt_stream_publishing(s)) return finish(XIAOTAI_FRAME_INACTIVE);
     if (!lane->busy && !lane->ready) xt_stream_peek(s, kind);
 #else
+    /* Refresh drops the lock while joining the reader. Keep the drained
+     * audio lane free until the controller retires the old slots. */
+    if (kind == XIAOTAI_FRAME_AUDIO && s->park_input) return finish(XIAOTAI_FRAME_AGAIN);
     if (kind == XIAOTAI_FRAME_VIDEO && (s->video_off || s->inputs_changing))
         return finish(XIAOTAI_FRAME_INACTIVE);
 #endif
@@ -725,8 +761,12 @@ xiaotai_frame_result_t xiaotai_media_take(uint64_t g, xiaotai_frame_kind_t kind,
     lane->ready = false;
 #if !defined(XIAOTAI_MEDIA_STREAM_IO) || !XIAOTAI_MEDIA_STREAM_IO
     /* Only the admitted uplink copy is silenced. Keep capture and AEC live. */
-    if (kind == XIAOTAI_FRAME_AUDIO && s->silence)
-        memset(s->encoded, xiaotai_media_alaw_encode_sample(0), lane->frame.size);
+    if (kind == XIAOTAI_FRAME_AUDIO) {
+        uint8_t *bytes = s->capture_frames[s->capture_head].bytes;
+        if (s->silence) memset(bytes, xiaotai_media_alaw_encode_sample(0), XIAOTAI_PCMA_UP_BYTES);
+        lane->frame = (xiaotai_media_frame_t){XIAOTAI_FRAME_PCMA, bytes, XIAOTAI_PCMA_UP_BYTES,
+                                              s->capture_frames[s->capture_head].stamp, false};
+    }
 #endif
     expect_locked(s, kind);
     media_unlock();
@@ -738,8 +778,16 @@ xiaotai_frame_result_t xiaotai_media_take(uint64_t g, xiaotai_frame_kind_t kind,
     }
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
     xt_stream_retire(s, kind, result);
+#else
+    if (kind == XIAOTAI_FRAME_AUDIO) {
+        media_pop_capture_locked(s);
+        lane->ready = s->capture_count != 0;
+    }
 #endif
     lane->busy = false;
+#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
+    if (kind == XIAOTAI_FRAME_AUDIO) media_wake(MEDIA_CAPTURE_DRAIN);
+#endif
     if (kind == XIAOTAI_FRAME_VIDEO) media_wake(MEDIA_CAMERA);
     media_wake(MEDIA_CONTROL);
     return finish(result);

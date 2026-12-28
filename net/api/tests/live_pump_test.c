@@ -87,6 +87,17 @@ static atomic_uint s_last_sent_video_stream;
 static atomic_uint s_last_sent_audio_ts;
 static atomic_uint s_last_sent_video_ts;
 static atomic_bool s_last_sent_video_key;
+static atomic_bool s_hold_video_send;
+static xiaotai_signal_t s_video_send_entered, s_video_send_release;
+static atomic_bool s_record_audio_fifo, s_supply_silence;
+static atomic_uint s_fifo_count;
+static uint32_t s_fifo_ts[32];
+static int64_t s_send_us[32];
+static atomic_bool s_block_audio, s_end_in_send;
+static uint8_t s_fifo_byte[32];
+static atomic_uint s_take_audio_burst_rem;
+static atomic_uint s_take_audio_burst_seq;
+static atomic_uint s_take_audio_again_cnt;
 static atomic_uint s_sub_audio_calls;
 static atomic_uint s_last_sub_audio_stream;
 static atomic_bool s_last_sub_audio_on;
@@ -111,7 +122,27 @@ static atomic_uint_least64_t s_last_submit_gen;
 static atomic_uint s_last_submit_ts;
 static atomic_bool s_last_submit_key;
 static atomic_bool s_hold_in_submit;
-static atomic_bool s_fail_next_pump_task;
+static atomic_bool s_fail_next_pump_task, fail_owner, defer_owner;
+static xiaotai_task_fn_t real_owner;
+static atomic_uint pause_audio;
+static void delayed_owner(void *arg)
+{
+    assert(xiaotai_signal_take(&s_hold_release, 3000));
+    real_owner(arg);
+}
+static atomic_uint held_checks;
+void live_pump_test_held_pending(bool pending)
+{
+    assert(!pending);
+    atomic_fetch_add(&held_checks, 1);
+}
+void live_pump_test_audio_window(unsigned phase)
+{
+    if (atomic_compare_exchange_strong(&pause_audio, &phase, 0)) {
+        xiaotai_signal_give(&s_hold_entered);
+        assert(xiaotai_signal_take(&s_hold_release, 3000));
+    }
+}
 static atomic_uint s_live_pump_task_creates;
 static atomic_uint s_cloud_rtc_task_creates;
 static atomic_uint s_cloud_renew_task_creates;
@@ -130,13 +161,22 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *config, xi
     if (config && config->name) {
         if (strcmp(config->name, "live_pump") == 0) {
             assert(config->stack == XIAOTAI_MEM_BULK);
+            assert(config->priority == 6U);
             atomic_fetch_add(&s_live_pump_task_creates, 1U);
             if (atomic_exchange(&s_fail_next_pump_task, false)) {
                 return XIAOTAI_ERR_NO_MEM;
             }
         } else if (strcmp(config->name, "cloud_rtc") == 0) {
             assert(config->stack == XIAOTAI_MEM_BULK);
+            assert(config->priority == 6U);
             atomic_fetch_add(&s_cloud_rtc_task_creates, 1U);
+            if (atomic_exchange(&fail_owner, false)) return XIAOTAI_ERR_NO_MEM;
+            if (atomic_exchange(&defer_owner, false)) {
+                xiaotai_task_config_t delayed = *config;
+                real_owner = config->entry;
+                delayed.entry = delayed_owner;
+                return __real_xiaotai_task_create(&delayed, task);
+            }
         } else if (strcmp(config->name, "cloud_renew") == 0) {
             assert(config->stack == XIAOTAI_MEM_BULK);
             atomic_fetch_add(&s_cloud_renew_task_creates, 1U);
@@ -150,6 +190,9 @@ xiaotai_frame_result_t __real_xiaotai_media_take(uint64_t generation, xiaotai_fr
 xiaotai_frame_result_t __wrap_xiaotai_media_take(uint64_t generation, xiaotai_frame_kind_t kind,
                                                  xiaotai_frame_sink_t sink)
 {
+#ifdef AUDIO_ONLY_REPLAY
+    assert(kind == XIAOTAI_FRAME_AUDIO);
+#endif
     atomic_fetch_add(&s_take_calls, 1U);
     if (pthread_equal(pthread_self(), s_business_thread) ||
         (atomic_load(&s_owner_set) && pthread_equal(pthread_self(), s_owner_thread))) {
@@ -169,6 +212,27 @@ xiaotai_frame_result_t __wrap_xiaotai_media_take(uint64_t generation, xiaotai_fr
         };
         xiaotai_frame_result_t r = sink(generation, &frame);
         atomic_store(&s_take_held_sink_result, (int)r);
+        return r;
+    }
+    if (kind == XIAOTAI_FRAME_AUDIO && atomic_load(&s_take_audio_burst_rem) > 0U) {
+        const unsigned seq = atomic_fetch_add(&s_take_audio_burst_seq, 1U);
+        uint8_t pcm[XIAOTAI_PCMA_UP_BYTES];
+        memset(pcm, atomic_load(&s_supply_silence) ? 0xd5 : (uint8_t)(0x40U + (seq & 0x3FU)), sizeof(pcm));
+        xiaotai_media_frame_t frame = {
+            .format = XIAOTAI_FRAME_PCMA,
+            .data = pcm,
+            .size = sizeof(pcm),
+            .timestamp_ms = 9000U + seq * 20U,
+            .key = false,
+        };
+        xiaotai_frame_result_t r = sink(generation, &frame);
+        if (r == XIAOTAI_FRAME_OK) {
+            atomic_fetch_add(&s_take_audio_delivered, 1U);
+        } else if (r == XIAOTAI_FRAME_AGAIN) {
+            atomic_fetch_add(&s_take_audio_again_cnt, 1U);
+        }
+        /* The pipeline consumes the frame even when the sink returns AGAIN. */
+        atomic_fetch_sub(&s_take_audio_burst_rem, 1U);
         return r;
     }
     if (kind == XIAOTAI_FRAME_AUDIO && atomic_exchange(&s_take_supply_audio, false)) {
@@ -249,7 +313,7 @@ xiaotai_frame_result_t __wrap_xiaotai_media_submit(uint64_t generation, const xi
 static void mock_http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
 {
     (void)ctx;
-    const char *body = "{\"code\":200,\"data\":{\"peer_id\":\"agent\",\"token\":\"access\"}}";
+    const char *body = "{\"code\":200,\"data\":{\"peer_id\":\"agent\",\"device_id\":\"peer\",\"token\":\"access\"}}";
     if (strstr(q->url, "/services")) {
         body = "{\"device-srv\":\"http://dev.test\",\"call-srv\":\"http://call.test\","
                "\"ai-srv\":\"http://ai.test\",\"tirtc-srv\":\"http://rtc.test\",\"mqtt-srv\":\"mqtt://broker.test\"}";
@@ -275,7 +339,7 @@ static xiaotai_err_t rtc_start_cb(void *self, const xiaotai_rtc_start_t *o,
     return XIAOTAI_OK;
 }
 
-static atomic_bool hold_poll;
+static atomic_bool hold_poll, invalid_end;
 static _Thread_local bool waiting_control;
 void __real_xiaotai_delay_ms(uint32_t);
 void __wrap_xiaotai_delay_ms(uint32_t ms)
@@ -286,6 +350,14 @@ void __wrap_xiaotai_delay_ms(uint32_t ms)
 
 static unsigned rtc_poll_cb(void *self)
 {
+    if (atomic_exchange(&invalid_end, false)) {
+        static const uint8_t end[] = "{\"method\":\"end_session\"}";
+        /* An old connection and invalid JSON with a trailing NUL must
+         * both leave this run open, just as in the business decoder. */
+        s_rtc_up.on_command(s_rtc_up.ctx, 8, 0x2100, end, sizeof end - 1);
+        s_rtc_up.on_command(s_rtc_up.ctx, 7, 0x2100, end, sizeof end);
+        xiaotai_signal_give(&s_hold_entered);
+    }
     if (atomic_exchange(&hold_poll, false)) {
         xiaotai_signal_give(&s_hold_entered);
         assert(xiaotai_signal_take(&s_hold_release, 4000));
@@ -372,12 +444,35 @@ static xiaotai_err_t rtc_send_cb(void *self, xiaotai_rtc_conn_t conn, const xiao
     (void)conn;
     (void)detail;
     if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO) {
-        assert(size == XIAOTAI_PCMA_UP_BYTES && data[0] == 0x33);
+        if (atomic_load(&s_record_audio_fifo)) {
+            assert(size == XIAOTAI_PCMA_UP_BYTES);
+            const unsigned idx = atomic_load(&s_fifo_count);
+            assert(idx < sizeof(s_fifo_ts) / sizeof(s_fifo_ts[0]));
+            s_fifo_ts[idx] = wire->timestamp_ms;
+            s_send_us[idx] = xiaotai_time_us();
+            s_fifo_byte[idx] = data[0];
+            if (atomic_exchange(&s_block_audio, false)) {
+                xiaotai_signal_give(&s_hold_entered);
+                assert(xiaotai_signal_take(&s_hold_release, 3000));
+            }
+            if (atomic_exchange(&s_end_in_send, false)) {
+                static const uint8_t end[] = "{\"method\":\"end_session\"}";
+                s_rtc_up.on_command(s_rtc_up.ctx, conn, 0x2100, end, sizeof end - 1);
+            }
+            for (size_t i = 0; i < size; ++i) assert(data[i] == s_fifo_byte[idx]);
+            atomic_store(&s_fifo_count, idx + 1U);
+        } else {
+            assert(size == XIAOTAI_PCMA_UP_BYTES && data[0] == 0x33);
+        }
         atomic_store(&s_last_sent_audio_stream, wire->stream);
         atomic_store(&s_last_sent_audio_ts, wire->timestamp_ms);
         atomic_fetch_add(&s_sent_audio, 1U);
     } else {
         assert(wire->media == XIAOTAI_RTC_MEDIA_VIDEO && wire->codec == XIAOTAI_RTC_VIDEO_H264);
+        if (atomic_exchange(&s_hold_video_send, false)) {
+            xiaotai_signal_give(&s_video_send_entered);
+            assert(xiaotai_signal_take(&s_video_send_release, 3000));
+        }
         atomic_store(&s_last_sent_video_stream, wire->stream);
         atomic_store(&s_last_sent_video_ts, wire->timestamp_ms);
         atomic_store(&s_last_sent_video_key, wire->key);
@@ -425,6 +520,7 @@ xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config
         .uninit = rtc_uninit_cb,
         .poll = rtc_poll_cb,
         .connect_service = rtc_connect_service_cb,
+        .connect = rtc_connect_service_cb,
         .disconnect = rtc_disconnect_cb,
         .send = rtc_send_cb,
         .subscribe_audio = rtc_subscribe_audio_cb,
@@ -480,6 +576,100 @@ static void wait_u32(atomic_uint *counter, unsigned target)
     assert(atomic_load(counter) == target);
 }
 
+static void produce_audio_burst(unsigned count)
+{
+    atomic_store(&s_take_audio_burst_rem, count);
+    const int64_t deadline = xiaotai_time_us() + 3000000LL;
+    while (atomic_load(&s_take_audio_burst_rem)) {
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(1);
+    }
+}
+
+/* Exercise the PCMA boundary shared by calls and live view. The media
+ * silence fence cannot revoke frames already copied into the RTC FIFO. */
+static void check_silence_tail(uint64_t gen, bool video_busy, bool hold)
+{
+    atomic_store(&s_fifo_count, 0U);
+    atomic_store(&s_take_audio_burst_seq, 0U);
+    atomic_store(&s_take_audio_again_cnt, 0U);
+    atomic_store(&s_record_audio_fifo, true);
+    if (video_busy) {
+        atomic_store(&s_hold_video_send, true);
+        atomic_store(&s_take_supply_video_idr, true);
+        assert(xiaotai_signal_take(&s_video_send_entered, 3000));
+    } else {
+        atomic_store(&hold_poll, true);
+        s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+        assert(xiaotai_signal_take(&s_hold_entered, 3000));
+    }
+
+    produce_audio_burst(8U);
+    assert(!atomic_load(&s_take_audio_again_cnt) && !atomic_load(&s_fifo_count));
+    if (hold) {
+        uint64_t ticket = 0, other = 42;
+        assert(CS(rtc_hold_audio)(0, &other) == XIAOTAI_ERR_INVALID_ARG);
+        assert(CS(rtc_hold_audio)(gen, NULL) == XIAOTAI_ERR_INVALID_ARG);
+        assert(CS(rtc_hold_audio)(gen - 1, &other) == XIAOTAI_ERR_INVALID_STATE);
+        assert(!CS(rtc_hold_audio)(gen, &ticket) && ticket);
+        const int64_t cut = xiaotai_time_us();
+        assert(CS(rtc_hold_audio)(gen, &other) == XIAOTAI_ERR_BUSY && other == 42);
+        assert(CS(rtc_resume_audio)(0, ticket) == XIAOTAI_ERR_INVALID_ARG);
+        assert(CS(rtc_resume_audio)(gen, 0) == XIAOTAI_ERR_INVALID_ARG);
+        assert(CS(rtc_resume_audio)(gen + 1, ticket) == XIAOTAI_ERR_INVALID_STATE);
+        assert(CS(rtc_resume_audio)(gen, ticket + 1) == XIAOTAI_ERR_INVALID_STATE);
+        produce_audio_burst(1U);
+        assert(atomic_load(&s_take_audio_again_cnt) == 1U);
+        atomic_store(&s_supply_silence, true);
+        assert(!CS(rtc_resume_audio)(gen, ticket));
+        produce_audio_burst(1U);
+        xiaotai_signal_give(video_busy ? &s_video_send_release : &s_hold_release);
+        wait_u32(&s_fifo_count, 1);
+        assert(s_fifo_ts[0] == 9180 && s_fifo_byte[0] == 0xd5 && s_send_us[0] >= cut);
+        atomic_store(&s_supply_silence, false);
+        atomic_store(&s_block_audio, true);
+        produce_audio_burst(1U);
+        assert(xiaotai_signal_take(&s_hold_entered, 3000));
+        produce_audio_burst(8U);
+        assert(!CS(rtc_hold_audio)(gen, &other) && other && other != ticket);
+        const int64_t second = xiaotai_time_us();
+        assert(CS(rtc_resume_audio)(gen, ticket) == XIAOTAI_ERR_INVALID_STATE);
+        atomic_store(&s_supply_silence, true);
+        assert(!CS(rtc_resume_audio)(gen, other));
+        assert(CS(rtc_resume_audio)(gen, other) == XIAOTAI_ERR_INVALID_STATE);
+        produce_audio_burst(1U);
+        xiaotai_signal_give(&s_hold_release);
+        wait_u32(&s_fifo_count, 3);
+        assert(s_fifo_ts[1] == 9200 && s_fifo_byte[1] == 0x4a && s_send_us[1] <= second);
+        assert(s_fifo_ts[2] == 9380 && s_fifo_byte[2] == 0xd5 && s_send_us[2] >= second);
+        atomic_store(&s_supply_silence, false);
+        produce_audio_burst(1U);
+        wait_u32(&s_fifo_count, 4);
+        assert(s_fifo_ts[3] == 9400 && s_fifo_byte[3] == 0x54);
+        atomic_store(&s_record_audio_fifo, false);
+        return;
+    }
+    atomic_store(&s_supply_silence, true);
+    produce_audio_burst(1U); /* The first silent block meets a full queue. */
+    assert(atomic_load(&s_take_audio_again_cnt) == 1U);
+    xiaotai_signal_give(video_busy ? &s_video_send_release : &s_hold_release);
+    wait_u32(&s_fifo_count, 8U);
+    for (unsigned i = 0; i < 8U; ++i) {
+        assert(s_fifo_ts[i] == 9000U + 20U * i && s_fifo_byte[i] == 0x40U + i);
+    }
+    /* One missing block makes a 40 ms timestamp gap. After recovery,
+     * every new silent block must arrive at its original 20 ms cadence. */
+    for (unsigned i = 8U; i < 16U; ++i) {
+        produce_audio_burst(1U);
+        wait_u32(&s_fifo_count, i + 1U);
+        assert(s_fifo_byte[i] == 0xd5);
+        assert(s_fifo_ts[i] - s_fifo_ts[i - 1U] == (i == 8U ? 40U : 20U));
+    }
+    assert(atomic_load(&s_take_audio_again_cnt) == 1U);
+    atomic_store(&s_supply_silence, false);
+    atomic_store(&s_record_audio_fifo, false);
+}
+
 static void stop_rtc_and_drain(xiaotai_cloud_service_session *s, uint64_t gen)
 {
     while (CS(rtc_start)(s, RTC(IDLE), gen) == XIAOTAI_ERR_BUSY) {
@@ -523,6 +713,37 @@ static void *get_provider(void *out)
     return NULL;
 }
 
+/* Keep RTC connected after stopping the pump. A full FIFO must never
+ * survive even when the first backend send is still in progress. */
+static void stop_with_backlog(uint64_t gen, bool remote)
+{
+    atomic_store(&s_fifo_count, 0);
+    atomic_store(&s_take_audio_burst_seq, 0);
+    atomic_store(&s_take_audio_again_cnt, 0);
+    atomic_store(&s_record_audio_fifo, true);
+    atomic_store(&s_block_audio, true);
+    produce_audio_burst(1);
+    assert(xiaotai_signal_take(&s_hold_entered, 3000));
+    produce_audio_burst(8);
+    assert(!atomic_load(&s_take_audio_again_cnt));
+    if (remote) atomic_store(&s_end_in_send, true);
+    else assert(!s_pump.stop(gen));
+    for (int i = 0; i < 2; ++i) {
+        atomic_store(&hold_poll, true);
+        xiaotai_signal_give(&s_hold_release);
+        s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+        assert(xiaotai_signal_take(&s_hold_entered, 3000));
+    }
+    fprintf(stderr, "after pump stop: %u sends\n", atomic_load(&s_fifo_count));
+    assert(atomic_load(&s_fifo_count) == 1 && s_fifo_ts[0] == 9000);
+    uint64_t ticket;
+    assert(CS(rtc_hold_audio)(gen, &ticket) == XIAOTAI_ERR_INVALID_STATE);
+    atomic_store(&s_record_audio_fifo, false);
+    xiaotai_signal_give(&s_hold_release);
+    if (remote) assert(!s_pump.stop(gen));
+    assert(s_pump.stop(gen) == XIAOTAI_ERR_INVALID_STATE);
+}
+
 int main(void)
 {
     s_business_thread = pthread_self();
@@ -534,6 +755,8 @@ int main(void)
     assert(xiaotai_signal_init(&s_owner_check_done) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&s_aba_entered) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&s_aba_release) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&s_video_send_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&s_video_send_release) == XIAOTAI_OK);
 
     static const xiaotai_module_t mod = {.name = "live_pump_test", .init = fw_init};
     static const xiaotai_module_t *mods[] = {&mod};
@@ -581,6 +804,23 @@ int main(void)
     };
     assert(CS(session_login)(s, &login, 1000) == XIAOTAI_OK);
 
+#ifdef AUDIO_ONLY_REPLAY
+    for (uint64_t g = 1; g <= 2; ++g) {
+        xiaotai_cloud_service_access peer = {0};
+        assert(!CS(call_info)(s, "peer", "abc", &peer));
+        assert(!CS(rtc_start)(s, RTC(DIAL), g));
+        expect_rtc(g, RTC(READY));
+        assert(!pump.start(g, 10, 0));
+        assert(!CS(rtc_connect)(s, g, peer.ref));
+        expect_rtc(g, RTC(CONNECTED));
+        assert(pump.stop(g + 1) == XIAOTAI_ERR_INVALID_STATE);
+        stop_with_backlog(g, false);
+        stop_rtc_and_drain(s, g);
+        expect_rtc(g, RTC(ENDED));
+        expect_rtc(g, RTC(CLOSED));
+    }
+    goto cleanup;
+#endif
     /* ---- Case 1 & 2: single bind, CONNECTED gate, uplink + downlink ---- */
     xiaotai_cloud_service_access access = {0};
     assert(CS(ai_access)(s, &access) == XIAOTAI_OK);
@@ -827,7 +1067,7 @@ int main(void)
     assert(atomic_load(&s_last_submit_gen) == 6U);
 
     /* Normal stop(6) drains and closes gen 6 cleanly. */
-    assert(pump.stop(6) == XIAOTAI_OK);
+    stop_with_backlog(6, false);
     assert(pump.stop(6) == XIAOTAI_ERR_INVALID_STATE);
     stop_rtc_and_drain(s, 6);
     expect_rtc(6, RTC(ENDED));
@@ -1065,19 +1305,65 @@ int main(void)
     xiaotai_delay_ms(25U);
     assert(atomic_load(&s_submit_audio) == sub_a_dial + 1U);
 
-    assert(pump.stop(18) == XIAOTAI_OK);
+    atomic_store(&invalid_end, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    assert(xiaotai_signal_take(&s_hold_entered, 3000));
+    uint64_t active_ticket;
+    assert(!CS(rtc_hold_audio)(18, &active_ticket));
+    assert(!CS(rtc_resume_audio)(18, active_ticket));
+    check_silence_tail(18, false, false);
+    check_silence_tail(18, false, true);
+    atomic_store(&s_record_audio_fifo, true);
+    atomic_store(&s_take_audio_again_cnt, 0);
+    for (unsigned phase = 1; phase <= 2; ++phase) {
+        uint64_t ticket;
+        atomic_store(&pause_audio, phase);
+        atomic_store(&s_take_audio_burst_rem, 1);
+        assert(xiaotai_signal_take(&s_hold_entered, 3000));
+        assert(!CS(rtc_hold_audio)(18, &ticket));
+        if (phase == 1) {
+            assert(CS(rtc_resume_audio)(18, ticket) == XIAOTAI_ERR_BUSY);
+            xiaotai_signal_give(&s_hold_release);
+            wait_u32(&s_take_audio_again_cnt, 1);
+        }
+        assert(!CS(rtc_resume_audio)(18, ticket));
+        if (phase == 2) xiaotai_signal_give(&s_hold_release);
+        /* A send can preempt the producer before it decrements the
+         * fixture counter. Never overwrite that outstanding request. */
+        const int64_t deadline = xiaotai_time_us() + 3000000LL;
+        while (atomic_load(&s_take_audio_burst_rem)) {
+            assert(xiaotai_time_us() < deadline);
+            xiaotai_delay_ms(1);
+        }
+        produce_audio_burst(1);
+        wait_u32(&s_fifo_count, 4 + phase);
+        assert(s_fifo_ts[3 + phase] == 9400 + phase * 40);
+    }
+    atomic_store(&s_record_audio_fifo, false);
+    stop_with_backlog(18, true);
     stop_rtc_and_drain(s, 18);
     expect_rtc(18, RTC(ENDED));
     expect_rtc(18, RTC(CLOSED));
 
     /* ---- Case 13: RTC_LISTEN remote audio subscription tracking, pause/resume & mismatch WARN ---- */
     assert(xiaotai_signal_init(&s_remote_sub_done) == XIAOTAI_OK);
+    uint64_t pending = 77;
+    atomic_store(&fail_owner, true);
+    assert(CS(rtc_start)(s, RTC(LISTEN), 19) == XIAOTAI_ERR_NO_MEM);
+    assert(CS(rtc_hold_audio)(19, &pending) == XIAOTAI_ERR_INVALID_STATE && pending == 77);
+    atomic_store(&defer_owner, true);
     assert(CS(rtc_start)(s, RTC(LISTEN), 19) == XIAOTAI_OK);
-    expect_rtc(19, RTC(READY));
     assert(pump.start(19, 10, 11) == XIAOTAI_OK);
+    assert(!CS(rtc_hold_audio)(19, &pending));
+    xiaotai_signal_give(&s_hold_release);
+    expect_rtc(19, RTC(READY));
     atomic_store(&s_accept_inbound, true);
     s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
     expect_rtc(19, RTC(CONNECTED));
+    atomic_store(&s_take_audio_again_cnt, 0);
+    produce_audio_burst(1);
+    assert(atomic_load(&s_take_audio_again_cnt) == 1);
+    assert(!CS(rtc_resume_audio)(19, pending));
 
     /* Remote subscribe on matching stream 10 allows uplink audio. */
     const unsigned sent_before_sub = atomic_load(&s_sent_audio);
@@ -1131,6 +1417,7 @@ int main(void)
     fclose(warn_log);
     assert(saw_mismatch);
 
+    assert(!CS(rtc_hold_audio)(19, &pending));
     assert(pump.stop(19) == XIAOTAI_OK);
     stop_rtc_and_drain(s, 19);
     expect_rtc(19, RTC(ENDED));
@@ -1154,6 +1441,7 @@ int main(void)
     atomic_store(&s_accept_inbound, true);
     s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
     expect_rtc(next, RTC(CONNECTED));
+    assert(CS(rtc_resume_audio)(19, pending) == XIAOTAI_ERR_INVALID_STATE);
     atomic_store(&hold_poll, true);
     s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
     assert(xiaotai_signal_take(&s_hold_entered, 3000));
@@ -1170,7 +1458,128 @@ int main(void)
     expect_rtc(next, RTC(ENDED));
     expect_rtc(next, RTC(CLOSED));
 
-    assert(CS(session_destroy)(&s) == XIAOTAI_OK);
+    /* ---- Case 14: Audio uplink ring absorbs bursts during video TX stall,
+     *               preserves FIFO across wrap-around, signals AGAIN when full,
+     *               and drains cleanly on stop with zero stale packets on next gen. ---- */
+    const uint64_t g_ring = next + 1U;
+    assert(CS(rtc_start)(s, RTC(LISTEN), g_ring) == XIAOTAI_OK);
+    expect_rtc(g_ring, RTC(READY));
+    assert(pump.start(g_ring, 10, 11) == XIAOTAI_OK);
+    atomic_store(&s_accept_inbound, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    expect_rtc(g_ring, RTC(CONNECTED));
+
+    atomic_store(&s_record_audio_fifo, true);
+    atomic_store(&s_fifo_count, 0U);
+    atomic_store(&s_take_audio_burst_seq, 0U);
+    atomic_store(&s_take_audio_again_cnt, 0U);
+
+    /* Stall cloud_rtc inside video send, then push 9 audio packets (8 fit in ring, 9th hits AGAIN). */
+    const unsigned vid_before_ring = atomic_load(&s_sent_video);
+    atomic_store(&s_hold_video_send, true);
+    atomic_store(&s_take_supply_video_idr, true);
+    assert(xiaotai_signal_take(&s_video_send_entered, 3000));
+
+    produce_audio_burst(9U);
+    /* Exactly 8 packets accepted into the ring while video send is blocked, 0 sent yet. */
+    assert(atomic_load(&s_take_audio_again_cnt) == 1U);
+    assert(atomic_load(&s_fifo_count) == 0U);
+
+    /* Drain the first eight. The ninth was dropped and must never be retried. */
+    xiaotai_signal_give(&s_video_send_release);
+    wait_u32(&s_sent_video, vid_before_ring + 1U);
+    wait_u32(&s_fifo_count, 8U);
+    for (unsigned i = 0; i < 8U; ++i) {
+        assert(s_fifo_ts[i] == 9000U + i * 20U);
+        assert(s_fifo_byte[i] == (uint8_t)(0x40U + (i & 0x3FU)));
+    }
+
+    produce_audio_burst(1U);
+    wait_u32(&s_fifo_count, 9U);
+    assert(s_fifo_ts[8] == 9000U + 9U * 20U && s_fifo_byte[8] == 0x49U);
+
+    /* Second burst of 6 packets across ring wrap-around while video send stalls again. */
+    atomic_store(&s_hold_video_send, true);
+    atomic_store(&s_take_supply_video_delta, true);
+    assert(xiaotai_signal_take(&s_video_send_entered, 3000));
+    produce_audio_burst(6U);
+    xiaotai_signal_give(&s_video_send_release);
+    wait_u32(&s_sent_video, vid_before_ring + 2U);
+    wait_u32(&s_fifo_count, 15U);
+    for (unsigned i = 9U; i < 15U; ++i) {
+        const unsigned seq = i + 1U;
+        assert(s_fifo_ts[i] == 9000U + seq * 20U);
+        assert(s_fifo_byte[i] == (uint8_t)(0x40U + seq));
+    }
+
+    /* Hangup closes capture before stopping the pump. Allow the blocked
+     * video send to finish during media teardown, before any RTC stop.
+     * Use the next owner poll as a barrier, not a sleep. */
+    atomic_store(&s_hold_video_send, true);
+    atomic_store(&s_take_supply_video_delta, true);
+    assert(xiaotai_signal_take(&s_video_send_entered, 3000));
+    produce_audio_burst(8U);
+    uint64_t hangup;
+    unsigned checks = atomic_load(&held_checks);
+    assert(!CS(rtc_hold_audio)(g_ring, &hangup));
+    assert(atomic_load(&held_checks) == checks + 1);
+    assert(!CS(rtc_resume_audio)(g_ring, hangup));
+    atomic_store(&hold_poll, true);
+    xiaotai_signal_give(&s_video_send_release);
+    assert(xiaotai_signal_take(&s_hold_entered, 3000));
+    assert(atomic_load(&s_fifo_count) == 15U);
+    xiaotai_signal_give(&s_hold_release);
+
+    /* Queue 4 audio packets while stalled, then tear down: seal() must discard all 4 cleanly. */
+    atomic_store(&s_hold_video_send, true);
+    atomic_store(&s_take_supply_video_delta, true);
+    assert(xiaotai_signal_take(&s_video_send_entered, 3000));
+    produce_audio_burst(4U);
+    assert(pump.stop(g_ring) == XIAOTAI_OK);
+    assert(CS(rtc_start)(s, RTC(IDLE), g_ring) == XIAOTAI_ERR_BUSY);
+    xiaotai_signal_give(&s_video_send_release);
+    stop_rtc_and_drain(s, g_ring);
+    expect_rtc(g_ring, RTC(ENDED));
+    expect_rtc(g_ring, RTC(CLOSED));
+    assert(atomic_load(&s_fifo_count) == 15U);
+
+    /* Next generation starts with a clean empty ring (no stale audio from g_ring). */
+    const uint64_t g_clean = g_ring + 1U;
+    assert(CS(rtc_start)(s, RTC(LISTEN), g_clean) == XIAOTAI_OK);
+    expect_rtc(g_clean, RTC(READY));
+    assert(pump.start(g_clean, 10, 11) == XIAOTAI_OK);
+    atomic_store(&s_accept_inbound, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    expect_rtc(g_clean, RTC(CONNECTED));
+    atomic_store(&s_take_audio_burst_seq, 50U);
+    produce_audio_burst(1U);
+    wait_u32(&s_fifo_count, 16U);
+    assert(s_fifo_ts[15] == 9000U + 50U * 20U && s_fifo_byte[15] == (uint8_t)(0x40U + (50U & 0x3FU)));
+    check_silence_tail(g_clean, true, false);
+    check_silence_tail(g_clean, true, true);
+    /* A blocked send owns one frame. Destroy seals the gate immediately,
+     * even while the owner cannot run the deferred teardown. */
+    atomic_store(&s_record_audio_fifo, true);
+    atomic_store(&s_block_audio, true);
+    produce_audio_burst(1);
+    assert(xiaotai_signal_take(&s_hold_entered, 3000));
+    produce_audio_burst(8);
+    uint64_t blocked;
+    assert(!CS(rtc_hold_audio)(g_clean, &blocked));
+    assert(CS(session_destroy)(&s) == XIAOTAI_ERR_BUSY && s);
+    assert(CS(rtc_resume_audio)(g_clean, blocked) == XIAOTAI_ERR_INVALID_STATE);
+    assert(CS(rtc_hold_audio)(g_clean, &blocked) == XIAOTAI_ERR_INVALID_STATE);
+    xiaotai_signal_give(&s_hold_release);
+    assert(pump.stop(g_clean) == XIAOTAI_OK);
+    expect_rtc(g_clean, RTC(ENDED));
+    expect_rtc(g_clean, RTC(CLOSED));
+
+    assert(atomic_load(&s_fifo_count) == 5U && s_fifo_byte[4] == 0x55);
+#ifdef AUDIO_ONLY_REPLAY
+cleanup:
+#endif
+    while (CS(session_destroy)(&s) == XIAOTAI_ERR_BUSY) xiaotai_delay_ms(1);
+    assert(!s);
     xiaotai_http_host_set_responder(NULL, NULL, false);
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&s_rtc_ev_sig);
@@ -1181,6 +1590,8 @@ int main(void)
     xiaotai_signal_deinit(&s_owner_check_done);
     xiaotai_signal_deinit(&s_aba_entered);
     xiaotai_signal_deinit(&s_aba_release);
+    xiaotai_signal_deinit(&s_video_send_entered);
+    xiaotai_signal_deinit(&s_video_send_release);
     assert(atomic_load(&s_live_pump_task_creates) > 0U);
     assert(atomic_load(&s_cloud_rtc_task_creates) > 0U);
     assert(atomic_load(&s_cloud_renew_task_creates) > 0U);

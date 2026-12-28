@@ -179,18 +179,23 @@ static bool ai_start_current(const live_ai_io_op_t *op)
     return match;
 }
 
+static bool command_current_locked(const live_ai_io_op_t *op)
+{
+    const bool handoff = op->kind == LIVE_AI_IO_TOOL_HANDOFF;
+    return !g_live.ai.io_stopping && g_live_variant.account != ACCOUNT_REVOKED && g_live.cloud_session == op->cs &&
+           live_snap_locked()->ai.generation == op->biz_gen && g_live.fg_rtc_gen == op->rtc_gen &&
+           (handoff ? live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ENDING &&
+                      g_live.ai.transfer == AI_REPLY && g_live.ai.handoff_cancel_biz_gen != op->biz_gen &&
+                      !g_live.ai.handoff_remote_ended && g_live.ai.handoff_remote_end_rtc_gen != op->rtc_gen &&
+                      g_live.online_gen == g_live.ai.handoff.online_gen
+                    : live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE &&
+                      g_live.online_gen == op->online_gen);
+}
+
 static bool command_current(const live_ai_io_op_t *op)
 {
     live_lock_acquire();
-    const bool handoff = op->kind == LIVE_AI_IO_TOOL_HANDOFF;
-    const bool match = !g_live.ai.io_stopping && g_live.cloud_session == op->cs &&
-                       live_snap_locked()->ai.generation == op->biz_gen && g_live.fg_rtc_gen == op->rtc_gen &&
-                       (handoff ? live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ENDING &&
-                                  g_live.ai.transfer == AI_REPLY && g_live.ai.handoff_cancel_biz_gen != op->biz_gen &&
-                                  !g_live.ai.handoff_remote_ended && g_live.ai.handoff_remote_end_rtc_gen != op->rtc_gen &&
-                                  g_live.online_gen == g_live.ai.handoff.online_gen
-                                : live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE &&
-                                  g_live.online_gen == op->online_gen);
+    const bool match = command_current_locked(op);
     live_lock_release();
     return match;
 }
@@ -423,6 +428,7 @@ static void reply_to_handoff_worker(live_ai_io_op_t *op)
 {
     live_busy_wait_t wait = {0};
     live_lock_acquire();
+    const live_audio_gate_t gate = g_live_audio_gate;
     const bool still_ending = !g_live.ai.io_stopping &&
                               g_live.ai.transfer == AI_REPLY &&
                               live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ENDING &&
@@ -434,8 +440,18 @@ static void reply_to_handoff_worker(live_ai_io_op_t *op)
         return;
     }
     bool reply_failed = !command_current(op);
+    /* The RTC owner can send another batch before this worker sees
+     * success. Hold across the reply, including any BUSY retries. */
+    uint64_t ticket = 0;
+    if (!reply_failed && gate.hold) (void)gate.hold(op->rtc_gen, &ticket);
     if (!reply_failed && op->packet.size > 0U) {
         const xiaotai_err_t rerr = send_command(op, &wait);
+        if (rerr == XIAOTAI_ERR_TIMEOUT) {
+            /* A backend may still complete an abandoned command. Neither
+             * reopen the microphone nor start an unconfirmed handoff. */
+            post_ai_io_fail(op->biz_gen, op->rtc_gen, "handoff_timeout", rerr, true);
+            return;
+        }
         if (rerr != XIAOTAI_OK) {
             XIAOTAI_LOGW(LIVE_TAG, "ai tool reply send failed: gen=%llu rtc_gen=%llu err=%d",
                          (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen, (int)rerr);
@@ -449,6 +465,22 @@ static void reply_to_handoff_worker(live_ai_io_op_t *op)
         if (eerr != XIAOTAI_OK) {
             XIAOTAI_LOGW(LIVE_TAG, "ai handoff end_session send failed: gen=%llu rtc_gen=%llu err=%d",
                          (unsigned long long)op->biz_gen, (unsigned long long)op->rtc_gen, (int)eerr);
+        }
+    }
+    if (reply_failed && ticket) {
+        /* Serialize rollback with unbind and cancellation. Never reopen
+         * their generation, or return to ACTIVE with an expired ticket. */
+        live_busy_wait_t drain = {0};
+        xiaotai_err_t err;
+        do {
+            live_lock_acquire();
+            err = command_current_locked(op) ? gate.resume(op->rtc_gen, ticket)
+                                             : XIAOTAI_OK;
+            live_lock_release();
+        } while (live_sess_busy_again(&drain, err, op, command_current));
+        if (err && command_current(op)) {
+            post_ai_io_fail(op->biz_gen, op->rtc_gen, "handoff_resume", err, true);
+            return;
         }
     }
     post_ai_handoff_done(op->biz_gen, op->rtc_gen, reply_failed);

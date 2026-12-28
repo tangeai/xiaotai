@@ -16,6 +16,18 @@ static void on_rtc_drain_retry_timeout(void *ctx);
 
 /* ------------------------------------------- shared media / pump / RTC */
 
+live_audio_gate_t g_live_audio_gate;
+
+/* Terminal transitions only. Hold before publishing or waiting for
+ * control traffic. This takes no media loan and runs no callbacks.
+ * A repeated hold or a closed generation already rejects audio. The pump
+ * retires the ticket on stop, so there is deliberately no resume. */
+void live_sess_hold_final_audio_locked(uint64_t generation)
+{
+    uint64_t ticket;
+    if (generation && g_live_audio_gate.hold) (void)g_live_audio_gate.hold(generation, &ticket);
+}
+
 xiaotai_err_t live_sess_stop_pump_if_running(uint64_t generation)
 {
     xiaotai_err_t (*installed_stop)(uint64_t) = NULL;

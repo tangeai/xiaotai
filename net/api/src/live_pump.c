@@ -23,7 +23,7 @@ enum {
 
 #define ADMIT_CLOSED (1u << 31)
 #define LIVE_PUMP_TASK_STACK_BYTES 6144U
-#define LIVE_PUMP_TASK_PRIORITY 4U
+#define LIVE_PUMP_TASK_PRIORITY 6U
 
 static struct {
     xiaotai_critical_t ctrl_lock;
@@ -37,7 +37,7 @@ static struct {
     atomic_uint worker_id_pins;
     atomic_bool worker_stop;
     atomic_bool worker_done;
-    xiaotai_frame_sink_t rtc_uplink;
+    CloudLiveUplink rtc_uplink;
     xiaotai_task_t worker_task;
     xiaotai_task_t worker_self;
     xiaotai_signal_t wake, drained;
@@ -113,7 +113,7 @@ static xiaotai_frame_result_t live_pump_uplink(uint64_t generation,
     } while (!atomic_compare_exchange_weak(&s_pump.up_pins, &old, old + 1U));
 
     xiaotai_frame_result_t res = XIAOTAI_FRAME_INACTIVE;
-    const xiaotai_frame_sink_t sink = s_pump.rtc_uplink;
+    const xiaotai_frame_sink_t sink = s_pump.rtc_uplink.submit;
     if (sink && generation == s_pump.active_gen &&
         !atomic_load(&s_pump.worker_stop) && !cloud_rtc_live_is_owner_thread()) {
         res = sink(generation, frame);
@@ -162,7 +162,7 @@ static void live_pump_worker(void *arg)
         if (audio_res == XIAOTAI_FRAME_OK)
             continue;
 #endif
-        xiaotai_signal_take(&s_pump.wake, 5U);
+        xiaotai_signal_take(&s_pump.wake, 2U);
     }
 
     atomic_fetch_or(&s_pump.worker_id_pins, ADMIT_CLOSED);
@@ -246,7 +246,7 @@ static xiaotai_err_t live_pump_start(uint64_t g, uint8_t audio_stream, uint8_t v
             atomic_store(&s_pump.down_pins, ADMIT_CLOSED);
             atomic_store(&s_pump.up_pins, ADMIT_CLOSED);
             atomic_store(&s_pump.worker_id_pins, ADMIT_CLOSED);
-            s_pump.rtc_uplink = NULL;
+            s_pump.rtc_uplink = (CloudLiveUplink){0};
             atomic_store(&s_pump.state, PUMP_STARTING);
         }
     } else if ((cur != 0U && g <= cur) || (hi != 0U && g <= hi)) {
@@ -263,7 +263,7 @@ static xiaotai_err_t live_pump_start(uint64_t g, uint8_t audio_stream, uint8_t v
         .video_stream = video_stream,
         .downlink = live_pump_downlink,
     };
-    xiaotai_frame_sink_t uplink = NULL;
+    CloudLiveUplink uplink = {0};
     xiaotai_err_t err = cloud_rtc_live_bind(g, &opt, &uplink);
     if (err != XIAOTAI_OK) {
         live_pump_reset_idle();
@@ -285,7 +285,7 @@ static xiaotai_err_t live_pump_start(uint64_t g, uint8_t audio_stream, uint8_t v
     err = xiaotai_task_create(&cfg, &s_pump.worker_task);
     if (err != XIAOTAI_OK) {
         live_pump_release_wake();
-        s_pump.rtc_uplink = NULL;
+        s_pump.rtc_uplink = (CloudLiveUplink){0};
         live_pump_reset_idle();
         return err;
     }
@@ -334,6 +334,7 @@ static xiaotai_err_t live_pump_stop(uint64_t g)
     if (gate_err != XIAOTAI_OK)
         return gate_err;
 
+    s_pump.rtc_uplink.retire_audio(g);
     live_pump_wake();
 
     /* Retry while BUSY until all in-flight borrows, callbacks and worker exit drain. */
@@ -342,7 +343,7 @@ static xiaotai_err_t live_pump_stop(uint64_t g)
     }
 
     live_pump_release_wake();
-    s_pump.rtc_uplink = NULL;
+    s_pump.rtc_uplink = (CloudLiveUplink){0};
     live_pump_reset_idle();
     return XIAOTAI_OK;
 }

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_rtc_run.h"
+#if XIAOTAI_FEATURE_AI_TALK
+#include "cloud_turn.h"
+#endif
 #if XIAOTAI_FEATURE_ROOM
 #include "cloud_roster.h"
 #else
@@ -748,20 +751,29 @@ void cloud_rtc_notify(Run *r, xiaotai_rtc_conn_t conn, bool key, uint8_t stream,
 
 static void on_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
 {
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
+#if XIAOTAI_FEATURE_AI_TALK
     Run *r = ctx;
-    /* A backend can publish a connection and its first batch from the same
-     * call. Stage that batch, but expose no events before CONNECTED. */
+    /* A backend may deliver end_session inside send(), before the
+     * business worker can run or even observe CONNECTED. */
     const int phase = run_phase_get(r);
-    if ((phase == DIALING || phase == CONNECTED) && current(r, conn) && r->turn &&
+    if ((phase == DIALING || phase == CONNECTED) && current(r, conn) &&
         size <= XIAOTAI_CLOUD_SERVICE_RTC_COMMAND_MAX) {
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
         bool fence;
-        if (!turn_note(r->turn, word, data, size, &fence)) return;
-        if (fence) {
+        if (r->turn && !turn_note(r->turn, word, data, size, &fence)) {
+            if (r->turn->closed) retire_uplink(r);
+            return;
+        }
+        if (r->turn && fence) {
             r->begin_pending = true;
             r->begin_queued = false;
             r->begin_deadline = after_ms(3000);
         }
+#else
+        if (r->mode == RTC(DIAL) && !r->device && !r->invitation && !r->data->room[0] &&
+            turn_method(word, data, size) == TURN_END)
+            retire_uplink(r);
+#endif
     }
 #endif
     cloud_rtc_notify(ctx, conn, false, 0, word, data, size);
@@ -1018,7 +1030,8 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
         }
         if (r->delivery_failed || stopping(r))
             break;
-        if (!progress) (void)xiaotai_signal_take(&r->wake, 20);
+        const bool pending_tx = run_phase_get(r) == CONNECTED && cloud_rtc_pending_tx(r);
+        if (!progress && !pending_tx) (void)xiaotai_signal_take(&r->wake, 20);
     }
 }
 
@@ -1085,7 +1098,6 @@ static void owner(void *arg)
 #endif
                                 .on_ended = ended};
     int detail = 0;
-    cloud_rtc_frame_publish(r);
     r->deadline = after_ms(s->data->opts.http_ms);
     xiaotai_err_t e = b.ops ? b.ops->start(b.self, &options, &up, &detail) : XIAOTAI_FAIL;
     if (e)
@@ -1245,17 +1257,20 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
                                      .arg = r,
                                      .stack_bytes = 12288,
                                      .stack = XIAOTAI_MEM_BULK,
-                                     .priority = 4,
+                                     .priority = 6,
                                      .core = XIAOTAI_CORE_ANY};
         uint64_t previous = highest;
         uint64_t previous_last = s->last_rtc;
         highest = generation;
         s->rtc = r;
         s->last_rtc = generation;
+        /* Audio may be held as soon as the live run becomes visible. */
+        cloud_rtc_frame_publish(r);
         cloud_rtc_live_publish(r);
         e = xiaotai_task_create(&cfg, &r->task);
         if (e) {
             cloud_rtc_live_unpublish(r);
+            cloud_rtc_frame_seal(r);
             s->rtc = NULL;
             s->last_rtc = previous_last;
             xiaotai_signal_deinit(&r->pins_drained);

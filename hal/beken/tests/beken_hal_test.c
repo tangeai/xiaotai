@@ -732,6 +732,8 @@ static void test_sdk_ops_common_audio_and_camera(void)
     const xiaotai_audio_input_t *ain = ops->audio_input(ops->ctx, 0U);
     const xiaotai_audio_output_t *aout = ops->audio_output(ops->ctx, 0U);
     assert(ain && aout);
+    /* Playback supplies a software reference, but does not keep the ADC running. */
+    assert(!ain->info.group && !aout->info.group && ain->info.settle_ms == 20U);
     assert(ops->audio_input(ops->ctx, 1U) == NULL);
 
     /* 2-channel capture descriptor: {MIC, REFERENCE} for Armino AEC loopback. */

@@ -243,6 +243,21 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         const bool offline_wechat = live_snap_locked()->call_is_wechat && !g_live.net_connected &&
                                     live_snap_locked()->call.state == XIAOTAI_UI_CALL_RINGING;
         active_match = true;
+        ++g_sess.view_depth;
+        /* An access request reserves a generation before opening any RTC. */
+        const bool awaiting_access = live_snap_locked()->call.incoming &&
+                                     live_snap_locked()->call.state == XIAOTAI_UI_CALL_CONNECTING &&
+                                     g_live.call.access == CALL_ACCESS_NONE;
+        rtc_gen = awaiting_access ? 0U : g_live.call.rtc_gen;
+        /* The owner serializes teardown. Revoke queued uplink before
+         * publishing CALL_END, without holding live_lock across a loan.
+         * Even if the media gate fails, finish teardown with transport held. */
+        if (rtc_gen && teardown_resources) {
+            const xiaotai_live_media_ops_t media = *live_media_ops();
+            live_lock_release();
+            if (media.set_capture) (void)media.set_capture(rtc_gen, false);
+            live_lock_acquire();
+        }
         record_recent_call_locked(reason);
         /* Readers count a running call themselves, a finished one keeps the length just recorded. */
         live_view_set_call_talking_s_locked(live_view_locked()->recent_calls[0].row.duration_s);
@@ -263,12 +278,6 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         g_live.call.orig_video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
         g_live.call.contact_index_valid = false;
         g_live.call.contact_index = 0U;
-        ++g_sess.view_depth;
-        /* An access request reserves a generation before opening any RTC. */
-        const bool awaiting_access = live_snap_locked()->call.incoming &&
-                                     live_snap_locked()->call.state == XIAOTAI_UI_CALL_CONNECTING &&
-                                     g_live.call.access == CALL_ACCESS_NONE;
-        rtc_gen = awaiting_access ? 0U : g_live.call.rtc_gen;
         g_live.call.info_ready_rtc = 0U;
         g_live.call.rtc_gen = 0U;
         live_sess_cancel_call_timers_locked();

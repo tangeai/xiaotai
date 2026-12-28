@@ -40,6 +40,11 @@ static boolean full(j_compress_ptr c)
     return TRUE;
 }
 
+uint32_t codec_jpeg_alignment(void)
+{
+    return 1U;
+}
+
 xiaotai_err_t codec_jpeg_destroy(jpeg_backend_t *e)
 {
     jpeg_destroy_compress(&e->codec);

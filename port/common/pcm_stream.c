@@ -42,7 +42,7 @@ bool pcm_reserved(uint32_t mode)
 static int rollback(void)
 {
     if (!pair.rollback) return 0;
-    int err = pcm_hw_close(false, true);
+    int err = pcm_hw_close(false, true, 0);
     if (!err) pair.rollback = false;
     return err;
 }
@@ -379,9 +379,9 @@ static int pcm_close(xiaotai_stream_t *s, uint32_t timeout)
     if (p->pending || (pair.duplex && p == &playback && capture.open)) return XIAOTAI_ERR_BUSY;
     if (pair.duplex && !timeout) return XIAOTAI_ERR_TIMEOUT;
     const int64_t start = xiaotai_time_us();
-    if (p == &playback && pair.duplex && timeout != UINT32_MAX)
-        close_deadline = start + (int64_t)timeout * 1000;
-    int err = pcm_hw_close(p == &capture, pair.duplex);
+    const int64_t deadline = timeout == UINT32_MAX ? 0 : start + (int64_t)timeout * 1000;
+    if (p == &playback && pair.duplex) close_deadline = deadline;
+    int err = pcm_hw_close(p == &capture, pair.duplex, deadline);
     if (p == &playback) close_deadline = 0;
     if (!err && pair.duplex && expired(start, timeout)) err = XIAOTAI_ERR_TIMEOUT;
     if (err) return err;

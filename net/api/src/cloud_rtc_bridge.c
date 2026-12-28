@@ -2,6 +2,7 @@
 /* Generation pins, frame admission and transport callbacks. */
 #include "cloud_rtc_run.h"
 #include "cloud_rtc_internal.h"
+#include "cloud_run_gate.h"
 
 /* One backend per process. Global control state is guarded by g_lock rather
  * than bare exclusive atomics on ordinary BSS/external memory. */
@@ -70,6 +71,7 @@ static xiaotai_err_t bind_bridge(Run *r, const Options *opt, xiaotai_media_audio
     return e;
 }
 
+#if CLOUD_VIDEO
 static bool lane_is_full(Run *r, const Lane *lane)
 {
     xiaotai_critical_enter(&r->lock);
@@ -97,60 +99,82 @@ static bool lane_try_produce(Run *r, Lane *lane)
     return ok;
 }
 
-/* One RTC backend, no context argument on a frame sink. Pin under g_lock
- * before reading the active pointer; closing the high bit drains producers. */
-#define BLOCK_FRAME (1u << 31)
-static unsigned pins = BLOCK_FRAME;
-static Run *active;
-
-#define LIVE_BLOCK (1u << 31)
+#endif
+static CloudRunGate frames = {.pins = CLOUD_RUN_BLOCKED};
+static CloudRunGate live = {.pins = CLOUD_RUN_BLOCKED};
 typedef void (*live_notify_fn)(void);
-static unsigned live_pins = LIVE_BLOCK;
-static Run *live_run;
 static live_notify_fn live_notify;
 
-void cloud_rtc_frame_publish(Run *r)
+static Run *pin_run(CloudRunGate *gate)
 {
     g_lock_ensure();
-    xiaotai_critical_enter(&g_lock);
-    active = r;
-    pins = 0u;
-    xiaotai_critical_exit(&g_lock);
+    return run_gate_pin(gate, &g_lock);
 }
 
-static Run *frame_pin(void)
+/* Caller holds r->lock. Generations cannot be reused across sessions.
+ * Unlike frame admission, a hold may precede connection. */
+static bool audio_control_open(Run *r, uint64_t generation)
 {
-    g_lock_ensure();
-    Run *r = NULL;
-    xiaotai_critical_enter(&g_lock);
-    if (!(pins & BLOCK_FRAME)) {
-        ++pins;
-        r = active;
+    return r->generation == generation && r->bridge_state == BRIDGE_BOUND &&
+           !r->cancel && !r->audio_q.retired && !session_draining(r->session);
+}
+
+/* Terminal for the bound generation, including any outstanding hold.
+ * Leave the command lane alive for unsubscribe and end_session. */
+static void retire_audio(uint64_t generation)
+{
+    Run *r = pin_run(&frames);
+    if (!r) return;
+    if (r->generation == generation) retire_uplink(r);
+    run_gate_unpin(&frames, &g_lock);
+}
+
+xiaotai_err_t xiaotai_cloud_service_rtc_hold_audio(uint64_t generation, uint64_t *ticket)
+{
+    if (!generation || !ticket) return XIAOTAI_ERR_INVALID_ARG;
+    Run *r = pin_run(&frames);
+    if (!r) return XIAOTAI_ERR_INVALID_STATE;
+    CloudAudioRing *q = &r->audio_q;
+    xiaotai_err_t result = XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_critical_enter(&r->lock);
+    if (audio_control_open(r, generation)) {
+        if (q->held) result = XIAOTAI_ERR_BUSY;
+        else if (q->ticket != UINT64_MAX) {
+            q->held = true;
+            *ticket = ++q->ticket;
+            result = XIAOTAI_OK;
+        }
     }
-    xiaotai_critical_exit(&g_lock);
-    return r;
+    xiaotai_critical_exit(&r->lock);
+    /* Producers cannot commit while held. Already popped frames are still
+     * owned by the sender and must pass the final ticket check. */
+#ifdef LIVE_PUMP_INTERLEAVING_TEST
+    /* Model an owner preempting the lower priority controller before discard. */
+    if (!result) live_pump_test_held_pending(cloud_audio_ring_pending(&r->lock, q));
+#endif
+    if (!result) cloud_audio_ring_discard(&r->lock, q, r->data->audio_slots);
+    run_gate_unpin(&frames, &g_lock);
+    return result;
 }
 
-static void frame_unpin(void)
+xiaotai_err_t xiaotai_cloud_service_rtc_resume_audio(uint64_t generation, uint64_t ticket)
 {
-    g_lock_ensure();
-    xiaotai_critical_enter(&g_lock);
-    Run *last = --pins == BLOCK_FRAME ? active : NULL;
-    xiaotai_critical_exit(&g_lock);
-    if (last) xiaotai_signal_give(&last->pins_drained);
-}
-
-static void frame_seal(Run *r)
-{
-    g_lock_ensure();
-    xiaotai_critical_enter(&g_lock);
-    pins |= BLOCK_FRAME;
-    const bool join = pins != BLOCK_FRAME;
-    xiaotai_critical_exit(&g_lock);
-    if (join) (void)xiaotai_signal_take(&r->pins_drained, XIAOTAI_WAIT_FOREVER);
-    xiaotai_critical_enter(&g_lock);
-    active = NULL;
-    xiaotai_critical_exit(&g_lock);
+    if (!generation || !ticket) return XIAOTAI_ERR_INVALID_ARG;
+    Run *r = pin_run(&frames);
+    if (!r) return XIAOTAI_ERR_INVALID_STATE;
+    CloudAudioRing *q = &r->audio_q;
+    xiaotai_err_t result = XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_critical_enter(&r->lock);
+    if (audio_control_open(r, generation) && q->held && q->ticket == ticket) {
+        if (q->producing) result = XIAOTAI_ERR_BUSY;
+        else {
+            q->held = false;
+            result = XIAOTAI_OK;
+        }
+    }
+    xiaotai_critical_exit(&r->lock);
+    run_gate_unpin(&frames, &g_lock);
+    return result;
 }
 
 void cloud_rtc_live_notify(void)
@@ -163,60 +187,16 @@ void cloud_rtc_live_notify(void)
         fn();
 }
 
-static Run *live_pin(void)
-{
-    g_lock_ensure();
-    Run *r = NULL;
-    xiaotai_critical_enter(&g_lock);
-    if (!(live_pins & LIVE_BLOCK)) {
-        ++live_pins;
-        r = live_run;
-    }
-    xiaotai_critical_exit(&g_lock);
-    return r;
-}
-
-static void live_unpin(void)
-{
-    g_lock_ensure();
-    xiaotai_critical_enter(&g_lock);
-    Run *last = --live_pins == LIVE_BLOCK ? live_run : NULL;
-    xiaotai_critical_exit(&g_lock);
-    if (last) xiaotai_signal_give(&last->pins_drained);
-}
-
-void cloud_rtc_live_publish(Run *r)
-{
-    g_lock_ensure();
-    xiaotai_critical_enter(&g_lock);
-    live_run = r;
-    live_pins = 0u;
-    xiaotai_critical_exit(&g_lock);
-}
-
-void cloud_rtc_live_unpublish(Run *r)
-{
-    g_lock_ensure();
-    xiaotai_critical_enter(&g_lock);
-    live_pins |= LIVE_BLOCK;
-    const bool join = live_pins != LIVE_BLOCK;
-    xiaotai_critical_exit(&g_lock);
-    if (join) (void)xiaotai_signal_take(&r->pins_drained, XIAOTAI_WAIT_FOREVER);
-    xiaotai_critical_enter(&g_lock);
-    live_run = NULL;
-    xiaotai_critical_exit(&g_lock);
-}
-
 bool cloud_rtc_live_is_owner_thread(void)
 {
-    Run *r = live_pin();
+    Run *r = pin_run(&live);
     if (!r)
         return false;
     xiaotai_critical_enter(&r->lock);
     const bool ready = r->owner_ready;
     xiaotai_critical_exit(&r->lock);
     bool is_owner = ready && xiaotai_task_is_current(&r->owner_task);
-    live_unpin();
+    run_gate_unpin(&live, &g_lock);
     return is_owner;
 }
 
@@ -224,14 +204,14 @@ bool cloud_rtc_live_is_connected(uint64_t generation)
 {
     if (!generation)
         return false;
-    Run *r = live_pin();
+    Run *r = pin_run(&live);
     if (!r)
         return false;
     xiaotai_critical_enter(&r->lock);
     const bool ok = !r->cancel && r->bridge_state == BRIDGE_BOUND && r->phase == CONNECTED;
     xiaotai_critical_exit(&r->lock);
     bool connected = r->generation == generation && ok && !session_draining(r->session);
-    live_unpin();
+    run_gate_unpin(&live, &g_lock);
     return connected;
 }
 
@@ -239,26 +219,26 @@ bool cloud_rtc_live_is_stopping(uint64_t generation)
 {
     if (!generation)
         return true;
-    Run *r = live_pin();
+    Run *r = pin_run(&live);
     if (!r)
         return true;
     xiaotai_critical_enter(&r->lock);
     const bool stop_flags = r->bridge_state == BRIDGE_CLOSED || r->cancel || r->done;
     xiaotai_critical_exit(&r->lock);
     bool stop = r->generation != generation || stop_flags || session_draining(r->session);
-    live_unpin();
+    run_gate_unpin(&live, &g_lock);
     return stop;
 }
 
 xiaotai_err_t cloud_rtc_live_bind(uint64_t generation,
                                   const xiaotai_cloud_media_bridge_options *options,
-                                  xiaotai_frame_sink_t *out_uplink)
+                                  CloudLiveUplink *out_uplink)
 {
     if (out_uplink)
-        *out_uplink = NULL;
+        *out_uplink = (CloudLiveUplink){0};
     if (!generation || !options || !out_uplink)
         return XIAOTAI_ERR_INVALID_ARG;
-    Run *r = live_pin();
+    Run *r = pin_run(&live);
     if (!r)
         return XIAOTAI_ERR_INVALID_STATE;
     xiaotai_critical_enter(&r->lock);
@@ -275,11 +255,12 @@ xiaotai_err_t cloud_rtc_live_bind(uint64_t generation,
         e = XIAOTAI_ERR_INVALID_STATE;
     else
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
-        e = xiaotai_cloud_media_bridge_bind_audio_profile(r->session, generation, options, formats, out_uplink);
+        e = xiaotai_cloud_media_bridge_bind_audio_profile(r->session, generation, options, formats, &out_uplink->submit);
 #else
-        e = xiaotai_cloud_media_bridge_bind(r->session, generation, options, out_uplink);
+        e = xiaotai_cloud_media_bridge_bind(r->session, generation, options, &out_uplink->submit);
 #endif
-    live_unpin();
+    if (!e) out_uplink->retire_audio = retire_audio;
+    run_gate_unpin(&live, &g_lock);
     return e;
 }
 
@@ -345,23 +326,18 @@ static void video_result(bool *need_key, const Frame *f, Result result)
 }
 #endif
 
-static Result enqueue(Run *r, Lane *lane, const Frame *f)
-{
-    bool audio = lane == &r->audio;
-    if (!audio) {
+static bool stopping_ctx(void *ctx) { return stopping(ctx); }
+
 #if CLOUD_VIDEO
-        if (!valid_video(f))
-            return XIAOTAI_FRAME_INVALID;
-        xiaotai_critical_enter(&r->lock);
-        const bool need_key = lane->need_key;
-        const bool full = lane->full;
-        xiaotai_critical_exit(&r->lock);
-        if (full || (need_key && !f->key))
-            return XIAOTAI_FRAME_AGAIN;
-#else
+static Result enqueue_video(Run *r, Lane *lane, const Frame *f)
+{
+    if (!valid_video(f))
         return XIAOTAI_FRAME_INVALID;
-#endif
-    } else if (lane_is_full(r, lane))
+    xiaotai_critical_enter(&r->lock);
+    const bool need_key = lane->need_key;
+    const bool full = lane->full;
+    xiaotai_critical_exit(&r->lock);
+    if (full || (need_key && !f->key))
         return XIAOTAI_FRAME_AGAIN;
     uint8_t *copy = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, f->size);
     if (!copy)
@@ -372,51 +348,63 @@ static Result enqueue(Run *r, Lane *lane, const Frame *f)
         return XIAOTAI_FRAME_INACTIVE;
     }
     lane->frame = (xiaotai_rtc_frame_t){
-        .media = audio ? XIAOTAI_RTC_MEDIA_AUDIO : XIAOTAI_RTC_MEDIA_VIDEO,
-        .stream = audio ? r->bridge.audio_stream : r->bridge.video_stream,
+        .media = XIAOTAI_RTC_MEDIA_VIDEO,
+        .stream = r->bridge.video_stream,
         .key = f->key, .timestamp_ms = f->timestamp_ms,
-        .codec = audio ? cloud_audio_codec(r->formats.up) :
-                 f->format == XIAOTAI_FRAME_H264 ? XIAOTAI_RTC_VIDEO_H264 : XIAOTAI_RTC_VIDEO_MJPEG};
+        .codec = f->format == XIAOTAI_FRAME_H264 ? XIAOTAI_RTC_VIDEO_H264 : XIAOTAI_RTC_VIDEO_MJPEG};
     lane->data = copy;
     lane->size = f->size;
     return XIAOTAI_FRAME_OK;
 }
 
+#endif
 static Result uplink(uint64_t generation, const Frame *f)
 {
     if (!generation || !f || !f->data || !f->size || f->size > UINT32_MAX ||
         (f->format == XIAOTAI_FRAME_PCMA && (f->key || f->size != XIAOTAI_PCMA_UP_BYTES)))
         return XIAOTAI_FRAME_INVALID;
-    Run *r = frame_pin();
+    Run *r = pin_run(&frames);
     if (!r)
         return XIAOTAI_FRAME_INACTIVE;
     Result result = XIAOTAI_FRAME_INACTIVE;
     xiaotai_critical_enter(&r->lock);
-    const bool ready = !r->cancel && r->bridge_state == BRIDGE_BOUND && r->phase == CONNECTED;
+    const bool ready = !r->cancel && !r->audio_q.retired && r->bridge_state == BRIDGE_BOUND &&
+                       r->phase == CONNECTED;
     xiaotai_critical_exit(&r->lock);
     if (generation == r->generation && ready && !session_draining(r->session) &&
         !xiaotai_task_is_current(&r->task)) {
-        Lane *lane = f->format == XIAOTAI_FRAME_H264 || f->format == XIAOTAI_FRAME_MJPEG ? &r->video : &r->audio;
-        if (lane == &r->audio && !cloud_audio_up(r->formats.up, f))
-            result = XIAOTAI_FRAME_INVALID;
-        else if (!lane_try_produce(r, lane))
+        const bool is_video = f->format == XIAOTAI_FRAME_H264 || f->format == XIAOTAI_FRAME_MJPEG;
+        if (!is_video) {
+            if (!cloud_audio_up(r->formats.up, f))
+                result = XIAOTAI_FRAME_INVALID;
+            else if (!cloud_audio_ring_try_produce(&r->lock, &r->audio_q))
+                result = XIAOTAI_FRAME_AGAIN;
+            else {
+                result = cloud_audio_ring_push_copy(&r->lock, &r->audio_q, r->data->audio_slots,
+                                                    r->bridge.audio_stream, cloud_audio_codec(r->formats.up),
+                                                    f, stopping_ctx, r);
+                if (result == XIAOTAI_FRAME_OK) wake(r);
+            }
+#if CLOUD_VIDEO
+        } else if (!lane_try_produce(r, &r->video)) {
             result = XIAOTAI_FRAME_AGAIN;
-        else {
-            result = enqueue(r, lane, f);
+        } else {
+            result = enqueue_video(r, &r->video, f);
             /* Publish the prediction state and payload together. The owner
              * can now rearm a dropped IDR without waiting for a producer. */
             xiaotai_critical_enter(&r->lock);
-#if CLOUD_VIDEO
-            if (lane == &r->video)
-                video_result(&lane->need_key, f, result);
-#endif
-            if (result == XIAOTAI_FRAME_OK) lane->full = true;
-            lane->producing = false;
+            video_result(&r->video.need_key, f, result);
+            if (result == XIAOTAI_FRAME_OK) r->video.full = true;
+            r->video.producing = false;
             xiaotai_critical_exit(&r->lock);
             if (result == XIAOTAI_FRAME_OK) wake(r);
+#else
+        } else {
+            result = XIAOTAI_FRAME_INVALID;
+#endif
         }
     }
-    frame_unpin();
+    run_gate_unpin(&frames, &g_lock);
     return result;
 }
 
@@ -579,14 +567,14 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
  * and BEGIN. A late job cannot touch a retired Run or open a newer turn. */
 static void begin_processed(void *ctx)
 {
-    Run *r = live_pin();
+    Run *r = pin_run(&live);
     if (!r) return;
     xiaotai_critical_enter(&r->lock);
     bool match = r->begin_ticket == (uintptr_t)ctx;
     if (match) r->begin_ticket = 0;
     xiaotai_critical_exit(&r->lock);
     if (match) wake(r);
-    live_unpin();
+    run_gate_unpin(&live, &g_lock);
 }
 
 static void deliver_turn(Run *r)
@@ -627,6 +615,7 @@ static void deliver_turn(Run *r)
 }
 #endif
 
+#if CLOUD_VIDEO
 static void discard(Run *r, Lane *lane)
 {
     if (lane_is_full(r, lane)) {
@@ -636,105 +625,149 @@ static void discard(Run *r, Lane *lane)
     }
 }
 
-static void transmit(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
-{
-    if (!lane_is_full(r, lane) || !current(r, r->conn))
-        return;
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
-    if (r->turn && r->turn->closed) {
-        discard(r, lane);
-        return;
-    }
 #endif
-    if (lane == &r->audio) {
+static void transmit_frame(Run *r, xiaotai_rtc_backend_t b, const uint64_t *audio,
+                           const xiaotai_rtc_frame_t *frame, const uint8_t *data, size_t size)
+{
+    if (audio) {
         if (r->remote_audio_sub_seen && r->remote_audio_subscribed &&
-            r->remote_audio_stream != lane->frame.stream && !r->remote_audio_mismatch_warned) {
+            r->remote_audio_stream != frame->stream && !r->remote_audio_mismatch_warned) {
             r->remote_audio_mismatch_warned = true;
             XIAOTAI_LOGW("rtc", "remote audio subscription stream mismatch: remote=%u tx=%u",
-                         (unsigned)r->remote_audio_stream, (unsigned)lane->frame.stream);
+                         (unsigned)r->remote_audio_stream, (unsigned)frame->stream);
         }
 #if XIAOTAI_FEATURE_LIVE_VIEW
         /* In live_view (RTC_LISTEN), pause uplink audio if the peer explicitly
          * unsubscribed our uplink audio stream, and resume automatically on
          * re-subscribe; preserve immediate streaming until a remote sub arrives. */
         if (r->mode == RTC(LISTEN) && r->remote_audio_sub_seen && !r->remote_audio_subscribed &&
-            r->remote_audio_stream == lane->frame.stream) {
-            discard(r, lane);
-            cloud_rtc_live_notify();
+            r->remote_audio_stream == frame->stream) {
             return;
         }
 #endif
     }
-    int detail = 0;
-    xiaotai_err_t err = b.ops->send ? b.ops->send(b.self, r->conn, &lane->frame, lane->data, lane->size, &detail)
-                                     : XIAOTAI_ERR_NOT_SUPPORTED;
-    if (lane->frame.media == XIAOTAI_RTC_MEDIA_AUDIO && !r->audio_sent) {
-        r->audio_sent = true;
-        XIAOTAI_LOGI("rtc", "first audio tx stream_id=%u err=%d sdk=%d", (unsigned)lane->frame.stream, (int)err, detail);
+    if (audio) {
+#ifdef LIVE_PUMP_INTERLEAVING_TEST
+        live_pump_test_audio_window(2);
+#endif
+        xiaotai_critical_enter(&r->lock);
+        const bool commit = audio_control_open(r, r->generation) && !r->audio_q.held &&
+                            r->audio_q.ticket == *audio;
+        xiaotai_critical_exit(&r->lock);
+        if (!commit) return;
     }
-    if (lane == &r->audio) {
-        if (err == XIAOTAI_OK) ++r->tx_audio_ok;
-        else ++r->tx_audio_err;
-        r->tx_audio_last_sdk = detail;
-        const int64_t now = xiaotai_time_us();
-        if (!r->next_audio_tx_summary) r->next_audio_tx_summary = now + 2000000LL;
-        if (now >= r->next_audio_tx_summary) {
-            r->next_audio_tx_summary = now + 2000000LL;
-            XIAOTAI_LOGD("rtc",
-                         "audio tx summary stream_id=%u tx_audio_ok=%u tx_audio_err=%u last_sdk=%d "
-                         "remote_audio_sub=%d remote_stream=%u",
-                         (unsigned)lane->frame.stream, (unsigned)r->tx_audio_ok, (unsigned)r->tx_audio_err,
-                         r->tx_audio_last_sdk, r->remote_audio_subscribed ? 1 : 0,
-                         (unsigned)r->remote_audio_stream);
-            r->tx_audio_ok = 0;
-            r->tx_audio_err = 0;
+    int detail = 0;
+    xiaotai_err_t err = b.ops->send ? b.ops->send(b.self, r->conn, frame, data, size, &detail)
+                                     : XIAOTAI_ERR_NOT_SUPPORTED;
+    if (audio) {
+        if (!r->audio_sent) {
+            r->audio_sent = true;
+            XIAOTAI_LOGI("rtc", "first audio tx stream_id=%u err=%d sdk=%d", (unsigned)frame->stream, (int)err, detail);
         }
+        cloud_audio_tx_note(&r->audio_tx, frame->stream, err, detail,
+                            r->remote_audio_subscribed, r->remote_audio_stream);
     }
 #if CLOUD_VIDEO
-    if (lane == &r->video && !r->video_attempted) {
+    else if (!r->video_attempted) {
         r->video_attempted = true;
         XIAOTAI_LOGI("rtc", "first video tx rtc=%llu stream_id=%u bytes=%u sdk=%d err=%d",
-                     (unsigned long long)r->generation, (unsigned)lane->frame.stream,
-                     (unsigned)lane->size, detail, (int)err);
+                     (unsigned long long)r->generation, (unsigned)frame->stream, (unsigned)size, detail, (int)err);
     }
 #endif
     /* Subscription may lag connection. Drop this frame without stalling the next one. */
     const bool transient = err == XIAOTAI_ERR_BUSY || err == XIAOTAI_ERR_TIMEOUT;
 #if CLOUD_VIDEO
-    if (transient && lane->frame.codec == XIAOTAI_RTC_VIDEO_H264) {
+    if (transient && frame->codec == XIAOTAI_RTC_VIDEO_H264) {
         xiaotai_critical_enter(&r->lock);
-        lane->need_key = true;
+        r->video.need_key = true;
         xiaotai_critical_exit(&r->lock);
     }
 #endif
-    int64_t *warning = lane == &r->video ? &r->next_video_warning : &r->next_send_warning;
+    int64_t *warning = audio ? &r->next_send_warning : &r->next_video_warning;
     if (err && (!transient || !current(r, r->conn))) {
-        XIAOTAI_LOGW("rtc", "send stopped stream_id=%u err=%d sdk=%d", (unsigned)lane->frame.stream, (int)err, detail);
+        XIAOTAI_LOGW("rtc", "send stopped stream_id=%u err=%d sdk=%d", (unsigned)frame->stream, (int)err, detail);
         r->delivery_failed = true;
     } else if (err && xiaotai_time_us() >= *warning) {
         *warning = after_ms(1000);
-        XIAOTAI_LOGW("rtc", "frame dropped stream_id=%u err=%d sdk=%d", (unsigned)lane->frame.stream, (int)err, detail);
+        XIAOTAI_LOGW("rtc", "frame dropped stream_id=%u err=%d sdk=%d", (unsigned)frame->stream, (int)err, detail);
     }
+}
+
+static void transmit_audio(Run *r, xiaotai_rtc_backend_t b)
+{
+    for (unsigned n = 0U; n < CLOUD_RTC_AUDIO_SLOTS && current(r, r->conn); ++n) {
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
+        /* send() can deliver end_session inline before the connection ends. */
+        if (r->turn && r->turn->closed) {
+            cloud_audio_ring_discard(&r->lock, &r->audio_q, r->data->audio_slots);
+            return;
+        }
+#endif
+        CloudAudioSlot slot;
+        uint64_t ticket;
+        if (!cloud_audio_ring_pop(&r->lock, &r->audio_q, r->data->audio_slots, &slot, &ticket)) break;
+        transmit_frame(r, b, &ticket, &slot.frame, slot.data, slot.size);
+        xiaotai_mem_free(slot.data);
+        cloud_rtc_live_notify();
+    }
+}
+
+#if CLOUD_VIDEO
+static void transmit_video(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
+{
+    if (!lane_is_full(r, lane) || !current(r, r->conn)) return;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
+    if (r->turn && r->turn->closed) {
+        discard(r, lane);
+        return;
+    }
+#endif
+    transmit_frame(r, b, NULL, &lane->frame, lane->data, lane->size);
     discard(r, lane);
     cloud_rtc_live_notify();
 }
 
+#endif
 void cloud_rtc_transmit(Run *r, xiaotai_rtc_backend_t b)
 {
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
     if (r->turn && current(r, r->conn)) deliver_turn(r);
 #endif
-    transmit(r, b, &r->audio);
+    transmit_audio(r, b);
 #if CLOUD_VIDEO
-    transmit(r, b, &r->video);
+    transmit_video(r, b, &r->video);
 #endif
 }
 
 void cloud_rtc_frame_seal(Run *r)
 {
-    frame_seal(r);
-    discard(r, &r->audio);
+    run_gate_seal(&frames, &g_lock);
+    cloud_audio_ring_reset(&r->lock, &r->audio_q, r->data->audio_slots);
 #if CLOUD_VIDEO
     discard(r, &r->video);
 #endif
+}
+
+bool cloud_rtc_pending_tx(Run *r)
+{
+#if CLOUD_VIDEO
+    if (lane_is_full(r, &r->video)) return true;
+#endif
+    return cloud_audio_ring_pending(&r->lock, &r->audio_q);
+}
+
+void cloud_rtc_frame_publish(Run *r)
+{
+    run_gate_publish(&frames, &g_lock, r, &r->pins_drained);
+}
+
+void cloud_rtc_live_publish(Run *r)
+{
+    run_gate_publish(&live, &g_lock, r, &r->pins_drained);
+}
+
+void cloud_rtc_live_unpublish(Run *r)
+{
+    (void)r;
+    run_gate_seal(&live, &g_lock);
 }

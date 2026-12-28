@@ -59,8 +59,9 @@ int pcm_hw_start(const xiaotai_pcm_device_t *d)
     return pcm_hw_control(d->role, d->role == PCM_ADC ? d->gain_db : 1);
 }
 
-int pcm_hw_close(bool rx, bool duplex)
+int pcm_hw_close(bool rx, bool duplex, int64_t deadline_us)
 {
+    (void)deadline_us;
     if (rx || !duplex) return 0;
     if (amp) {
         int err = pcm_hw_control(PCM_AMP, 1);

@@ -4,6 +4,10 @@
 #include "xiaotai/port/os.h"
 #include "esp_attr.h"
 #include "freertos/FreeRTOS.h"
+#if CONFIG_ESP_IPC_ENABLE
+#include "esp_private/esp_ipc.h"
+#include "xiaotai/port/atomic.h"
+#endif
 #include "driver/i2s_std.h"
 #include "hal/i2s_ll.h"
 #if SOC_I2S_SUPPORTS_TDM
@@ -220,10 +224,53 @@ static int retire(channel_t *p)
     return err;
 }
 
-int pcm_hw_close(bool input, bool duplex)
+#if CONFIG_ESP_IPC_ENABLE
+/* IDF 6.1.1 stops DMA but an EOF ISR on the other core may still be
+ * about to enqueue a pointer. Run a task there before enable resets
+ * the queue or teardown frees it. No new RX samples are consumed. */
+static DRAM_ATTR atomic_bool rx_drained;
+static void rx_barrier(void *unused)
+{
+    (void)unused;
+    atomic_store(&rx_drained, true);
+}
+
+static int drain_rx(int64_t deadline_us)
+{
+    /* Management is serialized. A timed-out close retains the disabled
+     * channel and its one outstanding request until retry observes the
+     * acknowledgement. Never lend the IPC task a caller's stack address. */
+    static bool posted;
+    while (!posted || !atomic_load(&rx_drained)) {
+        if (deadline_us && xiaotai_time_us() >= deadline_us) return XIAOTAI_ERR_TIMEOUT;
+        if (!posted) {
+            atomic_store(&rx_drained, false);
+            int err = esp_ipc_call_nonblocking(1 - xPortGetCoreID(), rx_barrier, NULL);
+            if (!err) {
+                posted = true;
+                continue;
+            }
+            if (err != ESP_FAIL) return mapped(err); /* ESP_FAIL means occupied. */
+        }
+        xiaotai_delay_ms(1);
+    }
+    posted = false;
+    return 0;
+}
+#endif
+
+int pcm_hw_close(bool input, bool duplex, int64_t deadline_us)
 {
     if (!duplex) return disable(input ? &basic_rx : &basic_tx);
-    if (input) return disable(&rx);
+    if (input) {
+        int err = disable(&rx);
+#if CONFIG_ESP_IPC_ENABLE
+        if (!err) err = drain_rx(deadline_us);
+#else
+        (void)deadline_us;
+#endif
+        return err;
+    }
     int err = pcm_device_stop();
     if (!err) err = retire(&rx);
     if (!err) err = retire(&tx);

@@ -4,6 +4,7 @@
 #include "cloud_internal.h"
 #include "xiaotai/port/log.h"
 #include "cloud_audio.h"
+#include "cloud_audio_ring.h"
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
 #include "cloud_turn.h"
 #endif
@@ -62,6 +63,7 @@ typedef struct {
     xiaotai_api_ai_t access;
     Command control_command;
     Notification early[4];
+    CloudAudioSlot audio_slots[CLOUD_RTC_AUDIO_SLOTS];
 } RunData;
 
 /* Lightweight control header in XIAOTAI_MEM_INTERNAL: keeps kernel sync
@@ -103,7 +105,8 @@ typedef struct CloudRtc {
 #endif
     xiaotai_media_audio_pair_t formats;
     CloudAudioCaps audio_caps;
-    Lane audio, video;
+    CloudAudioRing audio_q;
+    Lane video;
     uint8_t *pool;
     uint32_t pool_frame_bytes;
     /* Owner only, including inline callbacks. */
@@ -113,9 +116,7 @@ typedef struct CloudRtc {
     unsigned down_audio_stream;
     bool remote_audio_sub_seen, remote_audio_subscribed, remote_audio_mismatch_warned;
     uint8_t remote_audio_stream;
-    uint32_t tx_audio_ok, tx_audio_err;
-    int tx_audio_last_sdk;
-    int64_t next_audio_tx_summary;
+    CloudAudioTxStats audio_tx;
     int64_t next_send_warning, next_video_warning;
     unsigned count;
     bool started, stopped, ended, expired;
@@ -125,6 +126,15 @@ typedef struct CloudRtc {
     unsigned reject_count;
     xiaotai_err_t result;
 } Run;
+
+static inline void retire_uplink(Run *r)
+{
+    xiaotai_critical_enter(&r->lock);
+    r->audio_q.held = true;
+    r->audio_q.retired = true;
+    xiaotai_critical_exit(&r->lock);
+    cloud_audio_ring_discard(&r->lock, &r->audio_q, r->data->audio_slots);
+}
 
 static inline bool session_draining(Session *s)
 {
@@ -163,6 +173,7 @@ bool cloud_rtc_acquire(void);
 void cloud_rtc_release(void);
 void cloud_rtc_frame_publish(Run *r);
 void cloud_rtc_frame_seal(Run *r);
+bool cloud_rtc_pending_tx(Run *r);
 void cloud_rtc_live_publish(Run *r);
 void cloud_rtc_live_unpublish(Run *r);
 void cloud_rtc_live_notify(void);

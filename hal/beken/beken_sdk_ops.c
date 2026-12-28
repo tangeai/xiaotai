@@ -460,7 +460,9 @@ static const xiaotai_audio_input_t s_audio_input_part = {
         .gain_max_db = 0,
         .gain_step_db = 0U,
         .echo_coupling_db = XIAOTAI_AUDIO_COUPLING_UNKNOWN,
-        .group = 1U,
+        /* The reference is software loopback. Closing capture destroys the
+         * ADC stream even while playback runs, so every open must settle. */
+        .group = 0U,
         .settle_ms = 20U,
         .read_timeout_ms = 200U,
         .block_frames = BK_AUDIO_BLOCK_FRAMES,
@@ -699,7 +701,7 @@ static const xiaotai_audio_output_t s_audio_output_part = {
         .enable_ms = 25U,
         .max_write_frames = BK_AUDIO_BLOCK_FRAMES * 2U,
         .volume_span_cdb = 4800U,
-        .group = 1U,
+        .group = 0U,
         .flags = XIAOTAI_AUDIO_OUTPUT_PACED,
         .volume_max_percent = 100U,
     },

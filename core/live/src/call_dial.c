@@ -354,6 +354,9 @@ void live_sess_call_mic_toggle_action_owner(uint64_t generation)
         if (st != XIAOTAI_MEDIA_OK) {
             XIAOTAI_LOGW(LIVE_TAG, "call mic toggle failed: gen=%llu st=%d",
                          (unsigned long long)generation, (int)st);
+            /* A failed close leaves transport held. Retire the generation
+             * instead of advertising a live microphone that cannot resume. */
+            if (next_muted) live_sess_finish_call_owner(generation, XIAOTAI_UI_HANDOVER_FAILED, true);
             return;
         }
     }

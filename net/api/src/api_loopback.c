@@ -144,6 +144,7 @@ xiaotai_err_t xiaotai_api_loopback_transport(void *ctx, const xiaotai_api_reques
 
     char good[sizeof("{\"code\":200,\"data\":{\"code\":\"\",\"temp_token\":\"\",\"temp_client_id\":\"\"}}") +
               XIAOTAI_API_TOKEN_MAX + XIAOTAI_API_BIND_CODE_MAX + XIAOTAI_API_CLIENT_ID_MAX];
+    good[0] = '\0';
     const char *path = request->path;
     const bool post = request->method == XIAOTAI_API_POST;
     bool known = true, accepted = false, unsigned_report = false;

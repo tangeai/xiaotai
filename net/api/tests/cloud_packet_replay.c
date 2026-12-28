@@ -16,7 +16,9 @@ static xiaotai_signal_t changed;
 static atomic_bool burst, stop_requested, permit_stop, released;
 static atomic_uint attempts, accepted, notes, states;
 static bool detail_seen;
-static bool stopped, inline_batch;
+static bool stopped, inline_batch, end_on_send;
+static xiaotai_signal_t queued;
+static unsigned sends;
 static void send_batch(void);
 static const char cut[] = "{\"method\":\"interrupt\"}";
 static const char begin[] = "{\"method\":\"round_start\"}";
@@ -126,6 +128,20 @@ static void send_batch(void)
     packet(1, 6);
 }
 
+static xiaotai_err_t send_audio(void *ctx, xiaotai_rtc_conn_t id, const xiaotai_rtc_frame_t *wire,
+                                const uint8_t *data, size_t size, int *detail)
+{
+    (void)ctx;
+    (void)detail;
+    assert(end_on_send && id == CONNECTION && wire->stream == 1 && size == 3 && data[0] == 0x48);
+    if (++sends == 1) {
+        /* Keep the owner inside the first send until the rest of the batch is queued. */
+        assert(xiaotai_signal_take(&queued, 3000));
+        send_batch();
+    }
+    return XIAOTAI_OK;
+}
+
 static unsigned poll_backend(void *ctx)
 {
     (void)ctx;
@@ -173,6 +189,7 @@ xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *cfg)
                                                   .connect_service = dial,
                                                   .disconnect = disconnect_peer,
                                                   .poll = poll_backend,
+                                                  .send = send_audio,
                                                   .stop = stop,
                                                   .uninit = uninit};
     assert(cfg && cfg->opus_16k && cfg->wake && cfg->wake_ctx);
@@ -187,6 +204,11 @@ static xiaotai_frame_result_t down(uint64_t generation, const xiaotai_media_fram
     if (!atomic_fetch_add(&attempts, 1)) return XIAOTAI_FRAME_AGAIN;
     ++accepted;
     return XIAOTAI_FRAME_OK;
+}
+
+void cloud_packet_end_on_send(void)
+{
+    end_on_send = true;
 }
 
 void cloud_packet_replay(Session *s, xiaotai_cloud_service_access_ref stale, bool inline_delivery)
@@ -214,11 +236,23 @@ void cloud_packet_replay(Session *s, xiaotai_cloud_service_access_ref stale, boo
         /* The first round was delivered from connect_service(), before
          * CONNECTED was published and before the media bridge was bound. */
         assert(!xiaotai_cloud_media_bridge_bind_audio_profile(s, GENERATION, &options, formats, &send) && send);
+    } else if (end_on_send) {
+        assert(!xiaotai_signal_init(&queued));
+        const uint8_t data[] = {0x48, 1, 0x10};
+        xiaotai_media_frame_t frame = {.format = XIAOTAI_FRAME_OPUS_16K, .data = data, .size = sizeof data};
+        for (unsigned i = 0; i < 8; ++i) {
+            frame.timestamp_ms = i * 20U;
+            assert(send(GENERATION, &frame) == XIAOTAI_FRAME_OK);
+        }
+        xiaotai_signal_give(&queued);
     } else {
         burst = true;
     }
     while (notes < 3) assert(xiaotai_signal_take(&changed, 6000));
     assert(attempts == 3 && accepted == 2);
+    uint64_t ticket = 42;
+    assert(xiaotai_cloud_service_rtc_hold_audio(GENERATION, &ticket) == XIAOTAI_ERR_INVALID_STATE);
+    assert(ticket == 42);
     assert(xiaotai_cloud_service_rtc_start(s, XIAOTAI_CLOUD_SERVICE_RTC_IDLE, GENERATION) == XIAOTAI_ERR_BUSY);
     while (!stop_requested || states < 3) assert(xiaotai_signal_take(&changed, 6000));
     assert(!released && states == 3);
@@ -226,6 +260,10 @@ void cloud_packet_replay(Session *s, xiaotai_cloud_service_access_ref stale, boo
     permit_stop = true;
     while (states < 4) assert(xiaotai_signal_take(&changed, 6000));
     assert(released);
+    if (end_on_send) {
+        assert(sends == 1);
+        xiaotai_signal_deinit(&queued);
+    }
     xiaotai_err_t status;
     unsigned retries = 0;
     while ((status = xiaotai_cloud_service_rtc_start(s, XIAOTAI_CLOUD_SERVICE_RTC_IDLE, GENERATION)) ==

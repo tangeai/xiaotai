@@ -138,13 +138,26 @@
       "layer": "4b",
       "api": "xiaotai_task_create",
       "name": "name",
+      "entry": "media_camera_task",
+      "stack_bytes": [
+        262144,
+        "has_ext ? 9216 : 6144"
+      ],
+      "priority": 5,
+      "condition": "media_camera，依次为流式和本地模式"
+    },
+    {
+      "source": "core/media/src/pipeline.c",
+      "layer": "4b",
+      "api": "xiaotai_task_create",
+      "name": "name",
       "entry": "fn",
       "stack_bytes": [
         262144,
-        "camera_bulk ? 9216 : 6144"
+        6144
       ],
-      "priority": 5,
-      "condition": "media_input、media_output、media_camera 共用入口，依次为流式和本地模式"
+      "priority": 7,
+      "condition": "media_input、media_output，依次为流式和本地模式"
     },
     {
       "source": "core/media/stream/canvas.c",
@@ -256,7 +269,7 @@
       "name": "cloud_rtc",
       "entry": "owner",
       "stack_bytes": 12288,
-      "priority": 4,
+      "priority": 6,
       "condition": "云端实时通信会话"
     },
     {
@@ -276,7 +289,7 @@
       "name": "live_pump",
       "entry": "live_pump_worker",
       "stack_bytes": 6144,
-      "priority": 4,
+      "priority": 6,
       "condition": "启动实时数据处理"
     },
     {
@@ -436,7 +449,7 @@
       "name": "bk_pcm_cap",
       "entry": "pcm_capture_worker",
       "stack_bytes": 3072,
-      "priority": 5,
+      "priority": 7,
       "condition": "启动音频采集"
     },
     {

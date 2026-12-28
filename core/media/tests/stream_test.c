@@ -566,9 +566,13 @@ typedef struct {
     atomic_bool done;
 } inputs_call_t;
 
+static _Thread_local unsigned waiter;
+static bool dual_wait;
+
 static void *run_set_inputs(void *arg)
 {
     inputs_call_t *call = arg;
+    if (dual_wait) waiter = 1;
     call->status = xiaotai_media_set_inputs(call->g, call->silence, call->gate);
     atomic_store(&call->done, true);
     return NULL;
@@ -670,11 +674,71 @@ static void inputs_stop_concurrency(void)
 }
 
 #ifdef TEST_CAMERA_WAKE
-static xiaotai_signal_t waiting;
+static xiaotai_signal_t waiting, blocked[2], proceed[2], consumed[2];
+
+static void *hangup(void *arg)
+{
+    uint64_t g = *(uint64_t *)arg;
+    waiter = 2;
+    assert(!xiaotai_media_set_capture(g, false));
+    assert(!xiaotai_media_stop(g, 0));
+    return NULL;
+}
+
+/* Both calls wait for the same silent loan. Hold each immediately before
+ * consuming the notification, then force each order without another frame. */
+static void unmute_hangup(unsigned first)
+{
+    uint64_t g = expected_generation = 1;
+    const xiaotai_media_config_t audio = {.capture = true, .transmit = true};
+    assert(!reserve(g, &audio));
+    assert(!xiaotai_media_set_inputs(g, true, XIAOTAI_MEDIA_CAMERA_OFF));
+    assert(!xiaotai_media_start(g));
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(!xiaotai_signal_init(&blocked[i]));
+        assert(!xiaotai_signal_init(&proceed[i]));
+        assert(!xiaotai_signal_init(&consumed[i]));
+    }
+    dual_wait = true;
+    atomic_store(&audio_sink_hold, true);
+    pthread_t take_thread, toggle_thread, stop_thread;
+    assert(!pthread_create(&take_thread, NULL, run_audio_take, &g));
+    for (int i = 0; i < 500 && !atomic_load(&audio_sink_entered); ++i) xiaotai_delay_ms(2);
+    assert(atomic_load(&audio_sink_entered));
+    inputs_call_t toggle = {.g = g, .gate = XIAOTAI_MEDIA_CAMERA_OFF};
+    assert(!pthread_create(&toggle_thread, NULL, run_set_inputs, &toggle));
+    assert(xiaotai_signal_take(&blocked[0], 1000));
+    assert(!pthread_create(&stop_thread, NULL, hangup, &g));
+    assert(xiaotai_signal_take(&blocked[1], 1000));
+    atomic_store(&audio_sink_hold, false);
+    assert(!pthread_join(take_thread, NULL));
+    for (unsigned i = 0; i < 2; ++i) {
+        unsigned next = first ^ i;
+        xiaotai_signal_give(&proceed[next]);
+        assert(xiaotai_signal_take(&consumed[next], 2000));
+    }
+    assert(!pthread_join(toggle_thread, NULL) && !pthread_join(stop_thread, NULL));
+    assert(toggle.status == XIAOTAI_MEDIA_OK && !cameras);
+    assert(xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, hold_audio_sink) == XIAOTAI_FRAME_INACTIVE);
+    for (unsigned i = 0; i < 2; ++i) {
+        xiaotai_signal_deinit(&blocked[i]);
+        xiaotai_signal_deinit(&proceed[i]);
+        xiaotai_signal_deinit(&consumed[i]);
+    }
+}
 static atomic_bool probe_black;
 bool __real_xiaotai_signal_take(xiaotai_signal_t *, uint32_t);
 bool __wrap_xiaotai_signal_take(xiaotai_signal_t *sig, uint32_t ms)
 {
+    if (waiter && ms == XIAOTAI_WAIT_FOREVER) {
+        unsigned i = waiter - 1;
+        waiter = 0;
+        xiaotai_signal_give(&blocked[i]);
+        assert(__real_xiaotai_signal_take(&proceed[i], 3000));
+        assert(__real_xiaotai_signal_take(sig, 1000));
+        xiaotai_signal_give(&consumed[i]);
+        return true;
+    }
     if (sig != &waiting && ms && ms < 100 && atomic_exchange(&probe_black, false)) {
         xiaotai_signal_give(&waiting);
         assert(__real_xiaotai_signal_take(sig, 3000));
@@ -688,6 +752,10 @@ int main(int argc, char **argv)
 {
     assert(!xiaotai_hal_init());
 #ifdef TEST_CAMERA_WAKE
+    if (argc == 2 && (!strcmp(argv[1], "unmute_first") || !strcmp(argv[1], "hangup_first"))) {
+        unmute_hangup(!strcmp(argv[1], "hangup_first"));
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "wake")) {
         assert(!xiaotai_signal_init(&waiting));
         const xiaotai_media_config_t only = {.video = XIAOTAI_VIDEO_H264};
