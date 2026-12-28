@@ -105,9 +105,6 @@ typedef struct {
     uint32_t draws, presents, failures;
     uint32_t cjk_drawn, missing_drawn;
     uint16_t cjk_shown, missing_shown;
-    bool video_active;
-    uint32_t video_last_seq;
-    uint8_t video_last_rotation;
 } xiaotai_live_screen_t;
 
 xiaotai_err_t xiaotai_live_screen_init(xiaotai_live_screen_t *screen, const xiaotai_live_screen_config_t *config);
