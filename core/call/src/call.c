@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Call module: include/xiaotai/call.h. Business state belongs to the framework owner. */
+#include "../../live/feature_defaults.h"
 #include "xiaotai/call.h"
 
 #include <stdio.h>
@@ -16,6 +17,7 @@
 #define RETRY_MS 20U
 #define SIM_POLL_MS 10U
 
+#if CORE_DEVICE_CALL
 typedef struct {
     const char *name; /* one of the XIAOTAI_EVENT_CALL_* literals */
     xiaotai_args_t args;
@@ -208,6 +210,7 @@ static void on_rtc(const xiaotai_event_t *event, void *ctx)
             d->event.state == RTC(ENDED)) s.reason = d->reason;
         return;
     }
+#if XIAOTAI_FEATURE_VIDEO_CALL
     if (!strcmp(event->name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY)) {
         const xiaotai_cloud_service_rtc_key_event *key = event->data;
         if (event->size != sizeof *key || key->generation != s.link.generation ||
@@ -217,6 +220,8 @@ static void on_rtc(const xiaotai_event_t *event, void *ctx)
         if (s.video_key) s.video_key(s.video_key_ctx);
         return;
     }
+#endif
+
     const xiaotai_cloud_service_rtc_event *ev = event->data;
     if (event->size != sizeof *ev) return;
     if (!s.link.generation || ev->generation != s.link.generation) {
@@ -255,6 +260,7 @@ static void on_rtc(const xiaotai_event_t *event, void *ctx)
     }
 }
 
+#if XIAOTAI_FEATURE_VIDEO_CALL
 static void picture(const xiaotai_call_video_t *video)
 {
     if (s.status.state != XIAOTAI_CALL_TALKING || !video->size) {
@@ -270,6 +276,7 @@ static void picture(const xiaotai_call_video_t *video)
     s.status.video_bytes_received += video->size;
     if (s.video_out) s.video_out(s.video_ctx, video);
 }
+#endif
 
 static void hear(const uint8_t *data, size_t size)
 {
@@ -313,9 +320,11 @@ static void on_presence(const xiaotai_event_t *event, void *ctx)
 }
 
 /* ------------------------------------------------------------ the module */
+#endif
 
 static xiaotai_err_t call_init(void)
 {
+#if CORE_DEVICE_CALL
     s.running = true;
     s.link = (cloud_link){0};
     s.retired_generation = 0;
@@ -327,20 +336,35 @@ static xiaotai_err_t call_init(void)
         xiaotai_err_t err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, on_rtc, NULL);
         if (!err) err = xiaotai_event_subscribe(LINK_FAILED, on_rtc, NULL);
         if (!err) err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_ENDED_DETAIL, on_rtc, NULL);
+#if XIAOTAI_FEATURE_VIDEO_CALL
         if (!err) err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY, on_rtc, NULL);
+#endif
+
         if (err) return err;
     }
     return xiaotai_event_subscribe(XIAOTAI_CALL_PRESENCE_EVENT, on_presence, NULL);
+#else
+    return XIAOTAI_OK;
+#endif
 }
 
 void call_use_sim(cloud_sim *sim)
 {
+#if CORE_DEVICE_CALL
     s.sim = sim;
+#if XIAOTAI_FEATURE_VIDEO_CALL
     sim->picture = picture;
+#else
+    sim->picture = NULL;
+#endif
+#else
+    (void)sim;
+#endif
 }
 
 xiaotai_err_t xiaotai_call_configure_cloud(const xiaotai_call_cloud_config_t *config)
 {
+#if CORE_DEVICE_CALL
     if (!config || !config->session || (unsigned)config->video_mode > XIAOTAI_VIDEO_MJPEG)
         return XIAOTAI_ERR_INVALID_ARG;
     if ((s.running && xiaotai_framework_active()) || (!s.running && (s.configured || s.cloud)))
@@ -349,16 +373,21 @@ xiaotai_err_t xiaotai_call_configure_cloud(const xiaotai_call_cloud_config_t *co
     s.configured = false;
     s.cloud = config->session;
     s.sim = NULL;
-    s.video_mode = config->video_mode;
+    s.video_mode = XIAOTAI_FEATURE_VIDEO_CALL ? config->video_mode : XIAOTAI_VIDEO_OFF;
     s.audio_out = NULL;
     s.video_out = NULL;
     s.video_key = NULL;
     s.ring_ms = config->ring_timeout_ms ? config->ring_timeout_ms : DEFAULT_RING_MS;
     return XIAOTAI_OK;
+#else
+    (void)config;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_call_configure(const xiaotai_call_config_t *config)
 {
+#if CORE_DEVICE_CALL
     if ((s.running && xiaotai_framework_active()) || (!s.running && s.cloud)) return XIAOTAI_ERR_INVALID_STATE;
     const xiaotai_call_config_t none = {0};
     s.running = false;
@@ -374,6 +403,10 @@ xiaotai_err_t xiaotai_call_configure(const xiaotai_call_config_t *config)
     s.video_key = config->video_key;
     s.video_key_ctx = config->video_key_ctx;
     return XIAOTAI_OK;
+#else
+    (void)config;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 const xiaotai_module_t *xiaotai_call_module(void)
@@ -381,12 +414,15 @@ const xiaotai_module_t *xiaotai_call_module(void)
     static const xiaotai_priority_t ranks[] = {{"call", 3}, {0}};
     static const xiaotai_module_t module = {
         .name = "call", .init = call_init, .activities = ranks};
+#if CORE_DEVICE_CALL
     if (!s.ring_ms) s.ring_ms = DEFAULT_RING_MS;
+#endif
     return &module;
 }
 
 /* ----------------------------------------------------------------- calls */
 
+#if CORE_DEVICE_CALL
 static bool valid_peer(const char *peer)
 {
     return peer && *peer && strlen(peer) < XIAOTAI_CALL_PEER_MAX;
@@ -443,30 +479,58 @@ static xiaotai_err_t dial(const char *peer, uint32_t *session,
     connect_link();
     return XIAOTAI_OK;
 }
+#endif
 
 xiaotai_err_t xiaotai_call_announce(const char *peer, uint32_t *session)
 {
+#if CORE_DEVICE_CALL
     return announce(peer, session, NULL, false);
+#else
+    (void)peer;
+    (void)session;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_call_dial(const char *peer, uint32_t *session)
 {
+#if CORE_DEVICE_CALL
     return dial(peer, session, NULL, false);
+#else
+    (void)peer;
+    (void)session;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_call_announce_ref(const char *peer, const xiaotai_cloud_service_access_ref *ref, uint32_t *session)
 {
+#if CORE_DEVICE_CALL
     if (!ref) return XIAOTAI_ERR_INVALID_ARG;
     return announce(peer, session, ref, true);
+#else
+    (void)peer;
+    (void)ref;
+    (void)session;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_call_dial_ref(const char *peer, const xiaotai_cloud_service_access_ref *ref, uint32_t *session)
 {
+#if CORE_DEVICE_CALL
     return dial(peer, session, ref, true);
+#else
+    (void)peer;
+    (void)ref;
+    (void)session;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_call_accept(uint32_t session)
 {
+#if CORE_DEVICE_CALL
     if (!s.running) return XIAOTAI_ERR_INVALID_STATE;
     if (!resolve(session) ||
         (s.status.state != XIAOTAI_CALL_RINGING && s.status.state != XIAOTAI_CALL_WAITING))
@@ -481,39 +545,59 @@ xiaotai_err_t xiaotai_call_accept(uint32_t session)
     s.status.state = XIAOTAI_CALL_CONNECTING;
     connect_link();
     return XIAOTAI_OK;
+#else
+    (void)session;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_call_reject(uint32_t session)
 {
+#if CORE_DEVICE_CALL
     if (!s.running) return XIAOTAI_ERR_INVALID_STATE;
     if (!resolve(session) ||
         (s.status.state != XIAOTAI_CALL_RINGING && s.status.state != XIAOTAI_CALL_WAITING))
         return stale();
     finish(XIAOTAI_CALL_END_REJECTED);
     return XIAOTAI_OK;
+#else
+    (void)session;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_call_hangup(uint32_t session)
 {
+#if CORE_DEVICE_CALL
     if (!s.running) return XIAOTAI_ERR_INVALID_STATE;
     if (!resolve(session)) return stale();
     const bool unanswered = s.status.state == XIAOTAI_CALL_RINGING || s.status.state == XIAOTAI_CALL_WAITING;
     finish(unanswered ? XIAOTAI_CALL_END_REJECTED : XIAOTAI_CALL_END_LOCAL);
     return XIAOTAI_OK;
+#else
+    (void)session;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_call_peer_cancel(uint32_t session)
 {
+#if CORE_DEVICE_CALL
     if (!s.running) return XIAOTAI_ERR_INVALID_STATE;
     if (!resolve(session) ||
         (s.status.state != XIAOTAI_CALL_RINGING && s.status.state != XIAOTAI_CALL_WAITING))
         return stale();
     finish(XIAOTAI_CALL_END_PEER_CANCEL);
     return XIAOTAI_OK;
+#else
+    (void)session;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_call_send_audio(const int16_t *pcm, size_t samples)
 {
+#if CORE_DEVICE_CALL
     if (!pcm) return XIAOTAI_ERR_INVALID_ARG;
     if (!s.running || s.status.state != XIAOTAI_CALL_TALKING || !xiaotai_media_bridge_is_open(&s.media))
         return XIAOTAI_ERR_INVALID_STATE;
@@ -531,10 +615,16 @@ xiaotai_err_t xiaotai_call_send_audio(const int16_t *pcm, size_t samples)
     if (err == XIAOTAI_OK) ++s.status.frames_sent;
     else ++s.status.frames_dropped;
     return err;
+#else
+    (void)pcm;
+    (void)samples;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_call_send_video(const xiaotai_call_video_t *video)
 {
+#if XIAOTAI_FEATURE_VIDEO_CALL
     if (!video || (video->size && !video->data)) return XIAOTAI_ERR_INVALID_ARG;
     if (!s.running || s.status.state != XIAOTAI_CALL_TALKING) return XIAOTAI_ERR_INVALID_STATE;
     if (!s.sim || (video->codec != XIAOTAI_VIDEO_H264 && video->codec != XIAOTAI_VIDEO_MJPEG))
@@ -560,10 +650,15 @@ xiaotai_err_t xiaotai_call_send_video(const xiaotai_call_video_t *video)
     s.status.video_keys_sent += video->key;
     s.status.video_bytes_sent += video->size;
     return XIAOTAI_OK;
+#else
+    (void)video;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_call_request_key(void)
 {
+#if XIAOTAI_FEATURE_VIDEO_CALL
     if (!s.running || s.status.state != XIAOTAI_CALL_TALKING) return XIAOTAI_ERR_INVALID_STATE;
     if (s.sim) {
         ++s.sim->key_requests;
@@ -576,11 +671,18 @@ xiaotai_err_t xiaotai_call_request_key(void)
     }
     ++s.status.video_key_requests_sent;
     return XIAOTAI_OK;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 void xiaotai_call_status(xiaotai_call_status_t *status)
 {
+#if CORE_DEVICE_CALL
     if (status) *status = s.status;
+#else
+    if (status) *status = (xiaotai_call_status_t){0};
+#endif
 }
 
 const char *xiaotai_call_state_name(xiaotai_call_state_t state)

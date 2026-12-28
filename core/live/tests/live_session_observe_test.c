@@ -225,6 +225,17 @@ int main(void)
     live_observation_tick_owner();
     assert(!held && !writes && !s_view.observation.enabled && !s_view.settings_view.voice_wake);
     assert(s_view.snap.volume_percent == 37 && s_view.settings_view.brightness_percent == 24);
+    if (!XIAOTAI_FEATURE_VIDEO_CALL || !XIAOTAI_FEATURE_WECHAT) {
+        state.wechats[0].legacy_first = true;
+        live_lock_acquire();
+        const uint64_t mask = live_observation_actions_locked(false);
+        live_lock_release();
+        assert(!(mask & (UINT64_C(1) << XIAOTAI_UI_ALERT_ARM)));
+        assert(mask & (UINT64_C(1) << XIAOTAI_UI_OBSERVE));
+        assert(submit(XIAOTAI_UI_ALERT_ARM, 0, 123) == XIAOTAI_ERR_NOT_SUPPORTED);
+        assert(!s_view.observation.armed && !held && !calls);
+        return 0;
+    }
     assert(submit(XIAOTAI_UI_ALERT_ARM, 0, 122) == XIAOTAI_ERR_INVALID_STATE);
     assert(submit(XIAOTAI_UI_ALERT_ARM, 1, 123) == XIAOTAI_ERR_INVALID_STATE);
     /* No fallback based solely on an index or the presence of a book. */

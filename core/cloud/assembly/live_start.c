@@ -4,6 +4,7 @@
  * It rotates revoked sessions. Join it before teardown. Keep startup separate from
  * the bare-metal core/cloud/src probe and the desk business library. */
 #include "live_start.h"
+#include "../../live/feature_defaults.h"
 #include "../station/live_station.h"
 #if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
 #include "live_surface_io.h"
@@ -245,9 +246,16 @@ static const xiaotai_at_board_t s_live_at_board = {
 static void deliver_signal(const pending_signal_t *sig)
 {
     switch (sig->kind) {
+    default: break;
+#if XIAOTAI_FEATURE_WECHAT
     case VOIP_SIGNAL: live_voip_signal(&sig->voip); break;
+#endif
+#if XIAOTAI_FEATURE_ROOM
     case ROOM_SIGNAL: live_room_signal(&sig->room); break;
+#endif
+#if CORE_DEVICE_CALL
     case DEVICE_SIGNAL: (void)xiaotai_live_feed_call_signal(&sig->device); break;
+#endif
     }
 }
 
@@ -285,6 +293,7 @@ static void build_profile_fields(xiaotai_cloud_service_profile_fields *out)
     cloud_copy_bounded(out->family, sizeof(out->family), "xiaotai");
 }
 
+#if CORE_RTC
 static void cloud_on_rtc_event(const xiaotai_event_t *event, void *ctx)
 {
     (void)ctx;
@@ -293,7 +302,8 @@ static void cloud_on_rtc_event(const xiaotai_event_t *event, void *ctx)
     memcpy(&ev, event->data, sizeof(ev));
     (void)xiaotai_live_feed_rtc_event(&ev);
 }
-
+#endif
+#if XIAOTAI_FEATURE_AI_TALK
 static void cloud_on_rtc_command_event(const xiaotai_event_t *event, void *ctx)
 {
     (void)ctx;
@@ -306,7 +316,8 @@ static void cloud_on_rtc_command_event(const xiaotai_event_t *event, void *ctx)
     xiaotai_live_wipe(ev, sizeof(*ev));
     xiaotai_mem_free(ev);
 }
-
+#endif
+#if CORE_VIDEO
 static void cloud_on_rtc_key_event(const xiaotai_event_t *event, void *ctx)
 {
     (void)ctx;
@@ -316,6 +327,7 @@ static void cloud_on_rtc_key_event(const xiaotai_event_t *event, void *ctx)
     if (ev.generation == 0U) return;
     (void)xiaotai_media_request_key(ev.generation);
 }
+#endif
 
 const cloud_business_t cloud_business = {
     .deliver = deliver_signal,
@@ -523,22 +535,34 @@ static xiaotai_err_t live_module_init(void)
     if (!err) err = xiaotai_event_subscribe("live.login.revoked", cloud_on_revoked_login, NULL);
     if (!err) err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED, cloud_on_contacts_updated, NULL);
     if (err == XIAOTAI_OK) err = xiaotai_event_subscribe("presence.heartbeat", cloud_on_presence_heartbeat_event, NULL);
+#if CORE_DEVICE_CALL
     if (err == XIAOTAI_OK) {
         err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL, cloud_on_call_signal_event, NULL);
     }
+#endif
+#if XIAOTAI_FEATURE_WECHAT
     if (!err) err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_VOIP_SIGNAL, cloud_on_call_signal_event,
                                              (void *)(uintptr_t)VOIP_SIGNAL);
+#endif
+#if XIAOTAI_FEATURE_ROOM
     if (!err) err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_ROOM_SIGNAL, cloud_on_call_signal_event,
                                              (void *)(uintptr_t)ROOM_SIGNAL);
+#endif
+#if CORE_RTC
     if (err == XIAOTAI_OK) {
         err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, cloud_on_rtc_event, NULL);
     }
+#endif
+#if XIAOTAI_FEATURE_AI_TALK
     if (err == XIAOTAI_OK) {
         err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_COMMAND, cloud_on_rtc_command_event, NULL);
     }
+#endif
+#if CORE_VIDEO
     if (err == XIAOTAI_OK) {
         err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_KEY, cloud_on_rtc_key_event, NULL);
     }
+#endif
     if (err != XIAOTAI_OK) {
         XIAOTAI_LOGE(TAG, "live module init failed: %d", (int)err);
         return err;
@@ -622,6 +646,11 @@ static void live_module_start(void)
  * request to the same monotonically increasing media IDs as call tones. */
 static uint64_t s_voice_request, s_voice_prompt;
 
+static bool live_headless(void)
+{
+    return s_has_available_needs && !(s_available_needs & XIAOTAI_NEED_DISPLAY);
+}
+
 static bool live_voice_start(uint64_t request, bool headless)
 {
     const uint64_t prompt = live_next_prompt_generation();
@@ -629,6 +658,17 @@ static bool live_voice_start(uint64_t request, bool headless)
     s_voice_request = request;
     s_voice_prompt = prompt;
     return true;
+}
+
+/* Replay the loaded asset locally, without fetching or storing the code
+ * again. The request stays current, but each playback needs a fresh ID. */
+static void live_voice_replay(const char *code, void *ctx)
+{
+    (void)code;
+    (void)ctx;
+    if (!s_voice_prompt) return;
+    (void)xiaotai_media_prompt_cancel(s_voice_prompt);
+    if (!live_voice_start(s_voice_request, live_headless())) s_voice_prompt = s_voice_request = 0;
 }
 
 static void live_voice_stop(uint64_t request)
@@ -668,8 +708,9 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
     env.recover = first_identity_recover;
     env.require_local_confirm = require_local_confirm;
     env.on_expiry = cloud_live_bind_expiry_bridge;
+    env.headless = live_headless();
+    env.on_replay_code = live_voice_replay;
     env.bind_fetch_tts = xiaotai_cloud_service_bind_fetch_tts;
-    env.headless = s_has_available_needs && !(s_available_needs & XIAOTAI_NEED_DISPLAY);
     env.voice_load = bind_voice_load;
     env.voice_start = live_voice_start;
     env.voice_stop = live_voice_stop;

@@ -98,7 +98,8 @@ uint64_t live_observation_actions_locked(bool foreground)
 {
     uint64_t mask = (UINT64_C(1) << XIAOTAI_UI_ALERT_DISARM) | (UINT64_C(1) << XIAOTAI_UI_SOUND_CONTROL);
     if (!foreground || live_view_locked()->observation.enabled) mask |= UINT64_C(1) << XIAOTAI_UI_OBSERVE;
-    if (!foreground && !live_view_locked()->observation.armed && live_snap_locked()->online && live_snap_locked()->wechat_count &&
+    if (!live_action_disabled(XIAOTAI_UI_ALERT_ARM) && !foreground &&
+        !live_view_locked()->observation.armed && live_snap_locked()->online && live_snap_locked()->wechat_count &&
         live_snap_locked()->contacts_generation && authorized_locked())
         mask |= UINT64_C(1) << XIAOTAI_UI_ALERT_ARM;
     return mask;
@@ -108,6 +109,7 @@ xiaotai_err_t live_observation_target_locked(const xiaotai_ui_request_t *q)
 {
     switch (q->action) {
     case XIAOTAI_UI_ALERT_ARM:
+        if (live_action_disabled(q->action)) return XIAOTAI_ERR_NOT_SUPPORTED;
         return recipient_locked(q->generation, q->value) && !live_view_locked()->observation.armed ? XIAOTAI_OK
                                                                                       : XIAOTAI_ERR_INVALID_STATE;
     case XIAOTAI_UI_OBSERVE:
@@ -275,9 +277,11 @@ static void dispatch_trigger_owner(uint64_t now)
         }
     }
     live_lock_release();
+#if XIAOTAI_FEATURE_WECHAT && XIAOTAI_FEATURE_VIDEO_CALL
     if (dial)
         live_sess_start_dial_owner(observer.book, observer.recipient, XIAOTAI_UI_WECHAT_VIDEO_DIAL);
-    else if (wake)
+#endif
+    if (wake)
         live_sess_start_ai_owner();
 }
 
@@ -285,6 +289,7 @@ void live_observation_dispatch_owner(const xiaotai_ui_request_t *q)
 {
     switch (q->action) {
     case XIAOTAI_UI_ALERT_ARM:
+        if (live_action_disabled(q->action)) return;
         observer.book = q->generation;
         observer.recipient = q->value;
         observer.enabled = true;

@@ -16,6 +16,7 @@ uint64_t live_next_prompt_generation(void)
  * outside live_lock. Selecting a waiting invitation keeps the current tone. */
 void live_ring_stop_owner(void)
 {
+#if CORE_ANY_CALL
     live_lock_acquire();
     const live_ring_t ring = g_live.call.ring;
     g_live.call.ring = (live_ring_t){0};
@@ -23,10 +24,12 @@ void live_ring_stop_owner(void)
     if (!ring.prompt) return;
     if (ring.session) (void)ring.mix_cancel(ring.session, ring.prompt);
     else (void)ring.prompt_cancel(ring.prompt);
+#endif
 }
 
 void live_ring_start_owner(void)
 {
+#if CORE_ANY_CALL
     live_lock_acquire();
     const uint8_t state = live_snap_locked()->call.state;
     const uint64_t session = g_live.media_gen;
@@ -71,6 +74,7 @@ void live_ring_start_owner(void)
     live_lock_acquire();
     g_live.call.ring = ring;
     live_lock_release();
+#endif
 }
 
 void live_sess_cancel_call_timers_locked(void)
@@ -363,6 +367,7 @@ void live_call_on_ring_timeout(void *ctx)
     live_sess_finish_call_owner(gen, XIAOTAI_UI_RING_TIMEOUT, false);
 }
 
+#if CORE_ANY_CALL
 #define RING_LINK_GRACE_MS 8000U
 
 static void on_link_grace(void *ctx)
@@ -406,12 +411,15 @@ static void link_lost_owner(void *ctx)
     if (end) live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, false);
     live_sess_leave_operation();
 }
+#endif
 
 void live_session_on_link_lost(void)
 {
+#if CORE_ANY_CALL
     if (!xiaotai_framework_active()) return;
     if (xiaotai_on_owner()) link_lost_owner(NULL);
     else if (xiaotai_run(link_lost_owner, NULL) != XIAOTAI_OK) XIAOTAI_LOGW(LIVE_TAG, "link lost: owner queue full");
+#endif
 }
 
 void live_sess_start_answer_owner(uint64_t gen)
@@ -432,10 +440,13 @@ void live_sess_start_answer_owner(uint64_t gen)
         return;
     }
     sys_busy = live_sess_system_busy_locked();
-    uint8_t up, down;
+    uint8_t up = 0, down = 0;
+#if XIAOTAI_FEATURE_VIDEO_CALL
     live_call_profile(g_live.caps, &up, &down);
+#endif
     const bool unavailable = live_snap_locked()->call.video &&
-        (!live_snap_locked()->call.video_dir || (g_live.call.video_mode && g_live.call.video_mode != up) ||
+        (!XIAOTAI_FEATURE_VIDEO_CALL || !live_snap_locked()->call.video_dir ||
+         (g_live.call.video_mode && g_live.call.video_mode != up) ||
          (g_live.call.down && g_live.call.down != down));
     if (!sys_busy) {
         if (live_sess_deadline_expired(g_live.call.ring_deadline_us)) {

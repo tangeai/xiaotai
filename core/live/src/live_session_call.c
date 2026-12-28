@@ -8,6 +8,7 @@
 #include "local.h"
 #endif
 
+#if CORE_ANY_CALL
 static void rollback_call_media_failure_owner(uint64_t biz_gen, uint64_t rtc_gen,
                                               xiaotai_media_status_t original_media_status,
                                               xiaotai_err_t pump_start_err)
@@ -88,7 +89,7 @@ static void subscribe_call_owner(uint64_t gen)
     live_ai_io_op_t op = {.kind = LIVE_CALL_SUBSCRIBE, .biz_gen = gen, .rtc_gen = g_live.call.rtc_gen,
                           .cs = g_live.cloud_session, .cops = g_live.cloud_ops};
     op.wechat = live_snap_locked()->call_is_wechat;
-    op.subscribe_video = g_live.call.down != 0;
+    op.subscribe_video = XIAOTAI_FEATURE_VIDEO_CALL && g_live.call.down != 0;
     if (incoming && !op.wechat) {
         op.request.action = XIAOTAI_CLOUD_SERVICE_RTC_CONFIRM_CALL;
         memcpy(op.request.room_id, g_live.call_room, sizeof op.request.room_id);
@@ -322,6 +323,7 @@ void live_sess_call_exec_io_op(live_ai_io_op_t *op)
             ? op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, op->wechat ? 0 : LIVE_AUDIO_STREAM_CALL, true)
             : XIAOTAI_ERR_NOT_SUPPORTED;
     } while (live_sess_busy_again(&wait, e, op, call_wire_current));
+#if XIAOTAI_FEATURE_VIDEO_CALL
     if (!e && op->subscribe_video && call_wire_current(op)) {
         do {
             e = op->cops.rtc_subscribe_video
@@ -329,6 +331,8 @@ void live_sess_call_exec_io_op(live_ai_io_op_t *op)
                 : XIAOTAI_ERR_NOT_SUPPORTED;
         } while (live_sess_busy_again(&wait, e, op, call_wire_current));
     }
+#endif
+
     if (!e && op->request.action && call_wire_current(op)) {
         do {
             e = op->cops.rtc_send ? op->cops.rtc_send(op->cs, &op->request) : XIAOTAI_ERR_NOT_SUPPORTED;
@@ -469,3 +473,4 @@ void live_sess_call_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev)
     live_sess_leave_view_locked();
     live_lock_release();
 }
+#endif

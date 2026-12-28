@@ -499,6 +499,7 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
     if (v != XIAOTAI_OK) return v;
     if (external && action_is_local_only(request->action))
         return XIAOTAI_ERR_NOT_ALLOWED;
+    if (live_action_disabled(request->action)) return XIAOTAI_ERR_NOT_SUPPORTED;
     const xiaotai_err_t profile_err = live_check_profile(request, profile);
     if (profile_err != XIAOTAI_OK) return profile_err;
     if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
@@ -574,8 +575,11 @@ xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
     live_lock_release();
 
     xiaotai_err_t sub_err = xiaotai_event_subscribe(XIAOTAI_EVENT_LEASE_CHANGED, live_session_on_lease_event, NULL);
+#if CORE_ANY_CALL || XIAOTAI_FEATURE_ROOM
     if (!sub_err)
         sub_err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, live_session_on_rtc_signal, NULL);
+#endif
+
     if (sub_err != XIAOTAI_OK && sub_err != XIAOTAI_ERR_INVALID_STATE) {
         return sub_err;
     }
@@ -982,6 +986,7 @@ static bool same_video(xiaotai_cloud_service_peer_video a, xiaotai_cloud_service
     return a.up_video == b.up_video && a.down_video == b.down_video;
 }
 
+#if XIAOTAI_FEATURE_WECHAT
 /* Compare one normalized row at a time under the live lock. A successful
  * refresh rotates opaque routes even when the same people occupy every slot. */
 static bool replace_wechat_locked(uint16_t index, const live_wechat_entry_t *next)
@@ -994,6 +999,7 @@ static bool replace_wechat_locked(uint16_t index, const live_wechat_entry_t *nex
     *old = *next;
     return changed;
 }
+#endif
 
 static bool replace_device_locked(uint16_t index, const xiaotai_cloud_service_contact *item)
 {
@@ -1027,6 +1033,7 @@ static uint64_t publish_book_locked(bool changed, uint16_t n, uint16_t total, bo
     return live_snap_locked()->contacts_generation;
 }
 
+#if XIAOTAI_FEATURE_WECHAT
 /* The two provider arrays share platform order. The mixed list can end
  * before the route list. Never infer a missing ID from a name or a slot. */
 static uint64_t publish_routes_locked(const xiaotai_cloud_service_contact *items, size_t count,
@@ -1057,6 +1064,7 @@ static uint64_t publish_routes_locked(const xiaotai_cloud_service_contact *items
     }
     return publish_book_locked(changed, n, n, n > 0U);
 }
+#endif
 
 static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t count,
                               const xiaotai_cloud_service_contact_stats *stats, uint64_t refresh,
@@ -1072,10 +1080,13 @@ static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t
     g_live.left_out_wechats.count = 0U;
     uint16_t devices = 0U;
     uint16_t wechat = 0U;
+#if XIAOTAI_FEATURE_WECHAT
     uint16_t wechat_entries = 0U;
+#endif
     uint16_t skipped = 0U;
     uint16_t dropped = 0U;
     bool changed = false;
+#if XIAOTAI_FEATURE_WECHAT
     const bool has_first_wx = stats && stats->has_first_wechat;
     if (!refresh) {
         if (has_first_wx) {
@@ -1088,9 +1099,12 @@ static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t
             xiaotai_live_wipe(&g_live.first_wechat, sizeof g_live.first_wechat);
         }
     }
+#endif
+
     for (size_t i = 0U; i < count; ++i) {
         const bool id_ok = items[i].id[0] && memchr(items[i].id, 0, sizeof items[i].id);
         if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT) {
+#if XIAOTAI_FEATURE_WECHAT
             ++wechat;
             if (!id_ok) ++skipped;
             if (refresh) continue;
@@ -1109,6 +1123,8 @@ static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t
                                next.legacy_first ? g_live.first_wechat.name : items[i].name);
                 changed |= replace_wechat_locked(wechat_entries++, &next);
             }
+#endif
+
         } else if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE && id_ok) {
             if (devices < LIVE_MAX_DEVICES) {
                 changed |= replace_device_locked(devices++, &items[i]);
@@ -1120,11 +1136,14 @@ static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t
             ++skipped;
         }
     }
+#if XIAOTAI_FEATURE_WECHAT
     if (wechat_entries == 0U && has_first_wx) {
         live_wechat_entry_t first = {.legacy_first = true, .video_capable = true};
         live_copy_utf8(first.display_name, sizeof first.display_name, stats->first_wechat.name);
         changed |= replace_wechat_locked(wechat_entries++, &first);
     }
+#endif
+
     const uint16_t previous = live_snap_locked()->device_count;
     changed |= devices != previous;
     if (devices < previous) memset(g_live.devices + devices, 0, (previous - devices) * sizeof g_live.devices[0]);
@@ -1132,15 +1151,22 @@ static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t
     /* The ticketed provider fills a mixed buffer of 64 without forwarding
      * its overflow stats. Exactly full cannot prove absence either. */
     const bool partial = dropped || skipped ||
-        (stats && (stats->dropped || stats->count > count || stats->devices > devices ||
-                   stats->wechat != wechat_entries)) ||
-        (refresh && (count >= 64U || wx_count != wechat || wx_count > LIVE_MAX_WECHATS));
+        (stats && (stats->dropped || stats->count > count || stats->devices > devices)) ||
+#if XIAOTAI_FEATURE_WECHAT
+        (stats && stats->wechat != wechat_entries) ||
+        (refresh && (wx_count != wechat || wx_count > LIVE_MAX_WECHATS)) ||
+#endif
+        (refresh && count >= 64U);
     const live_book_state_t book = partial ? LIVE_BOOK_PARTIAL : LIVE_BOOK_COMPLETE;
     changed |= g_live.contact_identity.book != book;
     g_live.contact_identity.book = book;
+#if XIAOTAI_FEATURE_WECHAT
     const uint64_t book_gen = refresh ? publish_routes_locked(items, count, entries, wx_count, changed)
                                       : publish_book_locked(changed, wechat_entries,
                                                             stats ? (uint16_t)stats->wechat : wechat, has_first_wx);
+#else
+    const uint64_t book_gen = publish_book_locked(changed, 0, 0, false);
+#endif
     live_lock_release();
     XIAOTAI_LOGI(LIVE_BIZ_TAG, "contacts updated: gen=%llu devices=%u wechat=%u skipped=%u dropped=%u",
                  (unsigned long long)book_gen, (unsigned)devices, (unsigned)wechat, (unsigned)skipped,
@@ -1174,6 +1200,7 @@ xiaotai_err_t xiaotai_live_set_setup(uint8_t state, const char *ap_name, const c
 xiaotai_err_t xiaotai_live_set_wechat_entries(const xiaotai_cloud_service_wechat_entry *entries, size_t count)
 {
     if (count > 0U && !entries) return XIAOTAI_ERR_INVALID_ARG;
+#if XIAOTAI_FEATURE_WECHAT
     live_lock_acquire();
     /* Route-only updates do not establish a complete set of stable IDs. */
     if (g_live.contact_identity.book != LIVE_BOOK_UNAVAILABLE)
@@ -1181,6 +1208,9 @@ xiaotai_err_t xiaotai_live_set_wechat_entries(const xiaotai_cloud_service_wechat
     publish_routes_locked(NULL, 0U, entries, count, false);
     live_lock_release();
     return XIAOTAI_OK;
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
 }
 
 xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)

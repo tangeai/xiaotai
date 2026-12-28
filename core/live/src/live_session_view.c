@@ -10,6 +10,7 @@ bool live_sess_has_pending_view_io_locked(void)
            g_live.view.io != VIEW_IO_IDLE;
 }
 
+#if XIAOTAI_FEATURE_LIVE_VIEW
 static bool view_connecting_locked(uint64_t biz_gen, uint64_t rtc_gen)
 {
     const bool media_ok = !g_live.view.media_lease.active ||
@@ -21,17 +22,21 @@ static bool view_connecting_locked(uint64_t biz_gen, uint64_t rtc_gen)
            g_live.fg_lease.active && g_live.fg_lease.granted &&
            !g_live.fg_lease.returning && !g_live.fg_lease.reclaimed && media_ok;
 }
+#endif
 
 void live_sess_cancel_passive_view_timer_locked(void)
 {
+#if XIAOTAI_FEATURE_LIVE_VIEW
     if (g_live.view.passive_retry_timer_id != 0U) {
         xiaotai_timer_cancel(g_live.view.passive_retry_timer_id);
         g_live.view.passive_retry_timer_id = 0U;
     }
     g_live.view.passive_retry_timer_gen = 0U;
     g_live.view.passive_backoff_online_gen = 0U;
+#endif
 }
 
+#if XIAOTAI_FEATURE_LIVE_VIEW
 static uint32_t passive_view_backoff_ms(uint32_t attempt)
 {
     const unsigned shift = attempt > 5U ? 5U : (unsigned)attempt;
@@ -123,9 +128,11 @@ static void owner_reconcile_passive_view_job(void *ctx)
     (void)ctx;
     live_sess_reconcile_passive_view_owner();
 }
+#endif
 
 void live_sess_schedule_passive_view_reconcile(void)
 {
+#if XIAOTAI_FEATURE_LIVE_VIEW
     bool post = false;
     live_lock_acquire();
     if (g_live.registered && !g_live.ai.io_stopping) {
@@ -137,8 +144,10 @@ void live_sess_schedule_passive_view_reconcile(void)
     if (xiaotai_run(owner_reconcile_passive_view_job, NULL) != XIAOTAI_OK) {
         live_sess_request_drain_retry();
     }
+#endif
 }
 
+#if XIAOTAI_FEATURE_LIVE_VIEW
 static void record_view_diag_locked(uint64_t biz_gen, xiaotai_media_status_t orig_media,
                                     xiaotai_err_t sub_err, xiaotai_err_t pump_err)
 {
@@ -154,8 +163,11 @@ static void record_view_diag_locked(uint64_t biz_gen, xiaotai_media_status_t ori
 /* Step ⑤ of strict live_view teardown: confirm resource lease return LAST after
  * unsub_14 -> pump_stop -> media_stop -> rtc_idle have all completed. The
  * framework atomically grants any waiting higher-priority requester upon return. */
+#endif
+
 void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_err)
 {
+#if XIAOTAI_FEATURE_LIVE_VIEW
     (void)drain_err;
     bool retry_answer = false;
     bool check_sys = false;
@@ -211,9 +223,14 @@ void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_e
     if (check_sys) {
         live_sess_try_complete_pending_system_action_owner();
     }
+#else
+    (void)rtc_gen;
+    (void)drain_err;
+#endif
 }
 
 /* Steps ② -> ③ -> ④ -> ⑤ of strict live_view teardown (Step ① unsub_14 already done). */
+#if XIAOTAI_FEATURE_LIVE_VIEW
 static void finish_view_teardown_owner(void)
 {
     uint64_t rtc_gen = 0U;
@@ -289,9 +306,11 @@ static void finish_view_teardown_owner(void)
     live_sess_leave_view_locked();
     live_lock_release();
 }
+#endif
 
 void live_sess_begin_view_teardown_owner(void)
 {
+#if XIAOTAI_FEATURE_LIVE_VIEW
     live_lock_acquire();
     const bool open = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY ||
                       g_live.view.close != VIEW_OPEN;
@@ -388,10 +407,12 @@ void live_sess_begin_view_teardown_owner(void)
 
     live_lock_release();
     finish_view_teardown_owner();
+#endif
 }
 
 void live_sess_flush_pending_view_io_owner(void)
 {
+#if XIAOTAI_FEATURE_LIVE_VIEW
     if (!live_sess_enter_operation()) return;
     for (;;) {
         bool has_sub = false;
@@ -520,10 +541,12 @@ void live_sess_flush_pending_view_io_owner(void)
         live_sess_begin_view_teardown_owner();
     }
     live_sess_leave_operation();
+#endif
 }
 
 /* Enter and leave with the live lock held. Owner callbacks can synchronously
  * re-enter with CONNECTED or ENDED while prepare/start/pump runs. */
+#if XIAOTAI_FEATURE_LIVE_VIEW
 static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
 {
     if (g_live.ai.io_stopping || !view_connecting_locked(biz_gen, rtc_gen) ||
@@ -670,11 +693,12 @@ static xiaotai_err_t request_view_lease(uint64_t generation, uint32_t mask, xiao
     };
     return xiaotai_lease_request(&req, key);
 }
+#endif
 
 void live_sess_reconcile_passive_view_owner(void)
 {
+#if XIAOTAI_FEATURE_LIVE_VIEW
     if (!xiaotai_framework_active() || !xiaotai_on_owner()) return;
-
     live_lock_acquire();
     const bool eligible_env = passive_view_env_eligible_locked();
     if (!eligible_env ||
@@ -818,10 +842,12 @@ done:
     live_lock_acquire();
     live_sess_leave_view_locked();
     live_lock_release();
+#endif
 }
 
 void live_sess_start_view_owner(void)
 {
+#if XIAOTAI_FEATURE_LIVE_VIEW
     live_lock_acquire();
     const bool can_promote_passive =
         view_can_promote(g_live.view.close, g_live.view.role) &&
@@ -964,10 +990,12 @@ done:
     live_lock_acquire();
     live_sess_leave_view_locked();
     live_lock_release();
+#endif
 }
 
 void live_promote_passive_inbound_locked(uint64_t rtc_gen)
 {
+#if XIAOTAI_FEATURE_LIVE_VIEW
     if (g_live.ai.io_stopping || live_sess_system_busy_locked() ||
         !view_can_promote(g_live.view.close, g_live.view.role) || g_live.fg_rtc_gen != rtc_gen ||
         !g_live.fg_lease.active || !g_live.fg_lease.granted ||
@@ -1055,8 +1083,13 @@ void live_promote_passive_inbound_locked(uint64_t rtc_gen)
     connect_view_locked(biz_gen, rtc_gen);
     live_sess_leave_view_locked();
     live_lock_release();
+#else
+    (void)rtc_gen;
+    live_lock_release(); /* The caller always transfers the lock. */
+#endif
 }
 
+#if XIAOTAI_FEATURE_LIVE_VIEW
 bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev)
 {
     if (!((live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY || g_live.view.close != VIEW_OPEN) &&
@@ -1130,3 +1163,4 @@ void live_sess_view_talkback_stop_action_owner(uint64_t generation)
     }
     live_sess_begin_view_teardown_owner();
 }
+#endif

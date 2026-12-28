@@ -6,6 +6,7 @@
 
 /* ------------------------------------------- VoIP & device dial / signals */
 
+#if CORE_ANY_CALL
 static bool match_answer_locked(bool video, uint8_t dir, xiaotai_cloud_service_peer_video peer)
 {
     if (!live_snap_locked()->call.video) return true;
@@ -18,6 +19,9 @@ static bool match_answer_locked(bool video, uint8_t dir, xiaotai_cloud_service_p
     return true;
 }
 
+#endif
+
+#if XIAOTAI_FEATURE_WECHAT
 /* Consumes live_lock on every exit. */
 static void voip_incoming_locked(const xiaotai_cloud_service_voip_signal *sig)
 {
@@ -167,14 +171,22 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
     else if (sig->kind == XIAOTAI_CLOUD_SERVICE_VOIP_ENDED)
         live_sess_finish_call_owner(gen, XIAOTAI_UI_PEER_HANGUP, true);
 }
+#endif
 
 void live_voip_signal(const xiaotai_cloud_service_voip_signal *sig)
 {
-    if (!sig || !live_sess_enter_operation()) return;
+#if XIAOTAI_FEATURE_WECHAT
+    if (!sig) return;
+    if (!XIAOTAI_FEATURE_VIDEO_CALL && sig->video && sig->kind == XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING) return;
+    if (!live_sess_enter_operation()) return;
     voip_owner(sig);
     live_sess_leave_operation();
+#else
+    (void)sig;
+#endif
 }
 
+#if CORE_DEVICE_CALL
 static void record_dial_end_locked(const xiaotai_cloud_service_call_signal *sig, xiaotai_ui_call_reason_t reason)
 {
     /* Keep the first reason per room. Duplicate deliveries must not evict another candidate. */
@@ -265,7 +277,6 @@ static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
 static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_signal *sig)
 {
     live_sess_flush_pending_view_io_owner();
-    if (!sig) return;
 
     live_lock_acquire();
     if (!g_live.registered || g_live.online_gen == 0U || sig->online_generation != g_live.online_gen) {
@@ -350,9 +361,15 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
     live_lock_release();
 }
 
+#endif
+
 void live_session_on_call_signal(const xiaotai_cloud_service_call_signal *sig)
 {
-    if (!live_sess_enter_operation()) return;
+#if CORE_DEVICE_CALL
+    if (!sig || !live_call_signal_enabled(sig) || !live_sess_enter_operation()) return;
     live_session_on_call_signal_impl(sig);
     live_sess_leave_operation();
+#else
+    (void)sig;
+#endif
 }

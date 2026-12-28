@@ -30,6 +30,7 @@ void live_sess_publish_dial_failure(uint64_t gen)
     live_lock_release();
 }
 
+#if CORE_ANY_CALL
 /* Both UI and voice dials reserve the same completion slot before publishing DIALING. */
 void live_sess_queue_dial_owner(live_ai_io_op_t *op, uint32_t timeout)
 {
@@ -59,9 +60,11 @@ void live_sess_queue_dial_owner(live_ai_io_op_t *op, uint32_t timeout)
         live_sess_arm_drain_retry_owner();
     }
 }
+#endif
 
 void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, uint16_t index, uint8_t action)
 {
+#if CORE_ANY_CALL
     const bool wechat = action == XIAOTAI_UI_WECHAT_AUDIO_DIAL || action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;
     const bool cancel_busy = wechat && live_sess_flush_voip_cancel() == XIAOTAI_ERR_BUSY;
     if (cancel_busy) live_sess_arm_drain_retry_owner();
@@ -182,10 +185,18 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     memcpy(op.handoff.peer_id, peer_id, sizeof peer_id);
     xiaotai_live_wipe(&contact, sizeof contact);
     live_sess_queue_dial_owner(&op, timeout);
+#else
+    (void)gen;
+    (void)book_gen;
+    (void)index;
+    (void)action;
+#endif
 }
 
 void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t action)
 {
+#if CORE_ANY_CALL
+    if (live_action_disabled(action)) return;
     const bool wechat = action == XIAOTAI_UI_WECHAT_AUDIO_DIAL || action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;
     const bool cancel_busy = wechat && live_sess_flush_voip_cancel() == XIAOTAI_ERR_BUSY;
     if (cancel_busy) live_sess_arm_drain_retry_owner();
@@ -274,6 +285,11 @@ void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t actio
     if (granted) {
         live_sess_continue_dial_with_lease_owner(gen, book_gen, index, action);
     }
+#else
+    (void)book_gen;
+    (void)index;
+    (void)action;
+#endif
 }
 
 void live_sess_call_hangup_action_owner(uint64_t generation)
@@ -310,6 +326,7 @@ void live_sess_call_hangup_action_owner(uint64_t generation)
     live_sess_start_call_notices();
 }
 
+#if CORE_ANY_CALL
 void live_sess_call_mic_toggle_action_owner(uint64_t generation)
 {
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
@@ -349,7 +366,9 @@ void live_sess_call_mic_toggle_action_owner(uint64_t generation)
     live_lock_release();
 #endif
 }
+#endif
 
+#if XIAOTAI_FEATURE_VIDEO_CALL
 void live_sess_call_camera_toggle_action_owner(uint64_t generation)
 {
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
@@ -413,3 +432,4 @@ void live_sess_call_video_rotate_action_owner(uint64_t generation)
     live_publish_locked();
     live_lock_release();
 }
+#endif

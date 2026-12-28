@@ -112,11 +112,17 @@ void live_sess_run_busy_steps_owner(void)
         } else if (i == LIVE_BUSY_START) {
             live_sess_start_target_rtc_owner(rtc_gen);
         } else if (i == LIVE_BUSY_MEMBERS) {
+#if XIAOTAI_FEATURE_ROOM
             live_sess_room_refresh_members_owner(rtc_gen);
+#endif
         } else if (call) {
+#if CORE_ANY_CALL
             live_sess_call_start_pump_owner(rtc_gen);
+#endif
         } else if (ai) {
+#if XIAOTAI_FEATURE_AI_TALK
             live_sess_ai_start_pump_owner(rtc_gen);
+#endif
         }
     }
 }

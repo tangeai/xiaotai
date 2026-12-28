@@ -4,6 +4,7 @@
 
 #include <string.h>
 
+#if XIAOTAI_FEATURE_ROOM
 static void generate_room_password(uint64_t gen, char out[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U])
 {
     uint64_t x = (uint64_t)xiaotai_time_us() ^ (gen * UINT64_C(0x9E3779B97F4A7C15));
@@ -16,18 +17,6 @@ static void generate_room_password(uint64_t gen, char out[XIAOTAI_UI_ROOM_PASSWO
     out[2] = (char)('0' + ((v / 10U) % 10U));
     out[3] = (char)('0' + (v % 10U));
     out[4] = '\0';
-}
-
-void live_sess_format_session_id(uint64_t gen, char out[33])
-{
-    static const char hex[] = "0123456789abcdef";
-    uint64_t hi = (uint64_t)xiaotai_time_us() ^ UINT64_C(0xA5A55A5A12345678);
-    uint64_t lo = gen ^ UINT64_C(0x0F0F1E1E2D2D3C3C);
-    for (unsigned i = 0U; i < 16U; ++i) {
-        out[i] = hex[(hi >> ((15U - i) * 4U)) & 0xFU];
-        out[16U + i] = hex[(lo >> ((15U - i) * 4U)) & 0xFU];
-    }
-    out[32] = '\0';
 }
 
 static uint8_t map_room_error(xiaotai_err_t err, const char *stage)
@@ -243,13 +232,21 @@ static void room_join_with_lease_owner(uint64_t gen, const char *join_code, cons
         live_lock_release();
     }
 }
+#endif
 
 void live_sess_continue_room_with_lease_owner(uint64_t gen, const xiaotai_ui_room_invite_t *invite,
                                               live_room_start_mode_t mode)
 {
+#if XIAOTAI_FEATURE_ROOM
     room_join_with_lease_owner(gen, invite ? invite->code : NULL, invite ? invite->password : NULL, mode);
+#else
+    (void)gen;
+    (void)invite;
+    (void)mode;
+#endif
 }
 
+#if XIAOTAI_FEATURE_ROOM
 void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, live_room_start_mode_t mode)
 {
     const bool explicit_join = mode == LIVE_ROOM_START_INVITE && invite != NULL && invite->code[0] != '\0';
@@ -358,9 +355,11 @@ void live_sess_sync_assignment(int64_t version)
     }
     live_lock_release();
 }
+#endif
 
 void live_room_signal(const xiaotai_cloud_service_room_signal *sig)
 {
+#if XIAOTAI_FEATURE_ROOM
     if (!sig || !sig->online_generation || !live_sess_enter_operation()) return;
     live_lock_acquire();
     const bool online_match = sig->online_generation == g_live.online_gen;
@@ -386,4 +385,7 @@ void live_room_signal(const xiaotai_cloud_service_room_signal *sig)
     if (close) (void)live_sess_teardown_fg_activity_owner();
     else if (refresh) live_sess_sync_assignment(sig->assignment_version);
     live_sess_leave_operation();
+#else
+    (void)sig;
+#endif
 }
