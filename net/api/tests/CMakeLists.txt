@@ -68,12 +68,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(net_recognition PRIVATE REC_LINK_WRAP=1)
     target_link_options(net_recognition PRIVATE -Wl,--wrap=rec_parse_response)
 endif()
+set(rtc_sources ../src/cloud_rtc.c ../src/cloud_rtc_bridge.c)
+set_source_files_properties(${rtc_sources} PROPERTIES COMPILE_DEFINITIONS XIAOTAI_RTC_SEPARATE_BRIDGE=1)
 # Only the bridge and its tests need the frame declarations.
 set_source_files_properties(cloud_media_bridge_contract.c cloud_extension_test.c cloud_packet_replay.c
-    ../src/cloud_rtc.c PROPERTIES
+    ${rtc_sources} PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/media/include")
 # Exercise the production RTC owner with the host fake in place of the SDK.
-add_library(cloud_rx_fixture OBJECT ../src/cloud_rtc.c ../../rtc/tirtc/src/rtc_tirtc.c
+add_library(cloud_rx_fixture OBJECT ${rtc_sources} ../../rtc/tirtc/src/rtc_tirtc.c
     ../../rtc/tirtc/tests/fake/fake_tirtc.c)
 target_include_directories(cloud_rx_fixture PRIVATE ../../rtc/tirtc/include ../../rtc/tirtc/tests/fake)
 target_link_libraries(cloud_rx_fixture PRIVATE xiaotai_api xiaotai_rtc)
@@ -81,7 +83,7 @@ target_compile_definitions(cloud_rx_fixture PRIVATE XIAOTAI_CLOUD_TIRTC=1 FAKE_T
 
 xiaotai_host_test(cloud_service SOURCES cloud_service_test.c cloud_extension_test.c
     cloud_control_contract.c cloud_media_bridge_contract.c
-    ../src/cloud_binding.c ../src/cloud_requests.c ../src/cloud_rtc.c LINK xiaotai_api)
+    ../src/cloud_binding.c ../src/cloud_requests.c ${rtc_sources} LINK xiaotai_api)
 target_compile_definitions(cloud_service PRIVATE CLOUD_INTERLEAVING_TEST XIAOTAI_CLOUD_TIRTC=1)
 target_link_options(cloud_service PRIVATE
     LINKER:--wrap=xiaotai_json_parse
@@ -102,7 +104,7 @@ target_include_directories(cloud_service PRIVATE ../../rtc/include ../../rtc/tir
 set_source_files_properties(live_pump_test.c ../src/live_pump.c PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/media/include")
 xiaotai_host_test(net_live_pump SOURCES live_pump_test.c
-    ../src/cloud_rtc.c ../src/live_pump.c LINK xiaotai_api INCLUDE_ONLY xiaotai_hal)
+    ${rtc_sources} ../src/live_pump.c LINK xiaotai_api INCLUDE_ONLY xiaotai_hal)
 target_compile_definitions(net_live_pump PRIVATE LIVE_PUMP_INTERLEAVING_TEST XIAOTAI_CLOUD_TIRTC=1)
 target_link_options(net_live_pump PRIVATE
     LINKER:--wrap=xiaotai_delay_ms
@@ -115,7 +117,7 @@ target_include_directories(net_live_pump PRIVATE ../src ../../rtc/include ../../
 # Opt in only for this replay. The cloud_service and net_live_pump targets
 # continue to exercise the default bridge without any extra staging.
 xiaotai_host_test(net_cloud_packet SOURCES cloud_packet_test.c cloud_packet_replay.c
-    ../src/cloud_rtc.c LINK xiaotai_api)
+    ${rtc_sources} LINK xiaotai_api)
 target_compile_definitions(net_cloud_packet PRIVATE XIAOTAI_CLOUD_TIRTC=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
 target_include_directories(net_cloud_packet PRIVATE ../../rtc/include ../../rtc/tirtc/include)
 target_link_options(net_cloud_packet PRIVATE
