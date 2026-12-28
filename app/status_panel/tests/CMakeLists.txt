@@ -45,12 +45,14 @@ foreach(entry "app_live_key_under_touch_failure:0" "app_live_key_under_touch_fai
                                XIAOTAI_BUTTON_GPIO_TEST=1 STANDALONE_TOUCH=${standalone})
 endforeach()
 if(XIAOTAI_HOST_SANITIZE)
+    # Check the full include tree so a forwarding header cannot restore the old assembly dependency.
     add_test(NAME app_key_gesture_headers_c11
-             COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only -H
              "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
              "-I${XIAOTAI_ROOT}/port/host/include"
              "-I${CMAKE_CURRENT_SOURCE_DIR}/../../ui_core/include"
              "${CMAKE_CURRENT_SOURCE_DIR}/../../ui_core/src/key_gesture.c")
+    set_tests_properties(app_key_gesture_headers_c11 PROPERTIES FAIL_REGULAR_EXPRESSION "/live_assembly[.]h")
     add_test(NAME app_live_screen_headers_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
              "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
