@@ -130,6 +130,12 @@ CHECK_LAYOUT(XIAOTAI_CAMERA_API_VERSION_MINOR >= 3U && XIAOTAI_CAMERA_CAPTURE ==
              "optional encoded geometry without changing stream operations");
 TABLE(display, 7);
 TABLE(codec, 7);
+TABLE(codec_jpeg, 8);
+CHECK_LAYOUT(XIAOTAI_CHIP_CODEC == 35U && XIAOTAI_CODEC_API_VERSION_MINOR >= 2U &&
+             XIAOTAI_CODEC_JPEG_QUALITY == 128U &&
+             offsetof(xiaotai_codec_jpeg_ops_t, stream) == 0 &&
+             offsetof(xiaotai_codec_jpeg_ops_t, open_jpeg) == sizeof(xiaotai_codec_ops_t),
+             "codec 1.2 JPEG extension");
 CHECK_LAYOUT(XIAOTAI_CODEC_API_VERSION_MAJOR == 1U && XIAOTAI_CODEC_API_VERSION_MINOR >= 1U &&
              XIAOTAI_CODEC_ROTATE90_COVER == 64U, "optional raw image transform");
 CHECK_LAYOUT((XIAOTAI_CODEC_JPEG_ENCODE | XIAOTAI_CODEC_JPEG_DECODE | XIAOTAI_CODEC_H264_ENCODE |
@@ -518,6 +524,92 @@ static int test_controls(void)
     return 0;
 }
 
+static xiaotai_err_t open_jpeg(const xiaotai_stream_config_t *c, uint32_t quality,
+                               xiaotai_stream_t **out, uint32_t *alignment)
+{
+    if (!c || !out || !alignment) return XIAOTAI_ERR_INVALID_ARG;
+    if (c->struct_size < sizeof(*c)) return XIAOTAI_ERR_INVALID_SIZE;
+    if (quality < 1 || quality > 100 || c->mode != XIAOTAI_CODEC_JPEG_ENCODE ||
+        !c->width || c->width % 2 || !c->height || c->rate_hz || c->channels)
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (c->format != XIAOTAI_FORMAT_YUYV) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (c->width > 1024U / 2 / c->height) return XIAOTAI_ERR_INVALID_SIZE;
+    return stream_open(c, out, alignment);
+}
+
+static int test_jpeg_quality(void)
+{
+    xiaotai_codec_jpeg_ops_t ops = {
+        {stream_open, NULL, NULL, submit, wait_job, cancel_job, stream_close}, open_jpeg
+    };
+    const uint32_t id = XIAOTAI_CHIP_CODEC;
+    xiaotai_chip_cap_t cap = {sizeof(cap), id, 1, 1, 0, XIAOTAI_CODEC_JPEG_ENCODE,
+                              1024, sizeof(ops.stream), &ops};
+    REQUIRE(chip_check_cap(NULL, id, 2) == XIAOTAI_ERR_NOT_SUPPORTED);
+    REQUIRE(chip_check_cap(&cap, id, 1) == XIAOTAI_OK);
+    REQUIRE(chip_check_cap(&cap, id, 2) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features |= XIAOTAI_CODEC_JPEG_QUALITY;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor = 2;
+    cap.ops_size = sizeof(ops) - 1;
+    REQUIRE(chip_check_cap(&cap, id, 2) == XIAOTAI_ERR_INVALID_SIZE);
+    cap.ops_size = sizeof(ops);
+    cap.features = XIAOTAI_CODEC_JPEG_QUALITY | XIAOTAI_CODEC_JPEG_DECODE;
+    REQUIRE(chip_check_cap(&cap, id, 2) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features = XIAOTAI_CODEC_JPEG_QUALITY | XIAOTAI_CODEC_JPEG_ENCODE | (1U << 31);
+    ops.open_jpeg = NULL;
+    REQUIRE(chip_check_cap(&cap, id, 2) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.open_jpeg = open_jpeg;
+    ops.stream.submit = NULL;
+    REQUIRE(chip_check_cap(&cap, id, 2) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.stream.submit = submit;
+    REQUIRE(chip_check_cap(&cap, id, 2) == XIAOTAI_OK);
+
+    xiaotai_stream_config_t c = {sizeof(c), 0, XIAOTAI_CODEC_JPEG_ENCODE,
+                                  XIAOTAI_FORMAT_YUYV, 16, 16, 0, 0};
+    xiaotai_stream_t *stream = NULL;
+    uint32_t alignment = 0;
+    REQUIRE(ops.open_jpeg(NULL, 1, &stream, &alignment) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(ops.open_jpeg(&c, 0, &stream, &alignment) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(ops.open_jpeg(&c, 101, &stream, &alignment) == XIAOTAI_ERR_INVALID_ARG);
+    c.struct_size--;
+    REQUIRE(ops.open_jpeg(&c, 1, &stream, &alignment) == XIAOTAI_ERR_INVALID_SIZE);
+    c.struct_size++;
+    c.mode |= XIAOTAI_CODEC_JPEG_QUALITY;
+    REQUIRE(ops.open_jpeg(&c, 1, &stream, &alignment) == XIAOTAI_ERR_INVALID_ARG);
+    c.mode = XIAOTAI_CODEC_JPEG_ENCODE;
+    c.width = 15;
+    REQUIRE(ops.open_jpeg(&c, 1, &stream, &alignment) == XIAOTAI_ERR_INVALID_ARG);
+    c.width = UINT32_MAX - 1;
+    REQUIRE(ops.open_jpeg(&c, 1, &stream, &alignment) == XIAOTAI_ERR_INVALID_SIZE);
+    c.width = 16;
+    c.format = XIAOTAI_FORMAT_NV12;
+    REQUIRE(ops.open_jpeg(&c, 1, &stream, &alignment) == XIAOTAI_ERR_NOT_SUPPORTED);
+    REQUIRE(!stream && !alignment);
+    c.format = XIAOTAI_FORMAT_YUYV;
+    REQUIRE(ops.open_jpeg(&c, 1, &stream, &alignment) == XIAOTAI_OK);
+    REQUIRE(stream && alignment == 1 && ops.stream.close(stream, 0) == XIAOTAI_OK);
+    REQUIRE(ops.open_jpeg(&c, 100, &stream, &alignment) == XIAOTAI_OK);
+
+    /* Even an unsuccessful encode keeps its buffers until the job is reaped. */
+    uint8_t input[512] = {0}, output[512] = {0};
+    xiaotai_buffer_t info = {sizeof(info), sizeof(input), 0, sizeof(input), 32, 0, 0, 16, 16};
+    xiaotai_job_t *job = NULL;
+    fault = JOB_FAILURE;
+    REQUIRE(ops.stream.submit(stream, input, &info, NULL, output, sizeof(output), &job) == XIAOTAI_OK);
+    REQUIRE(ops.stream.close(stream, 0) == XIAOTAI_ERR_BUSY);
+    uint32_t produced = 1;
+    xiaotai_err_t result = XIAOTAI_OK;
+    REQUIRE(ops.stream.wait(job, 0, &result, &produced) == XIAOTAI_ERR_TIMEOUT);
+    REQUIRE(result == XIAOTAI_OK && produced == 1 && stream->held);
+    complete(NULL);
+    REQUIRE(ops.stream.wait(job, 0, &result, &produced) == XIAOTAI_OK);
+    REQUIRE(result == XIAOTAI_ERR_INVALID_RESPONSE && !produced);
+    REQUIRE(ops.stream.close(stream, 0) == XIAOTAI_OK);
+    fault = NORMAL;
+    return 0;
+}
+
 static int test_stream(void)
 {
     xiaotai_stream_ops_t ops = {stream_open, acquire, release, submit, wait_job, cancel_job, stream_close};
@@ -550,6 +642,9 @@ static int test_stream(void)
     ops.cancel = NULL;
     REQUIRE(chip_check_cap(&codec, codec.id, 1) == XIAOTAI_ERR_NOT_SUPPORTED);
     ops.cancel = cancel_job;
+    codec.minor = 2;
+    codec.features = XIAOTAI_CODEC_JPEG_ENCODE | XIAOTAI_CODEC_JPEG_QUALITY;
+    REQUIRE(chip_check_cap(&codec, codec.id, 2) == XIAOTAI_ERR_INVALID_SIZE);
     codec.minor = 0;
     codec.features = XIAOTAI_CODEC_DENOISE;
     REQUIRE(chip_check_cap(&codec, codec.id, 0) == XIAOTAI_OK);
@@ -1090,6 +1185,7 @@ int main(void)
     REQUIRE(test_ota_observe_cap() == 0);
     REQUIRE(test_i2c() == 0);
     REQUIRE(test_spi() == 0);
+    REQUIRE(test_jpeg_quality() == 0);
     REQUIRE(test_stream() == 0);
     REQUIRE(test_controls() == 0);
     REQUIRE(test_tensor() == 0);
