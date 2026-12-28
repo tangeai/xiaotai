@@ -583,6 +583,40 @@ class WiringTests(unittest.TestCase):
         self.path.write_text(json.dumps(board), encoding="utf-8")
         return self.path
 
+    def test_unknown_platform_never_falls_through_to_pin_validation(self):
+        from firmware import board_wiring
+
+        for platform in ("byle", "host", "rtos", "unknown", None, ["linux"]):
+            with self.subTest(platform=platform):
+                board = dict(self.board, platform=platform)
+                self.assertIsNone(board_wiring.button_capacity(board))
+                with self.assertRaises(board_wiring.WiringError) as error:
+                    board_wiring.validate_drivers(board)
+                self.assertEqual(error.exception.path, "/platform")
+
+    def test_legacy_beken_board_does_not_enter_sdk_managed_validation(self):
+        from firmware import board_wiring
+
+        with self.assertRaises(board_wiring.WiringError) as error:
+            board_wiring.validate_drivers({"platform": "beken", "schema_version": 1})
+        self.assertEqual(error.exception.path, "/schema_version")
+
+    def test_wiring_plugin_receives_board_after_common_route_checks(self):
+        from firmware import board_wiring, platforms
+
+        board = dict(self.board, platform="fixture")
+        plugin = mock.Mock()
+        plugin.button_capacity.return_value = 3
+        with mock.patch.dict(platforms.WIRING_PLUGINS, {"fixture": plugin}):
+            self.assertEqual(board_wiring.button_capacity(board), 3)
+            board_wiring.validate(board)
+            plugin.validate_drivers.assert_called_once_with(board)
+            bus = board["wiring"]["buses"]["i2c"]
+            bus["scl_pin"] = bus["sda_pin"]
+            with self.assertRaisesRegex(board_wiring.WiringError, "already in use"):
+                board_wiring.validate(board)
+            plugin.validate_drivers.assert_called_once()
+
     def test_isolated_call_and_room_link_cloud_components(self):
         def components(path):
             cmake = gen.render(REPO, SZPI_BOARD, path)[gen.CMAKE_NAME].decode()
