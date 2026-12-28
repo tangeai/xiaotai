@@ -316,7 +316,8 @@ FIELD(live_cloud_ops, match_peer, 96, 192);
 FIELD(live_cloud_ops, rtc_send, 100, 200);
 FIELD(live_cloud_ops, room_member_read, 104, 208);
 FIELD(live_cloud_ops, online_generation, 108, 216);
-TAIL(live_cloud_ops, 112, 224);
+FIELD(live_cloud_ops, try_commit_voip_camera, 112, 224);
+TAIL(live_cloud_ops, 116, 232);
 
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
 FIELD(live_media_ops, prepare_audio, 0, 0);
@@ -342,7 +343,9 @@ MEDIA_FIELD(mix_start, 11);
 MEDIA_FIELD(mix_cancel, 12);
 MEDIA_FIELD(get_video_capabilities, 13);
 MEDIA_FIELD(get_preferred_video_mode, 14);
-TAIL(live_media_ops, 60 + MEDIA_PREFIX * 4, 120 + MEDIA_PREFIX * 8);
+MEDIA_FIELD(bind_camera_permit, 15);
+MEDIA_FIELD(camera_stop_confirmed, 16);
+TAIL(live_media_ops, 68 + MEDIA_PREFIX * 4, 136 + MEDIA_PREFIX * 8);
 
 int main(void)
 {

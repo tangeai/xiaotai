@@ -72,6 +72,11 @@ typedef struct {
         xiaotai_cloud_service_session *s, uint64_t generation, uint64_t revision,
         uint16_t index, xiaotai_cloud_service_room_member *out);
     xiaotai_err_t (*online_generation)(xiaotai_cloud_service_session *s, uint64_t *out_generation);
+    /* 与 cloud_service 同名裁决同约定。仅微信视频上行需要，缺失时禁止开摄。
+     * 新增回调使 ops_version 后移，提供方、消费者及静态库须一起重编。 */
+    xiaotai_err_t (*try_commit_voip_camera)(
+        xiaotai_cloud_service_session *s,
+        xiaotai_cloud_service_voip_ref invitation, uint64_t rtc_generation, uint32_t *permit);
     xiaotai_ops_version_t ops_version;
 } xiaotai_live_cloud_ops_t;
 
@@ -101,6 +106,10 @@ typedef struct {
     xiaotai_media_status_t (*get_video_capabilities)(
         xiaotai_media_video_capabilities_t *out);
     xiaotai_video_mode_t (*get_preferred_video_mode)(void);
+    /* Same borrowing and stop barrier as media_control. Both required
+     * for revocable camera access. Rebuild both sides of this table. */
+    xiaotai_media_status_t (*bind_camera_permit)(uint64_t generation, uint32_t *permit);
+    xiaotai_media_status_t (*camera_stop_confirmed)(uint64_t generation);
     xiaotai_ops_version_t ops_version;
 } xiaotai_live_media_ops_t;
 

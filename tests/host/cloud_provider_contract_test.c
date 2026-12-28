@@ -26,6 +26,29 @@ CHECK_TYPE(live_contacts_cancel, void (*)(void));
 CHECK_TYPE(live_contacts_commit, xiaotai_err_t (*)(uint64_t, const xiaotai_cloud_service_contact *, size_t,
                                                  const xiaotai_cloud_service_wechat_entry *, size_t));
 CHECK_TYPE(xiaotai_live_cloud_ops_production, xiaotai_live_cloud_ops_t (*)(void));
+typedef xiaotai_media_status_t (*bind_camera_fn)(uint64_t, uint32_t *);
+typedef xiaotai_media_status_t (*stop_confirmed_fn)(uint64_t);
+CHECK_TYPE(xiaotai_media_bind_camera_permit, bind_camera_fn);
+CHECK_TYPE(xiaotai_media_camera_stop_confirmed, stop_confirmed_fn);
+CHECK_TYPE(*((xiaotai_live_media_ops_t *)0)->bind_camera_permit, bind_camera_fn);
+CHECK_TYPE(*((xiaotai_live_media_ops_t *)0)->camera_stop_confirmed, stop_confirmed_fn);
+typedef xiaotai_err_t (*commit_camera_fn)(xiaotai_cloud_service_session *, xiaotai_cloud_service_voip_ref, uint64_t, uint32_t *);
+CHECK_TYPE(*((xiaotai_live_cloud_ops_t *)0)->try_commit_voip_camera, commit_camera_fn);
+#ifdef __cplusplus
+#define CHECK_OFFSET static_assert
+#else
+#define CHECK_OFFSET _Static_assert
+#endif
+#define FOLLOWS(type, member, previous) \
+    CHECK_OFFSET(offsetof(type, member) == offsetof(type, previous) + sizeof(((type *)0)->previous), \
+                 #type "." #member " follows " #previous)
+FOLLOWS(xiaotai_live_cloud_ops_t, try_commit_voip_camera, online_generation);
+FOLLOWS(xiaotai_live_cloud_ops_t, ops_version, try_commit_voip_camera);
+FOLLOWS(xiaotai_live_media_ops_t, bind_camera_permit, get_preferred_video_mode);
+FOLLOWS(xiaotai_live_media_ops_t, camera_stop_confirmed, bind_camera_permit);
+FOLLOWS(xiaotai_live_media_ops_t, ops_version, camera_stop_confirmed);
+#undef FOLLOWS
+#undef CHECK_OFFSET
 CHECK_TYPE(xiaotai_live_media_ops_production, xiaotai_live_media_ops_t (*)(void));
 CHECK_TYPE(live_profile_scenes, void (*)(xiaotai_cloud_service_profile_fields *, xiaotai_media_video_capabilities_t));
 CHECK_TYPE(live_ota_start, void (*)(xiaotai_cloud_service_session *, const xiaotai_ota_writer_t *,
