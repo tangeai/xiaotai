@@ -124,6 +124,15 @@ xiaotai_host_test(port_coprocessor_contract SOURCES coprocessor_contract.c chip_
 xiaotai_host_test(port_bus SOURCES bus_test.c chip_suite.c LINK xiaotai_port)
 target_link_options(port_bus PRIVATE "LINKER:--wrap=pthread_mutex_lock" "LINKER:--wrap=pthread_mutex_unlock")
 
+configure_file(i2c_contract.c i2c_contract.cpp COPYONLY)
+xiaotai_host_test(port_i2c_contract SOURCES i2c_contract.c chip_suite.c INCLUDE_ONLY xiaotai_port)
+xiaotai_host_test(port_i2c_contract_cpp17 SOURCES "${CMAKE_CURRENT_BINARY_DIR}/i2c_contract.cpp" chip_suite.c
+    INCLUDE . INCLUDE_ONLY xiaotai_port)
+set_target_properties(port_i2c_contract port_i2c_contract_cpp17 PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF CXX_STANDARD 17 CXX_EXTENSIONS OFF)
+target_compile_options(port_i2c_contract PRIVATE -Wpedantic)
+target_compile_options(port_i2c_contract_cpp17 PRIVATE -Wpedantic)
+
 # Separate native executables. Keep the simulated host port and other targets
 # out of these links, including their clocks and memory fault fixtures.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
