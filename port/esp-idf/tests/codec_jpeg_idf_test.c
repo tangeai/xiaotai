@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MIT
+#include "esp_jpeg_enc.h"
+#include <assert.h>
+#include "xiaotai_mem_host.h"
+#include <string.h>
+
+static _Alignas(16) uint8_t staging[512];
+static bool allocated, fail_alloc, live;
+static jpeg_error_t opening, processing, closing;
+static unsigned quality;
+void *jpeg_calloc_align(size_t n, int align)
+{
+    assert(!allocated && n == sizeof staging && align == 16);
+    if (fail_alloc) return NULL;
+    allocated = true;
+    return staging;
+}
+void jpeg_free_align(void *p)
+{
+    assert(allocated && p == staging);
+    allocated = false;
+}
+jpeg_error_t jpeg_enc_open(jpeg_enc_config_t *c, jpeg_enc_handle_t *out)
+{
+    assert(allocated && !live && c->width == 16 && c->height == 16);
+    assert(c->src_type == JPEG_PIXEL_FORMAT_YCbYCr && c->subsampling == JPEG_SUBSAMPLE_420);
+    assert(!c->task_enable && c->rotate == JPEG_ROTATE_0D);
+    quality = c->quality;
+    live = true;
+    *out = &live;
+    return opening;
+}
+jpeg_error_t jpeg_enc_process(jpeg_enc_handle_t h, const uint8_t *in, int n, uint8_t *out, int cap, int *size)
+{
+    assert(live && h == &live && n == 512 && !((uintptr_t)in % 16));
+    for (int i = 0; i < n; ++i) assert(in[i] == (uint8_t)i);
+    if (processing) return processing;
+    if (cap < 4) return JPEG_ERR_NO_MEM;
+    memcpy(out, "\xff\xd8\xff\xd9", 4);
+    *size = 4;
+    return JPEG_ERR_OK;
+}
+jpeg_error_t jpeg_enc_close(jpeg_enc_handle_t h)
+{
+    assert(live && h == &live);
+    if (!closing) live = false;
+    return closing;
+}
+
+#include "codec_jpeg_test.h"
+
+int main(void)
+{
+    xiaotai_mem_host_clear();
+    exercise();
+    assert(!live && !allocated && quality == 85);
+    fail_alloc = true;
+    rejected(85, XIAOTAI_ERR_NO_MEM);
+    fail_alloc = false;
+    opening = JPEG_ERR_UNSUPPORT_FMT;
+    rejected(85, XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(!live && !allocated);
+    opening = JPEG_ERR_OK;
+    uint32_t align;
+    assert(ops->open_jpeg(&config, 100, &stream, &align) == XIAOTAI_OK && quality == 100);
+    processing = JPEG_ERR_INVALID_PARAM;
+    encode(sizeof output, XIAOTAI_ERR_INVALID_ARG);
+    processing = JPEG_ERR_FAIL;
+    encode(sizeof output, XIAOTAI_FAIL);
+    closing = JPEG_ERR_FAIL;
+    assert(ops->stream.close(stream, 0) == XIAOTAI_FAIL && live && allocated);
+    xiaotai_job_t *job = NULL;
+    assert(ops->stream.submit(stream, storage + 1, &info, NULL, output, sizeof output, &job)
+           == XIAOTAI_ERR_INVALID_STATE && !job);
+    closing = JPEG_ERR_OK;
+    assert(ops->stream.close(stream, 0) == XIAOTAI_OK && !live && !allocated);
+    assert(xiaotai_mem_host_outstanding() == 0);
+    return 0;
+}

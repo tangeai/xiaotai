@@ -198,3 +198,7 @@ xiaotai_host_test(port_cache SOURCES cache_test.c LINK xiaotai_port)
 xiaotai_host_test(port_cache_idf SOURCES cache_test.c ../common/chip.c ../esp-idf/cache.c
     INCLUDE ../esp-idf/tests/ppa_idf idf_mock ../common LINK xiaotai_port)
 target_compile_definitions(port_cache_idf PRIVATE BUS_CACHE=1 TEST_CACHE_IDF=1)
+
+if(JPEG_FOUND)
+    xiaotai_host_test(port_codec_jpeg_host SOURCES codec_jpeg_host.c LINK xiaotai_port)
+endif()

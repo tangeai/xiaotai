@@ -3,6 +3,13 @@
 #include "xiaotai/board_ops.h"
 #ifdef XIAOTAI_VIDEO_CAMERA
 #include "encoder_internal.h"
+#include "xiaotai/port/codec.h"
+static xiaotai_chip_cap_t cap;
+const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
+{
+    static const xiaotai_chip_cap_t api = {.struct_size = sizeof(api), .major = 1, .minor = 8};
+    return id == XIAOTAI_CHIP_DISCOVERY ? &api : id == XIAOTAI_CHIP_CODEC ? &cap : NULL;
+}
 #endif
 #ifdef XIAOTAI_VIDEO_ENCODER_JPEG_HW
 #include "video_encoder_internal.h"
@@ -63,10 +70,9 @@ static bool hardware, forced;
 static unsigned calls;
 static atomic_bool hold, entered;
 static xiaotai_h264_packet_t output;
-static int hdev, jdev;
+static int hdev;
 
 bool xiaotai_h264_available(void) { return hardware; }
-bool xiaotai_jpeg_available(void) { return true; }
 xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *c, xiaotai_h264_encoder_t **out)
 {
     assert(c->fps == 30 && c->key_interval == 30 && c->bitrate_bps == 800000);
@@ -94,25 +100,72 @@ xiaotai_err_t xiaotai_h264_finish(xiaotai_h264_encoder_t *e)
     ++closes;
     return error;
 }
-xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *c, size_t capacity, xiaotai_jpeg_encoder_t **out)
+#ifndef XIAOTAI_VIDEO_ENCODER_JPEG_HW
+static int jdev;
+static unsigned cancels;
+static bool waiting, stuck;
+static unsigned close_failures;
+static xiaotai_err_t open_quality(const xiaotai_stream_config_t *c, uint32_t q, xiaotai_stream_t **out,
+                                   uint32_t *align)
 {
-    assert(c->quality == 60 && capacity == 1024);
+    assert(c->mode == XIAOTAI_CODEC_JPEG_ENCODE && c->format == XIAOTAI_FORMAT_YUYV);
+    assert(c->width == 320 && c->height == 240 && q == 60);
     *out = (void *)&jdev;
+    *align = 16;
     ++opens;
     return XIAOTAI_OK;
 }
-xiaotai_err_t xiaotai_jpeg_encode(xiaotai_jpeg_encoder_t *e, const xiaotai_camera_frame_t *f, xiaotai_jpeg_packet_t *p)
+static xiaotai_err_t open_default(const xiaotai_stream_config_t *c, xiaotai_stream_t **s, uint32_t *align)
 {
-    assert((void *)e == &jdev && f == &frame);
-    *p = (xiaotai_jpeg_packet_t){jpeg, sizeof(jpeg), 5};
-    return error;
+    (void)c;
+    (void)s;
+    (void)align;
+    return XIAOTAI_FAIL;
 }
-xiaotai_err_t xiaotai_jpeg_finish(xiaotai_jpeg_encoder_t *e)
+static xiaotai_err_t submit(xiaotai_stream_t *s, const uint8_t *data, const xiaotai_buffer_t *b,
+                             const uint8_t *ref, uint8_t *out, uint32_t capacity, xiaotai_job_t **job)
 {
-    assert((void *)e == &jdev);
+    assert(!waiting && (void *)s == &jdev && !ref && !((uintptr_t)data % 16) && !((uintptr_t)out % 16));
+    assert(b->stride == 640 && b->bytes == 153600 && b->capacity == b->bytes && capacity == 1024);
+    assert(!memcmp(data, frame.data, b->bytes));
+    if (stuck) assert(data != frame.data);
+    memcpy(out, jpeg, sizeof jpeg);
+    *job = (void *)&jdev;
+    waiting = true;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t collect(xiaotai_job_t *job, uint32_t ms, xiaotai_err_t *result, uint32_t *size)
+{
+    (void)ms;
+    assert(waiting && (void *)job == &jdev);
+    if (error == XIAOTAI_ERR_TIMEOUT) return error;
+    waiting = false;
+    *size = error ? 0 : sizeof jpeg;
+    *result = error;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t cancel(xiaotai_job_t *job, uint32_t ms)
+{
+    (void)ms;
+    assert(waiting && (void *)job == &jdev);
+    ++cancels;
+    assert(cancels < 10);
+    if (stuck) return XIAOTAI_ERR_TIMEOUT;
+    waiting = false;
+    return XIAOTAI_OK;
+}
+static xiaotai_err_t finish(xiaotai_stream_t *s, uint32_t ms)
+{
+    (void)ms;
+    assert(!waiting && (void *)s == &jdev);
+    if (close_failures) {
+        --close_failures;
+        return XIAOTAI_FAIL;
+    }
     ++closes;
-    return error;
+    return XIAOTAI_OK;
 }
+#endif
 #endif
 
 #ifdef XIAOTAI_VIDEO_ENCODER_JPEG_HW
@@ -205,6 +258,21 @@ int main(void)
                                                    .quality = 60,
                                                    .rows = 240,
                                                    .output_capacity = 1024};
+    xiaotai_codec_jpeg_ops_t ops = {
+        .stream = {.open = open_default, .submit = submit, .wait = collect, .cancel = cancel, .close = finish}};
+    const uint32_t bits = XIAOTAI_CODEC_JPEG_ENCODE | XIAOTAI_CODEC_JPEG_QUALITY;
+    cap = (xiaotai_chip_cap_t){sizeof(cap), XIAOTAI_CHIP_CODEC, 1, 1, 0, bits, 153600, sizeof(ops), &ops};
+    assert(xiaotai_hal_video_encoder_query(jc.codec, &caps) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor = 2;
+    cap.ops_size = sizeof(ops.stream);
+    xiaotai_jpeg_encoder_t *stub;
+    assert(xiaotai_jpeg_open(NULL, &stub) == XIAOTAI_ERR_INVALID_SIZE && !stub);
+    cap.ops_size = sizeof(ops);
+    assert(xiaotai_hal_video_encoder_query(jc.codec, &caps) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.open_jpeg = open_quality;
+    cap.features = XIAOTAI_CODEC_JPEG_ENCODE;
+    assert(xiaotai_hal_video_encoder_query(jc.codec, &caps) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features = bits;
     assert(xiaotai_hal_video_encoder_query(jc.codec, &caps) == XIAOTAI_OK && caps.input_formats == jc.input.format);
     /* Bitmask check: 0 and multi-bit formats rejected with INVALID_ARG; wrong single bit rejected with NOT_SUPPORTED. */
     xiaotai_hal_video_encoder_config_t bad_fmt = jc;
@@ -264,6 +332,12 @@ int main(void)
     error = 0;
     handle = other;
     frame.format = jc.input.format;
+    frame.data = raw + 1;
+    error = XIAOTAI_ERR_TIMEOUT;
+    assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == error && cancels == 1);
+    error = XIAOTAI_ERR_INVALID_SIZE;
+    assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == error && !packet.data);
+    error = 0;
     frame.captured_us = 0;
     make_jpeg(320, 240);
     jpeg[sizeof(jpeg) - 1] = 0;
@@ -273,10 +347,26 @@ int main(void)
     assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == XIAOTAI_FAIL);
     make_jpeg(320, 240);
     deliver(NULL);
-    assert(packet.key && !packet.sps && !packet.pps && !packet.idr && packet.encode_us == 5);
+    assert(packet.key && !packet.sps && !packet.pps && !packet.idr && packet.size == sizeof jpeg);
+    assert(!memcmp(packet.data, jpeg, sizeof jpeg));
+    assert(xiaotai_hal_video_encoder_close(handle) == XIAOTAI_ERR_BUSY);
+    assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == XIAOTAI_ERR_BUSY);
+    assert(!memcmp(packet.data, jpeg, sizeof jpeg));
     retire();
-    assert(xiaotai_hal_video_encoder_close(handle) == XIAOTAI_OK);
+    stuck = true;
+    error = XIAOTAI_ERR_TIMEOUT;
+    frame.data = raw;
+    assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == error && waiting);
+    assert(xiaotai_hal_video_encoder_encode(handle, &frame, false, &packet) == XIAOTAI_ERR_INVALID_STATE);
+    stuck = false;
+    error = 0;
+    close_failures = 10;
+    assert(xiaotai_hal_video_encoder_close(handle) == XIAOTAI_FAIL && !waiting && close_failures);
     assert(xiaotai_hal_video_encoder_close(handle) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_hal_video_encoder_open(&jc, &handle) == XIAOTAI_ERR_BUSY && !handle);
+    close_failures = 0;
+    assert(xiaotai_hal_video_encoder_open(&jc, &handle) == XIAOTAI_OK);
+    assert(xiaotai_hal_video_encoder_close(handle) == XIAOTAI_OK);
     error = XIAOTAI_ERR_INVALID_STATE;
     assert(xiaotai_hal_video_encoder_open(&c, &handle) == error && !handle);
     error = 0;
