@@ -93,7 +93,7 @@ void live_sess_fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const c
     if (live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE &&
         live_snap_locked()->ai.generation == biz_gen &&
         g_live.fg_rtc_gen == rtc_gen) {
-        live_sess_hold_final_audio(rtc_gen);
+        live_sess_hold_final_audio_locked(rtc_gen);
         matched = true;
         rtc_started = g_live.fg_rtc_started;
         if (stop_rtc && rtc_gen != 0U && rtc_started && worker_live(g_live.ai.worker)) {
@@ -540,7 +540,7 @@ void live_sess_ai_stop_action_owner(uint64_t generation)
         cops = g_live.cloud_ops;
         send_end = ai_handshake_complete(g_live.ai.phase) && rtc_gen != 0U && g_live.has_cloud_ops && cs != NULL &&
                    cops.rtc_send_command != NULL;
-        live_sess_hold_final_audio(rtc_gen);
+        live_sess_hold_final_audio_locked(rtc_gen);
         if (send_end) {
             g_live.fg_rtc_gen = 0U;
             g_live.fg_rtc_started = false;

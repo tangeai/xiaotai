@@ -85,13 +85,18 @@ bool __wrap_cloud_rtc_live_is_connected(uint64_t g) { return g == bound; }
 bool __wrap_cloud_rtc_live_is_stopping(uint64_t g) { return g != bound; }
 void __wrap_cloud_rtc_live_set_notify(void (*notify)(void)) { (void)notify; }
 
+static void retire_audio(uint64_t g)
+{
+    assert(g == bound);
+}
+
 xiaotai_err_t __wrap_cloud_rtc_live_bind(uint64_t g, const xiaotai_cloud_media_bridge_options *options,
-                                  xiaotai_frame_sink_t *uplink)
+                                  CloudLiveUplink *uplink)
 {
     assert(options->audio_stream == 10 && options->video_stream == 11);
     bound = g;
     bound_downlink = options->downlink;
-    *uplink = send_frame;
+    *uplink = (CloudLiveUplink){.submit = send_frame, .retire_audio = retire_audio};
     return XIAOTAI_OK;
 }
 

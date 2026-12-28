@@ -121,7 +121,7 @@ static bool audio_control_open(Run *r, uint64_t generation)
 
 /* Terminal for the bound generation, including any outstanding hold.
  * Leave the command lane alive for unsubscribe and end_session. */
-void cloud_rtc_live_retire_audio(uint64_t generation)
+static void retire_audio(uint64_t generation)
 {
     Run *r = pin_run(&frames);
     if (!r) return;
@@ -232,10 +232,10 @@ bool cloud_rtc_live_is_stopping(uint64_t generation)
 
 xiaotai_err_t cloud_rtc_live_bind(uint64_t generation,
                                   const xiaotai_cloud_media_bridge_options *options,
-                                  xiaotai_frame_sink_t *out_uplink)
+                                  CloudLiveUplink *out_uplink)
 {
     if (out_uplink)
-        *out_uplink = NULL;
+        *out_uplink = (CloudLiveUplink){0};
     if (!generation || !options || !out_uplink)
         return XIAOTAI_ERR_INVALID_ARG;
     Run *r = pin_run(&live);
@@ -255,10 +255,11 @@ xiaotai_err_t cloud_rtc_live_bind(uint64_t generation,
         e = XIAOTAI_ERR_INVALID_STATE;
     else
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
-        e = xiaotai_cloud_media_bridge_bind_audio_profile(r->session, generation, options, formats, out_uplink);
+        e = xiaotai_cloud_media_bridge_bind_audio_profile(r->session, generation, options, formats, &out_uplink->submit);
 #else
-        e = xiaotai_cloud_media_bridge_bind(r->session, generation, options, out_uplink);
+        e = xiaotai_cloud_media_bridge_bind(r->session, generation, options, &out_uplink->submit);
 #endif
+    if (!e) out_uplink->retire_audio = retire_audio;
     run_gate_unpin(&live, &g_lock);
     return e;
 }

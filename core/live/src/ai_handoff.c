@@ -597,7 +597,7 @@ void live_sess_flush_pending_ai_handoff_owner(void)
                  * AI to IDLE cleanly and NEVER bounce a dead session back to ACTIVE! */
                 handoff = g_live.ai.handoff;
                 old_rtc_gen = g_live.fg_rtc_gen;
-                live_sess_hold_final_audio(old_rtc_gen);
+                live_sess_hold_final_audio_locked(old_rtc_gen);
                 run_target = !reply_failed && link_alive;
                 g_live.fg_rtc_gen = 0U;
                 g_live.fg_rtc_started = false;

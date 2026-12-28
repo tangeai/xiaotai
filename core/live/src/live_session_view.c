@@ -320,7 +320,7 @@ void live_sess_begin_view_teardown_owner(void)
     }
     const bool was_closing = g_live.view.close != VIEW_OPEN;
     const bool was_visible = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE;
-    live_sess_hold_final_audio(g_live.fg_rtc_gen);
+    live_sess_hold_final_audio_locked(g_live.fg_rtc_gen);
     g_live.view.close = view_close(g_live.view.close);
     if (!was_closing && was_visible && !g_live.ai.io_stopping) {
         live_publish_locked();

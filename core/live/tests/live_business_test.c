@@ -965,6 +965,7 @@ static void boot_with_pump(uint32_t ring_ms, uint32_t answer_ms, const xiaotai_l
     xiaotai_framework_reset();
     xiaotai_live_reset();
 
+    (void)xiaotai_live_cloud_ops_production(); /* Bind the wrapped transport gate. */
     if (pump) assert(!xiaotai_live_business_install(asm_net_snapshot_cb, pump));
     xiaotai_live_set_cloud((xiaotai_cloud_service_session *)(uintptr_t)0x1, &k_fake_cloud_ops);
     xiaotai_live_set_media(&k_fake_media_ops);

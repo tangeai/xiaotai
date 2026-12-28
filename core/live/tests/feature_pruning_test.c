@@ -83,6 +83,8 @@ static void check_action(uint8_t action, uint64_t gen, bool enabled)
 static void check_providers(void)
 {
     const xiaotai_live_cloud_ops_t ops = xiaotai_live_cloud_ops_production();
+    assert(!!g_live_audio_gate.hold == !!CORE_RTC);
+    assert(!!g_live_audio_gate.resume == !!CORE_RTC);
     const bool device = XIAOTAI_FEATURE_CALL || XIAOTAI_FEATURE_VIDEO_CALL;
     assert(!!ops.ai_access == XIAOTAI_FEATURE_AI_TALK);
     assert(!!ops.room_join == XIAOTAI_FEATURE_ROOM);

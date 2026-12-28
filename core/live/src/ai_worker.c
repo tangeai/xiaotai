@@ -428,6 +428,7 @@ static void reply_to_handoff_worker(live_ai_io_op_t *op)
 {
     live_busy_wait_t wait = {0};
     live_lock_acquire();
+    const live_audio_gate_t gate = g_live_audio_gate;
     const bool still_ending = !g_live.ai.io_stopping &&
                               g_live.ai.transfer == AI_REPLY &&
                               live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ENDING &&
@@ -442,7 +443,7 @@ static void reply_to_handoff_worker(live_ai_io_op_t *op)
     /* The RTC owner can send another batch before this worker sees
      * success. Hold across the reply, including any BUSY retries. */
     uint64_t ticket = 0;
-    if (!reply_failed) (void)xiaotai_cloud_service_rtc_hold_audio(op->rtc_gen, &ticket);
+    if (!reply_failed && gate.hold) (void)gate.hold(op->rtc_gen, &ticket);
     if (!reply_failed && op->packet.size > 0U) {
         const xiaotai_err_t rerr = send_command(op, &wait);
         if (rerr == XIAOTAI_ERR_TIMEOUT) {
@@ -473,7 +474,7 @@ static void reply_to_handoff_worker(live_ai_io_op_t *op)
         xiaotai_err_t err;
         do {
             live_lock_acquire();
-            err = command_current_locked(op) ? xiaotai_cloud_service_rtc_resume_audio(op->rtc_gen, ticket)
+            err = command_current_locked(op) ? gate.resume(op->rtc_gen, ticket)
                                              : XIAOTAI_OK;
             live_lock_release();
         } while (live_sess_busy_again(&drain, err, op, command_current));

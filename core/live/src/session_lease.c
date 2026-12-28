@@ -185,7 +185,7 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     g_live.fg_rtc_gen = 0U;
     g_live.fg_rtc_started = false;
     if (live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE) {
-        live_sess_hold_final_audio(rtc_gen);
+        live_sess_hold_final_audio_locked(rtc_gen);
         biz_gen = live_snap_locked()->ai.generation;
         if (rtc_gen != 0U && rtc_started && worker_live(g_live.ai.worker)) {
             g_live.ai.cancel_drain_rtc_gen = rtc_gen;

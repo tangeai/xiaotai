@@ -125,6 +125,16 @@ static xiaotai_err_t live_reject_invitation(xiaotai_cloud_service_session *s,
 
 xiaotai_live_cloud_ops_t xiaotai_live_cloud_ops_production(void)
 {
+#if CORE_RTC
+    /* These operations use the process-wide RTC bridge, never a session
+     * pointer. Keep their binding across reset and provider table copies. */
+    live_lock_acquire();
+    g_live_audio_gate = (live_audio_gate_t){
+        .hold = xiaotai_cloud_service_rtc_hold_audio,
+        .resume = xiaotai_cloud_service_rtc_resume_audio,
+    };
+    live_lock_release();
+#endif
     return (xiaotai_live_cloud_ops_t){
 #if XIAOTAI_FEATURE_AI_TALK
         .ai_access = live_ai_access,
@@ -175,6 +185,7 @@ xiaotai_live_cloud_ops_t xiaotai_live_cloud_ops_production(void)
     };
 }
 
+#if CORE_RTC
 /* The media gate drains loans, but cannot invalidate copies owned by
  * transport. Hold admission across the change. A failed transition keeps
  * the gate closed until teardown, including a failed camera transition. */
@@ -204,6 +215,7 @@ static xiaotai_media_status_t control_inputs(uint64_t g, bool silence, xiaotai_m
 {
     return silence ? close_audio(g, true, camera) : xiaotai_media_set_inputs(g, false, camera);
 }
+#endif
 
 xiaotai_live_media_ops_t xiaotai_live_media_ops_production(void)
 {
@@ -214,8 +226,13 @@ xiaotai_live_media_ops_t xiaotai_live_media_ops_production(void)
 #endif
         .prepare_profile = xiaotai_media_prepare_profile,
         .start = xiaotai_media_start,
+#if CORE_RTC
         .set_capture = control_capture,
         .set_inputs = control_inputs,
+#else
+        .set_capture = xiaotai_media_set_capture,
+        .set_inputs = xiaotai_media_set_inputs,
+#endif
         .flush_playback = xiaotai_media_flush_playback,
         .request_key = xiaotai_media_request_key,
         .set_output = xiaotai_media_set_output,

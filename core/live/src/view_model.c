@@ -334,7 +334,7 @@ xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding)
                         s_view.snap.bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND &&
                         g_live_variant.account != ACCOUNT_REVOKED;
     if (revoke) {
-        live_sess_hold_final_audio(g_live.pump_gen ? g_live.pump_gen : g_live.media_gen);
+        live_sess_hold_final_audio_locked(g_live.pump_gen ? g_live.pump_gen : g_live.media_gen);
         g_live_variant.account = ACCOUNT_REVOKED;
         live_view_forget_account_locked();
     }
