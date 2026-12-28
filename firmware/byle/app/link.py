@@ -22,7 +22,7 @@ SDK_UNITS = (
     *(f"apps/watch/log_config/lib_{name}_config"
       for name in ("system", "driver", "update", "btctrler", "btstack")),
 )
-PORT_UNITS = ("byle/log", "byle/time", "byle/mem", "byle/task", "byle/sync", "common/log_gate")
+PORT_UNITS = ("byle/log", "byle/time", "byle/mem", "byle/task", "byle/sync", "byle/ble_rx", "common/log_gate")
 
 
 def require(ok, message):
@@ -191,13 +191,22 @@ def inspect_elf(tools, out):
                             # LTO inlines time and log setup. First sample, then pass the
                             # callback to the timer before creating either worker.
                             ("app_main", ("sample_time", "sample_time", "usr_timer_add",
-                                          "reap", "output_task", "byle_log_write")),
+                                          "reap", "output_task", "byle_ble_rx_check", "byle_log_write")),
                             ("sample_time", ("xiaotai_time_us",))):
         _, label, rest = asm.partition("\n" + caller + ":\n")
         body = rest.split("\n\n", 1)[0]
         refs = re.findall(r"<(\w+) :", body)
         require(label and caller in values and tuple(n for n in refs if n in targets) == targets,
                 f"Unexpected startup path at {caller}")
+    # A retained function pointer also produces a reference. Require direct
+    # calls to the receiver in the final LTO image, including both fragments.
+    for caller, expected in (("app_main", ("byle_ble_rx_check",)),
+                             ("byle_ble_rx_check", ("byle_ble_rx_feed", "byle_ble_rx_feed",
+                                                    "byle_ble_rx_take", "byle_ble_rx_take"))):
+        _, label, rest = asm.partition("\n" + caller + ":\n")
+        calls = re.findall(r"\bcall\s+-?\d+\s+<(\w+) : ([0-9a-f]+) >", rest.split("\n\n", 1)[0])
+        actual = tuple(n for n, address in calls if n in expected and values.get(n) == int(address, 16))
+        require(label and caller in values and actual == expected, f"Unexpected startup path at {caller}")
     sizes = {k[7:-5]: v for k, v in values.items() if k.startswith("report_") and k.endswith("_size")}
     sizes["static_span"] = values["HEAP_BEGIN"] - values["RAM_LIMIT_L"]
     sizes["reserved_top"] = values["RAM_LIMIT_H"] - values["HEAP_END"]
