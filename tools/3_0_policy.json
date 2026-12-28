@@ -7,7 +7,7 @@
       "exclude_regex": "^firmware/.+/generated/xiaotai_board_gen\\.c$"
     },
     "reason": "最小启动入口需要原厂 SDK 头，生成板表仍禁止引用。",
-    "issue": 933,
+    "issue": 733,
     "remove_when": "启动入口改用统一契约且固件工程不再直接引用原厂头。"
   },
   {
@@ -54,7 +54,7 @@
       "header": "xiaotai/port/log.h"
     },
     "reason": "跨芯片驱动使用统一日志入口，不依赖原厂日志实现。",
-    "issue": 933,
+    "issue": 733,
     "remove_when": "依赖检查按 port_base 统一处理日志头，无需逐头放行。"
   },
   {
