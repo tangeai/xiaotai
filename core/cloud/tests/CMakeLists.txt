@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: MIT
 xiaotai_live_entry_headers()
+# Only the startup fixture needs the composition root's options and provider stubs.
+set_property(SOURCE live_start_test.c APPEND PROPERTY INCLUDE_DIRECTORIES
+    "${live_root}/assembly" "${live_root}/net/include"
+    "${live_root}/app/status_panel/include" "${live_root}/app/desk_console/include")
 xiaotai_host_test(cloud SOURCES cloud_test.c LINK xiaotai_cloud)
 xiaotai_host_test(cloud_desk_ui SOURCES desk_ui_selftest_test.c LINK xiaotai_cloud TIMEOUT 30)
 # A blank board's binding end to end: code, grant, the identity stored and
