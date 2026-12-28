@@ -191,6 +191,19 @@ CHECK_LAYOUT(sizeof(xiaotai_camera_csi_info_t) == 20 &&
              offsetof(xiaotai_camera_csi_info_t, skipped) == 8 &&
              offsetof(xiaotai_camera_csi_info_t, errors) == 12 &&
              offsetof(xiaotai_camera_csi_info_t, buffers) == 16, "CSI loan metadata");
+TABLE(camera_dvp, 14);
+CHECK_LAYOUT(XIAOTAI_CAMERA_API_VERSION_MINOR >= 5U && XIAOTAI_CAMERA_DVP_CAPTURE == 64U &&
+             offsetof(xiaotai_camera_dvp_ops_t, base) == 0 &&
+             offsetof(xiaotai_camera_dvp_ops_t, open_dvp) == sizeof(xiaotai_camera_csi_ops_t),
+             "DVP follows the entire camera 1.4 table");
+CHECK_LAYOUT(sizeof(xiaotai_camera_dvp_options_t) == 24 &&
+             ALIGN(xiaotai_camera_dvp_options_t) == ALIGN(uint32_t) &&
+             offsetof(xiaotai_camera_dvp_options_t, struct_size) == 0 &&
+             offsetof(xiaotai_camera_dvp_options_t, controller) == 4 &&
+             offsetof(xiaotai_camera_dvp_options_t, xclk_hz) == 8 &&
+             offsetof(xiaotai_camera_dvp_options_t, buffers) == 12 &&
+             offsetof(xiaotai_camera_dvp_options_t, sensor_id) == 16 &&
+             offsetof(xiaotai_camera_dvp_options_t, alternate_sensor_id) == 20, "DVP options");
 TABLE(display, 7);
 TABLE(codec, 7);
 TABLE(codec_jpeg, 8);

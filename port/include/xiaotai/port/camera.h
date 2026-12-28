@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 #define XIAOTAI_CAMERA_API_VERSION_MAJOR 1U
-#define XIAOTAI_CAMERA_API_VERSION_MINOR 4U
+#define XIAOTAI_CAMERA_API_VERSION_MINOR 5U
 #define XIAOTAI_CAMERA_API_VERSION_PATCH 0U
 
 /* Select one advertised mode bit per stream. From 1.1, a capture endpoint
@@ -91,6 +91,37 @@ typedef struct {
     /* Snapshot the live loan without consuming it or resetting counters. */
     xiaotai_err_t (*csi_info)(xiaotai_loan_t *, xiaotai_camera_csi_info_t *out);
 } xiaotai_camera_csi_ops_t;
+
+/* Optional 1.5 feature, never a mode. Requires CAPTURE, the full DVP table,
+ * stream open/acquire/release/close and open_dvp. CSI_QUEUE and KEYFRAME
+ * are independent. Keep their slots even when their functions are NULL. */
+#define XIAOTAI_CAMERA_DVP_CAPTURE 64U
+
+typedef struct {
+    uint32_t struct_size;
+    uint32_t controller;          /* Already open shared I2C controller for SCCB. */
+    uint32_t xclk_hz;             /* Exact positive frequency, including external clocks. */
+    uint32_t buffers;             /* Exact count 1..255, zero selects 2. */
+    uint32_t sensor_id;           /* Nonzero 16-bit IDs form an allowlist. */
+    uint32_t alternate_sensor_id; /* Both zero accept any valid ID. */
+} xiaotai_camera_dvp_options_t;
+
+typedef struct {
+    xiaotai_camera_csi_ops_t base;
+    /* [any] With power stable, copy both configs, initialize and start
+     * tightly packed YUYV capture. The endpoint owns the pin/clock route
+     * and borrows the controller under the port's shared bus lock.
+     * Publish the stream, power-of-two byte alignment and actual sensor ID
+     * together. Failure leaves all outputs intact, including on rollback.
+     * Serialize per endpoint. Use base.base.stream for acquire/release/close.
+     * [rt] only acquire(0) and release. One read-only loan until successful
+     * release. Failed close stops admission but retains the handle for
+     * release and retry. See docs/framework/chip-interface.md. */
+    xiaotai_err_t (*open_dvp)(const xiaotai_stream_config_t *config,
+                              const xiaotai_camera_dvp_options_t *options,
+                              xiaotai_stream_t **out, uint32_t *alignment,
+                              uint32_t *sensor_id);
+} xiaotai_camera_dvp_ops_t;
 
 #ifdef __cplusplus
 }
