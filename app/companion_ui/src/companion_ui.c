@@ -7,6 +7,7 @@
  * primitives in XIAOTAI_MEM_BULK. When full_ui_capable is false, delegates
  * cleanly to app/status_panel via xiaotai_live_ui_app(). */
 #include "companion_ui_internal.h"
+#include "companion_faces.h"
 #include "companion_room.h"
 
 #include <string.h>
@@ -20,13 +21,6 @@ static xiaotai_mutex_t s_info_lock;
 static atomic_bool s_info_lock_ready;
 static atomic_bool s_info_lock_init;
 static xiaotai_companion_ui_info_t s_info_snapshot;
-
-static const char *const k_emotion_names[23] = {
-    "neutral", "happy", "laughing", "funny", "sad", "angry", "crying", "loving",
-    "embarrassed", "surprised", "shocked", "thinking", "winking", "cool",
-    "relaxed", "delicious", "kissy", "confident", "sleepy", "silly", "confused",
-    "listening", "ambient"
-};
 
 static const uint16_t k_auto_sleep_values[5] = {0U, 60U, 300U, 600U, 1800U};
 
@@ -88,11 +82,6 @@ void companion_copy(char *dst, size_t cap, const char *src)
     while (n + 1U < cap && src[n] != '\0') ++n;
     memcpy(dst, src, n);
     dst[n] = '\0';
-}
-
-const char *companion_emotion_name(uint8_t index)
-{
-    return (index < 23U) ? k_emotion_names[index] : XIAOTAI_EMOTION_NEUTRAL;
 }
 
 /* --------------------------------------- Revision-gated on-demand subviews */
@@ -856,7 +845,7 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
         if (st->menu == MENU_ABOUT && a->value > 0 && (uint32_t)a->value == st->ota_ticket &&
             !companion_ota_submit(st->ota_generation, st->ota_action)) xiaotai_view_toast("请重新检查升级状态", 2000);
     } else if (st->active_page == XIAOTAI_COMPANION_PAGE_MENU && !strcmp(n, COMP_INTENT_PREVIEW)) {
-        if (st->menu == MENU_FACES && a->value >= 1 && a->value <= 21) {
+        if (st->menu == MENU_FACES && a->value >= 1 && a->value <= COMPANION_FACE_COUNT) {
             st->face = (uint8_t)(a->value - 1);
             st->menu = MENU_PREVIEW;
         }

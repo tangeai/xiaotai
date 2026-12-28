@@ -3,6 +3,7 @@
 #undef xiaotai_ui_surface_register
 #undef xiaotai_mem_calloc
 #include "companion_ui_internal.h"
+#include "companion_faces.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/live_assembly.h"
 #include "xiaotai/port/os.h"
@@ -127,6 +128,29 @@ static void main_key(unsigned clicks, uint8_t expected)
     gesture(XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED, clicks, 55, expected);
 }
 
+static void verify_faces(void)
+{
+    CHECK(COMPANION_FACE_COUNT == 21);
+    assert(companion_face_at(0) && companion_face_at(11) && companion_face_at(20));
+    CHECK(!strcmp(companion_face_at(0)->label, "平静"));
+    CHECK(!strcmp(companion_face_at(11)->key, "thinking"));
+    CHECK(!strcmp(companion_face_at(11)->label, "思考"));
+    CHECK(!strcmp(companion_face_at(20)->key, "confused"));
+    CHECK(!companion_face_at(21) && !companion_face_at(22) && !companion_face_at(UINT32_MAX));
+    /* Runtime expressions can appear at home but cannot be selected. */
+    snap.home_emotion_index = 21;
+    sync_page();
+    CHECK(!strcmp(page.emotion, "listening"));
+    snap.home_emotion_index = 22;
+    sync_page();
+    CHECK(!strcmp(page.emotion, "ambient"));
+    snap.home_emotion_index = UINT8_MAX;
+    sync_page();
+    CHECK(!strcmp(page.emotion, "neutral"));
+    snap.home_emotion_index = 0;
+    sync_page();
+}
+
 static void verify(void *arg)
 {
     (void)arg;
@@ -159,6 +183,7 @@ static void verify(void *arg)
     snap.wechat_count = 1;
     sync_page();
     CHECK(!strcmp(page.title, "小钛") && page.emotion);
+    verify_faces();
     const xiaotai_view_action_t *quick = action("companion.call.quick");
     CHECK(quick && !quick->label && !strcmp(quick->icon, XIAOTAI_ICON_PHONE) && quick->value > 0);
     for (int i = 0; i < 2; ++i) {
