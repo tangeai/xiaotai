@@ -19,7 +19,7 @@ typedef struct {
 /* Pure-data roster slots in XIAOTAI_MEM_BULK (no sync primitives or atomics).
  * One owner publishes, one serialized worker reads via roster_published/pinned
  * under Run.lock. */
-typedef struct {
+typedef struct Roster {
     Requests requests;
     Members slots[3];
     bool needs_snapshot;

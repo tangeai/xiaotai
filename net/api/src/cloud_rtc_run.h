@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+/* Private state shared by the RTC owner and its frame bridge. */
+#include "cloud_internal.h"
+#include "xiaotai/port/log.h"
+#include "cloud_audio.h"
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#include "cloud_turn.h"
+#endif
+#include "xiaotai/cloud_media_bridge.h"
+#include "xiaotai/framework.h"
+#include "xiaotai/json.h"
+#include "xiaotai/rtc_backend.h"
+
+typedef xiaotai_cloud_service_rtc_mode Mode;
+typedef xiaotai_cloud_service_rtc_state State;
+#define RTC(name) XIAOTAI_CLOUD_SERVICE_RTC_##name
+
+enum Phase { STARTING, READY, WRITING, PENDING, DIALING, CONNECTED, CLOSING };
+typedef xiaotai_cloud_service_rtc_command_event Command;
+typedef xiaotai_cloud_service_rtc_key_event Key;
+typedef xiaotai_cloud_media_bridge_options Options;
+typedef xiaotai_media_frame_t Frame;
+typedef xiaotai_frame_result_t Result;
+
+enum BridgeState { BRIDGE_OPEN, BRIDGE_BOUND, BRIDGE_CLOSED };
+enum Operation { AUDIO, VIDEO, KEY, COMMAND, DOMAIN, REJECT_INVITE, JOIN_ROOM, MIC, LEAVE_ROOM };
+enum RequestState { FREE, BUILDING, QUEUED, EXECUTING, COMPLETE, ABANDONED, SHUT };
+typedef struct {
+    int state;
+    enum Operation op;
+    uint8_t stream;
+    bool on;
+    size_t rejection_size;
+    char *rejection; /* owned by the control slot through completion or cancellation */
+    int64_t deadline;
+    xiaotai_err_t result;
+} Request;
+
+typedef struct {
+    uint8_t *data;
+    uint32_t word;
+    uint16_t size;
+    uint8_t stream;
+    bool key;
+} Notification;
+
+typedef struct {
+    bool producing, full;
+    bool need_key;
+    xiaotai_rtc_frame_t frame;
+    uint8_t *data;
+    size_t size;
+} Lane;
+
+enum { CALL_WORD = 0x2000, PULL_WORD = 0x1105, ROOM_WORD = 0x2200 };
+
+/* Pure-data payload in XIAOTAI_MEM_BULK (no kernel sync primitives or atomics). */
+typedef struct {
+    uint16_t pull_sequence;
+    char room[64];
+    xiaotai_api_ai_t access;
+    Command control_command;
+    Notification early[4];
+} RunData;
+
+/* Lightweight control header in XIAOTAI_MEM_INTERNAL: keeps kernel sync
+ * primitives (task, owner_task, wake, lock) and cross-thread control fields
+ * in internal RAM while large pure-data buffers live in *data (BULK). */
+typedef struct CloudRtc {
+    RunData *data;
+    int64_t join_deadline;
+    bool joined, speaking;
+    struct Roster *roster;
+    unsigned roster_published, roster_pinned;
+    Session *session;
+    uint64_t generation;
+    Mode mode;
+    xiaotai_task_t task;
+    xiaotai_task_t owner_task;
+    xiaotai_signal_t wake, control_done, pins_drained;
+    xiaotai_critical_t lock;
+    bool owner_ready;
+    bool cancel, done;
+    xiaotai_rtc_end_t end_reason;
+    int phase;
+    /* Published together by WRITING -> PENDING. */
+    bool device;
+    uint64_t invitation, invitation_epoch;
+    Request control;
+    int bridge_state;
+    Options bridge;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+    /* Selected for the current live connection before the pump starts.
+     * Explicit bridge_bind callers keep their own format choices. */
+    xiaotai_media_audio_pair_t live_formats;
+    CloudTurn *turn; /* owner only after PENDING */
+    uintptr_t begin_ticket; /* protected by lock */
+    bool begin_pending, begin_queued;
+    int64_t begin_deadline;
+#endif
+    xiaotai_media_audio_pair_t formats;
+    CloudAudioCaps audio_caps;
+    Lane audio, video;
+    uint8_t *pool;
+    uint32_t pool_frame_bytes;
+    /* Owner only, including inline callbacks. */
+    bool delivery_failed, down_need_key, audio_sent, audio_received, video_attempted;
+    uint32_t audio_rx_dropped;
+    bool down_audio_explicit, down_audio_subscribed;
+    unsigned down_audio_stream;
+    bool remote_audio_sub_seen, remote_audio_subscribed, remote_audio_mismatch_warned;
+    uint8_t remote_audio_stream;
+    uint32_t tx_audio_ok, tx_audio_err;
+    int tx_audio_last_sdk;
+    int64_t next_audio_tx_summary;
+    int64_t next_send_warning, next_video_warning;
+    unsigned count;
+    bool started, stopped, ended, expired;
+    int64_t deadline;
+    xiaotai_rtc_conn_t conn;
+    xiaotai_rtc_conn_t reject_conns[4];
+    unsigned reject_count;
+    xiaotai_err_t result;
+} Run;
+
+static inline bool session_draining(Session *s)
+{
+    return (atomic_load_explicit(&s->gate, memory_order_acquire) & DRAINING) != 0U;
+}
+
+static inline bool run_is_done(Run *r)
+{
+    xiaotai_critical_enter(&r->lock);
+    const bool done = r->done;
+    xiaotai_critical_exit(&r->lock);
+    return done;
+}
+
+static inline void wake(void *ctx)
+{
+    Run *r = ctx;
+    xiaotai_signal_give(&r->wake);
+}
+
+static inline bool stopping(Run *r)
+{
+    xiaotai_critical_enter(&r->lock);
+    const bool stop = r->bridge_state == BRIDGE_CLOSED || r->cancel;
+    xiaotai_critical_exit(&r->lock);
+    return stop || session_draining(r->session);
+}
+
+static inline bool current(Run *r, xiaotai_rtc_conn_t conn)
+{
+    return conn && conn == r->conn && !r->delivery_failed && !r->ended && !r->stopped && !r->expired && !stopping(r);
+}
+
+/* Only the owner controls publication, sealing and frame transmission. */
+bool cloud_rtc_acquire(void);
+void cloud_rtc_release(void);
+void cloud_rtc_frame_publish(Run *r);
+void cloud_rtc_frame_seal(Run *r);
+void cloud_rtc_live_publish(Run *r);
+void cloud_rtc_live_unpublish(Run *r);
+void cloud_rtc_live_notify(void);
+void cloud_rtc_transmit(Run *r, xiaotai_rtc_backend_t backend);
+void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *wire,
+                        const uint8_t *data, size_t size);
+void cloud_rtc_on_subscription(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_media_t media,
+                               uint8_t stream, bool remote, bool on);
+void cloud_rtc_notify(Run *r, xiaotai_rtc_conn_t conn, bool key, uint8_t stream, uint32_t word,
+                      const uint8_t *data, size_t size);
