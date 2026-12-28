@@ -646,6 +646,35 @@ def check_commit_refs(root: Path, base: str) -> CheckResult:
     )
 
 
+def check_header_registration(root: Path, base: str, changed: list[str]) -> CheckResult:
+    from check_3_0_static_gates import classify_repo_path, is_module_test_file
+
+    errors = []
+    added = {}
+    for path in changed:
+        if not path.endswith(".h") or "/include/xiaotai/" not in path or not (root / path).is_file():
+            continue
+        module = classify_repo_path(path)
+        if module in (None, "products", "port", "media_plugin") or is_module_test_file(path):
+            continue
+        if git_run(root, "cat-file", "-e", f"{base}:{path}").returncode:
+            added[path] = module
+    if added:
+        try:
+            table = json.loads((root / "tools/3_0_header_layers.json").read_text(encoding="utf-8"))["headers"]
+            if not isinstance(table, dict):
+                raise ValueError("headers 必须是对象")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            errors.append(str(exc))
+            table = {}
+        for path, module in added.items():
+            key = path.rsplit("/include/", 1)[1]
+            if table.get(key) != module:
+                errors.append(f"{path} 应登记为 {module}，当前为 {table.get(key, '未登记')}")
+    return CheckResult("header_registration", "新增公开头登记", STATUS_FAIL if errors else STATUS_PASS,
+                       "请同步 tools/3_0_header_layers.json" if errors else f"已核对 {len(added)} 个新增公开头", errors)
+
+
 def check_protected_paths(
     root: Path, base: str, all_changed: list[str], wt_files: list[str]
 ) -> tuple[CheckResult, list[str]]:
@@ -1522,6 +1551,7 @@ def run_pr_ready(
 
     checks: list[CheckResult] = []
     checks.append(check_baseline_and_conflict(root, base, wt_files))
+    checks.append(check_header_registration(root, base, all_changed))
     checks.append(check_commit_hygiene(root, base))
     checks.append(check_dco(root, base))
     checks.append(check_diff_whitespace(root, base, wt_files))

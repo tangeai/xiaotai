@@ -53,6 +53,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_3_0_static_gates as static_gates  # noqa: E402
+from check_3_0_static_gates import classify_repo_path, is_module_test_file  # noqa: E402
 from firmware import board_registry, board_smoke  # noqa: E402
 from firmware.product_registry import CHIP_VALUE_RE, load_interaction_registry, validate_product  # noqa: E402
 
@@ -393,68 +395,6 @@ def strip_c_comments(text: str) -> list[tuple[int, str]]:
                 i += 1
         out.append((lineno, "".join(buf)))
     return out
-
-
-def classify_repo_path(rel_path: str) -> str | None:
-    """R1：按仓库相对路径把文件或头文件归到七层对应模块。"""
-    norm = rel_path.replace("\\", "/").lstrip("/")
-    parts = [p for p in norm.split("/") if p not in ("", ".")]
-    if not parts:
-        return None
-    top = parts[0]
-    if top == "assembly":
-        return top
-    if top == "app":
-        if len(parts) >= 2 and parts[1] == "contract":
-            return "contract"
-        return "app"
-    if top == "core":
-        if len(parts) >= 2 and parts[1] == "media_plugins":
-            return "media_plugin"
-        if len(parts) >= 2 and parts[1] == "media":
-            return "media"
-        return "core"
-    if top == "common":
-        if norm == "common/framework/include/xiaotai/resource_lease.h":
-            return "arb"
-        return "common"
-    if top == "net":
-        if len(parts) >= 3 and parts[1] == "rtc" and parts[2] == "tirtc":
-            return "tirtc"
-        if len(parts) >= 2 and parts[1] == "rtc":
-            return "net_rtc"
-        if len(parts) >= 2 and parts[1] == "api":
-            return "net_api"
-        return "net"
-    if top == "hal":
-        if len(parts) >= 2 and parts[1] == "drivers":
-            return "drivers"
-        return "hal"
-    if top == "port":
-        if len(parts) >= 2 and parts[1] == "include":
-            return "port_public"
-        return "port"
-    if top == "firmware":
-        return "firmware"
-    if top in ("boards", "products"):
-        return top
-    return None
-
-
-MODULE_TEST_TOP_DIRS = frozenset({"app", "core", "net", "hal", "port", "common"})
-
-
-def is_module_test_file(rel_path: str) -> bool:
-    """模块可多级嵌套，但生产目录下的 tests 和插件组件不享受豁免。"""
-    parts = rel_path.replace("\\", "/").split("/")
-    if parts[0] not in MODULE_TEST_TOP_DIRS or parts[:2] == ["core", "media_plugins"]:
-        return False
-    for part in parts[1:-1]:
-        if part in ("src", "include", "internal", "private"):
-            return False
-        if part == "tests":
-            return True
-    return False
 
 
 def source_files(root: Path, top: str):
@@ -1146,8 +1086,7 @@ LINUX_API = re.compile(r"\b(?:pthread_barrier(?:attr)?_\w+|epoll_\w+|eventfd(?:_
                        r"timerfd_\w+|signalfd|inotify_\w+)\b")
 L1_HARDWARE = re.compile(r"(?<![a-z0-9])(ppa|dma2d)(?![a-z0-9])", re.I)
 C_LITERAL = re.compile(r""" "(?:\\.|[^"\\])*" | '(?:\\.|[^'\\])*' """, re.X)
-UI_PREFIX = re.compile(r"app_|(?:xiaotai_)?(?:companion_ui|ui_core)_")
-APP_FUNCTION = re.compile(r"^(?!(?:static|return|typedef)\b)(?:\w+[\t *]+)+(\w+)\s*\(", re.M)
+UI_PREFIX = re.compile(r"app_|xiaotai_ui_|(?:xiaotai_)?(?:companion_ui|ui_core)_")
 
 
 # 仅这三个宿主测试仍使用屏障。逐行与受信基线比对，删除后不可重引入。
@@ -1212,32 +1151,51 @@ def check_portability(name, lines, layer, found, existing):
 C_TYPES = frozenset("void bool int char long double float short signed unsigned xiaotai_err_t".split())
 
 
-def extern_names(declaration):
-    # 只在声明符顶层分割，参数列表里的逗号和回调名不属于外部声明。
-    start = depth = 0
-    for pos, char in enumerate(declaration + ","):
-        if char in "([":
-            depth += 1
-        elif char in ")]":
-            depth -= 1
-        elif char == "," and depth == 0:
-            part = declaration[start:pos].strip()
-            start = pos + 1
-            head = re.split(r"[(\[=]", part, maxsplit=1)[0].split()
-            wrapped = re.match(r"\s*\**\s*(\w+)\s*\)\s*\(", part.partition("(")[2])
-            if wrapped:
-                yield wrapped[1]
-            elif head:
-                yield head[-1].lstrip("*")
+# 只索引文件作用域的函数、变量和公开声明。跳过 extern 本身，防止声明为自己授权。
+GLOBAL_SYMBOL = re.compile(
+    r"^(?!(?:static|extern|return|typedef)\b)(?!(?:struct|union|enum)\s+\w+\s*;)"
+    r"(?:\w+[\t *]+)+(\w+)\s*(?=\(|=|;|\[)", re.M
+)
 
 
-def check_ui_extern(name, lines, layer, symbols, found):
+def collect_externs(name, lines, layer, owners, uses):
+    module = classify_repo_path(name)
     code = "\n".join(C_LITERAL.sub(" ", line) for _, line in lines)
-    for decl in re.finditer(r"\bextern\s+([^;{}]+);", code):
-        for token in extern_names(decl[1]):
-            if UI_PREFIX.match(token) or token in symbols:
-                found.append(Finding("UI-EXTERN", layer, name, lines[code.count("\n", 0, decl.start())][0],
-                                     f"禁止手写 extern 反向引用界面符号：{token}"))
+    for token in GLOBAL_SYMBOL.findall(code):
+        if token not in C_TYPES and (module == "app" or token.startswith("xiaotai_")):
+            owners[token].add(module)
+    for decl in re.finditer(r"\bextern\b\s*([^;{}]+);", code):
+        words = re.findall(r"\w+|[^\s]", decl[0][:-1])
+        for token, *_ in plugin_bindings(words):
+            uses.append((name, lines[code.count("\n", 0, decl.start())][0], layer, module, token))
+
+
+def check_externs(owners, uses, found):
+    # 界面公开声明仅用于识别反向引用，不能覆盖已索引的跨层定义为自身授权。
+    app_exports = {token for name, _, _, module, token in uses if module == "app" and "/include/" in name}
+    for name, line, layer, module, token in uses:
+        if module == "assembly":
+            continue
+        targets = owners.get(token, {"app"} if token in app_exports else set())
+        if module != "app" and (UI_PREFIX.match(token) or "app" in targets):
+            found.append(Finding("UI-EXTERN", layer, name, line, f"禁止手写 extern 反向引用界面符号：{token}"))
+        elif token.startswith("xiaotai_"):
+            # 插件按具名契约与本插件定义单独核验，不能借用其他插件的全局索引。
+            if module == "media_plugin":
+                continue
+            allowed = ALLOWED_MODULE_DEPS.get(module, set()) | {module}
+            # 芯片能力查询由各 port 后端实现，按统一芯片入口判层。
+            if token == "xiaotai_chip_query":
+                targets = {"port_public"}
+            if module == "media" and token in PLUGIN_SYMBOLS:
+                allowed.add("media_plugin")
+            if not targets and (name.endswith(".c") or token.startswith(
+                    ("xiaotai_core_", "xiaotai_live_", "xiaotai_net_", "xiaotai_hal_", "xiaotai_media_"))):
+                found.append(Finding("LAYER-EXTERN", layer, name, line,
+                                     f"无法确认 extern 符号 {token} 的归属，请包含所属模块的公开头"))
+            elif targets and targets.isdisjoint(allowed):
+                found.append(Finding("LAYER-EXTERN", layer, name, line,
+                                     f"禁止手写 extern 越层引用 {token}（{', '.join(sorted(targets))}）"))
 
 
 # ESP-IDF 早期依赖展开阶段还不能读取 Kconfig，只能按 IDF_TARGET 选驱动。
@@ -1369,7 +1327,8 @@ def check_growth(root, ref, name, layer, hits, scan_old, found):
         if remaining[rule, key]:
             remaining[rule, key] -= 1
         else:
-            found.append(Finding(rule, layer, name, line, f"禁止新增跨模块依赖或弱定义：{key}"))
+            reason = "BR28 禁止新增原子内建调用或别名" if rule == "BR28-ATOMIC" else "禁止新增跨模块依赖或弱定义"
+            found.append(Finding(rule, layer, name, line, f"{reason}：{key}"))
 
 
 def foreign_private(name, target):
@@ -1442,14 +1401,15 @@ def weak_declaration(body, match):
     return None
 
 
-# These common stores share a component with the lease implementation.
+# #733 身份与框架存储的 KV 直接依赖，只减不增。
 EXISTING_KV = {"core/identity/src/identity_internal.h", "core/identity/include/xiaotai/preferences.h",
                "common/framework/src/framework.c", "common/framework/src/settings.c"}
-# #156 has two consumers of a legacy firmware header. Count only their original includes.
+# #156 旧相机策略头的两个使用方，只减不增。
 LEGACY_CAMERA_USERS = {
     "boards/lckfb/esp32s3/board_adapter.c",
     "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/tools/test_camera_sensor_policy.c",
 }
+# #935 仅 live_display.c 仍直接引用 PPA 私有头，只减不增。
 PPA_BACKEND = "port/esp-idf/ppa_internal.h"
 
 
@@ -1457,6 +1417,9 @@ ASSEMBLY_VENDOR_API = re.compile(r"\b(?:esp_|bk_|rtos_)[a-zA-Z0-9_]+\b", re.I)
 
 
 def source_edges(name, lines, private_headers, *, baseline=False):
+    # #934 BR28 PCM 的四处存量按原行和次数只减不增，其他文件不授予基线豁免。
+    if name.startswith("port/byle/") and (not baseline or name == "port/byle/pcm.c"):
+        yield from static_gates.atomic_hits(lines, C_LITERAL)
     if name.startswith("assembly/"):
         for lineno, code in lines:
             tokens = C_LITERAL.sub("", re.sub(r'^\s*extern\s+"C"\s*\{', "", code))
@@ -1508,21 +1471,9 @@ def source_edges(name, lines, private_headers, *, baseline=False):
                 yield "PRIVATE", lineno, raw
 
 
-def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LEDGER_BASELINE_REF) -> list[Finding]:
-    found: list[Finding] = []
-    if index is None:
-        index = header_index(root)
-    if policy is None:
-        policy = load_policy(root, baseline_ref, found) if (root / POLICY_FILE).exists() else {}
-    # 用仓库已登记的头位置还原 -I 搜索根，避免把不存在的同层路径当成已解析。
-    include_dirs = sorted({owner.where[:-len(key)] for key, owner in index.items()
-                           if owner.where.endswith("/include/" + key)})
-    found.extend(check_hal_cmake(root))
-    app_symbols = set()
+def source_search_paths(root, baseline_ref, index, found):
     linked_roots = set()
     shadows = defaultdict(set)
-    definitions = defaultdict(set)
-    declarations = []
     excluded = {"product", "platforms", "third_party", "docs", "skills", "tools", "build", "output", "build-artifacts"}
     known = {*LAYERS, "boards", "tests", *excluded}
     if (root / ".git").exists():
@@ -1556,7 +1507,24 @@ def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LE
                 and path.suffix.lower() in SOURCE_SUFFIXES):
             found.append(Finding("UNASSIGNED", "未归层", path.as_posix(), 0, "生产源码须先登记所属模块"))
 
-    # LAYERS 从 app 开始，后续模块可直接复用界面函数索引。
+    return linked_roots, shadows, private_headers
+
+
+def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LEDGER_BASELINE_REF) -> list[Finding]:
+    found: list[Finding] = []
+    if index is None:
+        index = header_index(root)
+    if policy is None:
+        policy = load_policy(root, baseline_ref, found) if (root / POLICY_FILE).exists() else {}
+    # 用仓库已登记的头位置还原 -I 搜索根，避免把不存在的同层路径当成已解析。
+    include_dirs = sorted({owner.where[:-len(key)] for key, owner in index.items()
+                           if owner.where.endswith("/include/" + key)})
+    found.extend(check_hal_cmake(root))
+    owners, uses = defaultdict(set), []
+    sdk_exceptions = static_gates.sdk_exceptions(root)
+    definitions = defaultdict(set)
+    declarations = []
+    linked_roots, shadows, private_headers = source_search_paths(root, baseline_ref, index, found)
     for top in [*LAYERS, "boards", "tests", "tools/tests"]:
         for path in source_files(root, top):
             name = rel(root, path)
@@ -1586,12 +1554,11 @@ def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LE
             hits = list(source_edges(name, lines, private_headers))
             check_growth(root, baseline_ref, name, layer_label, hits,
                          lambda old: source_edges(name, strip_c_comments(old), private_headers, baseline=True), found)
-            if top == "app" and "tests" not in path.relative_to(root).parts:
-                symbols = APP_FUNCTION.findall("\n".join(line for _, line in lines))
-                app_symbols.update(token for token in symbols if token not in C_TYPES
-                                   and not token.startswith("xiaotai_app_"))
-            elif (top in ("core", "net") or name.startswith("common/framework/")) and "extern" in text:
-                check_ui_extern(name, lines, layer_label, app_symbols, found)
+            if top == "app" or "extern" in text or "xiaotai_" in text:
+                collect_externs(name, lines, layer_label, owners, uses)
+            if not vendor_allowed(name, policy):
+                for rule, line, symbol in static_gates.source_hits(name, lines, C_LITERAL, sdk_exceptions):
+                    found.append(Finding(rule, layer_label, name, line, f"禁止直接使用 {symbol}"))
 
             plugin = caller_mod == "media_plugin"
             if plugin:
@@ -1816,6 +1783,7 @@ def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LE
                             target=tname,
                         ))
 
+    check_externs(owners, uses, found)
     # Resolve after every .c in the plugin has contributed its external definitions.
     for name, line, symbol in declarations:
         if symbol not in PLUGIN_SYMBOLS and symbol not in definitions[name.split("/")[2]]:
@@ -1933,6 +1901,8 @@ def load_board_manifests(root: Path, found: list[Finding]) -> dict[str, dict]:
         if not isinstance(data, dict):
             continue
         name = rel(root, path)
+        for doc, line, message in static_gates.board_conflicts(root, path, data):
+            found.append(Finding("BOARD-DOC", "⑤ 板级", rel(root, doc), line, message))
         version = data.get("schema_version")
         if "wiring" in data or data.get("project_dir") == board_registry.GENERIC_APP:
             try:
@@ -2391,6 +2361,12 @@ def run_checks(root: Path, *, use_exceptions: bool = True, baseline_ref: str = L
     found += check_rtc_package(root, root / "net" / "rtc", "RTC", "④a 云服务与传输")
     boards = load_board_manifests(root, found)
     check_products(root, boards, found)
+    try:
+        for anchor in static_gates.protected_anchors(root):
+            found.append(Finding("RETIREMENT-HEADER", "规则", "tools/3_0_dual_track_ledger.json", 0,
+                                 f"双轨退役不得锚定受保护公开头：{anchor}"))
+    except (ValueError, TypeError, AttributeError) as exc:
+        found.append(Finding("RETIREMENT-HEADER", "规则", "tools/3_0_dual_track_ledger.json", 0, str(exc)))
     found += check_skills(root)
     found += check_docs(root)
     if use_exceptions:
