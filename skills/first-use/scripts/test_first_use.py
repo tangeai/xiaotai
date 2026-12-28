@@ -15,6 +15,7 @@ import tempfile
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -374,6 +375,46 @@ class FirstUseTest(unittest.TestCase):
 
     def test_catalog_covers_repository(self):
         self.assertEqual(first_use.coverage(ROOT, CATALOG)["missing"], [])
+
+    def test_companion_pages_survive_monochrome_only_fallback(self):
+        # 只保留真实 T1 函数。目录读取和 coverage 的独立读取都指向同一个临时文件。
+        live = (ROOT / catalog_module.LIVE).read_text(encoding="utf-8")
+        compact = re.search(r"^static void build_compact_view\(.*?^\}", live, re.M | re.S)
+        self.assertIsNotNone(compact)
+        with tempfile.TemporaryDirectory() as folder:
+            fallback = Path(folder) / "live_screen.c"
+            fallback.write_text(compact.group(0) + "\n", encoding="utf-8")
+            with patch.object(catalog_module, "LIVE", str(fallback)):
+                catalog = catalog_module.build(ROOT)
+                self.assertEqual(first_use.coverage(ROOT, catalog)["missing"], [])
+
+        for scheme in ("live-touch", "live-eyes"):
+            pages = plans.find(catalog["schemes"], scheme)["pages"]
+            self.assertEqual(pages, plans.find(CATALOG["schemes"], scheme)["pages"])
+            for page in pages:
+                self.assertTrue(page["source"].startswith("app/companion_ui/"), page)
+        touch = plans.find(catalog["schemes"], "live-touch")["pages"]
+        ids = {p["view_id"] for p in touch}
+        self.assertEqual(len(ids), len(touch))
+        self.assertTrue({"home", "clock", "menu", "setup.ap", "bind.code", "ai.talk", "contacts", "recent_calls",
+                         "room.menu", "room.code", "room.create", "room.password", "room.active", "live.view",
+                         "call.active", "call.incoming", "settings", "network", "diag"} <= ids)
+        eyes = plans.find(catalog["schemes"], "live-eyes")["pages"]
+        self.assertEqual({p["key"]: p["view_id"] for p in eyes},
+                         {"live-eyes/provisioning": "setup.ap", "live-eyes/binding": "bind.code",
+                          "live-eyes/call": "call.active", "live-eyes/idle": "home"})
+        args = first_use.parser().parse_args(["plan", "--scheme", "live-touch", "--pages-on", "来电", "--pages-off", "设置"])
+        self.assertEqual(first_use.build_plan(catalog, args)["pages"]["changes"],
+                         {"live-touch/overlay": True, "live-touch/设置": False})
+        self.assertEqual(next(p for p in touch if p["key"] == "live-touch/build_setup_view")["when"], catalog_module.PROVISION)
+
+    def test_coverage_detects_missing_companion_view_even_with_same_count(self):
+        catalog = copy.deepcopy(CATALOG)
+        pages = plans.find(catalog["schemes"], "live-touch")["pages"]
+        next(p for p in pages if p["view_id"] == "room.create")["view_id"] = "room.unknown"
+        missing = first_use.coverage(ROOT, catalog)["missing"]
+        self.assertIn("3.0 伴侣页面与浮层：room.create", missing)
+        self.assertIn("3.0 伴侣页面与浮层：room.unknown", missing)
 
     def test_catalog_has_no_local_information(self):
         body = json.dumps(CATALOG, ensure_ascii=False)
