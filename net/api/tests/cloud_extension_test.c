@@ -238,7 +238,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
 }
 
 static xiaotai_signal_t delivered, stopped, frame;
-static Event events[144 + 3 * 4 + 16 + 32 + 5 * 4 + 9 * 3], last; /* Includes nine pool checks. */
+static Event events[144 + 3 * 4 + 16 + 32 + 5 * 4 + 19 * 3], last; /* Includes offline and online pool checks. */
 static atomic_uint published;
 static unsigned consumed;
 static xiaotai_signal_t dialing, resume, tick;
@@ -2202,6 +2202,75 @@ static void listen_pool(Session *s, uint64_t gen, bool video)
     assert(outstanding_after_events() == live);
 }
 
+static void mqtt_profile_failure(Session *s, const CS(profile_fields) *fields)
+{
+    extern size_t profile_bytes;
+    extern xiaotai_err_t profile_error;
+    profile_bytes = 0;
+    profile_error = XIAOTAI_ERR_TIMEOUT;
+    assert(CS(profile)(s, fields) == XIAOTAI_ERR_TIMEOUT);
+    assert(profile_bytes); /* Reached MQTT after HTTP accepted the profile. */
+    profile_error = XIAOTAI_OK;
+}
+
+static void online_pool_cases(Session *s, const CS(login_fields) *login, CS(profile_fields) audio)
+{
+    assert(!CS(online_start)(s, 500));
+    expected_profiles = "\"profiles\":";
+    mqtt_profile_failure(s, &audio);
+    listen_pool(s, 80, true); /* A partial publication cannot disable video. */
+    assert(!CS(profile)(s, &audio));
+
+    /* HTTP restores uplink video while the audio-only owner is running.
+     * Only the next owner may allocate a pool, even if MQTT failed. */
+    assert(!CS(rtc_start)(s, RTC(LISTEN), 81));
+    expect(81, RTC(READY));
+    assert(!cfg.video_pool.storage);
+    const unsigned before = atomic_load(&mock_video_pool_attempts);
+    CS(profile_fields) patch = audio;
+    patch.call = patch.voip = (CS(profile_scene)){0};
+    patch.stream.up_video = CODEC(H264);
+    mqtt_profile_failure(s, &patch);
+    assert(!cfg.video_pool.storage && atomic_load(&mock_video_pool_attempts) == before);
+    finish(s, 81);
+    listen_pool(s, 82, true);
+
+    /* Omitted scenes retain their previous state across both outcomes. */
+    patch.stream = audio.stream;
+    mqtt_profile_failure(s, &patch);
+    listen_pool(s, 83, true);
+    assert(!CS(profile)(s, &patch));
+    mqtt_profile_failure(s, &patch);
+    listen_pool(s, 84, false);
+
+    patch = audio;
+    patch.voip.down_video = CODEC(MJPEG);
+    mqtt_profile_failure(s, &patch);
+    listen_pool(s, 85, true);
+    assert(!CS(profile)(s, &audio));
+    patch = audio;
+    patch.call = (CS(profile_scene)){.op = XIAOTAI_CLOUD_SERVICE_PROFILE_CLEAR};
+    mqtt_profile_failure(s, &patch);
+    listen_pool(s, 86, true);
+    assert(!CS(profile)(s, &audio));
+    patch.call = audio.call;
+    patch.call.down_video = CODEC(UNKNOWN);
+    mqtt_profile_failure(s, &patch);
+    listen_pool(s, 87, true);
+
+    assert(!CS(profile)(s, &audio));
+    response = "{\"code\":403}";
+    assert(CS(profile)(s, &patch) == XIAOTAI_FAIL);
+    response = NULL;
+    listen_pool(s, 88, false);
+    expected_profiles = NULL;
+    assert(!CS(online_stop)(s));
+    check_login = reject_login = true;
+    assert(CS(session_login)(s, login, 500) == XIAOTAI_ERR_INVALID_RESPONSE);
+    check_login = reject_login = false;
+    listen_pool(s, 89, false);
+}
+
 static void video_pool_cases(Session *s, const CS(login_fields) *login)
 {
     const CS(profile_scene) audio = {XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE, CODEC(PCMA), CODEC(PCMA),
@@ -2259,6 +2328,7 @@ static void video_pool_cases(Session *s, const CS(login_fields) *login)
     expected_profiles = NULL;
     assert(!CS(session_login)(s, login, 500));
     listen_pool(s, 79, true);
+    online_pool_cases(s, login, f);
 }
 
 static void bridge_cases(Session *s)
