@@ -19,6 +19,7 @@ CHECK_DOCS = TOOLS / "check_docs_redlines.py"
 HELPER_SCRIPTS = (
     "check_docs_redlines.py",
     "check_pr_ready.py",
+    "check_3_0_static_gates.py",
     "check_commit_hygiene.py",
     "check_dco.py",
     "check_protected_paths.py",
@@ -401,7 +402,18 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
         self.assertEqual(chk2["status"], "WARN")
         self.assertIn("混改", chk2["summary"])
 
+    def test_public_header_registration(self):
+        self.write("net/api/include/xiaotai/sub/demo.h", "#pragma once\n")
+        for layer, expected in ((None, "FAIL"), ("net", "FAIL"), ("net_api", "PASS")):
+            with self.subTest(layer=layer):
+                if layer:
+                    self.write("tools/3_0_header_layers.json", json.dumps({"headers": {"xiaotai/sub/demo.h": layer}}))
+                code, report = self.run_pr_ready("--base", "baseline", "--quick")
+                self.assertEqual(self.find_check(report, "header_registration")["status"], expected)
+                self.assertEqual(code, int(expected == "FAIL"))
+
     def test_contract_registration_only(self):
+        self.write("tools/3_0_header_layers.json", '{"headers":{"xiaotai/call.h":"core"}}')
         self.write("core/call/include/xiaotai/call.h", "#pragma once\n")
         self.write("core/call/src/call_test.c", "int test(void);\n")
         self.write("tools/check.sh", 'cc -fsyntax-only "$repo_dir/core/call/src/call_test.c"\n')

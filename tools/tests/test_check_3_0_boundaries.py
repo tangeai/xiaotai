@@ -228,6 +228,94 @@ class ViolationTest(unittest.TestCase):
         self.assertIn(expected, out)
         return out
 
+    def test_br28_atomic(self):
+        write(self.root, "port/byle/tests/a.c", "__sync_synchronize();")
+        write(self.root, "port/byle/ok.c", '/* __atomic_load_n */ "__sync_lock_test_and_set"')
+        path = "port/byle/pcm.c"
+        line = "#define LOAD(x) __atomic_load_n(&(x), __ATOMIC_SEQ_CST)\n"
+        write(self.root, path, line)
+        for args in (("add", path), ("commit", "-qm", "baseline"), ("update-ref", "refs/remotes/origin/3.0", "HEAD")):
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.org",
+                            "-c", "commit.gpgSign=false", *args], cwd=self.root, check=True)
+        write(self.root, path, line * 2)
+        write(self.root, "port/byle/b.h", "#define CAS __sync_bool_compare_and_swap\n")
+        self.assertEqual(sorted((f.path, f.line) for f in boundaries.check_sources(self.root)
+                                if f.rule == "BR28-ATOMIC"), [("port/byle/b.h", 1), (path, 2)])
+
+    def test_vendor_transitive(self):
+        write(self.root, "core/tests/test.c", "bk_wifi_init();")
+        write(self.root, "hal/src/ok.c", '/* esp_lcd_init(); */ "i2s_new_channel()"')
+        write(self.root, "port/esp-idf/a.c", "esp_codec_dev_open();")
+        write(self.root, "hal/adapters/a.c", "i2s_channel_enable\n(dev);")
+        write(self.root, "hal/drivers/b.h", "#define LCD esp_lcd_panel_draw_bitmap")
+        write(self.root, "hal/include/api.h", "esp_lcd_panel_reset(dev);")
+        write(self.root, "hal/tests/mock.c", "esp_lcd_panel_reset(dev);")
+        write(self.root, "common/c.c", "bk_aud_init();")
+        write(self.root, "app/a.c", '#include "driver/i2s_std.h"')
+        self.assertEqual({f.path for f in boundaries.check_sources(self.root) if f.rule == "SDK-API"},
+                         {"hal/adapters/a.c", "hal/drivers/b.h", "hal/include/api.h", "common/c.c", "app/a.c"})
+
+    def test_sdk_retirement(self):
+        path = "hal/src/legacy.c"
+        write(self.root, path, "esp_wifi_start();\n")
+        write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps([{"path": path, "rule": "CR-05"}]))
+        self.assertFalse(any(f.rule == "SDK-API" for f in boundaries.check_sources(self.root)))
+        write(self.root, boundaries.EXCEPTION_LEDGER, "[]")
+        self.assertEqual([f.path for f in boundaries.check_sources(self.root) if f.rule == "SDK-API"], [path])
+
+    def test_live_blocking(self):
+        write(self.root, "core/live/src/ok.c", '/* recv() */ "send()"; ops->connect(); async_send();')
+        write(self.root, "net/src/b.c", "send();")
+        write(self.root, "core/live/src/b.h", "lwip_recv\n(fd);\nxiaotai_http_get(url);\nconnect(fd);")
+        self.assertEqual([f.line for f in boundaries.check_sources(self.root)
+                          if f.rule == "LIVE-BLOCKING"], [1, 3, 4])
+
+    def test_layer_extern(self):
+        write(self.root, "core/src/a.c", "int xiaotai_session_count = 0;\n")
+        write(self.root, "common/include/xiaotai/info.h", "int xiaotai_info(void);")
+        write(self.root, "core/src/ok.c", "extern int xiaotai_info(void);")
+        write(self.root, "app/src/a.c", "int paint_count = 0;")
+        write(self.root, "app/src/state.c", "struct state { int x; };\nstruct state xiaotai_ui_state;")
+        write(self.root, "app/src/ok.c", "extern struct state xiaotai_ui_state;")
+        write(self.root, "app/src/bad.c", "extern int xiaotai_session_count;")
+        write(self.root, "app/include/view.h", "extern int xiaotai_session_count;")
+        for tag in ("struct", "union", "enum"):
+            write(self.root, f"port/byle/{tag}.c",
+                  f"{tag} xiaotai_session_count;\nextern int xiaotai_session_count;")
+        write(self.root, "hal/drivers/b.c", "extern const int\n (* const xiaotai_ui_draw)(int);")
+        write(self.root, "port/byle/c.c", "extern volatile int xiaotai_session_count;")
+        write(self.root, "firmware/d.c", "extern int paint_count;")
+        write(self.root, "net/src/e.c", "extern int xiaotai_core_owner;")
+        write(self.root, "net/tests/a.c", "extern int xiaotai_ui_draw;")
+        self.assertEqual({f.path for f in boundaries.check_sources(self.root)
+                          if f.rule in ("UI-EXTERN", "LAYER-EXTERN")},
+                         {"hal/drivers/b.c", "port/byle/c.c", "firmware/d.c", "net/src/e.c",
+                          "app/src/bad.c", "app/include/view.h", "port/byle/struct.c",
+                          "port/byle/union.c", "port/byle/enum.c"})
+
+    def test_retirement_headers(self):
+        write(self.root, "tools/3_0_dual_track_ledger.json", json.dumps([
+            {"markers": {"core/src/local.h": "old", "hal/include/xiaotai/a.h": "old"}},
+            {"file": "core/demo/include/xiaotai/b.h"}, {"file": r"\hal\include\driver.h"}]))
+        self.assertEqual(len([f for f in boundaries.run_checks(self.root)
+                              if f.rule == "RETIREMENT-HEADER"]), 3)
+
+    def test_provision_claims(self):
+        write(self.root, "firmware/esp-idf/common/chips/esp32s3/sdkconfig.defaults",
+              "CONFIG_XIAOTAI_NET_PROVISION_PORTAL=y\n# CONFIG_XIAOTAI_NET_PROVISION_SERIAL is not set\n")
+        write(self.root, "boards/demo/board/board.json", json.dumps(dict(BOARD, project_dir="firmware/esp-idf/app")))
+        write(self.root, "docs/boards/demo-board/README.md", "默认启用网页配网。\n默认启用串口配网。\n")
+        self.assertEqual([f.line for f in boundaries.run_checks(self.root) if f.rule == "BOARD-DOC"], [2])
+
+    def test_board_doc_claims(self):
+        (self.root / "boards/demo/board/README.old.md").mkdir()
+        write(self.root, "docs/boards/demo-board/notes.md").write_bytes(b"\xff\nChip: ESP32-P4\n")
+        write(self.root, "boards/demo/board/sdkconfig.defaults", "CONFIG_BT_ENABLED=y\n# CONFIG_ESP_DEMO is not set")
+        write(self.root, "boards/demo/board/README.md", "芯片：ESP32-S3\nCONFIG_BT_ENABLED=y\nCONFIG_ESP_DEMO=y")
+        write(self.root, "docs/boards/demo-board/README.en.md", "| Chip | ESP32-P4 |\nCONFIG_BT_ENABLED=n")
+        self.assertEqual(sorted(f.line for f in boundaries.run_checks(self.root)
+                                if f.rule == "BOARD-DOC"), [1, 2, 2, 3])
+
     def test_fixture_passes(self):
         code, out = run(self.root)
         self.assertEqual(code, 0, out)
