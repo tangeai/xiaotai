@@ -183,8 +183,8 @@ static bool acquire(const live_watch_config_t *cfg, bool playing)
     if (!live_observation_busy_locked()) {
         if (g_live.view.role != VIEW_STANDBY)
             gen = live_alloc_rtc_gen_locked(live_alloc_gen_locked());
-        else if (g_live.local_media_next && g_live.local_media_next < g_live.fg_rtc_gen)
-            gen = g_live.local_media_next++;
+        else if (g_live_variant.local_media_next && g_live_variant.local_media_next < g_live.fg_rtc_gen)
+            gen = g_live_variant.local_media_next++;
     }
     live_lock_release();
     if (!gen) return false;

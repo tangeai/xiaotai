@@ -47,6 +47,14 @@ typedef struct {
 } live_sess_voip_rejection_t;
 
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+/* Leave room for three declines even when a previous burst is draining. */
+#define LIVE_CALL_NOTICE_CAP 7U
+
+typedef struct {
+    uint64_t call, rtc;
+    bool muted, off, busy, done, failed, sent_muted, sent_off;
+} live_inputs_t;
+
 /* Only the primary ring may acquire media. Pending offers carry a separate
  * generation and timer, never an RTC handle or a resource lease. */
 #define LIVE_WAITING_CALLS 3U
@@ -59,7 +67,27 @@ typedef struct {
     live_sess_voip_rejection_t voip;
     bool wechat;
 } live_waiting_call_t;
+#else
+#define LIVE_CALL_NOTICE_CAP 4U
 #endif
+
+/* Provider tables and notice capacity vary by build. Keep them and optional
+ * local work outside live_state_t, under the same lock and reset epoch. */
+typedef struct {
+    xiaotai_live_media_ops_t media_ops;
+    xiaotai_live_system_hooks_t system_hooks;
+    live_call_notice_t notices[LIVE_CALL_NOTICE_CAP]; /* oldest first */
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    live_inputs_t inputs;
+    uint64_t queued_mic, queued_camera;
+    uint64_t local_media_next;
+    /* One secret slot per station, not one password per normal queue item. */
+    bool profile_pending, local_stopping, local_tick_pending;
+    xiaotai_ui_wifi_profile_t station_profile;
+#endif
+} live_variant_t;
+
+extern live_variant_t g_live_variant;
 
 typedef struct {
     xiaotai_media_status_t media;

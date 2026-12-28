@@ -77,9 +77,9 @@ void live_sess_try_complete_pending_system_action_owner(void)
     kind = g_live.sys_pending;
     g_live.sys_pending = SYS_IDLE;
     live_sess_cancel_sys_pending_timer_locked();
-    if (kind == SYS_REPROVISION) fn = g_live.system_hooks.reprovision;
-    else if (kind == SYS_FACTORY_RESET) fn = g_live.system_hooks.factory_reset;
-    ctx = g_live.system_hooks.ctx;
+    if (kind == SYS_REPROVISION) fn = g_live_variant.system_hooks.reprovision;
+    else if (kind == SYS_FACTORY_RESET) fn = g_live_variant.system_hooks.factory_reset;
+    ctx = g_live_variant.system_hooks.ctx;
     live_sess_cancel_rtc_drain_timer_if_idle_locked();
     live_lock_release();
     live_sess_warn_call_notices("system action");
@@ -135,7 +135,7 @@ void live_sess_system_request_owner(const xiaotai_ui_request_t *req, bool extern
         const unsigned pct = req->value > 100U ? 100U : req->value;
         const bool muted = req->muted != 0U;
         live_lock_acquire();
-        const xiaotai_live_system_hooks_t hooks = g_live.system_hooks;
+        const xiaotai_live_system_hooks_t hooks = g_live_variant.system_hooks;
         live_lock_release();
         if (live_apply_output_owner(pct, muted) && hooks.on_setting_changed) {
             (void)hooks.on_setting_changed(XIAOTAI_UI_SETTING_VOLUME, pct, hooks.ctx);
@@ -156,7 +156,7 @@ void live_sess_system_request_owner(const xiaotai_ui_request_t *req, bool extern
                                (live_view_locked()->settings_view.supported_mask & (UINT32_C(1) << key)) != 0U;
         if (!live_sess_system_busy_locked() && supported) {
             applied = true;
-            shooks = g_live.system_hooks;
+            shooks = g_live_variant.system_hooks;
             switch (key) {
             case XIAOTAI_UI_SETTING_VOLUME:
                 apply_output = true;
@@ -184,7 +184,7 @@ void live_sess_system_request_owner(const xiaotai_ui_request_t *req, bool extern
     case XIAOTAI_UI_CONTACTS_REFRESH: {
         xiaotai_live_system_hooks_t shooks = {0};
         live_lock_acquire();
-        if (!live_sess_system_busy_locked()) shooks = g_live.system_hooks;
+        if (!live_sess_system_busy_locked()) shooks = g_live_variant.system_hooks;
         live_lock_release();
         if (shooks.contacts_refresh) {
             (void)shooks.contacts_refresh(shooks.ctx);
@@ -209,8 +209,8 @@ void live_sess_system_request_owner(const xiaotai_ui_request_t *req, bool extern
         const system_action_t action = req->action == XIAOTAI_UI_FACTORY_RESET ?
                                        SYS_FACTORY_RESET : SYS_REPROVISION;
         live_lock_acquire();
-        const bool supported = action == SYS_FACTORY_RESET ? g_live.system_hooks.factory_reset != NULL :
-            g_live.system_hooks.reprovision != NULL && live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE;
+        const bool supported = action == SYS_FACTORY_RESET ? g_live_variant.system_hooks.factory_reset != NULL :
+            g_live_variant.system_hooks.reprovision != NULL && live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE;
         if (g_live.ai.io_stopping || !supported || !system_admit(g_live.system_action, action) ||
             !system_admit(g_live.sys_pending, action)) {
             live_lock_release();

@@ -779,8 +779,8 @@ void live_sess_reconcile_passive_view_owner(void)
     /* A passive listener has not prepared its media yet. Reserve earlier
      * media IDs for any intervening sensor restarts. On promotion, the RTC
      * generation must still be strictly newer than every attempted path. */
-    g_live.local_media_next = live_alloc_rtc_gen_locked(gen);
-    const uint64_t rtc_gen = live_alloc_rtc_gen_locked(g_live.local_media_next + UINT32_MAX);
+    g_live_variant.local_media_next = live_alloc_rtc_gen_locked(gen);
+    const uint64_t rtc_gen = live_alloc_rtc_gen_locked(g_live_variant.local_media_next + UINT32_MAX);
 #else
     const uint64_t rtc_gen = live_alloc_rtc_gen_locked(gen);
 #endif
@@ -1081,7 +1081,7 @@ static void promote_passive_inbound_locked(uint64_t rtc_gen)
 void live_watch_resume_owner(uint64_t passive, bool incoming)
 {
     live_lock_acquire();
-    if (g_live.local_stopping || !g_live.registered ||
+    if (g_live_variant.local_stopping || !g_live.registered ||
         (passive && (g_live.view.role != VIEW_STANDBY || g_live.fg_rtc_gen != passive))) {
         live_lock_release();
         return;

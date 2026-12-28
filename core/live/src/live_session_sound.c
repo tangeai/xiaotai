@@ -47,7 +47,7 @@ static void bump(uint64_t *n)
 
 static bool current_locked(void)
 {
-    return g_live.registered && !g_live.local_stopping && g_live.system_action != SYS_FACTORY_RESET &&
+    return g_live.registered && !g_live_variant.local_stopping && g_live.system_action != SYS_FACTORY_RESET &&
            live_snap_locked()->binding.state == XIAOTAI_UI_BOUND && sound.binding == xiaotai_identity_generation();
 }
 

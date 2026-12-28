@@ -10,6 +10,7 @@
 #include "view_model_fixture.h"
 
 static live_state_t state;
+live_variant_t g_live_variant;
 static bool locked, busy, failed, mic_silent;
 static int requests, gates, finished, stale;
 static xiaotai_media_camera_gate_t camera;
@@ -77,7 +78,7 @@ int main(void)
     live_sess_toggle_inputs_owner(1, true);
     assert(requests == 1 && !s_view.snap.call_camera_off);
     live_sess_toggle_inputs_owner(1, true);
-    assert(requests == 1 && state.inputs.off);
+    assert(requests == 1 && g_live_variant.inputs.off);
     live_sess_toggle_inputs_owner(1, false);
     assert(requests == 1);
     live_sess_inputs_worker(&queued);
@@ -86,11 +87,11 @@ int main(void)
     assert(s_view.snap.call_camera_off && s_view.snap.call_video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY);
     assert(requests == 2 && !s_view.snap.call_mic_muted);
     live_sess_toggle_inputs_owner(1, false);
-    assert(requests == 2 && state.inputs.muted);
+    assert(requests == 2 && g_live_variant.inputs.muted);
     live_sess_inputs_worker(&queued);
     live_sess_inputs_done_owner(NULL);
     assert(mic_silent && s_view.snap.call_mic_muted && camera == XIAOTAI_MEDIA_CAMERA_BLACK);
-    assert(requests == 2 && !state.inputs.busy);
+    assert(requests == 2 && !g_live_variant.inputs.busy);
     live_sess_toggle_inputs_owner(1, true);
     live_sess_inputs_worker(&queued);
     live_sess_inputs_done_owner(NULL);

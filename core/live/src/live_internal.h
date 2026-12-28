@@ -46,9 +46,7 @@ typedef struct {
     uint32_t pump_stops;
 } xiaotai_live_diagnostics_t;
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 void live_copy_utf8(char *dst, size_t cap, const char *src);
-#endif
 void xiaotai_live_set_assembly(const xiaotai_live_assembly_hooks_t *hooks);
 xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, size_t count,
                                     const xiaotai_cloud_service_contact_stats *stats);

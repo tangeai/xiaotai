@@ -110,6 +110,7 @@ void xiaotai_live_reset(void)
     live_session_reset_timers_locked();
     xiaotai_mem_free(g_live.room.members);
     live_view_reset_locked();
+    xiaotai_live_wipe(&g_live_variant, sizeof g_live_variant);
     xiaotai_live_wipe(&g_live, sizeof g_live);
     live_lock_release();
     live_diag_reset();
@@ -290,12 +291,10 @@ static void execute_ai_io_op(live_ai_io_op_t *op)
     case LIVE_VIEW_UNSUBSCRIBE:
         live_sess_view_exec_io_op(op);
         break;
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     case LIVE_CALL_INPUTS:
         live_sess_inputs_worker(op);
         break;
-#endif
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     case LIVE_LOCAL_MEDIA:
         live_watch_worker();
         break;

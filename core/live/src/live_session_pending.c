@@ -15,7 +15,7 @@
 static live_call_notice_t *next_notice_locked(unsigned lane)
 {
     for (size_t i = 0U; i < g_live.call.notice_count; ++i) {
-        if (g_live.call.notices[i].lane == lane) return &g_live.call.notices[i];
+        if (g_live_variant.notices[i].lane == lane) return &g_live_variant.notices[i];
     }
     return NULL;
 }
@@ -35,9 +35,9 @@ bool live_sess_call_notice_thread_locked(void)
 
 static void remove_notice_locked(live_call_notice_t *notice)
 {
-    const size_t left = g_live.call.notice_count - 1U - (size_t)(notice - g_live.call.notices);
+    const size_t left = g_live.call.notice_count - 1U - (size_t)(notice - g_live_variant.notices);
     memmove(notice, notice + 1, left * sizeof *notice);
-    xiaotai_live_wipe(&g_live.call.notices[--g_live.call.notice_count], sizeof *notice);
+    xiaotai_live_wipe(&g_live_variant.notices[--g_live.call.notice_count], sizeof *notice);
 }
 
 /* A lane has exactly one consumer. Keep its head visible until HTTP returns. */
@@ -170,7 +170,7 @@ void live_sess_add_call_notice(live_call_notice_lane_t lane, xiaotai_cloud_servi
     const unsigned limit = LIVE_CALL_NOTICE_CAP - (lane == LIVE_NOTICE_REJECT ? 1U : 0U);
     const bool taken = !g_live.ai.io_stopping && g_live.call.notice_count < limit;
     if (taken) {
-        live_call_notice_t *const notice = &g_live.call.notices[g_live.call.notice_count++];
+        live_call_notice_t *const notice = &g_live_variant.notices[g_live.call.notice_count++];
         *notice = (live_call_notice_t){.cs = cs, .tell = tell, .lane = (uint8_t)lane};
         notice->deadline_us = xiaotai_time_us() + CALL_NOTICE_BUSY_US;
         live_copy_utf8(notice->room, sizeof notice->room, room);
@@ -197,7 +197,7 @@ void live_sess_drop_call_notices(void)
 {
     live_sess_warn_call_notices("reset");
     live_lock_acquire();
-    xiaotai_live_wipe(g_live.call.notices, sizeof g_live.call.notices);
+    xiaotai_live_wipe(g_live_variant.notices, sizeof g_live_variant.notices);
     g_live.call.notice_count = 0U;
     live_lock_release();
 }
@@ -307,7 +307,7 @@ bool live_sess_has_waiting_locked(void)
 {
     if (g_live.held_start.active) return true;
     for (size_t i = 0U; i < g_live.call.notice_count; ++i) {
-        if (!g_live.call.notice_running[g_live.call.notices[i].lane]) return true;
+        if (!g_live.call.notice_running[g_live_variant.notices[i].lane]) return true;
     }
     return false;
 }

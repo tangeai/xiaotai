@@ -4712,8 +4712,8 @@ static void test_answer_hangup_before_connected(void)
     post_owner(XIAOTAI_UI_HANGUP, next);
     assert(call_idle() && snap_now().call.end_reason == XIAOTAI_UI_LOCAL_HANGUP);
     live_lock_acquire();
-    assert(g_live.call.notice_count == 2U && g_live.call.notices[1].lane == LIVE_NOTICE_END);
-    assert(!strcmp(g_live.call.notices[1].room, "waiting"));
+    assert(g_live.call.notice_count == 2U && g_live_variant.notices[1].lane == LIVE_NOTICE_END);
+    assert(!strcmp(g_live_variant.notices[1].room, "waiting"));
     live_lock_release();
     g_cloud.rtc_idle_err = XIAOTAI_OK;
     platform_answers();

@@ -25,12 +25,6 @@
 #define LIVE_MAX_WECHATS XIAOTAI_DESK_CONTACTS_MAX
 #define LIVE_QUEUE_CAP 32U
 #define LIVE_AI_IO_CAP 6U
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-/* Leave room for three declines even when a previous burst is draining. */
-#define LIVE_CALL_NOTICE_CAP 7U
-#else
-#define LIVE_CALL_NOTICE_CAP 4U
-#endif
 #define LIVE_DIAL_END_CAP 4U
 #define LIVE_AI_CONNECT_TIMEOUT_MS 20000U
 #define LIVE_AI_HANDSHAKE_TIMEOUT_MS 10000U
@@ -102,22 +96,11 @@ typedef struct {
     uint8_t action;
 } live_pending_dial_t;
 
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
-typedef struct {
-    uint64_t call, rtc;
-    bool muted, off, busy, done, failed, sent_muted, sent_off;
-} live_inputs_t;
-
-#endif
 typedef enum {
     LIVE_AI_IO_NONE = 0,
     LIVE_CALL_INFO,
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
     LIVE_CALL_INPUTS,
-#endif
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     LIVE_LOCAL_MEDIA,
-#endif
     LIVE_CALL_SUBSCRIBE,
     LIVE_ROOM_COMMAND,
     LIVE_ROOM_LEAVE,
@@ -299,8 +282,7 @@ typedef struct {
     int64_t talk_start_us;
     bool handover_defer;
     uint64_t handover_gen;
-    /* live_session_pending.c, oldest notice first. */
-    live_call_notice_t notices[LIVE_CALL_NOTICE_CAP];
+    /* The notice slots live in the variant storage. */
     uint8_t notice_count;
     bool notice_running[LIVE_NOTICE_LANES];
 } live_call_domain_t;
@@ -430,10 +412,8 @@ typedef struct {
     xiaotai_cloud_service_session *cloud_session;
     xiaotai_live_cloud_ops_t cloud_ops;
     bool has_cloud_ops;
-    xiaotai_live_media_ops_t media_ops;
     bool has_custom_media;
     xiaotai_live_bind_hooks_t bind_hooks;
-    xiaotai_live_system_hooks_t system_hooks;
     /* Admission stays closed while the hook runs. Only the owner consumes
      * sys_pending, before dropping the lock to call the hook. */
     system_action_t system_action;
@@ -448,17 +428,6 @@ typedef struct {
     bool cloud_online;
     char device_id[65];
 
-    /* Session inputs and pending work (owner serialized). */
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
-    live_inputs_t inputs;
-    uint64_t queued_mic, queued_camera;
-#endif
-    uint64_t local_media_next;
-    /* One secret slot per station, not one password per normal queue item. */
-    bool profile_pending, local_stopping, local_tick_pending;
-    xiaotai_ui_wifi_profile_t station_profile;
-#endif
     live_device_entry_t devices[LIVE_MAX_DEVICES];
     live_wechat_entry_t wechats[LIVE_MAX_WECHATS];
     uint16_t wechat_entry_count;
@@ -511,7 +480,6 @@ void live_lock_acquire(void);
 bool live_lock_try_acquire(void);
 void live_lock_release(void);
 
-void live_copy_utf8(char *dst, size_t cap, const char *src);
 bool live_normalize_contact_name(const char *src, char *dst, size_t cap);
 /* Whether a contact left out carries this normalized name. */
 bool live_name_left_out(const live_left_out_t *list, const char *normalized);
