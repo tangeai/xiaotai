@@ -32,7 +32,7 @@ void xiaotai_button_gpio_test_set_query(xiaotai_chip_query_t fn);
 /* ---- board: a 480x320 touch panel and three active-low keys ---- */
 enum { MAIN, VOL_UP, VOL_DOWN, KEYS };
 static atomic_int s_touch_err = XIAOTAI_OK, s_finger, s_x, s_y, s_reads;
-static bool s_held[KEYS], s_busy_once;
+static bool s_held[KEYS];
 static const xiaotai_input_t *s_keys[KEYS];
 
 /* The chip's GPIO capability: a pin handle is its entry in s_held. */
@@ -59,12 +59,13 @@ static const xiaotai_chip_cap_t *chip(uint32_t id)
 }
 
 static xiaotai_err_t open_display(void *self, xiaotai_display_handles_t *out) { (void)self; (void)out; return XIAOTAI_OK; }
+static unsigned s_presents;
 static xiaotai_err_t present(void *self, const xiaotai_rect_t *area, const void *pixels)
 {
     (void)self; (void)pixels;
-    if (!s_busy_once || !area->y) return XIAOTAI_OK;
-    s_busy_once = false;
-    return XIAOTAI_ERR_BUSY;
+    (void)area;
+    ++s_presents;
+    return XIAOTAI_OK;
 }
 static xiaotai_err_t read_touch(void *self, xiaotai_touch_point_t *points, size_t capacity, size_t *count)
 {
@@ -118,19 +119,12 @@ xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out)
     out->size = sizeof *out;
     return XIAOTAI_OK;
 }
-xiaotai_err_t xiaotai_ui_contact(uint64_t g, uint16_t i, xiaotai_ui_contact_t *out) { (void)g; *out = (xiaotai_ui_contact_t){.name = "A"}; return i ? XIAOTAI_ERR_NOT_FOUND : XIAOTAI_OK; }
-xiaotai_err_t xiaotai_ui_find_device(uint64_t g, const xiaotai_ui_device_id_t *id, uint16_t *i) { (void)g; (void)id; (void)i; return XIAOTAI_ERR_NOT_FOUND; }
-xiaotai_err_t xiaotai_ui_wechat_view(uint64_t r, xiaotai_ui_wechat_view_t *out) { (void)r; *out = (xiaotai_ui_wechat_view_t){0}; return XIAOTAI_OK; }
-xiaotai_err_t xiaotai_ui_video_view(uint64_t r, xiaotai_ui_video_view_t *out) { (void)r; *out = (xiaotai_ui_video_view_t){0}; return XIAOTAI_OK; }
-xiaotai_err_t xiaotai_ui_room_member(uint64_t r, uint16_t i, xiaotai_ui_room_member_t *out) { (void)r; (void)i; (void)out; return XIAOTAI_ERR_NOT_FOUND; }
-xiaotai_err_t xiaotai_ui_room_password_local(uint64_t g, xiaotai_ui_room_password_t *out) { (void)g; (void)out; return XIAOTAI_ERR_NOT_FOUND; }
 xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request) {
     assert(request->action < 32);
     ++s_posts[request->action];
     if (request->action == XIAOTAI_UI_SET_OUTPUT) s_volume = request->value;
     return XIAOTAI_OK;
 }
-xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *request) { (void)request; return XIAOTAI_ERR_NOT_ALLOWED; }
 
 /* ---- what poll() hands to the screen, recorded on the way ---- */
 #define PRESS(key) (XIAOTAI_LIVE_KEY_PRESSED << (2 * (key)))
@@ -157,7 +151,6 @@ static xiaotai_err_t record(xiaotai_live_input_t *out)
     return err;
 }
 
-static xiaotai_live_screen_t s_screen;
 static unsigned s_failed;
 static const char *s_order;
 static void check(bool ok, const char *what)
@@ -166,7 +159,7 @@ static void check(bool ok, const char *what)
     ++s_failed;
     printf("  FAILED %s: %s\n", s_order, what);
 }
-static void steps(int n) { while (n--) { (void)xiaotai_live_ui_step(&s_screen, NULL, NULL); xiaotai_delay_ms(5); } }
+static void steps(int n) { while (n--) { (void)xiaotai_live_ui_step(NULL, NULL, NULL); xiaotai_delay_ms(5); } }
 static void panel(xiaotai_err_t err, bool finger, int x, int y) /* returns once the screen has seen it */
 {
     s_x = x; s_y = y; s_finger = finger; s_touch_err = err;
@@ -183,7 +176,13 @@ static void keys(unsigned mask, bool held)
 }
 /* The gestures count on while the panel fails: holding to talk takes 250 ms, a
  * click waits 320 ms for a second one, a volume key acts when it is let go. */
-static void hold(void) { steps(80); }
+static void hold(void)
+{
+    /* Measure elapsed time so scheduler delays between polls do not turn
+     * the accompanying volume click into a 700 ms long press. */
+    const int64_t start = xiaotai_time_us();
+    while (xiaotai_time_us() - start < 400000) steps(1);
+}
 /* Actions posted since the last call: dials, AI starts, talk, listen, volume
  * changes (to that value, 0: none), others. */
 static void posted_volume(const char *what, unsigned dial, unsigned ai, unsigned talk, unsigned listen, unsigned volume)
@@ -214,7 +213,7 @@ static void edges_under_failure(const char *what, uint32_t bits, bool down)
     forget_samples();
 }
 
-static int s_cx, s_cy; /* the contact's video call button */
+static const int s_cx = 240, s_cy = 160;
 static void contact(bool finger) { panel(XIAOTAI_OK, finger, s_cx, s_cy); }
 static void fail(void) { panel(XIAOTAI_ERR_TIMEOUT, s_finger, s_cx, s_cy); forget_samples(); }
 static void home(void)
@@ -227,7 +226,6 @@ static void home(void)
     ++s_snap.call.generation;
     ++s_snap.revision;
     steps(30);
-    assert(s_screen.drawn && !s_screen.in_progress && !s_screen.dirty);
     forget();
 }
 static void room(void)
@@ -239,26 +237,6 @@ static void room(void)
     steps(30);
     forget();
 }
-/* A finger lands on the contact while the home page is half painted: the
- * screen keeps the call back until the page is complete. Then the panel fails. */
-static void land_then_fail(void)
-{
-    ++s_snap.revision;
-    ++s_snap.call.generation;
-    s_snap.call.end_reason = XIAOTAI_UI_CLOUD_FAILED; /* the status line changes */
-    s_busy_once = true;
-    (void)xiaotai_live_ui_step(&s_screen, NULL, NULL);
-    assert(s_screen.in_progress);
-    s_x = s_cx; s_y = s_cy; s_finger = 1;
-    for (const int from = s_reads; s_reads < from + 3;) xiaotai_delay_ms(2);
-    (void)xiaotai_live_ui_step(&s_screen, NULL, NULL);
-    assert(!s_screen.in_progress && s_screen.held_dial);
-    /* No step() until the error is there, or the call would go out normally. */
-    s_touch_err = XIAOTAI_ERR_TIMEOUT;
-    for (const int from = s_reads; s_reads < from + 3;) xiaotai_delay_ms(2);
-    forget_samples();
-}
-
 /* ---- the orders ---- */
 static void released(void)
 {
@@ -276,7 +254,8 @@ static void released(void)
 static void pressed(void)
 {
     home();
-    land_then_fail();
+    contact(true);
+    fail();
     s_finger = 0; /* lifted while nobody can see it */
     keys(1U << MAIN, true);
     edges_under_failure("press", PRESS(MAIN), true);
@@ -318,7 +297,7 @@ static void finger_stays_key(void)
 {
     home();
     contact(true);
-    posted("finger down", 1, 0, 0, 0);
+    posted("finger down", 0, 0, 0, 0);
     fail();
     keys(1U << MAIN, true);
     edges_under_failure("press", PRESS(MAIN), true);
@@ -330,49 +309,24 @@ static void finger_stays_key(void)
     posted("panel back under the same finger", 0, 0, 0, 0);
     contact(false);
     contact(true);
-    posted("a new press", 1, 0, 0, 0);
+    posted("a new press", 0, 0, 0, 0);
 }
 static void finger_stays_no_key(void)
 {
     home();
     contact(true);
-    posted("finger down", 1, 0, 0, 0);
+    posted("finger down", 0, 0, 0, 0);
     fail();
     steps(20);
     check(s_errors == 20 && !s_plain_samples && !s_key_samples, "without a key every poll returns the touch error");
     contact(true);
     posted("panel back under the same finger", 0, 0, 0, 0);
 }
-static void waiting_call_key(void)
-{
-    home();
-    land_then_fail();
-    keys(1U << MAIN, true);
-    edges_under_failure("press", PRESS(MAIN), true);
-    keys(1U << MAIN, false);
-    edges_under_failure("release", RELEASE(MAIN), true);
-    hold();
-    posted("a click, finger still on the contact", 0, 1, 0, 0);
-    contact(true);
-    posted("panel back under the same finger", 0, 0, 0, 0);
-    contact(false);
-    contact(true);
-    posted("a new press", 1, 0, 0, 0);
-}
-static void waiting_call_no_key(void)
-{
-    home();
-    land_then_fail();
-    steps(20);
-    posted("panel failing", 0, 0, 0, 0);
-    contact(true);
-    posted("panel back under the same finger", 1, 0, 0, 0);
-}
 static void volume(void)
 {
     home();
     contact(true);
-    posted("finger down", 1, 0, 0, 0);
+    posted("finger down", 0, 0, 0, 0);
     fail();
     for (int key = VOL_UP; key <= VOL_DOWN; ++key) {
         keys(1U << key, true);
@@ -412,25 +366,21 @@ int main(int argc, char **argv)
         {"pressed under failure, released after", pressed_then_recovered},
         {"finger stays, key moves", finger_stays_key},
         {"finger stays, no key", finger_stays_no_key},
-        {"call waits for the page, key moves", waiting_call_key},
-        {"call waits for the page, no key", waiting_call_no_key},
         {"volume keys", volume},
         {"two keys at once", two_keys},
     };
     const int only = argc > 1 ? atoi(argv[1]) : 0;
-    static uint16_t strip[480 * 24];
     uint32_t needs;
     xiaotai_live_display_t out;
     setvbuf(stdout, NULL, _IONBF, 0);
     s_snap = (xiaotai_ui_snapshot_t){.revision = 1, .online = 1, .resident = 1, .volume_percent = 50,
                                      .contacts_generation = 7, .device_count = 1};
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    const unsigned initial_clears = s_presents; /* HAL clears the display during prepare. */
     s_poll = out.poll;
     out.poll = record;
-    assert(xiaotai_live_ui_install(&out) == XIAOTAI_OK && xiaotai_live_ui_bind_screen(&s_screen, strip) == XIAOTAI_OK);
-    while (!s_screen.drawn) steps(1);
-    s_cx = 240;
-    s_cy = s_screen.row_rect.y + s_screen.row_rect.height / 2;
+    assert(xiaotai_live_ui_install(&out) == XIAOTAI_OK);
+    steps(1);
 
     unsigned bad = 0;
     for (int i = 0; i < (int)(sizeof orders / sizeof orders[0]); ++i) {
@@ -444,6 +394,8 @@ int main(int argc, char **argv)
         bad += s_failed != 0;
         home();
     }
+    assert(s_presents == initial_clears);
+    xiaotai_live_ui_reset();
     xiaotai_hal_live_test_stop();
     printf("live_key_under_touch_failure (%s): %s\n", STANDALONE_TOUCH ? "standalone touch" : "display touch", bad ? "FAIL" : "PASS");
     return bad != 0;

@@ -82,9 +82,7 @@ static xiaotai_err_t present(uint16_t x, uint16_t y, uint16_t width, uint16_t ro
 {
     assert(!x && y == presented && rows && rows <= 8 && pixels);
     if (result != XIAOTAI_OK) return result;
-    if (width == 128U) {
-        for (unsigned i = 0; i < width * rows; ++i) assert(!pixels[i] || pixels[i] == UINT16_MAX);
-    }
+    for (unsigned i = 0; i < width * rows; ++i) assert(!pixels[i] || pixels[i] == UINT16_MAX);
     presented += rows;
     return XIAOTAI_OK;
 }
@@ -97,7 +95,7 @@ static void test_status_during_video_call(uint16_t width, uint16_t height)
                                             .present = present, .swap_bytes = true};
     assert(xiaotai_live_ui_install(&display) == XIAOTAI_OK);
     assert(xiaotai_live_video_ui_install(&source) == XIAOTAI_OK);
-    uint16_t strip[320 * 8];
+    uint16_t strip[128 * 8];
     xiaotai_live_screen_t screen;
     assert(xiaotai_live_ui_bind_screen(&screen, strip) == XIAOTAI_OK);
     xiaotai_ui_snapshot_t snap = {
@@ -114,17 +112,26 @@ static void test_status_during_video_call(uint16_t width, uint16_t height)
     result = XIAOTAI_OK;
     assert(xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) == XIAOTAI_OK);
     assert(painted && presented == height && !callbacks);
-    if (width == 128U) {
-        assert(!strcmp(screen.shown.lines[0].text, "IN CALL"));
-        assert(!strcmp(screen.shown.lines[1].text, "Kitchen"));
-    } else {
-        assert(strstr(screen.shown.lines[1].text, "通话中"));
-    }
+    assert(!strcmp(screen.shown.lines[0].text, "IN CALL"));
+    assert(!strcmp(screen.shown.lines[1].text, "Kitchen"));
 
     snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
     snap.call_video_rotation = 1U;
     assert(xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) == XIAOTAI_OK);
     assert(!painted && presented == height && !callbacks);
+    presented = 0;
+    snap.call.state = XIAOTAI_UI_CALL_CONNECTING;
+    result = XIAOTAI_FAIL;
+    assert(xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) == XIAOTAI_FAIL);
+    assert(!painted && !screen.drawn && !presented && !callbacks);
+    result = XIAOTAI_OK;
+    assert(xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) == XIAOTAI_OK && painted);
+    assert(presented == height && !callbacks);
+    if (width == 61U) {
+        assert(!strcmp(screen.shown.lines[0].text, "CALL CONNE"));
+        assert(!strcmp(screen.shown.lines[1].text, "CTING"));
+        assert(!strcmp(screen.shown.lines[2].text, "Kitchen"));
+    }
     presented = 0;
     snap.call.state = XIAOTAI_UI_CALL_IDLE;
     assert(xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) == XIAOTAI_OK);
@@ -135,10 +142,30 @@ static void test_status_during_video_call(uint16_t width, uint16_t height)
     assert(!callbacks && !xiaotai_live_video_ui_installed(NULL));
 }
 
+static void test_colour_binding_only(void)
+{
+    unsigned callbacks = 0;
+    const xiaotai_live_video_source_t source = {.ctx = &callbacks, .acquire = mock_acquire, .release = mock_release};
+    xiaotai_live_display_t display = {.width = 320, .height = 240, .strip_rows = 8, .present = present};
+    presented = 0;
+    assert(xiaotai_live_ui_install(&display) == XIAOTAI_OK);
+    assert(xiaotai_live_video_ui_install(&source) == XIAOTAI_OK);
+    memset(&display, 0, sizeof display);
+    uint16_t strip[320 * 8];
+    xiaotai_live_screen_t screen = {0};
+    assert(xiaotai_live_ui_bind_screen(&screen, strip) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(xiaotai_live_ui_installed(&display) && display.width == 320 && display.present == present);
+    xiaotai_live_video_source_t copy;
+    assert(xiaotai_live_video_ui_installed(&copy) && copy.ctx == &callbacks && copy.release == mock_release);
+    xiaotai_live_ui_reset();
+    assert(!presented && !callbacks && !xiaotai_live_ui_installed(NULL) && !xiaotai_live_video_ui_installed(NULL));
+}
+
 int main(void)
 {
     test_install_contract();
-    test_status_during_video_call(320, 240);
+    test_colour_binding_only();
+    test_status_during_video_call(61, 64);
     test_status_during_video_call(128, 64);
     return 0;
 }

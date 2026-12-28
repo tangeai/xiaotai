@@ -8,6 +8,7 @@
  *   - core/desk/src/live_business.c (xiaotai_live_business_install + xiaotai_live_register)
  *   - core/identity (xiaotai_engine_identity_init)
  * Only L5 xiaotai_hal_live_prepare() and the host network part stub are faked. */
+#undef NDEBUG
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -68,7 +69,7 @@ static atomic_uint g_present_calls;
 static atomic_uint g_poll_calls;
 static atomic_bool g_fail_console_open;
 static atomic_uint g_non_black_pixels;
-static bool g_compact;
+static bool g_compact = true;
 static bool g_headless;
 static char g_reply_buf[1024];
 
@@ -256,8 +257,8 @@ int main(void)
     reset_all();
     atomic_store(&g_fail_console_open, false);
 
-    /* The key-only display must not abort framework init before the console. */
-    g_compact = true;
+    /* Without a companion renderer, a colour binding keeps keys and the console only. */
+    g_compact = false;
     xiaotai_console_host_pipe();
     atomic_store(&g_prepare_calls, 0U);
     atomic_store(&g_present_calls, 0U);
@@ -265,9 +266,9 @@ int main(void)
     xiaotai_app_start("http://ep.example.test/services", NULL);
     assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
     assert(xiaotai_framework_active() && xiaotai_at_active());
-    assert(atomic_load(&g_present_calls) >= 8U && atomic_load(&g_poll_calls) > 0U);
+    assert(atomic_load(&g_present_calls) == 0U && atomic_load(&g_poll_calls) > 0U);
     assert(wait_console_text(console_rx, sizeof console_rx, "+READY: at=1 source=platform", 1000U));
-    /* READY only proves the banner: the serial line must still answer once the small screen is up. */
+    /* READY only proves the banner: the serial line must still answer without a renderer. */
     assert(xiaotai_console_host_feed("AT+ROOM\r\n", 9U) == 9U);
     assert(wait_console_text(console_rx, sizeof console_rx, "OK\r\n", 1000U));
     assert(strstr(console_rx, "+ROOM: state=idle") != NULL);
