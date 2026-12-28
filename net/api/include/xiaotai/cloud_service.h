@@ -971,6 +971,28 @@ typedef struct {
 xiaotai_err_t xiaotai_cloud_service_rtc_send(
     xiaotai_cloud_service_session *s, const xiaotai_cloud_service_rtc_request *request);
 
+/** 关麦、松键或离房的输入控制线程串行调用，非 ISR，禁止从帧或后端回调调用。
+ * generation 与上行帧入口相同，进程内单调且不可复用。允许已绑定、尚未连接的
+ * 活动代次预先暂停，连接后仍暂停。成功关闭音频入队，丢弃尚未提交的队列和
+ * 已取帧，作废正在复制的音频，写出本代唯一非零 ticket。暂停期间有效音频入队
+ * 或复制被作废返回 XIAOTAI_FRAME_AGAIN，丢弃该帧，禁止重试；未连接或关闭后
+ * 入口返回 XIAOTAI_FRAME_INACTIVE。已入队的 OK 不保证交付。视频不受影响。
+ * 提交点为发送线程调用后端前的最后一次受锁检查，至多一帧已提交音频可在
+ * 返回后完成。不等待网络。IDLE、自然结束、销毁封门或进入排空立即废止票据，
+ * 关闭先行时两接口均拒绝操作，不重开入口。失败不改变持有者或输出参数。
+ * @return 零代次或空指针 INVALID_ARG，未绑定、过期或关闭 INVALID_STATE，
+ * 仍有持有者 BUSY，成功 OK。
+ */
+xiaotai_err_t xiaotai_cloud_service_rtc_hold_audio(uint64_t generation, uint64_t *ticket);
+
+/** 同一控制线程仅在媒体切换成功且旧借用全部排空后调用。媒体失败或借用未排空
+ * 时必须保持暂停，直至安全完成切换或本代终止。仅匹配本代持有者的票据可用一次，
+ * 不重放旧帧。关闭优先，失败不改变持有者。线程限制同 hold_audio。
+ * @return 零参数 INVALID_ARG，过期、关闭、未暂停或票据不匹配 INVALID_STATE，
+ * 尚在复制 BUSY，成功 OK。
+ */
+xiaotai_err_t xiaotai_cloud_service_rtc_resume_audio(uint64_t generation, uint64_t ticket);
+
 /* 本地回环诊断。demo_code 仅为固定演示值 482913，未取得时为 0，
  * 不可用于绑定。bind_reports 为上报尝试次数。requests 包含注入故障的
  * 回环请求，refused 仅计回环端校验不通过的请求。 */
