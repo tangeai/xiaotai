@@ -202,7 +202,7 @@ timestamp_us 是自启动起同一单调时钟的首采样或首像素时间，�
 | PCM | 采集及播放回采参考用 acquire，播放用 submit。S16LE 有符号交织，rate_hz 和 channels 为正，每块为 2 × channels 的整数倍，覆盖 I2S/TDM 数据路径 |
 | 显示 | submit RGB565LE，显示族 1.1 起可选 XRGB8888，配置宽高为屏像素尺寸，x、y 从左上起算。FULL 覆盖全屏，REGION 必须在屏内。刷新传输或扫描不再访问提交内存才能完成，持续扫描须切换到端口自有帧缓冲 |
 | 摄像头 | acquire 直接借一整帧，宽高与配置一致，原点为零，YUYV 或 JPEG，摄像头族 1.1 起可选 NV12。由端点选择物理采集通道 |
-| 编解码 | submit 一进一出，format 指原始侧 YUYV，配置给出整帧尺寸，mode 决定 JPEG 或 H.264 及方向。压缩侧每块一个完整 JPEG 或 Annex B 访问单元，H.264 按解码顺序、无重排，首个独立帧须带参数集。不能一进一出的配置不支持 |
+| 编解码 | submit 一进一出，format 指原始侧 YUYV，codec 1.4 的 open_h264 另支持成对行 4:2:0。配置给出整帧尺寸，mode 决定 JPEG 或 H.264 及方向。压缩侧每块一个完整 JPEG 或 Annex B 访问单元，H.264 按解码顺序、无重排，首个独立帧须带参数集。open_h264 流首帧为 IDR，每个 IDR 访问单元均须自带 SPS 和 PPS。不能一进一出的配置不支持 |
 | 画面变换 | codec 1.1 起可选 XIAOTAI_CODEC_ROTATE90_COVER。以 XRGB8888 输入和输出，顺时针转 90°，居中裁切后等比缩放铺满。配置宽高指定输出尺寸，输入尺寸和行距由每帧 info 指定。x、y、rate_hz、channels 均为 0，reference 为空。输出紧排，输入输出内存不重叠 |
 | 加速 | codec 的 AEC、DENOISE 用 S16LE 同形同长输入输出，采样参数同 PCM。仅 AEC 需要 reference，长度、布局、时间区间与输入相同 |
 
@@ -275,6 +275,51 @@ AEC（16）与 `XIAOTAI_CODEC_AEC_CONFIG`（256）两位，再检查非空表的
   返回 INVALID_SIZE，均不借用。成功作业的 produced 等于块字节数。沿用下文作业规则，
   wait 或 cancel 失败仍借用三块缓冲。尚有作业时 close 返回 BUSY，任何关闭失败都
   保留句柄和未归还的缓冲，只允许回收作业与重试关闭。仅关闭成功后释放实例。
+
+### 可选的 H.264 编码配置与逐帧关键帧请求
+
+codec 1.4.0 沿用 ID 35。⑤ 检查描述长度、主版本 1、次版本至少 4、正的 limit、
+H264_ENCODE（4）和 `XIAOTAI_CODEC_H264_CONFIG`（512）两位。后者仅为控制位。
+非空表的 ops_size 须覆盖 `xiaotai_codec_h264_ops_t` 的十一个函数指针。
+base 保留 1.3 的九项前缀，须有 open、submit、wait、cancel、close，未声明的
+open_jpeg、open_aec 槽留空。末两项 open_h264、submit_h264 均必需。
+描述或非空表过短返回 INVALID_SIZE。缺少版本、能力或必需入口返回 NOT_SUPPORTED。
+原 open 的格式和默认行为不变，旧端口无需扩表或链接新符号。
+
+- `open_h264(config, options, out, input_alignment, output_alignment)` 同步打开编码流。
+  config 的 mode 仅为 H264_ENCODE，采样参数为零，宽高为可见像素数，均为正偶数。
+  format 为 stream 1.2 新增的 `XIAOTAI_FORMAT_YUV420_PAIRED`（8）。每两行一组，
+  首行按 U、Y、Y 排列，次行按 V、Y、Y 排列，每分量 8 位，每个 2×2 像素块共享色度。
+  options 的 32 字节前缀依次为 struct_size、含底部填充的偶数行数 rows（至少为可见高度）、
+  每秒帧数 fps、相邻两个 IDR 访问单元的帧距 key_interval、目标码率 bitrate_bps（位/秒）、
+  min_qp、max_qp 和 full_range。帧率、间隔和码率均为正整数，0 ≤ min_qp ≤ max_qp ≤ 51。
+  输入采用 BT.601 色彩矩阵。full_range 为 0 表示限幅，1 表示全范围且须在码流中
+  明确标记。该字段只选择量化范围，不改变色彩矩阵。仅编码可见区域。
+- 非 ISR，由所属任务串行调用，不与关闭竞争。打开时复制两份配置并预留暂存区，
+  返回唯一流和两个正的二次幂字节对齐值，分别约束输入地址、输出地址及输出容量
+  （后两者共用 output_alignment）。资源冲突返回 BUSY，预留失败返回 NO_MEM，
+  不支持的格式或配置组合返回 NOT_SUPPORTED，禁止替换参数。失败回收部分资源，三个输出不变。
+- `submit_h264(stream, input, info, force_idr, output, capacity, job)` 只用于上述流。
+  对基础 open 打开的流调用此入口返回 INVALID_STATE，不借用缓冲，也不改写 job。
+  info 的原点为零，宽高等于可见尺寸，stride = width / 2 × 3，bytes = stride × rows。
+  force_idr 仅取 0 或 1。0 等价于 reference 为空的普通 submit，1 强制本帧为 IDR。
+  提交成功复制元数据并借用互不重叠的输入和输出，端口负责设备缓存同步。
+  队列满返回 BUSY，提交失败不借用、不改写 job。
+- 按编码顺序从第 0 帧计数，首帧必须为 IDR。每个周期包含起始 IDR，key_interval 为 1
+  时每帧都是 IDR。第 n 帧为 IDR 时，下一周期从第 n + key_interval 帧开始。
+  提前强制 IDR 或恢复参考帧时，从该 IDR 重新计数，原定周期点失效。例如间隔为 3，
+  第 5 帧强制 IDR 时，IDR 依次为第 0、3、5、8 帧。每个 IDR（首帧、周期、强制或恢复）
+  均须在同一 Annex B 访问单元内先写入 SPS、PPS，再写入 IDR 切片。
+- 作业失败或成功取消后，端口须自动使下一次成功输出为 IDR，即使 force_idr 为 0。
+  不得交付依赖已丢弃参考帧的在途结果。提交被拒绝、wait 或 cancel 自身超时均不消耗
+  帧距，也不重置周期。调用方仍须回收已接收的作业。
+- 必需指针为空、模式或参数非法、地址未对齐返回 INVALID_ARG。结构过短、长度不符、
+  容量越界或未对齐、计算溢出或超出 limit 返回 INVALID_SIZE。未初始化或停机后接单
+  返回 INVALID_STATE。输出装不下时作业结果为 INVALID_SIZE，硬件故障、应输出 IDR
+  却未输出或 IDR 缺少参数集时作业结果为 XIAOTAI_FAIL。作业失败时 produced 为零。
+  仅 wait 或 cancel 成功才归还缓冲，超时返回 TIMEOUT 并保留作业与借用。
+  close 先停收，有未回收作业时返回 BUSY。
+  任何关闭失败都保留句柄和未归还的缓冲，只允许回收作业与重试关闭，成功后才销毁。
 
 ### 可选的流控制和独立触摸
 

@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 #define XIAOTAI_STREAM_API_VERSION_MAJOR 1U
-#define XIAOTAI_STREAM_API_VERSION_MINOR 1U
+#define XIAOTAI_STREAM_API_VERSION_MINOR 2U
 #define XIAOTAI_STREAM_API_VERSION_PATCH 0U
 
 /* Shared fixed v1 layouts. Each channel publishes its own ops and version.
@@ -23,6 +23,9 @@ extern "C" {
  * padded to the same stride. XRGB8888 display: B, G, R, unused byte. */
 #define XIAOTAI_FORMAT_NV12 6U
 #define XIAOTAI_FORMAT_XRGB8888 7U
+/* Optional v1.2 packed 8-bit 4:2:0. Each pair of rows repeats U Y Y on
+ * the first row and V Y Y on the second, sharing chroma per 2x2 block. */
+#define XIAOTAI_FORMAT_YUV420_PAIRED 8U
 
 typedef struct xiaotai_stream xiaotai_stream_t;
 typedef struct xiaotai_job xiaotai_job_t;
