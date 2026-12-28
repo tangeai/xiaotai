@@ -29,3 +29,12 @@ CHECK(XIAOTAI_OPUS_16K_DUPLEX_UP_SAMPLES == 320, "20 ms mono uplink");
 CHECK(XIAOTAI_OPUS_16K_PACKET_MAX_SAMPLES == 1920, "120 ms ceiling for opt-in packet mode");
 CHECK(XIAOTAI_OPUS_16K_PACKET_MAX_SAMPLES > XIAOTAI_OPUS_16K_DOWN_SAMPLES,
       "the fixed 20 ms pair keeps its own bound");
+
+/* Packet input is distinct from the bounded frame delivered to the queue. */
+typedef xiaotai_frame_result_t (*pcma_sink_t)(void *, const xiaotai_media_frame_t *);
+typedef xiaotai_frame_result_t (*pcma_split_t)(const uint8_t *, size_t, uint32_t, pcma_sink_t, void *);
+CHECK_TYPE((xiaotai_pcma_slice_sink_t)0, pcma_sink_t);
+CHECK_TYPE(&xiaotai_media_split_pcma_downlink, pcma_split_t);
+CHECK(XIAOTAI_PCMA_DOWN_PACKET_MAX == 8192U, "accept bounded browser packets");
+CHECK((XIAOTAI_PCMA_DOWN_PACKET_MAX + XIAOTAI_PCMA_DOWN_MAX - 1U) / XIAOTAI_PCMA_DOWN_MAX == 26U,
+      "bounded callback fan-out");
