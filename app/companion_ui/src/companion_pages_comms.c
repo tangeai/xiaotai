@@ -232,7 +232,8 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
             .label = "拒接",
             .icon = XIAOTAI_ICON_HANGUP,
             .intent = COMP_INTENT_CALL_REJECT,
-            .role = (uint8_t)XIAOTAI_ROLE_BACK,
+            /* Touch backdrops invoke BACK. Key-only displays need BACK to reject. */
+            .role = (as_overlay && st->cfg.has_touch) ? XIAOTAI_ROLE_NONE : XIAOTAI_ROLE_BACK,
             .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
         };
     } else {

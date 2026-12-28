@@ -23,6 +23,19 @@ static inline companion_room_view_t companion_room_view(const xiaotai_ui_snapsho
     };
 }
 
+/* Higher priority projections replace the room page or cover its controls. */
+static inline bool companion_room_uncovered(const xiaotai_ui_snapshot_t *s)
+{
+    return s->binding.state == XIAOTAI_UI_BOUND && s->provisioning == XIAOTAI_UI_SETUP_OFF &&
+           s->call.state == XIAOTAI_UI_CALL_IDLE && s->ai.state == XIAOTAI_UI_SESSION_IDLE;
+}
+
+static inline bool companion_room_can_connect(const xiaotai_ui_snapshot_t *s)
+{
+    return companion_room_uncovered(s) && s->online && s->room_code[0] && s->room.state == XIAOTAI_UI_SESSION_IDLE &&
+           (s->actions & (UINT64_C(1) << XIAOTAI_UI_ROOM_JOIN_ASSIGNED));
+}
+
 /* Only the press needs both actions. Release must remain possible after
  * preemption, subject to each input adapter's generation check. */
 static inline bool companion_room_can_press(const xiaotai_ui_snapshot_t *s)

@@ -24,6 +24,8 @@ void companion_project_room_menu(companion_ui_state_t *st)
             .label = "连接房间",
             .detail = "已分配对讲房",
             .intent = COMP_INTENT_ROOM_JOIN_ASSIGNED,
+            .value = companion_ticket_value(st->room_ticket),
+            .state = companion_room_can_connect(snap) ? 0 : XIAOTAI_STATE_DISABLED,
             .icon = XIAOTAI_ICON_GROUP,
         };
     }
@@ -112,11 +114,6 @@ void companion_project_room_active(companion_ui_state_t *st)
     static char subtitle[96];
     memset(items, 0, sizeof items);
     memset(actions, 0, sizeof actions);
-
-    if (st->room_page_gen != snap->room.generation) {
-        st->room_page_gen = snap->room.generation;
-        st->room_page_offset = 0U;
-    }
 
     snprintf(title, sizeof title, "对讲房 %s", room.assigned ? snap->room_code : "------");
 
@@ -208,6 +205,7 @@ void companion_project_room_active(companion_ui_state_t *st)
         .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
     };
 
+    for (size_t i = 0; i < n_act; ++i) actions[i].value = companion_ticket_value(st->room_ticket);
     xiaotai_view_t view = {
         .kind = XIAOTAI_VIEW_LIST,
         .id = "room.active",
