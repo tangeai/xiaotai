@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/board_ops.h"
 #include "xiaotai/companion_ui.h"
+#include "xiaotai/hal_live.h"
 #include "xiaotai/ui.h"
 #include "xiaotai/ui_live.h"
 #undef NDEBUG

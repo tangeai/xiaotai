@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/live_types.h"
 #include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
