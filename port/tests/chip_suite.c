@@ -180,6 +180,11 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
         NEED(ops->open && ops->close);
         if (capture) NEED(ops->acquire && ops->release);
         if (submit) NEED(ops->submit && ops->wait && ops->cancel);
+        if (id == XIAOTAI_CHIP_CODEC && (bits & XIAOTAI_CODEC_AEC_CONFIG)) {
+            NEED(cap->minor >= 3U && (bits & XIAOTAI_CODEC_AEC));
+            LOAD(xiaotai_codec_aec_ops_t);
+            NEED(ops->open_aec);
+        }
         if (id == XIAOTAI_CHIP_CODEC && (bits & XIAOTAI_CODEC_JPEG_QUALITY)) {
             NEED(cap->minor >= 2U && (bits & XIAOTAI_CODEC_JPEG_ENCODE));
             LOAD(xiaotai_codec_jpeg_ops_t);

@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 #define XIAOTAI_CODEC_API_VERSION_MAJOR 1U
-#define XIAOTAI_CODEC_API_VERSION_MINOR 2U
+#define XIAOTAI_CODEC_API_VERSION_MINOR 3U
 #define XIAOTAI_CODEC_API_VERSION_PATCH 0U
 
 /* Select one advertised mode bit per stream. */
@@ -45,6 +45,35 @@ typedef struct {
     xiaotai_err_t (*open_jpeg)(const xiaotai_stream_config_t *config, uint32_t quality,
                                xiaotai_stream_t **out, uint32_t *alignment);
 } xiaotai_codec_jpeg_ops_t;
+
+/* Optional v1.3 control, never a mode. Requires AEC, full ops_size and
+ * open_aec. The v1.2 slot stays in place even without JPEG_QUALITY (NULL).
+ * Base open and its defaults are unchanged. */
+#define XIAOTAI_CODEC_AEC_CONFIG 256U
+
+typedef struct {
+    uint32_t struct_size;
+    uint32_t filter_blocks;   /* Positive echo tail length in processing blocks. */
+    uint32_t high_performance; /* 0 low cost, 1 high performance. */
+    uint32_t suppression;     /* 0 normal, 1 aggressive, 2 very aggressive. */
+} xiaotai_codec_aec_config_t;
+
+typedef struct {
+    xiaotai_codec_jpeg_ops_t base;
+    /* Serialized task calls. Open full-duplex mono S16LE AEC. Copy both
+     * configs and reserve staging before success. Return a fixed positive
+     * samples_per_block and common byte alignment. Each submit borrows
+     * separate mic, synchronous reference and clean output for one block
+     * (2 * samples_per_block bytes each) until wait or cancel succeeds.
+     * NULL or malformed: INVALID_ARG. Short inputs or oversized block:
+     * INVALID_SIZE. Unsupported settings: NOT_SUPPORTED, never substituted.
+     * Open failure leaves all outputs unchanged. On close failure retain
+     * stream and outstanding jobs for reaping and retry base.stream.close. */
+    xiaotai_err_t (*open_aec)(const xiaotai_stream_config_t *config,
+                              const xiaotai_codec_aec_config_t *options,
+                              xiaotai_stream_t **out, uint32_t *alignment,
+                              uint32_t *samples_per_block);
+} xiaotai_codec_aec_ops_t;
 
 #ifdef __cplusplus
 }
