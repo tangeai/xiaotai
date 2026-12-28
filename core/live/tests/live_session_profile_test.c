@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Exercise the production request queue without starting a radio or a room. */
-#include "live_session_internal.h"
+#include "call_internal.h"
 
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 #include "live_local_queue.h"
@@ -76,8 +76,14 @@ int main(void)
     g_sess.waiting[0].call.generation = 7;
     assert(live_has_waiting_call_locked(7));
     assert(!live_has_waiting_call_locked(8));
-    g_sess.waiting_count = 0;
-    g_sess.waiting[0].call.generation = 0;
+    g_sess.waiting[0].wechat = true;
+    g_sess.waiting[0].voip.reason = 42;
+    live_sess_voip_rejection_t expired = {0};
+    assert(!live_call_expire_waiting_locked(8, &expired));
+    assert(!expired.reason && live_has_waiting_call_locked(7));
+    assert(live_call_expire_waiting_locked(7, &expired));
+    assert(expired.reason == 42 && !live_has_waiting_call_locked(7));
+    assert(!live_call_expire_waiting_locked(7, &expired));
     live_lock_release();
     xiaotai_ui_request_t mic = {.action = XIAOTAI_UI_CALL_MIC_TOGGLE, .generation = 9};
     live_lock_acquire();

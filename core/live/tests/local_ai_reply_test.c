@@ -20,6 +20,49 @@ static void receive(void *event)
     live_sess_ai_on_rtc_command(event);
 }
 
+static unsigned polls;
+static xiaotai_media_status_t pending_audio(uint64_t rtc, bool finish, bool *drained, uint64_t *completed)
+{
+    assert(rtc == reply.generation && finish);
+    *drained = false;
+    *completed = 0;
+    ++polls;
+    return XIAOTAI_MEDIA_BUSY;
+}
+
+static void check_remote_end(void)
+{
+    xiaotai_cloud_ai_packet end;
+    assert(xiaotai_cloud_ai_end(&end) == XIAOTAI_OK);
+    xiaotai_cloud_service_rtc_command_event event = {
+        .generation = reply.generation - 1, .word = end.word, .size = end.size,
+    };
+    assert(end.size <= sizeof event.data);
+    memcpy(event.data, end.payload, end.size);
+    /* The replay has no pump worker to acknowledge the decoded handshake. */
+    live_lock_acquire();
+    const ai_phase_t phase = g_live.ai.phase;
+    assert(ai_step(&g_live.ai.phase, AI_ACCEPT));
+    g_live.has_custom_media = true;
+    g_live_variant.media_ops.progress = pending_audio;
+    live_lock_release();
+    receive(&event);
+    assert(!polls && !g_live.ai.drain_deadline);
+    event.generation = reply.generation;
+    receive(&event);
+    const int64_t deadline = g_live.ai.drain_deadline;
+    assert(polls == 1 && deadline > xiaotai_time_us());
+    receive(&event);
+    assert(polls == 2 && g_live.ai.drain_deadline == deadline);
+    live_lock_acquire();
+    assert(live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    g_live.ai.drain_deadline = 0;
+    g_live_variant.media_ops.progress = NULL;
+    g_live.has_custom_media = false;
+    g_live.ai.phase = phase;
+    live_lock_release();
+}
+
 static unsigned attempts;
 static xiaotai_err_t reject(xiaotai_cloud_service_session *cs, uint64_t generation, uint32_t word,
                              const uint8_t *data, size_t size)
@@ -54,6 +97,7 @@ int main(void)
     assert(used && used <= XIAOTAI_FRAMEWORK_HANDLER_STACK_BYTES);
     assert(g_live.ai.interrupt.size > 0);
 #endif
+    check_remote_end();
     live_lock_acquire();
     live_ai_io_op_t op = {.kind = LIVE_AI_IO_SEND_CMD, .biz_gen = live_snap_locked()->ai.generation,
         .rtc_gen = reply.generation, .packet.word = reply.word, .cops.rtc_send_command = reject};

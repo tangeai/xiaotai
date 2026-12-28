@@ -4,11 +4,49 @@
 #include "live_session_internal.h"
 
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-#include "local.h"
+#include "live_local_runtime.h"
 #include "sound_results.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+
+void live_local_finish_ai_owner(void)
+{
+    live_lock_acquire();
+    const int64_t deadline = g_live.ai.drain_deadline;
+    const uint64_t rtc = g_live.fg_rtc_gen;
+    const bool active = deadline && rtc && live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE &&
+                        g_live.ai.transfer != AI_REPLY && !g_live.ai.io_stopping;
+    live_lock_release();
+    if (!active || !live_sess_enter_operation()) return;
+    const xiaotai_live_media_ops_t *media = live_media_ops();
+    bool drained = false;
+    uint64_t completed = 0;
+    xiaotai_media_status_t rc = media->progress ? media->progress(rtc, true, &drained, &completed)
+                                               : XIAOTAI_MEDIA_UNSUPPORTED;
+    if (drained || (rc != XIAOTAI_MEDIA_OK && rc != XIAOTAI_MEDIA_BUSY) || xiaotai_time_us() >= deadline) {
+        live_lock_acquire();
+        bool same = g_live.fg_rtc_gen == rtc && g_live.ai.drain_deadline == deadline &&
+                    live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai.transfer != AI_REPLY;
+        live_lock_release();
+        if (same) (void)live_sess_teardown_fg_activity_owner();
+    }
+    live_sess_leave_operation();
+}
+
+bool live_local_drain_ai_owner(uint64_t rtc)
+{
+    live_lock_acquire();
+    bool can_drain = g_live.fg_rtc_gen == rtc &&
+        live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai.transfer != AI_REPLY;
+    if (can_drain && !g_live.ai.drain_deadline) {
+        g_live.ai.drain_deadline = xiaotai_time_us() + 15000000;
+        live_publish_locked();
+    }
+    live_lock_release();
+    if (can_drain) live_local_finish_ai_owner();
+    return can_drain;
+}
 
 static bool digits_hex(const char *text)
 {

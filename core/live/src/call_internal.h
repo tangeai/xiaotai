@@ -21,7 +21,14 @@ bool live_waiting_voip_locked(const xiaotai_cloud_service_voip_signal *sig);
 bool live_call_wait_for_answer_locked(const xiaotai_cloud_service_call_signal *device,
                                       const live_sess_voip_rejection_t *wx,
                                       const char *name, bool video, live_call_video_t pair);
+bool live_call_expire_waiting_locked(uint64_t gen, live_sess_voip_rejection_t *out);
 #else
+static inline bool live_call_expire_waiting_locked(uint64_t gen, live_sess_voip_rejection_t *out)
+{
+    (void)gen;
+    (void)out;
+    return false;
+}
 static inline bool live_waiting_device_locked(const xiaotai_cloud_service_call_signal *sig)
 {
     (void)sig;

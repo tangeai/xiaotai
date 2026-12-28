@@ -14,8 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "live_session_internal.h"
-#include "live_state.h"
+#include "call_internal.h"
 #include "live_local_runtime.h"
 #include "xiaotai/cloud_ai_wire.h"
 #include "xiaotai/framework.h"
@@ -1008,6 +1007,9 @@ static void test_config_and_validation(void)
     assert(!live_watch_owned_locked());
     assert(!live_watch_defer_locked(7, true));
     assert(!live_has_waiting_call_locked(7));
+    live_sess_voip_rejection_t expired = {.reason = 99};
+    assert(!live_call_expire_waiting_locked(7, &expired));
+    assert(expired.reason == 99);
     live_lock_release();
     assert(live_local_sound_idle());
 

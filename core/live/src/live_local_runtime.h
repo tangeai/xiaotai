@@ -7,6 +7,8 @@
 #include "live_watch.h"
 #include "local.h"
 
+bool live_local_drain_ai_owner(uint64_t rtc);
+
 static inline uint64_t live_passive_rtc_gen_locked(uint64_t gen)
 {
     /* Reserve earlier IDs for sensor restarts until the passive listener
@@ -16,6 +18,7 @@ static inline uint64_t live_passive_rtc_gen_locked(uint64_t gen)
 }
 
 #else
+static inline bool live_local_drain_ai_owner(uint64_t rtc) { (void)rtc; return false; }
 static inline void live_sess_inputs_worker(const live_ai_io_op_t *op) { (void)op; }
 static inline void live_watch_worker(void) {}
 

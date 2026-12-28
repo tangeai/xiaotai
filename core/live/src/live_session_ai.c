@@ -6,9 +6,7 @@
 #include <string.h>
 
 #include "xiaotai/cloud_ai_wire.h"
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-#include "local.h"
-#endif
+#include "live_local_runtime.h"
 #include "xiaotai/port/log.h"
 
 bool live_normalize_contact_name(const char *src, char *dst, size_t cap)
@@ -515,22 +513,7 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
     case XIAOTAI_CLOUD_AI_END:
         XIAOTAI_LOGI(LIVE_TAG, "ai remote end_session: gen=%llu rtc_gen=%llu", (unsigned long long)biz_gen,
                      (unsigned long long)ev->generation);
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-        if (handshake_acked) {
-            live_lock_acquire();
-            bool can_drain = g_live.fg_rtc_gen == ev->generation &&
-                live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai.transfer != AI_REPLY;
-            if (can_drain && !g_live.ai.drain_deadline) {
-                g_live.ai.drain_deadline = xiaotai_time_us() + 15000000;
-                live_publish_locked();
-            }
-            live_lock_release();
-            if (can_drain) {
-                live_local_finish_ai_owner();
-                break;
-            }
-        }
-#endif
+        if (handshake_acked && live_local_drain_ai_owner(ev->generation)) break;
         (void)live_sess_teardown_fg_activity_owner();
         break;
     case XIAOTAI_CLOUD_AI_INVALID:
