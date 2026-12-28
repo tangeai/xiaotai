@@ -137,3 +137,7 @@ xiaotai_host_test(port_h264_native SOURCES h264_native_test.c ../h264_native.c .
                   ../../common/codec_stream.c INCLUDE h264_idf ../../common LINK xiaotai_port)
 target_compile_definitions(port_h264_native PRIVATE BUS_CODEC_H264=1 xiaotai_mem_has_external=native_external
                            xiaotai_mem_is_external=native_address)
+
+xiaotai_host_test(port_spi_panel_idf SOURCES panel_idf_test.c ../panel_idf.c
+                  INCLUDE panel_idf ../../common LINK xiaotai_port)
+target_compile_definitions(port_spi_panel_idf PRIVATE PANEL_CO5300=1 PANEL_ST7796=1)

@@ -1,48 +1,6 @@
 // SPDX-License-Identifier: MIT
-/* Shared panel IO double. A held draw keeps the actual DMA address, not a
- * snapshot. Only the driver's registered ISR can satisfy a binary take. */
 #pragma once
-
-static struct {
-    esp_lcd_panel_io_spi_config_t config;
-    esp_lcd_panel_io_handle_t io;
-    const void *pending;
-    bool hold, signalled, reject;
-    unsigned hold_at;
-    unsigned submissions, waits;
-} dma;
-
-static void dma_complete(void)
-{
-    assert(dma.pending && !dma.signalled);
-    dma.pending = NULL;
-    dma.config.on_color_trans_done(dma.io, NULL, dma.config.user_ctx);
-    assert(dma.signalled);
-}
-
-static esp_err_t dma_submit(const void *color)
-{
-    assert(!dma.pending && !dma.signalled);
-    if (dma.reject) return ESP_FAIL;
-    ++dma.submissions;
-    dma.pending = color;
-    if (!dma.hold && dma.submissions != dma.hold_at) dma_complete();
-    return ESP_OK;
-}
-
-static bool dma_take(bool wait)
-{
-    if (wait) ++dma.waits;
-    if (!dma.signalled) return false;
-    dma.signalled = false;
-    return true;
-}
-
-static void dma_give(void)
-{
-    assert(!dma.signalled);
-    dma.signalled = true;
-}
+#include "panel_fake.h"
 
 static void test_dma_lifetime(const xiaotai_display_t *d, bool panel_backlight)
 {
@@ -65,11 +23,19 @@ static void test_dma_lifetime(const xiaotai_display_t *d, bool panel_backlight)
 
     /* The late completion retires only the old strip, not this new one. */
     dma_complete();
+    dma.stall_drain = true;
+    assert(d->present(d->self, &area, pixels) == XIAOTAI_ERR_TIMEOUT);
+    assert(dma.cancels && dma.pending && !memcmp(dma.pending, original, sizeof pixels));
+    dma.stall_drain = false;
     assert(d->present(d->self, &area, pixels) == XIAOTAI_ERR_TIMEOUT);
     assert(dma.submissions == sent + 1 && dma.pending != pixels && !memcmp(dma.pending, pixels, sizeof pixels));
     dma_complete();
     dma.hold = false;
     assert(!(d->desc.flags & XIAOTAI_DISPLAY_DMA_BUFFER));
+    dma.result = XIAOTAI_ERR_INVALID_RESPONSE;
+    assert(d->present(d->self, &area, pixels) == XIAOTAI_ERR_INVALID_RESPONSE);
+    dma.result = 0;
+    ++sent;
     dma.reject = true;
     assert(d->present(d->self, &area, pixels) == XIAOTAI_FAIL);
     dma.reject = false;
@@ -90,4 +56,11 @@ static void test_dma_lifetime(const xiaotai_display_t *d, bool panel_backlight)
     assert(dma.submissions == dma.hold_at && *(const uint8_t *)dma.pending == 0x72);
     dma_complete();
     assert(d->present(d->self, &area, pixels) == XIAOTAI_OK);
+}
+
+void *xiaotai_mem_aligned(xiaotai_mem_kind_t kind, size_t alignment, size_t size)
+{
+    void *block = xiaotai_mem_calloc(kind, 1, size);
+    assert(!((uintptr_t)block % alignment));
+    return block;
 }

@@ -5,6 +5,26 @@
 # as the IDF component "xiaotai_port" from a wrapper (firmware/esp-idf/xiaotai_components.cmake).
 if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
+    if(COMPONENT_NAME STREQUAL "xiaotai_panel_backend")
+        # A private IDF static library. No exported include directory, definitions
+        # or native compile options on the port (in particular mqtt.c) or HAL.
+        idf_component_register(
+            SRCS "${dir}/esp-idf/panel_idf.c"
+            PRIV_INCLUDE_DIRS "${dir}/include" "${dir}/common" "${dir}/esp-idf/include"
+            PRIV_REQUIRES esp_lcd esp_driver_gpio esp_driver_spi esp_hw_support)
+        if(CONFIG_SOC_MIPI_DSI_SUPPORTED)
+            target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/dsi_idf.c")
+        endif()
+        idf_build_get_property(build_components BUILD_COMPONENTS)
+        foreach(profile co5300 st7796)
+            if("espressif__esp_lcd_${profile}" IN_LIST build_components)
+                idf_component_optional_requires(PRIVATE "espressif__esp_lcd_${profile}")
+                string(TOUPPER "${profile}" flag)
+                target_compile_definitions(${COMPONENT_LIB} PRIVATE "PANEL_${flag}=1")
+            endif()
+        endforeach()
+        return()
+    endif()
     # HTTP is esp-idf/http.c on the platform's blocking esp_http_client (the network
     # engine downloads coprocessor images with it). MQTT is esp-idf/mqtt.c on the
     # stock esp-mqtt client, built only when the project locks espressif/mqtt (its
@@ -22,12 +42,8 @@ if(ESP_PLATFORM)
     if(IDF_TARGET MATCHES "^(esp32s3|esp32p4)$")
         set(cache_priv_requires esp_mm esp_psram)
     endif()
-    set(dsi_priv_requires)
-    if(IDF_TARGET STREQUAL "esp32p4")
-        set(dsi_priv_requires esp_lcd)
-    endif()
     idf_component_register(
-        SRCS "${dir}/common/bus.c" "${dir}/common/chip.c" "${dir}/esp-idf/bus_idf.c" "${dir}/esp-idf/pins_idf.c"
+        SRCS "${dir}/common/panel.c" "${dir}/common/bus.c" "${dir}/common/chip.c" "${dir}/esp-idf/bus_idf.c" "${dir}/esp-idf/pins_idf.c"
              "${dir}/esp-idf/os.c" "${dir}/esp-idf/mem.c" "${dir}/esp-idf/sys.c" "${dir}/esp-idf/diag.c"
              "${dir}/esp-idf/kv_nvs.c" "${dir}/esp-idf/kv_ro_idf.c" "${dir}/esp-idf/digest.c" "${dir}/esp-idf/clock.c"
              "${dir}/esp-idf/mem_diag.c" "${dir}/esp-idf/console.c" "${dir}/esp-idf/log.c"
@@ -41,7 +57,9 @@ if(ESP_PLATFORM)
         PRIV_REQUIRES esp_driver_i2s esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc pthread
                       esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
                       http_parser esp_partition app_update bootloader_support esp_driver_uart esp_driver_usb_serial_jtag esp_http_client
-                      ${dsi_priv_requires} ${cache_priv_requires})
+                      xiaotai_panel_backend ${cache_priv_requires})
+    set_property(SOURCE "${dir}/common/bus.c" "${dir}/common/chip.c"
+                 APPEND PROPERTY COMPILE_DEFINITIONS BUS_SPI_PANEL=1)
     if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE)
         partition_table_get_partition_info(slot0 "--partition-type app --partition-subtype ota_0" "size")
         partition_table_get_partition_info(slot1 "--partition-type app --partition-subtype ota_1" "size")
@@ -102,7 +120,6 @@ if(ESP_PLATFORM)
         target_sources(${COMPONENT_LIB} PRIVATE "${dir}/common/codec_stream.c")
     endif()
     if(CONFIG_SOC_MIPI_DSI_SUPPORTED)
-        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/dsi_idf.c")
         target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_MIPI_DSI=1)
     endif()
     # The project opts in explicitly and pins esp_tinyusb in its own manifest.
@@ -173,7 +190,7 @@ endif()
 
 set(port_common common/clock_gate.c common/clock_ntp.c common/console_text.c common/http_rules.c
     common/kv_worker.c common/mqtt_stop.c common/mqtt_config.c common/log_gate.c common/log_store.c)
-set(port_host host/coprocessor.c host/cache.c common/bus.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/kv_ro_host.c host/digest.c
+set(port_host common/panel.c host/panel_host.c host/coprocessor.c host/cache.c common/bus.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/kv_ro_host.c host/digest.c
     host/clock.c host/console.c host/http.c host/mqtt.c host/scratch.c)
 find_package(Threads REQUIRED)
 find_package(JPEG QUIET)
@@ -196,7 +213,7 @@ function(xiaotai_port_host_library name)
         target_compile_definitions(${name} PRIVATE BUS_CODEC_JPEG=1)
         target_link_libraries(${name} PRIVATE JPEG::JPEG)
     endif()
-    target_compile_definitions(${name} PRIVATE XIAOTAI_CLOCK_TEST_CONTROLS=1 BUS_HASH=1 BUS_CACHE=1 BUS_COPROCESSOR=1)
+    target_compile_definitions(${name} PRIVATE BUS_SPI_PANEL=1 XIAOTAI_CLOCK_TEST_CONTROLS=1 BUS_HASH=1 BUS_CACHE=1 BUS_COPROCESSOR=1)
     target_link_libraries(${name} PUBLIC Threads::Threads)
     target_compile_features(${name} PUBLIC c_std_11)
 endfunction()

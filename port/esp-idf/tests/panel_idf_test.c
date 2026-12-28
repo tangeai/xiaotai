@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: MIT
+#include <assert.h>
+#include <stdatomic.h>
+#include <string.h>
+#include "bus_host.h"
+#include "xiaotai/port/spi.h"
+#include "xiaotai/port/os.h"
+#include "driver/spi_master.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_st7789.h"
+#include "esp_lcd_st7796.h"
+#include "esp_lcd_co5300.h"
+
+static esp_lcd_panel_io_spi_config_t config;
+static int bus, handle, io, profile, defaults, gap, brightness, cmd, reset_error, new_error;
+static int deletes, io_deletes, frees, fail_step, draw_error, drain_error;
+static atomic_int queued, calls;
+static atomic_bool hold;
+static _Thread_local bool in_interrupt;
+static const uint8_t *loan;
+
+esp_err_t spi_bus_initialize(int host, const spi_bus_config_t *c, int dma)
+{
+    assert(host == 1 && !bus && dma == SPI_DMA_CH_AUTO && c->sclk_io_num == 0);
+    assert(c->data0_io_num == 1 && c->data3_io_num == (profile == 3 ? 4 : -1));
+    assert(c->max_transfer_sz >= 8);
+    ++bus;
+    return 0;
+}
+
+esp_err_t spi_bus_free(int host)
+{
+    assert(host == 1 && bus && !io && !handle);
+    if (fail_step == 3) return ESP_ERR_TIMEOUT;
+    ++frees;
+    --bus;
+    return 0;
+}
+
+esp_err_t esp_lcd_new_panel_io_spi(int host, const esp_lcd_panel_io_spi_config_t *c, void **out)
+{
+    assert(host == 1 && bus && c->on_color_trans_done && c->user_ctx && c->lcd_param_bits == 8);
+    assert(c->flags.quad_mode == (profile == 3) && c->lcd_cmd_bits == (profile == 3 ? 32 : 8));
+    assert(c->cs_gpio_num == 5 && c->dc_gpio_num == (profile == 3 ? -1 : 6));
+    assert(c->pclk_hz == 40000000 && c->trans_queue_depth > 0);
+    config = *c;
+    *out = &io;
+    ++io;
+    return 0;
+}
+
+esp_err_t esp_lcd_panel_io_del(void *h)
+{
+    assert(h == &io && io && !handle && !queued);
+    if (fail_step == 2) return ESP_FAIL;
+    ++io_deletes;
+    --io;
+    return 0;
+}
+
+static int create(void *h, const esp_lcd_panel_dev_config_t *c, void **out)
+{
+    assert(io && !handle && h == &io && c->bits_per_pixel == 16 && c->reset_gpio_num == -1);
+    if (new_error) return new_error;
+    ++handle;
+    *out = &handle;
+    return 0;
+}
+
+esp_err_t esp_lcd_new_panel_st7789(void *h, const esp_lcd_panel_dev_config_t *c, void **out)
+{
+    assert(profile <= 1);
+    return create(h, c, out);
+}
+esp_err_t esp_lcd_new_panel_st7796(void *h, const esp_lcd_panel_dev_config_t *c, void **out)
+{
+    assert(profile == 2);
+    return create(h, c, out);
+}
+esp_err_t esp_lcd_new_panel_co5300(void *h, const esp_lcd_panel_dev_config_t *c, void **out)
+{
+    const co5300_vendor_config_t *v = c->vendor_config;
+    assert(profile == 3 && v && v->flags.use_qspi_interface);
+    for (unsigned i = 0; i < v->init_cmds_size; ++i) assert(v->init_cmds[i].cmd != 0x29);
+    return create(h, c, out);
+}
+esp_err_t esp_lcd_panel_del(void *h)
+{
+    assert(h == &handle && handle && !queued);
+    if (fail_step == 1) return ESP_FAIL;
+    ++deletes;
+    --handle;
+    return 0;
+}
+esp_err_t esp_lcd_panel_reset(void *h) { assert(h == &handle); return reset_error; }
+esp_err_t esp_lcd_panel_init(void *h) { assert(h == &handle); ++defaults; return 0; }
+esp_err_t esp_lcd_panel_set_gap(void *h, int x, int y) { assert(h && !y); gap = x; return 0; }
+esp_err_t esp_lcd_panel_mirror(void *h, bool x, bool y) { assert(h && !x && y); return 0; }
+esp_err_t esp_lcd_panel_swap_xy(void *h, bool swap) { assert(h && !swap); return 0; }
+esp_err_t esp_lcd_panel_invert_color(void *h, bool invert) { assert(h && invert); return 0; }
+esp_err_t esp_lcd_panel_disp_on_off(void *h, bool on) { assert(h && !on); return 0; }
+esp_err_t esp_lcd_panel_co5300_set_brightness(void *h, uint8_t v) { assert(h); brightness = v; return 0; }
+
+esp_err_t esp_lcd_panel_io_tx_param(void *h, int command, const void *data, size_t bytes)
+{
+    assert(h == &io);
+    if (command == -1) {
+        assert(!data && !bytes);
+        while (hold && queued) xiaotai_delay_ms(1);
+        if (drain_error) {
+            int err = drain_error;
+            drain_error = 0;
+            return err;
+        }
+        queued = 0;
+    } else {
+        cmd = command;
+        if (bytes) assert(bytes == 1 && *(const uint8_t *)data == 0x55);
+    }
+    return 0;
+}
+
+static void interrupt(void)
+{
+    in_interrupt = true;
+    config.on_color_trans_done(&io, NULL, config.user_ctx);
+    in_interrupt = false;
+}
+
+esp_err_t esp_lcd_panel_draw_bitmap(void *h, int x, int y, int end_x, int end_y, const void *data)
+{
+    assert(h == &handle && x == 2 && y == 0 && end_x == 4 && end_y == 2);
+    assert(!queued && !memcmp(data, loan, 8));
+    queued = 1;
+    interrupt();
+    interrupt();
+    return draw_error;
+}
+
+static void complete(void *ctx)
+{
+    assert(ctx == &calls && !in_interrupt && !queued);
+    ++calls;
+}
+
+int main(void)
+{
+    const xiaotai_spi_panel_ops_t *o = xiaotai_chip_query(XIAOTAI_CHIP_SPI)->ops;
+    xiaotai_spi_panel_config_t c = {
+        .struct_size = sizeof(c), .controller = 1, .hz = 40000000, .cs = 5, .dc = 6,
+        .reset = UINT32_MAX, .data = {1, UINT32_MAX, UINT32_MAX, UINT32_MAX},
+        .width = 4, .height = 2, .gap_x = 16, .max_bytes = 8,
+        .flags = XIAOTAI_SPI_PANEL_MIRROR_Y | XIAOTAI_SPI_PANEL_INVERT,
+    };
+    xiaotai_spi_panel_t *p = NULL;
+    uint32_t align = 17;
+    new_error = ESP_ERR_NO_MEM;
+    fail_step = 2;
+    assert(o->open_panel(&c, &p, &align) == XIAOTAI_ERR_NO_MEM && !p && align == 17);
+    assert(bus && io && !handle);
+    fail_step = new_error = 0;
+    for (profile = 0; profile <= 3; ++profile) {
+        c.profile = profile;
+        if (profile == 3) {
+            c.dc = UINT32_MAX;
+            for (unsigned i = 1; i < 4; ++i) c.data[i] = i + 1;
+            ++c.gap_x;
+            assert(o->open_panel(&c, &p, &align) == XIAOTAI_ERR_INVALID_ARG);
+            --c.gap_x;
+        }
+        assert(!o->open_panel(&c, &p, &align) && align == 1);
+        reset_error = ESP_ERR_INVALID_RESPONSE;
+        assert(o->control(p, 0, 0, 500) == XIAOTAI_ERR_INVALID_RESPONSE);
+        reset_error = 0;
+        assert(!o->control(p, 0, 0, 500));
+        uint8_t val = 0x55;
+        xiaotai_spi_panel_cmd_t seq[] = {{0x11, 0, 1, NULL}, {0x3a, 1, 0, &val}};
+        if (profile == 0 || profile == 3) {
+            assert(!o->init(p, seq, 2, 500));
+            assert(cmd == (profile ? 0x02003a00 : 0x3a));
+        } else assert(!o->init(p, NULL, 0, 500));
+        assert(gap == 16);
+        if (profile == 3) {
+            assert(!o->control(p, XIAOTAI_SPI_PANEL_BRIGHTNESS, 37, 500) && brightness == 37);
+            assert(!o->control(p, XIAOTAI_SPI_PANEL_SLEEP, 1, 500) && cmd == 0x02001000);
+            assert(!o->control(p, XIAOTAI_SPI_PANEL_SLEEP, 0, 500) && cmd == 0x02001100);
+            assert(!o->control(p, XIAOTAI_SPI_PANEL_RESET, 0, 500));
+            seq[0].delay_ms = 120;
+            assert(o->init(p, seq, 2, 10) == XIAOTAI_ERR_TIMEOUT);
+            assert(o->init(p, NULL, 0, 500) == XIAOTAI_ERR_INVALID_STATE);
+            assert(!o->control(p, XIAOTAI_SPI_PANEL_RESET, 0, 500));
+            assert(!o->init(p, NULL, 0, 500));
+        }
+        void *dev, *channel;
+        assert(!o->binding(p, &dev, &channel) && dev == &handle && channel == &io);
+        xiaotai_spi_panel_rect_t r = {2, 0, 2, 2};
+        uint8_t data[9] = {0, 0xab, 0xcd};
+        loan = data + 1;
+        if (profile == 3) {
+            r.x = 1;
+            assert(o->submit(p, &r, loan, 8, complete, &calls) == XIAOTAI_ERR_INVALID_ARG);
+            r.x = 2;
+        }
+        hold = true;
+        assert(!o->submit(p, &r, loan, 8, complete, &calls));
+        int result = 42;
+        assert(o->wait(p, 5, &result) == XIAOTAI_ERR_TIMEOUT && result == 42);
+        assert(o->cancel(p, 0) == XIAOTAI_ERR_TIMEOUT);
+        assert(o->wait(p, 0, &result) == XIAOTAI_ERR_INVALID_STATE);
+        hold = false;
+        assert(!o->cancel(p, 500));
+        interrupt(); /* stale completion must not collect the next strip */
+        draw_error = ESP_ERR_TIMEOUT;
+        assert(!o->submit(p, &r, loan, 8, complete, &calls));
+        assert(!o->wait(p, 500, &result) && result == XIAOTAI_ERR_TIMEOUT);
+        draw_error = 0;
+        drain_error = ESP_FAIL;
+        assert(!o->submit(p, &r, loan, 8, complete, &calls));
+        assert(!o->wait(p, 500, &result) && result == XIAOTAI_FAIL);
+        assert(calls == (profile + 1) * 3);
+        for (fail_step = 1; fail_step <= 3; ++fail_step) {
+            assert(o->close_panel(p, 500) == (fail_step == 3 ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_FAIL));
+            assert(o->submit(p, &r, loan, 8, complete, &calls) == XIAOTAI_ERR_INVALID_STATE);
+        }
+        fail_step = 0;
+        assert(!o->close_panel(p, 500) && !bus && !handle && !io);
+    }
+    assert(defaults == 3 && deletes == 4 && io_deletes == 5 && frees == 5);
+    return 0;
+}

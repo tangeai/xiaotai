@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
+#ifdef BUS_SPI_PANEL
+#include "panel_internal.h"
+#endif
 #include <stdatomic.h>
 #include <stdlib.h>
 
@@ -11,6 +14,7 @@ typedef struct {
     xiaotai_mutex_t lock;
     bool initialized, exclusive;
     uint32_t refs;
+    atomic_bool panel;
 } controller;
 // Assembly runs before opening devices. Keep multiplexed signal pins out
 // of the native CS/GPIO/PWM namespace for the lifetime of the route.
@@ -135,7 +139,7 @@ static int s_open(uint32_t port, uint32_t cs, uint32_t mode, uint32_t hz, xiaota
         pins[cs] = true;
     bus_registry_unlock();
     if (!e) {
-        if (c->exclusive || (external && c->refs))
+        if (c->panel || c->exclusive || (external && c->refs))
             e = XIAOTAI_ERR_BUSY;
         else
             e = bus_spi_add(d, !c->refs);
@@ -200,6 +204,41 @@ static int s_transfer(xiaotai_spi_t *d, const xiaotai_spi_segment_t *s, uint32_t
     return leave(c, b, bus_spi_io(d, s, count, b));
 }
 const xiaotai_spi_ops_t bus_spi = {s_open, s_transfer, s_close};
+
+#ifdef BUS_SPI_PANEL
+const xiaotai_spi_panel_ops_t bus_panel = {
+    {s_open, s_transfer, s_close}, panel_open, panel_control, panel_init, panel_binding,
+    panel_submit, panel_wait, panel_cancel, panel_close,
+};
+
+int panel_claim(xiaotai_spi_panel_t *p)
+{
+    controller *c = spi + p->cfg.controller;
+    int err = bus_registry_lock();
+    if (err) return err;
+    err = manage(c);
+    if (!err) {
+        if (c->refs || c->panel) err = XIAOTAI_ERR_BUSY;
+        for (unsigned i = 0; i < PANEL_PINS; ++i)
+            if (p->pins[i] != UINT32_MAX && pins[p->pins[i]]) err = XIAOTAI_ERR_BUSY;
+        if (!err) {
+            c->panel = true;
+            for (unsigned i = 0; i < PANEL_PINS; ++i)
+                if (p->pins[i] != UINT32_MAX) pins[p->pins[i]] = true;
+        }
+        xiaotai_mutex_unlock(&c->lock);
+    }
+    bus_registry_unlock();
+    return err;
+}
+
+void panel_unclaim(xiaotai_spi_panel_t *p)
+{
+    for (unsigned i = 0; i < PANEL_PINS; ++i)
+        if (p->pins[i] != UINT32_MAX) pins[p->pins[i]] = false;
+    spi[p->cfg.controller].panel = false;
+}
+#endif
 
 #define VIRTUAL_BASE (1u << 31)
 struct xiaotai_gpio_binding {

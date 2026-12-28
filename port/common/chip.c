@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
+#ifdef BUS_SPI_PANEL
+#include "panel_internal.h"
+#endif
 #if defined(BUS_CODEC_JPEG) || defined(BUS_CODEC_AEC) || defined(BUS_CODEC_H264)
 #include "codec_internal.h"
 #endif
@@ -57,7 +60,11 @@ static const xiaotai_chip_cap_t caps[] = {
     BUS(CAMERA, XIAOTAI_CAMERA_CAPTURE, IDF_CAMERA_LIMIT, bus_camera),
 #endif
     BUS(I2C, 0, BUS_BYTES, bus_i2c),
+#ifdef BUS_SPI_PANEL
+    BUS(SPI, XIAOTAI_SPI_PANEL, BUS_BYTES, bus_panel),
+#else
     BUS(SPI, 0, BUS_BYTES, bus_spi),
+#endif
     BUS(GPIO, XIAOTAI_GPIO_TASK | XIAOTAI_GPIO_VIRTUAL | XIAOTAI_GPIO_PULL, BUS_VIRTUAL, bus_gpio),
     BUS(PWM, XIAOTAI_PWM_CONFIG, PWM_LIMIT, bus_pwm),
 #ifdef BUS_OTA

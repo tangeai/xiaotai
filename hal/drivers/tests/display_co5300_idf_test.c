@@ -1,39 +1,19 @@
 // SPDX-License-Identifier: MIT
-/* The CO5300 part against simulated esp_lcd and I2C calls: both touch
+/* The CO5300 part against simulated SPI panel and I2C calls: both touch
  * protocols, the visible-glass offset, panels without brightness control,
  * and what an open() that fails half way gives back. */
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "driver/spi_master.h"
-#include "esp_lcd_co5300.h"
-#include "esp_lcd_panel_ops.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/drivers/display_co5300.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include "display_dma_idf.h"
 
-static bool fail_signal;
-
-xiaotai_err_t xiaotai_signal_init(xiaotai_signal_t *signal)
-{
-    assert(signal);
-    return fail_signal ? XIAOTAI_FAIL : XIAOTAI_OK;
-}
-
-bool xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
-{
-    assert(signal && (ms == 0 || ms == 1000));
-    return dma_take(ms != 0);
-}
-
-void xiaotai_signal_give_from_isr(xiaotai_signal_t *signal)
-{
-    assert(signal);
-    dma_give();
-}
+#include "output_query.h"
+const xiaotai_chip_query_t xiaotai_output_query = panel_query;
 
 static int s_token;
 static xiaotai_i2c_bus_t *const s_bus = (xiaotai_i2c_bus_t *)(void *)&s_token;
@@ -79,81 +59,58 @@ void xiaotai_mem_free(void *block)
     free(block);
 }
 
-esp_err_t spi_bus_initialize(int host, const spi_bus_config_t *config, int dma_chan)
+static int quad_open(const xiaotai_spi_panel_config_t *c, xiaotai_spi_panel_t **p, uint32_t *align)
 {
-    (void)host; (void)dma_chan;
-    assert(config->data0_io_num == 1 && config->data3_io_num == 4);
+    assert(c->profile == XIAOTAI_SPI_PANEL_CO5300 && !c->mode && c->cs == 5 && c->dc == UINT32_MAX);
+    assert(c->data[0] == 1 && c->data[3] == 4 && !s.spi);
     ++s.spi;
-    return ESP_OK;
-}
-esp_err_t spi_bus_free(int host) { (void)host; --s.spi; return ESP_OK; }
-
-esp_err_t esp_lcd_new_panel_io_spi(esp_lcd_spi_bus_handle_t bus, const esp_lcd_panel_io_spi_config_t *config,
-                                   esp_lcd_panel_io_handle_t *out)
-{
-    (void)bus;
-    assert(s.spi == 1 && !s.io && config->flags.quad_mode && config->spi_mode == 0 && config->cs_gpio_num == 5);
     ++s.io;
-    *out = &s_token;
-    dma.config = *config;
-    dma.io = *out;
-    return ESP_OK;
-}
-esp_err_t esp_lcd_panel_io_del(esp_lcd_panel_io_handle_t io)
-{
-    assert(!dma.pending && io == dma.io && s.io == 1);
-    if (s.fail_io_del) return ESP_FAIL;
-    --s.io;
-    return ESP_OK;
-}
-
-esp_err_t esp_lcd_new_panel_co5300(const esp_lcd_panel_io_handle_t io, const esp_lcd_panel_dev_config_t *config,
-                                   esp_lcd_panel_handle_t *panel)
-{
-    (void)io;
-    const co5300_vendor_config_t *vendor = config->vendor_config;
-    assert(vendor->flags.use_qspi_interface);
+    ++s.panel;
     s.draws = s.bottom = 0;
     s.clearing = true;
-    ++s.panel;
-    *panel = &s_token;
-    return ESP_OK;
-}
-esp_err_t esp_lcd_panel_del(esp_lcd_panel_handle_t panel) { (void)panel; --s.panel; return ESP_OK; }
-esp_err_t esp_lcd_panel_reset(esp_lcd_panel_handle_t panel) { (void)panel; return ESP_OK; }
-esp_err_t esp_lcd_panel_init(esp_lcd_panel_handle_t panel) { (void)panel; return ESP_OK; }
-esp_err_t esp_lcd_panel_disp_on_off(esp_lcd_panel_handle_t panel, bool on)
-{
-    (void)panel;
-    assert(!dma.pending);
-    if (s.clearing) assert(on && s.bottom == (s.gap_x ? 448 : 480));
-    s.clearing = false;
-    s.on = on;
-    return ESP_OK;
+    if (c->gap_x) ++s.gap_calls;
+    s.gap_x = c->gap_x;
+    int err = fake_open(c, p, align);
+    dma.device = &s_token;
+    return err;
 }
 
-esp_err_t esp_lcd_panel_set_gap(esp_lcd_panel_handle_t panel, int x_gap, int y_gap)
+static int quad_init(xiaotai_spi_panel_t *p, const xiaotai_spi_panel_cmd_t *seq, uint32_t n, uint32_t ms)
 {
-    (void)panel;
-    assert(!s.draws); /* the opening clear must already land on the glass */
-    ++s.gap_calls;
-    s.gap_x = x_gap;
-    s.gap_y = y_gap;
-    return ESP_OK;
+    assert(p && ms && seq && n == 2);
+    assert(seq[0].command == 0x3a && seq[0].bytes == 1 && *seq[0].params == 0x55);
+    assert(seq[1].command == 0x11 && !seq[1].bytes && !seq[1].params && seq[1].delay_ms == 120);
+    return 0;
 }
 
-esp_err_t esp_lcd_panel_co5300_set_brightness(esp_lcd_panel_handle_t panel, uint8_t percent)
+static int quad_close(xiaotai_spi_panel_t *p, uint32_t ms)
 {
-    (void)panel;
-    ++s.brightness;
-    s.percent = percent;
-    return ESP_OK;
+    assert(p && ms && !dma.pending && s.io == 1 && !s.on);
+    s.panel = 0;
+    if (s.fail_io_del) return XIAOTAI_FAIL;
+    --s.io;
+    --s.spi;
+    return 0;
 }
 
-/* Records the columns the controller is told to write, gap included. */
-esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t panel, int x0, int y0, int x1, int y1, const void *color)
+static int quad_control(xiaotai_spi_panel_t *p, uint32_t op, uint32_t value, uint32_t ms)
 {
-    (void)panel;
+    assert(p && ms && !dma.pending);
+    if (op == XIAOTAI_SPI_PANEL_DISPLAY) {
+        if (s.clearing) assert(value && s.bottom == (s.gap_x ? 448 : 480));
+        s.clearing = false;
+        s.on = value;
+    } else if (op == XIAOTAI_SPI_PANEL_BRIGHTNESS) {
+        ++s.brightness;
+        s.percent = value;
+    } else assert(op == XIAOTAI_SPI_PANEL_RESET && !value);
+    return 0;
+}
+
+static int quad_submit(xiaotai_spi_panel_t *p, const xiaotai_spi_panel_rect_t *r, const uint8_t *color,
+                       uint32_t bytes, xiaotai_spi_panel_done_t done, void *ctx)
+{
+    int x0 = r->x, y0 = r->y, x1 = x0 + r->width, y1 = y0 + r->height;
     assert(color && y1 > y0 && y1 - y0 <= 16);
     if (s.clearing) {
         static const uint8_t black[4096];
@@ -165,7 +122,7 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t panel, int x0, int y0
     s.last = x1 + s.gap_x - 1;
     s.bottom = y1;
     ++s.draws;
-    return dma_submit(color);
+    return fake_submit(p, r, color, bytes, done, ctx);
 }
 
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *bus) { (void)bus; return 400000; }
@@ -530,18 +487,19 @@ static void test_binding_quarantine(void)
     b = (binding_t){.display = d, .result = XIAOTAI_FAIL, .release = true};
     s.fail_io_del = true;
     assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_FAIL && b.calls == 1);
-    s.fail_io_del = false;
-    check_retained(&b);
+    assert(d->open(d->self, NULL) == XIAOTAI_FAIL);
     assert(s.spi && s.io && !s.panel && !s.device);
+    s.fail_io_del = false;
+    assert(!d->open(d->self, NULL) && s.panel && s.device);
 
     d = create(&square);
     b = (binding_t){.display = d, .release = true, .stall = true};
     assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_ERR_TIMEOUT && b.calls == 1);
-    check_retained(&b);
+    assert(d->open(d->self, NULL) == XIAOTAI_ERR_TIMEOUT);
     assert(s.spi && s.io && s.panel && s.device && dma.pending && dma.pending != pixels);
     assert(!memcmp(dma.pending, pixels, sizeof pixels));
     dma_complete();
-    check_retained(&b);
+    assert(!d->open(d->self, NULL) && !dma.pending);
     assert(s.spi && s.io && s.panel && s.device);
 }
 
@@ -552,10 +510,23 @@ int main(void)
     config.init = &init;
     config.init_count = 1;
     const xiaotai_display_t *display = NULL;
-    fail_signal = true;
-    assert(xiaotai_display_co5300_create(&config, &display) == XIAOTAI_ERR_NO_MEM);
-    assert(!display && !s_block_count);
-    fail_signal = false;
+    config.transfer_pixels = UINT32_MAX;
+    assert(xiaotai_display_co5300_create(&config, &display) == XIAOTAI_ERR_INVALID_SIZE && !display);
+    panel_ops.open_panel = quad_open;
+    panel_ops.close_panel = quad_close;
+    panel_ops.control = quad_control;
+    panel_ops.submit = quad_submit;
+    static const uint8_t color = 0x55;
+    static const xiaotai_display_co5300_command_t seq[] = {
+        {.command = 0x3a, .size = 1, .data = &color}, {.command = 0x11, .delay_ms = 120},
+    };
+    config = portrait();
+    config.init = seq;
+    config.init_count = 2;
+    panel_ops.init = quad_init;
+    display = create(&config);
+    assert(!display->open(display->self, NULL) && s.on);
+    panel_ops.init = fake_init;
     test_clear_timeout();
     test_default_panel_is_unchanged();
     test_offset_glass();
