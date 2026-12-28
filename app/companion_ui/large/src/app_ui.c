@@ -14,6 +14,7 @@
 #include "companion_ota.h"
 #include "render_context.h"
 #include "companion_actions.h"
+#include "companion_room.h"
 #include "companion_ui.h"
 #include "ui_platform.h"
 #include "ui_fonts.h"
@@ -1521,8 +1522,7 @@ static int room_target(uint64_t generation,uint8_t action)
        !((action==XIAOTAI_UI_ROOM_LEAVE || action==XIAOTAI_UI_ROOM_DISCONNECT) &&
          fresh.room.state==XIAOTAI_UI_SESSION_CONNECTING))return -ESTALE;
     if(!(fresh.actions&(UINT64_C(1)<<action)))return -EPERM;
-    if(action==XIAOTAI_UI_ROOM_TALK &&
-       (fresh.ptt || !companion_ptt_allowed(fresh.actions)))return -EPERM;
+    if(action==XIAOTAI_UI_ROOM_TALK && !companion_room_can_press(&fresh))return -EPERM;
     return 0;
 }
 

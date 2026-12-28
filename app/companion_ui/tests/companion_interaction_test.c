@@ -266,6 +266,18 @@ static void verify(void *arg)
     CHECK(page.item_count == 2 && !strcmp(page.items[0].label, "无密码创建") &&
           !strcmp(page.items[1].label, "有密码创建") && action("companion.nav.room_invite") &&
           !strcmp(action("companion.nav.room_invite")->label, "加入房间"));
+    const unsigned before_room = posts;
+    strcpy(snap.room_code, "001234");
+    snap.room_error = XIAOTAI_UI_ROOM_ERR_FULL;
+    sync_page();
+    CHECK(page.item_count == 3 && !strcmp(page.status, "房间人数已满"));
+    snap.room_error = UINT8_MAX;
+    sync_page();
+    CHECK(!strcmp(page.status, "房间操作失败"));
+    snap.room_error = XIAOTAI_UI_ROOM_ERR_NONE;
+    sync_page();
+    CHECK(!strcmp(page.status, "001234") && posts == before_room);
+    snap.room_code[0] = 0;
     xiaotai_signal_give(&done);
 }
 
@@ -448,6 +460,11 @@ static void verify_members(void)
     enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
     CHECK(!posts);
     snap.actions |= BIT(XIAOTAI_UI_ROOM_LISTEN);
+    snap.ptt = 1;
+    operate(NULL, 0);
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
+    CHECK(!posts);
+    snap.ptt = 0;
     operate(NULL, 0);
     enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
     CHECK(posts == 1 && last.action == XIAOTAI_UI_ROOM_TALK && last.generation == 73);

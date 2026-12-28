@@ -1,25 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "companion_ui_internal.h"
+#include "companion_room.h"
 
 #include <stdio.h>
 #include <string.h>
 
-static const char *room_error_text(uint8_t err)
-{
-    switch (err) {
-    case XIAOTAI_UI_ROOM_ERR_NOT_FOUND:      return "房间不存在";
-    case XIAOTAI_UI_ROOM_ERR_WRONG_PASSWORD: return "房间密码错误";
-    case XIAOTAI_UI_ROOM_ERR_LOCKED:         return "房间已锁定";
-    case XIAOTAI_UI_ROOM_ERR_FULL:           return "房间人数已满";
-    case XIAOTAI_UI_ROOM_ERR_CLOSED:         return "房间已解散";
-    case XIAOTAI_UI_ROOM_ERR_NETWORK:        return "房间连接失败";
-    default:                                 return NULL;
-    }
-}
-
 void companion_project_room_menu(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
+    const companion_room_view_t room = companion_room_view(snap);
     static xiaotai_view_item_t items[3];
     static xiaotai_view_action_t actions[2];
     memset(items, 0, sizeof items);
@@ -30,7 +19,7 @@ void companion_project_room_menu(companion_ui_state_t *st)
     items[count++] = (xiaotai_view_item_t){.label = "有密码创建", .intent = COMP_INTENT_ROOM_CREATE_PROT};
     actions[1] = (xiaotai_view_action_t){.label = "加入房间", .intent = COMP_INTENT_NAV_ROOM_INVITE,
                                          .role = XIAOTAI_ROLE_PRIMARY};
-    if (snap->room_code[0] != '\0') {
+    if (room.assigned) {
         items[count++] = (xiaotai_view_item_t){
             .label = "连接房间",
             .detail = "已分配对讲房",
@@ -45,12 +34,12 @@ void companion_project_room_menu(companion_ui_state_t *st)
         .role = (uint8_t)XIAOTAI_ROLE_BACK,
     };
 
-    const char *err_txt = room_error_text(snap->room_error);
+    const char *err_txt = companion_room_error(snap->room_error, false);
     xiaotai_view_t view = {
         .kind = XIAOTAI_VIEW_LIST,
         .id = "room.menu",
         .title = "多人对讲",
-        .status = err_txt ? err_txt : (snap->room_code[0] ? snap->room_code : "未加入"),
+        .status = err_txt ? err_txt : (room.assigned ? snap->room_code : "未加入"),
         .items = items,
         .item_count = count,
         .actions = actions,
@@ -66,7 +55,7 @@ void companion_project_room_invite(companion_ui_state_t *st)
 {
     const bool number = st->room_input == ROOM_NUMBER;
     const bool create = st->room_input == ROOM_NEW_SECRET;
-    const char *error = room_error_text(st->snap.room_error);
+    const char *error = companion_room_error(st->snap.room_error, false);
     const char *title = number ? "输入6位房间号" : create ? "设置4位密码" : "输入4位密码";
     static const xiaotai_view_action_t actions[] = {
         {.label = "返回", .intent = COMP_INTENT_NAV_BACK, .role = XIAOTAI_ROLE_BACK},
@@ -116,6 +105,7 @@ void companion_project_room_active(companion_ui_state_t *st)
 {
     companion_ensure_members_cache(st);
     const xiaotai_ui_snapshot_t *snap = &st->snap;
+    const companion_room_view_t room = companion_room_view(snap);
     static xiaotai_view_item_t items[COMPANION_ROOM_PAGE_SIZE + 1U];
     static xiaotai_view_action_t actions[5];
     static char title[40];
@@ -128,7 +118,7 @@ void companion_project_room_active(companion_ui_state_t *st)
         st->room_page_offset = 0U;
     }
 
-    snprintf(title, sizeof title, "对讲房 %s", snap->room_code[0] ? snap->room_code : "------");
+    snprintf(title, sizeof title, "对讲房 %s", room.assigned ? snap->room_code : "------");
 
     /* Display local password ONLY for locally-created protected rooms, wiping
      * both temporary password and subtitle buffers immediately after show(). */
@@ -140,7 +130,7 @@ void companion_project_room_active(companion_ui_state_t *st)
         has_local_pw = true;
     }
 
-    if (snap->room.state == XIAOTAI_UI_SESSION_CONNECTING) {
+    if (room.connecting) {
         companion_copy(subtitle, sizeof subtitle, "正在连接对讲房…");
     } else if (has_local_pw) {
         snprintf(subtitle, sizeof subtitle, "密码:%s  %s",
@@ -156,7 +146,7 @@ void companion_project_room_active(companion_ui_state_t *st)
     size_t item_count = 0U;
     if (st->member_cache_count == 0U) {
         items[item_count++] = (xiaotai_view_item_t){
-            .label = snap->room.state == XIAOTAI_UI_SESSION_ACTIVE ? "房间已连接" : "正在加入房间",
+            .label = room.connected ? "房间已连接" : "正在加入房间",
             .detail = snap->ptt ? "本机发言中" : "按住对讲键说话",
             .icon = XIAOTAI_ICON_GROUP,
         };
@@ -178,7 +168,7 @@ void companion_project_room_active(companion_ui_state_t *st)
     }
 
     size_t n_act = 0U;
-    if (snap->room.state == XIAOTAI_UI_SESSION_ACTIVE) {
+    if (room.connected) {
         actions[n_act++] = (xiaotai_view_action_t){
             .label = snap->ptt ? "松开结束" : "按住说话",
             .icon = snap->ptt ? XIAOTAI_ICON_MIC : XIAOTAI_ICON_SOUND,
@@ -228,9 +218,7 @@ void companion_project_room_active(companion_ui_state_t *st)
         .item_count = item_count,
         .actions = actions,
         .action_count = n_act,
-        .timer_mode = (snap->room.state == XIAOTAI_UI_SESSION_ACTIVE)
-                          ? (uint8_t)XIAOTAI_TIMER_ELAPSED
-                          : (uint8_t)XIAOTAI_TIMER_NONE,
+        .timer_mode = room.connected ? (uint8_t)XIAOTAI_TIMER_ELAPSED : (uint8_t)XIAOTAI_TIMER_NONE,
         .timer_s = (int32_t)snap->room.elapsed_s,
         .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
         .display = st->cfg.display,
