@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: MIT
+#include "xiaotai/app_start.h"
+#include "xiaotai/cloud_live.h"
+#include "xiaotai/ui_contract.h"
+#include "xiaotai/at.h"
+#include "xiaotai/port/os.h"
+#include "local.h"
+#include "live_process.h"
+#include "live_surface_io.h"
+#undef NDEBUG
+#include <assert.h>
+#include <string.h>
+
+static char trace[64];
+static unsigned count;
+static int64_t now;
+static xiaotai_err_t startup;
+static enum { NORMAL, SOFTWARE, OPEN_FAIL, INSTALL_FAIL, START_FAIL, SNAP_FAIL, TIMEOUT, LOOP_FAIL } mode;
+static void record(char c) { assert(count + 1 < sizeof(trace)); trace[count++] = c; trace[count] = 0; }
+static int fill(void *ctx, const xiaotai_ui_surface_buffer_t *dst,
+                const xiaotai_ui_surface_rect_t *rect, uint32_t color)
+{
+    assert(ctx == &count && !dst && !rect && !color);
+    return 0;
+}
+static int open_surface(xiaotai_ui_surface_t *out)
+{
+    record('O');
+    if (mode == OPEN_FAIL) return -1;
+    out->ctx = &count;
+    if (mode != SOFTWARE) out->accel.fill = fill;
+    return 0;
+}
+static xiaotai_err_t install(const xiaotai_ui_surface_t *s, xiaotai_live_video_generation_fn gen,
+                             xiaotai_live_video_copy_fn copy)
+{
+    record('I');
+    assert(s->ctx == &count && !s->accel.blit && !gen && !copy);
+    if (mode == SOFTWARE) assert(!s->accel.fill);
+    else assert(s->accel.fill && !s->accel.fill(s->ctx, NULL, NULL, 0));
+    return mode == INSTALL_FAIL ? XIAOTAI_FAIL : XIAOTAI_OK;
+}
+static void uninstall(void) { record('U'); }
+static void close_surface(void) { record('C'); }
+void xiaotai_app_start(const char *url, void (*boot)(void))
+{
+    static const live_surface_io_t io = {
+        .open = open_surface, .install = install, .uninstall = uninstall, .close = close_surface,
+    };
+    assert(!boot);
+    record(url ? 'A' : 'a');
+    startup = xt_live_install_surface(&io);
+    if (url && mode != OPEN_FAIL)
+        assert(xt_live_install_surface(&io) == XIAOTAI_ERR_INVALID_STATE);
+    if (mode == START_FAIL) startup = XIAOTAI_FAIL;
+}
+xiaotai_err_t xiaotai_live_start_last_error(void) { return startup; }
+int64_t xiaotai_time_us(void) { return now; }
+void xiaotai_delay_ms(uint32_t ms) { assert(ms == 2); now += 2000000; }
+xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out)
+{
+    record('S');
+    if (mode == TIMEOUT) return XIAOTAI_ERR_BUSY;
+    if (mode == SNAP_FAIL) return XIAOTAI_FAIL;
+    out->revision = 1;
+    return XIAOTAI_OK;
+}
+void live_local_layout(bool portrait) { assert(portrait); record('L'); }
+void live_local_tick(void) { record('T'); }
+void live_local_shutdown(void) { record('Q'); }
+void xiaotai_framework_reset(void) { record('F'); }
+void xiaotai_live_start_reset(void) { record('R'); }
+static void station_close(void) { record('N'); }
+void xiaotai_at_reset(void) { record('X'); }
+static int run(const void *context, void (*tick)(void))
+{
+    assert(context == &count);
+    tick();
+    return mode == LOOP_FAIL;
+}
+static void check(xiaotai_app_process_t hooks, int rc, const char *expected)
+{
+    count = 0;
+    trace[0] = 0;
+    assert(xiaotai_app_run_process(&hooks) == rc);
+    assert(!strcmp(trace, expected));
+}
+int main(void)
+{
+    xiaotai_app_process_t hooks = {.url = "test", .portrait = true, .context = &count};
+    assert(xiaotai_app_run_process(NULL) == 78 && !count);
+    check(hooks, 78, "");
+    hooks.station_close = station_close;
+    check(hooks, 78, "");
+    hooks.probe = true;
+    check(hooks, 0, "LaSQFRNX");
+    hooks.probe = false;
+    hooks.offline = true;
+    hooks.foreground = run;
+    check(hooks, 0, "LaSTQFRNX");
+    hooks.offline = false;
+    check(hooks, 0, "LAOISTQUCFRNX");
+    const xt_process_t launcher = {
+        .url = hooks.url, .portrait = hooks.portrait, .context = hooks.context,
+        .foreground = run, .station_close = station_close,
+    };
+    count = 0;
+    assert(!xt_live_process(&launcher));
+    assert(!strcmp(trace, "LAOISTQUCFRNX"));
+    mode = SOFTWARE;
+    check(hooks, 0, "LAOISTQUCFRNX");
+    mode = OPEN_FAIL;
+    check(hooks, 75, "LAOQFRNX");
+    mode = INSTALL_FAIL;
+    check(hooks, 75, "LAOIQCFRNX");
+    mode = START_FAIL;
+    check(hooks, 75, "LAOIQUCFRNX");
+    mode = SNAP_FAIL;
+    check(hooks, 75, "LAOISQUCFRNX");
+    mode = TIMEOUT;
+    check(hooks, 75, "LAOISQUCFRNX");
+    mode = LOOP_FAIL;
+    check(hooks, 75, "LAOISTQUCFRNX");
+    return 0;
+}

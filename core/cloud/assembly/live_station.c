@@ -2,18 +2,39 @@
 /* Local authorization and presentation stay on the business owner. */
 #include "live_station.h"
 #include "xiaotai/framework.h"
-#include "xiaotai/live_assembly.h"
+
+static xiaotai_station_service_t station;
+
+xiaotai_err_t xiaotai_live_station_bind(const xiaotai_station_service_t *service)
+{
+    if (!service || !service->profiles || !service->row || !service->submit || !service->retry)
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (station.profiles || xiaotai_framework_active()) return XIAOTAI_ERR_INVALID_STATE;
+    station = *service;
+    return XIAOTAI_OK;
+}
+
+/* Seal the choice before boot callbacks, even if startup later fails. */
+void live_station_start(const xiaotai_station_service_t *defaults)
+{
+    if (!station.profiles) station = *defaults;
+}
+
+void live_station_reset(void)
+{
+    station = (xiaotai_station_service_t){0};
+}
 
 static xiaotai_err_t submit(const xiaotai_ui_request_t *q, const xiaotai_ui_wifi_profile_t *p)
 {
     switch (q->action) {
     case XIAOTAI_UI_NETWORK_RETRY:
-        return xiaotai_net_live_retry();
+        return station.retry();
     case XIAOTAI_UI_WIFI_SCAN:
-        return xiaotai_net_live_profile_submit(0, 0, NULL);
+        return station.submit(0, 0, NULL);
     case XIAOTAI_UI_WIFI_PROFILE:
         if (!q->value) return XIAOTAI_ERR_INVALID_ARG;
-        return xiaotai_net_live_profile_submit(q->generation, q->value, p);
+        return station.submit(q->generation, q->value, p);
     default:
         return XIAOTAI_ERR_INVALID_ARG;
     }
@@ -21,7 +42,7 @@ static xiaotai_err_t submit(const xiaotai_ui_request_t *q, const xiaotai_ui_wifi
 
 static xiaotai_err_t station_read(live_station_t *out)
 {
-    xiaotai_err_t err = xiaotai_net_live_profiles(&out->wifi, &out->link);
+    xiaotai_err_t err = station.profiles(&out->wifi, &out->link);
     if (err) return err;
     int16_t dbm = out->link.rssi_dbm;
     if (!out->link.connected)
@@ -41,7 +62,7 @@ static void changed(const xiaotai_event_t *event, void *context)
 void live_station_install(xiaotai_live_system_hooks_t *hooks)
 {
     hooks->station_read = station_read;
-    hooks->station_row = xiaotai_net_live_profile_row;
+    hooks->station_row = station.row;
     hooks->station_submit = submit;
 }
 

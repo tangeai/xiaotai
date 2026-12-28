@@ -5,7 +5,7 @@
  * the bare-metal core/cloud/src probe and the desk business library. */
 #include "live_start.h"
 #if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
-#include "live_process.h"
+#include "live_surface_io.h"
 #endif
 
 #include "xiaotai/live_provider.h"
@@ -740,6 +740,9 @@ void xiaotai_live_start_reset(void)
     memset(s_url, 0, sizeof(s_url));
     if (!xiaotai_framework_active()) {
         release_assembly();
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+        live_station_reset();
+#endif
         s_start_called = false;
     }
     s_last_err = XIAOTAI_OK;
@@ -790,7 +793,15 @@ static void start_application(const char *url, void (*boot)(void))
     s_video_bound = has_video;
 
 #if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
-    if (startup_failed("xt_live_install_surface", xt_live_install_surface())) return;
+    const live_surface_io_t io = {
+        .open = xiaotai_live_surface_open,
+        .install = xiaotai_live_ui_surface_install,
+        .uninstall = xiaotai_live_ui_surface_uninstall,
+        .close = xiaotai_live_surface_close,
+        .generation = xiaotai_live_business_video_generation,
+        .copy = xiaotai_media_live_video_copy,
+    };
+    if (startup_failed("xt_live_install_surface", xt_live_install_surface(&io))) return;
 #endif
 
     /* Step 5: Install L4a network snapshot and media pump callbacks into L2 business. */
@@ -898,6 +909,14 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
     }
     atomic_store(&cloud_boot_health, 0U);
     s_start_called = true;
+#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
+    live_station_start(&(xiaotai_station_service_t){
+        .profiles = xiaotai_net_live_profiles,
+        .row = xiaotai_net_live_profile_row,
+        .submit = xiaotai_net_live_profile_submit,
+        .retry = xiaotai_net_live_retry,
+    });
+#endif
     if (!s_options.ui_app) (void)xiaotai_live_options_resolve(NULL, &s_options);
     start_application(url, boot);
     if (s_last_err != XIAOTAI_OK && !xiaotai_framework_active()) release_assembly();
