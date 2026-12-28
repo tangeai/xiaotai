@@ -226,6 +226,30 @@ NOT_SUPPORTED，调用方可改用原格式重试，不能用旧格式解释新�
 仅将紧排 NV12 交给无行距字段的相机帧。界面装配处按表面契约显式选择像素格式，
 不在芯片、HAL 和 UI 之间直接转换枚举值。
 
+### 可选的 JPEG 编码质量
+
+沿用发现协议 1.8.0 的 codec（ID 35），`codec.h` 的族版本升至 1.2.0。
+`XIAOTAI_CODEC_JPEG_QUALITY`（128）是控制位，不能传入 mode。⑤ 先检查描述长度、
+族主版本 1、次版本至少 2、正的单缓冲字节上限、JPEG_ENCODE（1）及质量位，
+再检查非空操作表的 ops_size 覆盖 `xiaotai_codec_jpeg_ops_t`（八个函数指针）。
+首成员 stream 为原七项表，须有 open、submit、wait、cancel、close，末项为 open_jpeg。
+描述或非空表过短返回 INVALID_SIZE。入口、能力、版本或必需函数缺失时，按
+NOT_SUPPORTED 处理，不读取不存在的尾项。原 open 的默认行为不变，旧端口无需
+链接新符号。要求指定质量时不能静默改用默认值。
+
+- `open_jpeg(config, quality, out, alignment)` 在任务中同步打开一路编码流。
+  config 沿用 32 字节前缀，mode 仅为 JPEG_ENCODE，format 为 YUYV，宽高为正，
+  宽为偶数，采样参数为零。quality 为 1–100 的整数，越大质量越高，流存续期间固定。
+  每帧输出一个完整的基线 JPEG（4:2:0），质量值不保证特定压缩率或跨端口逐字节一致。
+- 空指针、模式错误、尺寸非法、采样参数非零或质量越界返回 INVALID_ARG；
+  配置过短、紧排输入字节数 2 × 宽 × 高溢出或超过 limit 返回 INVALID_SIZE。
+  不支持的格式、合法尺寸或质量组合返回 NOT_SUPPORTED。资源冲突返回 BUSY，
+  暂存区预留失败返回 NO_MEM。失败回收部分资源且不改写两个输出。
+- 成功时端口已复制配置并预留所需暂存区，返回唯一流及地址对齐要求。调用方自备
+  输入和输出，按下文的流规则在同一实例上串行提交、回收和关闭，禁止与关闭竞争。
+  reference 为空，输出不足时作业结果为 INVALID_SIZE，produced 为零。即使同步编码，
+  也须 wait 或 cancel 成功后才归还缓冲区，超时仍持有借用，有未收回作业时关闭返回 BUSY。
+
 ### 可选的流控制和独立触摸
 
 发现协议 1.4 新增触摸 ID。流接口仍使用原来的七个函数。控制位不传给 `open`。
