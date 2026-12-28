@@ -238,7 +238,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
 }
 
 static xiaotai_signal_t delivered, stopped, frame;
-static Event events[144 + 3 * 4 + 16 + 32 + 5 * 4 + 19 * 3], last; /* Includes offline and online pool checks. */
+static Event events[144 + 3 * 4 + 16 + 32 + 5 * 4 + 19 * 3 + 7 * 3], last; /* Includes session pool checks. */
 static atomic_uint published;
 static unsigned consumed;
 static xiaotai_signal_t dialing, resume, tick;
@@ -2331,6 +2331,55 @@ static void video_pool_cases(Session *s, const CS(login_fields) *login)
     online_pool_cases(s, login, f);
 }
 
+static void session_pool_cases(CS(session_options) options, const CS(login_fields) *login)
+{
+    const CS(profile_scene) scene = {XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE, CODEC(PCMA), CODEC(PCMA),
+                                     CODEC(UNKNOWN), CODEC(UNKNOWN)};
+    CS(profile_fields) fields = {.version = "3.0.0", .chip = "model", .board = "board",
+                                 .stream = scene, .call = scene, .voip = scene};
+    Session *s = NULL;
+    options.rtc_video_rx_pool = XIAOTAI_CLOUD_SERVICE_RTC_VIDEO_RX_POOL_DISABLED;
+    assert(!CS(session_create)(&options, &s));
+    options.rtc_video_rx_pool = UINT8_MAX; /* The running session owns its copy. */
+    assert(!CS(session_login)(s, login, 500));
+    expected_profiles = "\"profiles\":";
+    assert(!CS(profile)(s, &fields));
+    listen_pool(s, 91, false);
+
+    const unsigned before = atomic_load(&mock_video_pool_attempts);
+    assert(!CS(rtc_start)(s, RTC(LISTEN), 92));
+    expect(92, RTC(READY));
+    fields.call.down_video = CODEC(MJPEG);
+    fields.stream.up_video = CODEC(H264);
+    assert(!CS(profile)(s, &fields));
+    assert(!cfg.video_pool.storage && atomic_load(&mock_video_pool_attempts) == before);
+    finish(s, 92);
+    listen_pool(s, 93, false);
+
+    assert(!CS(session_login)(s, login, 500));
+    failed_start = true;
+    assert(!CS(rtc_start)(s, RTC(LISTEN), 94));
+    expect(94, RTC(ENDED));
+    assert(last.result == XIAOTAI_ERR_NO_MEM);
+    expect(94, RTC(CLOSED));
+    idle(s, 94);
+    failed_start = false;
+    assert(atomic_load(&mock_video_pool_attempts) == before);
+    listen_pool(s, 95, false);
+    assert(!CS(session_destroy)(&s));
+
+    /* Unknown values follow the default, including explicit scene withdrawals. */
+    assert(!CS(session_create)(&options, &s));
+    assert(!CS(session_login)(s, login, 500));
+    listen_pool(s, 96, true);
+    fields.voip.up_video = fields.voip.down_video = CODEC(NONE);
+    fields.call = fields.stream = fields.voip;
+    assert(!CS(profile)(s, &fields));
+    listen_pool(s, 97, false);
+    expected_profiles = NULL;
+    assert(!CS(session_destroy)(&s));
+}
+
 static void bridge_cases(Session *s)
 {
     uint8_t data[2048] = {42};
@@ -3728,6 +3777,7 @@ void cloud_extension_test(const char *only)
     run_split_and_oom_cases(s);
     video_pool_cases(s, &login);
     domain_room_cases(s);
+    session_pool_cases(options, &login);
 
     /* Server binding code exp passthrough (expires_in + 40901 reuse without reset + expired rejection). */
     Session *bs = NULL;
