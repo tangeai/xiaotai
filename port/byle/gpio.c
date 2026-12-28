@@ -9,6 +9,9 @@
 #endif
 
 #include "byle_gpio.h"
+#if defined(XIAOTAI_BYLE_BLE_PROVISION) && XIAOTAI_BYLE_BLE_PROVISION
+#include "ble_gatt_internal.h"
+#endif
 #if defined(XIAOTAI_BYLE_PCM) && XIAOTAI_BYLE_PCM
 #include "pcm_internal.h"
 #endif
@@ -143,6 +146,9 @@ const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
         .ops_size = sizeof(ops), .ops = &ops,
     };
     if (id == XIAOTAI_CHIP_DISCOVERY) return &discovery;
+#if defined(XIAOTAI_BYLE_BLE_PROVISION) && XIAOTAI_BYLE_BLE_PROVISION
+    if (id == XIAOTAI_CHIP_BLE_PROVISION) return byle_ble_provision_cap();
+#endif
 #if defined(XIAOTAI_BYLE_PCM) && XIAOTAI_BYLE_PCM
     if (id == XIAOTAI_CHIP_PCM) return byle_pcm_cap();
 #endif

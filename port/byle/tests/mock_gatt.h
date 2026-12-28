@@ -17,8 +17,7 @@ extern int modules, config_le_gatt_server_num;
 typedef uint16_t (*att_read_callback_t)(uint16_t, uint16_t, uint16_t, uint8_t *, uint16_t);
 typedef int (*att_write_callback_t)(uint16_t, uint16_t, uint16_t, uint16_t, uint8_t *, uint16_t);
 typedef void (*btstack_packet_handler_t)(uint8_t, uint16_t, uint8_t *, uint16_t);
-extern void *OSTCBCur[1];
-#define OS_CPU_ID 0
+#include "mock_time.h"
 void uCOS_ENTER_CRITICAL(void);
 void uCOS_EXIT_CRITICAL(void);
 uint16_t sys_timer_add(void *, void (*)(void *), uint32_t);
