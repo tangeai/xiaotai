@@ -64,7 +64,7 @@ void dvp_route_release(const dvp_route_t *r)
     if (r->xclk >= 0) pins[r->xclk] = timers[r->timer] = channels[r->channel] = false;
 }
 #endif
-static controller i2c[BUS_PORTS], spi[BUS_PORTS];
+static controller spi[BUS_PORTS];
 static int manage(controller *c)
 {
     if (!c->initialized) {
@@ -89,33 +89,14 @@ static int leave(controller *c, bus_budget b, int err)
     xiaotai_mutex_unlock(&c->lock);
     return expired(b) ? XIAOTAI_ERR_TIMEOUT : err;
 }
-#if defined(BUS_DVP_CAPTURE) && defined(BUS_CSI_QUEUE)
-/* The host sensor shares the same lock as transfers and last-close. */
-static bool dvp_pinned[BUS_PORTS];
-bool dvp_controller_exists(uint32_t port) { return port < BUS_PORTS; }
-
-int dvp_bus_begin(uint32_t port, uint32_t ms)
+#ifdef BUS_I2C_SHARED
+void bus_release_i2c_pins(uint32_t sda, uint32_t scl)
 {
-    controller *c = &i2c[port];
-    int err = bus_registry_lock();
-    if (err) return err;
-    bool ready = c->initialized;
-    bus_registry_unlock();
-    if (!ready) return XIAOTAI_ERR_INVALID_STATE;
-    err = enter(c, budget_start(ms));
-    if (err) return err;
-    if (c->refs) return XIAOTAI_OK;
-    xiaotai_mutex_unlock(&c->lock);
-    return XIAOTAI_ERR_INVALID_STATE;
+    pins[sda] = pins[scl] = false;
 }
-
-void dvp_bus_end(uint32_t port, bool bound)
-{
-    dvp_pinned[port] = bound;
-    xiaotai_mutex_unlock(&i2c[port].lock);
-}
-#endif
-
+#else
+// Base-only providers retain their fixed, assembly-owned routes.
+static controller i2c[BUS_PORTS];
 static int i_open(uint32_t port, uint32_t hz, xiaotai_i2c_t **out)
 {
     if (!out || !hz)
@@ -156,12 +137,6 @@ static int i_close(xiaotai_i2c_t *d)
     controller *c = i2c + d->port;
     if (!xiaotai_mutex_lock(&c->lock, 0))
         return XIAOTAI_ERR_BUSY;
-#if defined(BUS_DVP_CAPTURE) && defined(BUS_CSI_QUEUE)
-    if (c->refs == 1 && dvp_pinned[d->port]) {
-        xiaotai_mutex_unlock(&c->lock);
-        return XIAOTAI_ERR_BUSY;
-    }
-#endif
     int err = c->refs == 1 ? bus_i2c_stop(d->port) : 0;
     if (!err) {
         c->refs--;
@@ -185,6 +160,7 @@ static int i_transfer(xiaotai_i2c_t *d, uint32_t addr, const uint8_t *tx, uint32
     return leave(c, b, bus_i2c_io(d, addr, tx, n, rx, m, b));
 }
 const xiaotai_i2c_ops_t bus_i2c = {i_open, i_transfer, i_close};
+#endif
 static int s_open(uint32_t port, uint32_t cs, uint32_t mode, uint32_t hz, xiaotai_spi_t **out)
 {
     bool external = cs == XIAOTAI_SPI_CS_EXTERNAL;

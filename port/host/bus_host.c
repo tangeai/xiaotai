@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "bus_internal.h"
+#include "i2c_internal.h"
 #include "bus_host.h"
 #include "csi_internal.h"
+#include "dvp_internal.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -32,35 +33,43 @@ void bus_host_i2c(uint32_t port, bus_responder fn)
     if (port < BUS_PORTS)
         responders[port] = fn;
 }
-enum wire_state { CLOSED, OPEN, BOUND };
-static atomic_int wire_state[BUS_PORTS];
-
-int bus_i2c_start(uint32_t port)
-{
-    wire_state[port] = OPEN;
-    return XIAOTAI_OK;
-}
-int bus_i2c_stop(uint32_t port)
-{
-    int state = OPEN;
-    return atomic_compare_exchange_strong(&wire_state[port], &state, CLOSED) ? XIAOTAI_OK : XIAOTAI_ERR_BUSY;
-}
-
 int csi_device_prepare(uint32_t port, uint32_t hz, bool bind)
 {
-    if (port >= BUS_PORTS) return XIAOTAI_ERR_NOT_FOUND;
-    if (wire_state[port] == CLOSED) return XIAOTAI_ERR_INVALID_STATE;
-    if (hz != 100000 && hz != 400000) return XIAOTAI_ERR_NOT_SUPPORTED;
-    if (!bind) return XIAOTAI_OK;
-    int state = OPEN;
-    return atomic_compare_exchange_strong(&wire_state[port], &state, BOUND) ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
+    int err = i2c_csi_begin(port);
+    if (err) return err;
+    if (hz != 100000 && hz != 400000) err = XIAOTAI_ERR_NOT_SUPPORTED;
+    i2c_csi_end(port, !err && bind);
+    return err;
 }
-int bus_i2c_io(xiaotai_i2c_t *d, uint32_t addr, const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t m,
-               bus_budget b)
+
+bool dvp_controller_exists(uint32_t port) { return port < BUS_PORTS; }
+
+bool i2c_valid_pin(uint32_t pin) { return pin < BUS_PINS; }
+
+int i2c_default_route(uint32_t port, xiaotai_i2c_config_t *r)
 {
-    bus_responder fn = responders[d->port];
-    return fn ? fn(addr, tx, n, rx, m, remaining(b)) : XIAOTAI_ERR_INVALID_RESPONSE;
+    r->sda = 2 * port;
+    r->scl = r->sda + 1;
+    return 0;
 }
+int i2c_start(const xiaotai_i2c_config_t *r) { (void)r; return 0; }
+int i2c_stop(uint32_t port) { (void)port; return 0; }
+int i2c_attach(uint32_t port, bus_i2c_device *d) { (void)port; (void)d; return 0; }
+int i2c_detach(bus_i2c_device *d) { (void)d; return 0; }
+int i2c_wire(uint32_t port, const bus_i2c_device *d, const uint8_t *tx, uint32_t n,
+             uint8_t *rx, uint32_t m, uint32_t ms)
+{
+    bus_responder fn = responders[port];
+    return fn ? fn(d->address, tx, n, rx, m, ms) : XIAOTAI_ERR_INVALID_RESPONSE;
+}
+int i2c_ping(uint32_t port, uint32_t addr, uint32_t hz, uint32_t ms)
+{
+    const bus_i2c_device dev = {addr, hz, NULL};
+    int err = i2c_wire(port, &dev, NULL, 0, NULL, 0, ms);
+    return err == XIAOTAI_ERR_INVALID_RESPONSE ? XIAOTAI_ERR_NOT_FOUND : err;
+}
+bool i2c_idle(const xiaotai_i2c_config_t *r) { (void)r; return true; }
+int i2c_reset(uint32_t port) { (void)port; return 0; }
 int bus_spi_add(xiaotai_spi_t *d, bool first)
 {
     (void)first;

@@ -35,6 +35,20 @@ if(ESP_PLATFORM)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_CAMERA_DVP=1 BUS_DVP_CAPTURE=1)
         return()
     endif()
+    if(COMPONENT_NAME STREQUAL "xiaotai_i2c_backend")
+        idf_component_register(
+            SRCS "${dir}/esp-idf/i2c_native.c"
+            PRIV_INCLUDE_DIRS "${dir}/include" "${dir}/common" "${dir}/esp-idf/include"
+            PRIV_REQUIRES esp_driver_i2c esp_driver_gpio freertos)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_I2C_SHARED=1)
+        idf_build_get_property(build_components BUILD_COMPONENTS)
+        if(IDF_TARGET STREQUAL "esp32s3" AND "xiaotai_dvp_backend" IN_LIST build_components)
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_DVP_CAPTURE=1)
+        elseif(IDF_TARGET STREQUAL "esp32p4" AND "espressif__esp_video" IN_LIST build_components)
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_CAMERA_CSI=1 BUS_CSI_QUEUE=1)
+        endif()
+        return()
+    endif()
     if(COMPONENT_NAME STREQUAL "xiaotai_panel_backend")
         # A private IDF static library. No exported include directory, definitions
         # or native compile options on the port (in particular mqtt.c) or HAL.
@@ -72,8 +86,12 @@ if(ESP_PLATFORM)
     if(IDF_TARGET MATCHES "^(esp32s3|esp32p4)$")
         set(cache_priv_requires esp_mm esp_psram)
     endif()
+    # Keep i2c_shared.c after its consumer chip.c in the archive. A second
+    # extraction pass places it between the Xtensa MQTT wrapper and outbox,
+    # turning the direct call verified by mqtt_link.py into a long call.
     idf_component_register(
-        SRCS "${dir}/common/panel.c" "${dir}/common/bus.c" "${dir}/common/chip.c" "${dir}/esp-idf/bus_idf.c" "${dir}/esp-idf/pins_idf.c"
+        SRCS "${dir}/common/panel.c" "${dir}/common/bus.c" "${dir}/common/chip.c"
+             "${dir}/common/i2c_shared.c" "${dir}/esp-idf/bus_idf.c" "${dir}/esp-idf/pins_idf.c"
              "${dir}/esp-idf/os.c" "${dir}/esp-idf/mem.c" "${dir}/esp-idf/sys.c" "${dir}/esp-idf/diag.c"
              "${dir}/esp-idf/kv_nvs.c" "${dir}/esp-idf/kv_ro_idf.c" "${dir}/esp-idf/digest.c" "${dir}/esp-idf/clock.c"
              "${dir}/esp-idf/mem_diag.c" "${dir}/esp-idf/console.c" "${dir}/esp-idf/log.c"
@@ -84,12 +102,14 @@ if(ESP_PLATFORM)
         INCLUDE_DIRS "${dir}/include" "${dir}/esp-idf/include"
         PRIV_INCLUDE_DIRS "${dir}/common"
         REQUIRES freertos heap log
-        PRIV_REQUIRES esp_driver_i2c esp_driver_spi esp_driver_gpio esp_driver_ledc pthread
+        PRIV_REQUIRES esp_driver_spi esp_driver_gpio esp_driver_ledc pthread
                       esp_timer esp_hw_support esp_system esp_app_format nvs_flash mbedtls lwip spi_flash
                       http_parser esp_partition app_update bootloader_support esp_driver_uart esp_driver_usb_serial_jtag esp_http_client
-                      xiaotai_panel_backend xiaotai_pcm_backend ${cache_priv_requires})
+                      xiaotai_panel_backend xiaotai_pcm_backend xiaotai_i2c_backend ${cache_priv_requires})
     set_property(SOURCE "${dir}/common/bus.c" "${dir}/common/chip.c"
                  APPEND PROPERTY COMPILE_DEFINITIONS BUS_SPI_PANEL=1)
+    set_property(SOURCE "${dir}/common/i2c_shared.c" "${dir}/common/bus.c" "${dir}/common/chip.c"
+                 APPEND PROPERTY COMPILE_DEFINITIONS BUS_I2C_SHARED=1)
     if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE)
         partition_table_get_partition_info(slot0 "--partition-type app --partition-subtype ota_0" "size")
         partition_table_get_partition_info(slot1 "--partition-type app --partition-subtype ota_1" "size")
@@ -111,7 +131,7 @@ if(ESP_PLATFORM)
     endif()
     if(IDF_TARGET STREQUAL "esp32s3" AND "xiaotai_dvp_backend" IN_LIST build_components)
         idf_component_optional_requires(PRIVATE xiaotai_dvp_backend)
-        set_property(SOURCE "${dir}/common/chip.c" "${dir}/common/bus.c" "${dir}/esp-idf/bus_idf.c"
+        set_property(SOURCE "${dir}/common/chip.c" "${dir}/common/bus.c" "${dir}/common/i2c_shared.c"
                      APPEND PROPERTY COMPILE_DEFINITIONS BUS_CAMERA_DVP=1 BUS_DVP_CAPTURE=1)
         if("espressif__esp_new_jpeg" IN_LIST build_components)
             # Keep all native JPEG usage requirements away from mqtt.c.
@@ -130,7 +150,7 @@ if(ESP_PLATFORM)
         idf_component_get_property(i2c_lib esp_driver_i2c COMPONENT_LIB)
         include("${dir}/esp-idf/camera_csi.cmake")
         xiaotai_attach_csi(${COMPONENT_LIB} xiaotai_csi_backend ${video_lib} ${dma_lib} ${i2c_lib})
-        set_property(SOURCE "${dir}/common/chip.c" "${dir}/esp-idf/bus_idf.c"
+        set_property(SOURCE "${dir}/common/chip.c"
                      APPEND PROPERTY COMPILE_DEFINITIONS BUS_CAMERA_CSI=1 BUS_CSI_QUEUE=1)
     endif()
     if("espressif__esp-sr" IN_LIST build_components)
@@ -227,7 +247,7 @@ set(port_common common/clock_gate.c common/clock_ntp.c common/console_text.c com
 set(port_host common/pcm_stream.c host/pcm.c
     common/panel.c host/panel_host.c common/camera_csi.c host/camera_csi.c
     common/camera_dvp.c host/camera_dvp.c host/coprocessor.c host/cache.c
-    common/bus.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/kv_ro_host.c host/digest.c
+    common/bus.c common/i2c_shared.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/kv_ro_host.c host/digest.c
     host/clock.c host/console.c host/http.c host/mqtt.c host/scratch.c)
 find_package(Threads REQUIRED)
 find_package(JPEG QUIET)
@@ -239,7 +259,7 @@ function(xiaotai_port_host_library name)
     add_library(${name} STATIC ${port_host} ${port_common} ${ARGN})
     target_include_directories(${name} PUBLIC include host/include PRIVATE common)
     target_sources(${name} PRIVATE common/codec_stream.c host/codec_aec.c)
-    target_compile_definitions(${name} PRIVATE BUS_PCM=1 BUS_CODEC_AEC=1)
+    target_compile_definitions(${name} PRIVATE BUS_PCM=1 BUS_CODEC_AEC=1 BUS_I2C_SHARED=1)
     if(X264_FOUND)
         target_sources(${name} PRIVATE host/codec_h264.c)
         target_compile_definitions(${name} PRIVATE BUS_CODEC_H264=1)

@@ -72,7 +72,11 @@ static const xiaotai_chip_cap_t caps[] = {
 #elif defined(BUS_CAMERA_DVP) || defined(BUS_CAMERA_CSI)
     BUS(CAMERA, XIAOTAI_CAMERA_CAPTURE, IDF_CAMERA_LIMIT, bus_camera),
 #endif
+#ifdef BUS_I2C_SHARED
+    BUS(I2C, XIAOTAI_I2C_SHARED, BUS_BYTES, bus_i2c_shared),
+#else
     BUS(I2C, 0, BUS_BYTES, bus_i2c),
+#endif
 #ifdef BUS_SPI_PANEL
     BUS(SPI, XIAOTAI_SPI_PANEL, BUS_BYTES, bus_panel),
 #else

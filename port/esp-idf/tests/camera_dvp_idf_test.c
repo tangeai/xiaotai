@@ -70,15 +70,21 @@ bool xiaotai_mutex_lock(xiaotai_mutex_t *m, uint32_t ms)
     return true;
 }
 void xiaotai_mutex_unlock(xiaotai_mutex_t *m) { assert(locked == m); locked = NULL; }
-esp_err_t i2c_master_get_bus_handle(int p, i2c_master_bus_handle_t *out)
-{
-    assert(locked && p == 1);
-    *out = master ? (void *)&master : NULL;
-    return master ? ESP_OK : ESP_ERR_INVALID_STATE;
-}
 esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *c, i2c_master_bus_handle_t *o)
-{ (void)c; (void)o; abort(); }
-esp_err_t i2c_del_master_bus(i2c_master_bus_handle_t h) { (void)h; abort(); }
+{
+    assert(locked && !master && c->i2c_port == 1);
+    master = true;
+    *o = (void *)&master;
+    return ESP_OK;
+}
+esp_err_t i2c_del_master_bus(i2c_master_bus_handle_t h)
+{
+    assert(locked && master && h == (void *)&master);
+    master = false;
+    return ESP_OK;
+}
+int gpio_get_level(int pin) { (void)pin; return 1; }
+esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t bus) { (void)bus; abort(); }
 esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t h, const i2c_device_config_t *c,
                                     i2c_master_dev_handle_t *d) { (void)h; (void)c; (void)d; abort(); }
 esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t d) { (void)d; abort(); }
@@ -123,7 +129,10 @@ int main(void)
     uint32_t align = 77, pid = 88;
 #define OPEN() ops->open_dvp(&c, &a, &s, &align, &pid)
     assert(OPEN() == XIAOTAI_ERR_INVALID_STATE && !locked);
-    master = true;
+    const xiaotai_i2c_shared_ops_t *shared = xiaotai_chip_query(XIAOTAI_CHIP_I2C)->ops;
+    xiaotai_i2c_t *wire = NULL;
+    const xiaotai_i2c_config_t cfg = {sizeof(cfg), 1, 1, 2, 100000, 1};
+    assert(!shared->open_config(&cfg, &wire));
     fail_lock = true;
     assert(OPEN() == XIAOTAI_ERR_TIMEOUT && !inits);
     fail_lock = false;
@@ -175,7 +184,7 @@ int main(void)
     int probes = inits;
     assert(OPEN() == XIAOTAI_FAIL && inits == probes && !locked);
     assert(s == (void *)&a && align == 77 && pid == 88);
-    assert(bus_i2c_stop(1) == XIAOTAI_ERR_BUSY);
+    assert(shared->base.close(wire) == XIAOTAI_ERR_BUSY);
     deinit_error = 0;
     a.sensor_id = GC2145_PID;
     assert(!OPEN() && pid == GC2145_PID && !locked);
@@ -192,7 +201,10 @@ int main(void)
     assert(!bus_pwm.base.close(wave));
 #endif
     assert(!OPEN() && pid == GC0308_PID && !locked);
-    assert(bus_route_camera(NULL) == XIAOTAI_ERR_BUSY && bus_i2c_stop(1) == XIAOTAI_ERR_BUSY);
+    const xiaotai_i2c_config_t conflict = {sizeof(conflict), 0, 46, 10, 100000, 1};
+    xiaotai_i2c_t *other = NULL;
+    assert(shared->open_config(&conflict, &other) == XIAOTAI_ERR_BUSY && !other);
+    assert(bus_route_camera(NULL) == XIAOTAI_ERR_BUSY && shared->base.close(wire) == XIAOTAI_ERR_BUSY);
     xiaotai_buffer_t b = {.struct_size = sizeof(b)};
     xiaotai_loan_t *loan = NULL;
     const uint8_t *data = NULL;
@@ -221,14 +233,15 @@ int main(void)
     assert(io->close(s, 0) == XIAOTAI_ERR_TIMEOUT && stops == before);
     deinit_us = 2000;
     assert(io->close(s, 1) == XIAOTAI_ERR_TIMEOUT && stops == before + 1);
-    assert(bus_i2c_stop(1) == XIAOTAI_ERR_BUSY && POLL() == XIAOTAI_ERR_INVALID_STATE);
+    assert(shared->base.close(wire) == XIAOTAI_ERR_BUSY && POLL() == XIAOTAI_ERR_INVALID_STATE);
 #ifndef EXTERNAL_XCLK
     reset_error = ESP_FAIL;
     assert(io->close(s, UINT32_MAX) == XIAOTAI_FAIL && stops == before + 1);
     assert(bus_pwm.open_config(30, &pwm, &wave) == XIAOTAI_ERR_BUSY);
     reset_error = 0;
 #endif
-    assert(!io->close(s, UINT32_MAX) && stops == before + 1 && !bus_i2c_stop(1));
+    assert(!io->close(s, UINT32_MAX) && stops == before + 1 && !shared->base.close(wire));
+    assert(!shared->open_config(&cfg, &wire));
     deinit_us = 0;
     assert(!OPEN());
     fb.width--;
@@ -248,5 +261,6 @@ int main(void)
     bus_camera_route_t r = {.format = XIAOTAI_FORMAT_YUYV, .width = 320, .height = 240, .stride = 640};
     assert(!bus_route_camera(&r) && !io->open(&c, &s, &align));
     assert(OPEN() == XIAOTAI_ERR_BUSY && !io->close(s, 0) && !bus_route_camera(NULL));
+    assert(!shared->base.close(wire) && !master);
     return 0;
 }

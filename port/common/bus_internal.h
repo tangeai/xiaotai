@@ -37,9 +37,11 @@ struct xiaotai_spi {
     uint32_t port, cs, hz, mode;
     void *device;
 };
+#ifndef BUS_I2C_SHARED
 struct xiaotai_i2c {
     uint32_t port, hz;
 };
+#endif
 
 int bus_registry_lock(void);
 void bus_registry_unlock(void);
@@ -83,4 +85,5 @@ extern const xiaotai_gpio_ops_t bus_gpio;
 extern const xiaotai_kv_ro_ops_t bus_kv_ro;
 extern const xiaotai_pwm_config_ops_t bus_pwm;
 extern const xiaotai_i2c_ops_t bus_i2c;
+extern const xiaotai_i2c_shared_ops_t bus_i2c_shared;
 extern const xiaotai_spi_ops_t bus_spi;

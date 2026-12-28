@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Camera 1.4. Only the device half knows the native queue and interrupts. */
 #include "csi_internal.h"
+#include <stdatomic.h>
 #include "bus_internal.h"
 #include "xiaotai/port/mem.h"
 #ifdef BUS_CAMERA_CSI
@@ -29,7 +30,7 @@ static struct {
 
 bool csi_bound(void) { return q.prepared; }
 
-static int prepare(uint32_t endpoint, uint32_t port, uint32_t hz)
+static int prepare_device(uint32_t endpoint, uint32_t port, uint32_t hz)
 {
     if (endpoint) return XIAOTAI_ERR_NOT_FOUND;
     if (!hz) hz = 100000;
@@ -46,6 +47,17 @@ static int prepare(uint32_t endpoint, uint32_t port, uint32_t hz)
     q.hz = hz;
     q.prepared = true;
     return XIAOTAI_OK;
+}
+
+// One CSI endpoint can be requested on different controllers. The per-bus
+// locks alone cannot protect the initial binding across those controllers.
+static int prepare(uint32_t endpoint, uint32_t port, uint32_t hz)
+{
+    static atomic_flag preparing = ATOMIC_FLAG_INIT;
+    if (atomic_flag_test_and_set(&preparing)) return XIAOTAI_ERR_BUSY;
+    int err = prepare_device(endpoint, port, hz);
+    atomic_flag_clear(&preparing);
+    return err;
 }
 
 static int drain(uint32_t ms)

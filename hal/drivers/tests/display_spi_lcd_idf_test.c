@@ -16,7 +16,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "driver/i2c_master.h"
 #include "xiaotai/drivers/display_ili9342c.h"
 #include "xiaotai/drivers/display_st7789.h"
 #include "i2c_bus_esp.h"
@@ -121,7 +120,6 @@ void xiaotai_mem_free(void *ptr)
     free(ptr);
 }
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *bus) { (void)bus; return 100000u; }
-void *xiaotai_i2c_bus_native(xiaotai_i2c_bus_t *bus) { return bus; }
 
 static int pin_open(uint32_t pin, uint32_t dir, uint32_t initial, uint32_t ms, xiaotai_gpio_t **out)
 {
@@ -273,60 +271,31 @@ static int lcd_submit(xiaotai_spi_panel_t *p, const xiaotai_spi_panel_rect_t *r,
     return fake_submit(p, r, color, bytes, done, ctx);
 }
 
-esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus, const i2c_device_config_t *config,
-                                    i2c_master_dev_handle_t *out)
-{
-    (void)bus;
-    (void)config;
-    *out = (i2c_master_dev_handle_t)(uintptr_t)0x4001u;
-    ++s_hw.adds;
-    return ESP_OK;
-}
-
-esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t dev)
-{
-    ++s_hw.removes;
-    assert((uintptr_t)dev == 0x4001u && s_hw.removes <= s_hw.adds);
-    return s_hw.fail_remove ? ESP_FAIL : ESP_OK;
-}
-
-esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const uint8_t *tx, size_t tx_size,
-                                      uint8_t *rx, size_t rx_size, int timeout_ms)
-{
-    (void)dev;
-    (void)tx;
-    (void)tx_size;
-    (void)timeout_ms;
-    ++s_hw.reads;
-    if (s_hw.fail_touch && tx[0] == 0xa8) return ESP_ERR_TIMEOUT;
-    memset(rx, 0x11, rx_size);
-    return ESP_OK;
-}
-
 xiaotai_err_t xiaotai_i2c_bus_esp_add_device(xiaotai_i2c_bus_t *bus, uint8_t address, uint32_t hz, void **out_dev)
 {
-    const i2c_device_config_t cfg = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = address, .scl_speed_hz = hz,
-    };
-    i2c_master_dev_handle_t dev = NULL;
-    const esp_err_t err = i2c_master_bus_add_device(xiaotai_i2c_bus_native(bus), &cfg, &dev);
-    if (err != ESP_OK) return XIAOTAI_FAIL;
-    *out_dev = dev;
+    assert(bus && address == 0x38 && hz == 100000);
+    *out_dev = (void *)(uintptr_t)0x4001u;
+    ++s_hw.adds;
     return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_i2c_bus_esp_rm_device(xiaotai_i2c_bus_t *bus, void *dev)
 {
     (void)bus;
-    return i2c_master_bus_rm_device((i2c_master_dev_handle_t)dev) == ESP_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+    ++s_hw.removes;
+    assert((uintptr_t)dev == 0x4001u && s_hw.removes <= s_hw.adds);
+    return s_hw.fail_remove ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_i2c_bus_esp_transmit_receive(xiaotai_i2c_bus_t *bus, void *dev, const uint8_t *tx,
                                                    size_t tx_size, uint8_t *rx, size_t rx_size, int timeout_ms)
 {
     (void)bus;
-    return i2c_master_transmit_receive((i2c_master_dev_handle_t)dev, tx, tx_size, rx, rx_size, timeout_ms) == ESP_OK
-               ? XIAOTAI_OK : XIAOTAI_ERR_TIMEOUT;
+    assert((uintptr_t)dev == 0x4001u && tx_size == 1 && timeout_ms > 0);
+    ++s_hw.reads;
+    if (s_hw.fail_touch && tx[0] == 0xa8) return XIAOTAI_ERR_TIMEOUT;
+    memset(rx, 0x11, rx_size);
+    return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_board_spi_lcd_select(bool selected);

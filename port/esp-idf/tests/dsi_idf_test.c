@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host tests for port/esp-idf/dsi_idf.c (MIPI-DSI + LDO3 2.5V + DPI display
- * stream) and port/esp-idf/bus_idf.c (serialized I2C address probe for GT911
- * 0x5D/0x14 and ES7210 0x40..0x43). Compiled twice: default (DSI enabled) and
- * XIAOTAI_TEST_NO_MIPI_DSI (non-DSI targets such as ESP32-S3/C3/S31). */
+/* MIPI-DSI and LDO, with and without display capabilities. */
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -13,7 +10,6 @@
 
 #include "bus_idf.h"
 #include "bus_internal.h"
-#include "driver/i2c_master.h"
 #include "esp_attr.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_io.h"
@@ -25,35 +21,16 @@
 #include "xiaotai/port/dsi.h"
 #include "xiaotai/port/os.h"
 
-/* ----------------------------------------------------- minimal bus.c hooks */
-
 static pthread_mutex_t s_reg_lock = PTHREAD_MUTEX_INITIALIZER;
 int bus_registry_lock(void) { return pthread_mutex_lock(&s_reg_lock) == 0 ? XIAOTAI_OK : XIAOTAI_FAIL; }
 void bus_registry_unlock(void) { (void)pthread_mutex_unlock(&s_reg_lock); }
-int bus_pin_setup(uint32_t pin, uint32_t dir, uint32_t level) { (void)pin; (void)dir; (void)level; return 0; }
-int bus_pin_read(uint32_t pin, uint32_t *level) { (void)pin; *level = 0; return 0; }
-int bus_pin_write(uint32_t pin, uint32_t level) { (void)pin; (void)level; return 0; }
-int bus_pin_reset(uint32_t pin) { (void)pin; return 0; }
-int bus_watch(uint32_t pin, uint32_t edges, xiaotai_gpio_irq_t fn, void *ctx)
-{
-    (void)pin; (void)edges; (void)fn; (void)ctx;
-    return XIAOTAI_ERR_NOT_SUPPORTED;
-}
-int bus_unwatch(uint32_t pin, bus_budget b) { (void)pin; (void)b; return 0; }
-const bus_wave_limits_t bus_wave_limits = {0};
-int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *f, uint32_t *p)
-{
-    (void)d; (void)hz; (void)duty; (void)f; (void)p;
-    return XIAOTAI_ERR_NOT_SUPPORTED;
-}
-int bus_wave_stop(xiaotai_pwm_t *d) { (void)d; return 0; }
-static xiaotai_err_t stub_kv_ro_get_str(const char *p, const char *s, const char *k,
-                                        char *out, size_t cap, uint32_t ms)
-{
-    (void)p; (void)s; (void)k; (void)out; (void)cap; (void)ms;
-    return XIAOTAI_ERR_NOT_FOUND;
-}
-const xiaotai_kv_ro_ops_t bus_kv_ro = {stub_kv_ro_get_str};
+
+/* Other capabilities in the registry. */
+const xiaotai_gpio_ops_t bus_gpio = {0};
+const xiaotai_kv_ro_ops_t bus_kv_ro = {0};
+const xiaotai_pwm_config_ops_t bus_pwm = {0};
+const xiaotai_i2c_ops_t bus_i2c = {0};
+const xiaotai_spi_ops_t bus_spi = {0};
 
 /* ----------------------------------------------------- mock IDF DSI + LDO */
 
@@ -289,152 +266,6 @@ esp_err_t esp_lcd_panel_del(esp_lcd_panel_handle_t panel)
     s_dsi_mock.panel_inited = false;
     s_dsi_mock.done_cb = NULL;
     return ESP_OK;
-}
-
-/* ----------------------------------------------------- mock IDF I2C */
-
-static int s_i2c_bus_token, s_i2c_dev_token;
-static struct {
-    atomic_int active_ops;
-    atomic_bool hold_io;
-    atomic_bool io_entered;
-    bool ack_addr[128];
-    esp_err_t probe_override;
-    unsigned probe_calls;
-    unsigned io_calls;
-} s_i2c_mock;
-
-esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *bus_config, i2c_master_bus_handle_t *ret_bus_handle)
-{
-    assert(bus_config && ret_bus_handle);
-    *ret_bus_handle = (i2c_master_bus_handle_t)&s_i2c_bus_token;
-    return ESP_OK;
-}
-
-esp_err_t i2c_del_master_bus(i2c_master_bus_handle_t bus_handle)
-{
-    assert(bus_handle == (i2c_master_bus_handle_t)&s_i2c_bus_token);
-    return ESP_OK;
-}
-
-esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus_handle, const i2c_device_config_t *dev_config,
-                                    i2c_master_dev_handle_t *ret_handle)
-{
-    assert(bus_handle == (i2c_master_bus_handle_t)&s_i2c_bus_token && dev_config && ret_handle);
-    *ret_handle = (i2c_master_dev_handle_t)&s_i2c_dev_token;
-    return ESP_OK;
-}
-
-esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t handle)
-{
-    assert(handle == (i2c_master_dev_handle_t)&s_i2c_dev_token);
-    return ESP_OK;
-}
-
-static esp_err_t mock_i2c_txrx(void)
-{
-    assert(atomic_fetch_add(&s_i2c_mock.active_ops, 1) == 0);
-    atomic_store(&s_i2c_mock.io_entered, true);
-    while (atomic_load(&s_i2c_mock.hold_io)) xiaotai_delay_ms(1);
-    ++s_i2c_mock.io_calls;
-    atomic_fetch_sub(&s_i2c_mock.active_ops, 1);
-    return ESP_OK;
-}
-
-esp_err_t i2c_master_transmit(i2c_master_dev_handle_t dev, const uint8_t *tx, size_t n, int timeout_ms)
-{
-    (void)dev; (void)tx; (void)n; (void)timeout_ms;
-    return mock_i2c_txrx();
-}
-
-esp_err_t i2c_master_receive(i2c_master_dev_handle_t dev, uint8_t *rx, size_t m, int timeout_ms)
-{
-    (void)dev; (void)timeout_ms;
-    if (rx && m) memset(rx, 0x5A, m);
-    return mock_i2c_txrx();
-}
-
-esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const uint8_t *tx, size_t n,
-                                      uint8_t *rx, size_t m, int timeout_ms)
-{
-    (void)dev; (void)tx; (void)n; (void)timeout_ms;
-    if (rx && m) memset(rx, 0xA5, m);
-    return mock_i2c_txrx();
-}
-
-esp_err_t i2c_master_probe(i2c_master_bus_handle_t bus_handle, uint16_t address, int xfer_timeout_ms)
-{
-    assert(bus_handle == (i2c_master_bus_handle_t)&s_i2c_bus_token);
-    assert(address < 128 && xfer_timeout_ms >= 0);
-    /* Must NEVER overlap with an in-flight I2C transfer on the same bus. */
-    assert(atomic_fetch_add(&s_i2c_mock.active_ops, 1) == 0);
-    ++s_i2c_mock.probe_calls;
-    esp_err_t rc = s_i2c_mock.probe_override != ESP_OK
-                       ? s_i2c_mock.probe_override
-                       : (s_i2c_mock.ack_addr[address] ? ESP_OK : ESP_ERR_NOT_FOUND);
-    atomic_fetch_sub(&s_i2c_mock.active_ops, 1);
-    return rc;
-}
-
-/* ----------------------------------------------------- I2C probe tests */
-
-static void *inflight_io_worker(void *arg)
-{
-    xiaotai_i2c_t *bus = (xiaotai_i2c_t *)arg;
-    const xiaotai_i2c_ops_t *ops = xiaotai_chip_query(XIAOTAI_CHIP_I2C)->ops;
-    uint8_t tx = 0x10, rx = 0;
-    assert(ops->transfer(bus, 0x18, &tx, 1, &rx, 1, 1000) == XIAOTAI_OK);
-    return NULL;
-}
-
-static void test_i2c_probe(void)
-{
-    memset(&s_i2c_mock, 0, sizeof(s_i2c_mock));
-    assert(bus_route_i2c(1, 7, 8, BUS_I2C_SINGLE_MASTER) == XIAOTAI_OK);
-    const xiaotai_i2c_ops_t *i2c = xiaotai_chip_query(XIAOTAI_CHIP_I2C)->ops;
-    xiaotai_i2c_t *bus = NULL;
-    assert(i2c->open(1, 400000, &bus) == XIAOTAI_OK && bus != NULL);
-
-    /* Argument checks */
-    uint8_t found = 0xFF;
-    assert(bus_i2c_probe(NULL, 0x5D, 50) == XIAOTAI_ERR_INVALID_ARG);
-    assert(bus_i2c_probe(bus, 0x07, 50) == XIAOTAI_ERR_INVALID_ARG);
-    assert(bus_i2c_probe(bus, 0x78, 50) == XIAOTAI_ERR_INVALID_ARG);
-    const uint8_t gt911_addrs[] = {0x5D, 0x14};
-    assert(bus_i2c_probe_first(bus, NULL, 2, 50, &found) == XIAOTAI_ERR_INVALID_ARG && found == 0xFF);
-    assert(bus_i2c_probe_first(bus, gt911_addrs, 0, 50, &found) == XIAOTAI_ERR_INVALID_ARG);
-    assert(bus_i2c_probe_first(bus, gt911_addrs, 2, 50, NULL) == XIAOTAI_ERR_INVALID_ARG);
-
-    /* GT911 fallback 0x5D -> 0x14 */
-    s_i2c_mock.ack_addr[0x14] = true;
-    assert(bus_i2c_probe(bus, 0x5D, 50) == XIAOTAI_ERR_NOT_FOUND);
-    assert(bus_i2c_probe(bus, 0x14, 50) == XIAOTAI_OK);
-    assert(bus_i2c_probe_first(bus, gt911_addrs, 2, 100, &found) == XIAOTAI_OK && found == 0x14);
-
-    /* ES7210 scan 0x40..0x43 */
-    const uint8_t es7210_addrs[] = {0x40, 0x41, 0x42, 0x43};
-    found = 0xFF;
-    assert(bus_i2c_probe_first(bus, es7210_addrs, 4, 100, &found) == XIAOTAI_ERR_NOT_FOUND && found == 0xFF);
-    s_i2c_mock.ack_addr[0x42] = true;
-    assert(bus_i2c_probe_first(bus, es7210_addrs, 4, 100, &found) == XIAOTAI_OK && found == 0x42);
-
-    /* Timeout propagation */
-    s_i2c_mock.probe_override = ESP_ERR_TIMEOUT;
-    assert(bus_i2c_probe(bus, 0x42, 20) == XIAOTAI_ERR_TIMEOUT);
-    s_i2c_mock.probe_override = ESP_OK;
-
-    /* Concurrency lock: probe must wait/timeout instead of colliding with an in-flight I2C transfer */
-    atomic_store(&s_i2c_mock.hold_io, true);
-    atomic_store(&s_i2c_mock.io_entered, false);
-    pthread_t th;
-    assert(pthread_create(&th, NULL, inflight_io_worker, bus) == 0);
-    while (!atomic_load(&s_i2c_mock.io_entered)) xiaotai_delay_ms(1);
-    assert(bus_i2c_probe(bus, 0x14, 5) == XIAOTAI_ERR_TIMEOUT);
-    atomic_store(&s_i2c_mock.hold_io, false);
-    assert(pthread_join(th, NULL) == 0);
-    assert(bus_i2c_probe(bus, 0x14, 100) == XIAOTAI_OK);
-
-    assert(i2c->close(bus) == XIAOTAI_OK);
 }
 
 #ifndef XIAOTAI_TEST_NO_MIPI_DSI
@@ -705,7 +536,6 @@ static void test_non_dsi_target(void)
 
 int main(void)
 {
-    test_i2c_probe();
 #ifndef XIAOTAI_TEST_NO_MIPI_DSI
     test_dsi_and_ldo3();
     puts("port_dsi_idf: ok");

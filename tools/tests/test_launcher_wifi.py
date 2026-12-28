@@ -86,6 +86,7 @@ class LauncherWifiTest(unittest.TestCase):
                 (work / "xiaotai_board_gen.c").write_bytes(board_codegen.render(selected, gen.c_string))
                 subprocess.run([*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
                                 "-Ihal/include", "-Ihal/drivers/include", "-Iport/include",
+                                "-Ihal/drivers/assembly", "-Iport/esp-idf/include",
                                 "hal/adapters/network_wifi.c", recorder, "-o", exe], check=True, cwd=ROOT)
                 subprocess.run([exe, str(int(declared))], check=True)
 
@@ -110,6 +111,7 @@ void *xiaotai_mem_calloc(xiaotai_mem_kind_t kind, size_t n, size_t size)
 xiaotai_err_t xiaotai_i2c_bus_open(const xiaotai_i2c_bus_config_t *c, xiaotai_i2c_bus_t **out)
 {
     static int bus;
+    assert(xiaotai_output_query == xiaotai_chip_query);
     (void)c;
     *out = (xiaotai_i2c_bus_t *)&bus;
     return XIAOTAI_OK;

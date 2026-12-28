@@ -21,11 +21,11 @@ struct xiaotai_i2c_bus {
     int port;
     uint32_t hz;
     xiaotai_i2c_t *l7_bus;
-    const xiaotai_i2c_ops_t *i2c_ops;
+    const xiaotai_i2c_shared_ops_t *i2c_ops;
 };
 
 typedef struct {
-    struct xiaotai_i2c_bus *bus;
+    xiaotai_i2c_t *handle;
     uint8_t address;
 } host_i2c_dev_t;
 
@@ -98,10 +98,9 @@ static int host_i2c_responder(uint32_t addr, const uint8_t *tx, uint32_t n, uint
 }
 
 /* Bridge xiaotai_i2c_bus_esp_* onto L7 XIAOTAI_CHIP_I2C so the adapter is
- * exercised over port/common/bus.c's real per-controller lock. */
+ * exercised over port/common/i2c_shared.c's real per-controller lock. */
 int xiaotai_i2c_bus_port(const xiaotai_i2c_bus_t *bus) { return bus ? bus->port : -1; }
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *bus) { return bus ? bus->hz : 0u; }
-void *xiaotai_i2c_bus_native(xiaotai_i2c_bus_t *bus) { return bus; }
 
 xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *bus, uint8_t address)
 {
@@ -125,7 +124,7 @@ xiaotai_err_t xiaotai_i2c_bus_esp_add_device(xiaotai_i2c_bus_t *bus, uint8_t add
     assert(bus == &s_bus && out_dev && hz > 0u);
     host_i2c_dev_t *dev = calloc(1, sizeof(*dev));
     assert(dev);
-    dev->bus = bus;
+    assert(!bus->i2c_ops->open_device(bus->l7_bus, address, hz, &dev->handle));
     dev->address = address;
     ++s_sim.add_count;
     *out_dev = dev;
@@ -136,7 +135,7 @@ xiaotai_err_t xiaotai_i2c_bus_esp_rm_device(xiaotai_i2c_bus_t *bus, void *dev)
 {
     assert(bus == &s_bus && dev);
     host_i2c_dev_t *d = (host_i2c_dev_t *)dev;
-    assert(d->bus == bus);
+    assert(!bus->i2c_ops->base.close(d->handle));
     ++s_sim.rm_count;
     free(d);
     return XIAOTAI_OK;
@@ -148,7 +147,7 @@ xiaotai_err_t xiaotai_i2c_bus_esp_transmit(xiaotai_i2c_bus_t *bus, void *dev, co
     assert(bus == &s_bus && dev && tx && tx_size > 0u);
     host_i2c_dev_t *d = (host_i2c_dev_t *)dev;
     const uint32_t ms = timeout_ms > 0 ? (uint32_t)timeout_ms : 100u;
-    return bus->i2c_ops->transfer(bus->l7_bus, d->address, tx, (uint32_t)tx_size, NULL, 0u, ms);
+    return bus->i2c_ops->base.transfer(d->handle, d->address, tx, (uint32_t)tx_size, NULL, 0u, ms);
 }
 
 xiaotai_err_t xiaotai_i2c_bus_esp_transmit_receive(xiaotai_i2c_bus_t *bus, void *dev, const uint8_t *tx,
@@ -157,7 +156,7 @@ xiaotai_err_t xiaotai_i2c_bus_esp_transmit_receive(xiaotai_i2c_bus_t *bus, void 
     assert(bus == &s_bus && dev && tx && tx_size > 0u && rx && rx_size > 0u);
     host_i2c_dev_t *d = (host_i2c_dev_t *)dev;
     const uint32_t ms = timeout_ms > 0 ? (uint32_t)timeout_ms : 100u;
-    return bus->i2c_ops->transfer(bus->l7_bus, d->address, tx, (uint32_t)tx_size, rx, (uint32_t)rx_size, ms);
+    return bus->i2c_ops->base.transfer(d->handle, d->address, tx, (uint32_t)tx_size, rx, (uint32_t)rx_size, ms);
 }
 
 static void set_point(unsigned index, uint8_t id, uint16_t x, uint16_t y, uint16_t size)
@@ -565,8 +564,9 @@ int main(void)
     assert(cap && cap->ops);
     s_bus.port = 1;
     s_bus.hz = 400000u;
-    s_bus.i2c_ops = (const xiaotai_i2c_ops_t *)cap->ops;
-    assert(s_bus.i2c_ops->open((uint32_t)s_bus.port, s_bus.hz, &s_bus.l7_bus) == XIAOTAI_OK);
+    assert((cap->features & XIAOTAI_I2C_SHARED) && cap->ops_size >= sizeof(*s_bus.i2c_ops));
+    s_bus.i2c_ops = cap->ops;
+    assert(s_bus.i2c_ops->base.open((uint32_t)s_bus.port, s_bus.hz, &s_bus.l7_bus) == XIAOTAI_OK);
     bus_host_i2c((uint32_t)s_bus.port, host_i2c_responder);
 
     test_config_validation();
@@ -574,6 +574,6 @@ int main(void)
     test_polling_errors_and_no_ghost_touch();
     test_rotations_and_transforms();
 
-    assert(s_bus.i2c_ops->close(s_bus.l7_bus) == XIAOTAI_OK);
+    assert(s_bus.i2c_ops->base.close(s_bus.l7_bus) == XIAOTAI_OK);
     return 0;
 }

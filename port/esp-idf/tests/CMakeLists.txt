@@ -23,9 +23,19 @@ foreach(target port_console_idf port_console_idf_s31)
 endforeach()
 target_compile_definitions(port_console_idf_s31 PRIVATE CONFIG_IDF_TARGET_ESP32S31=1)
 
+foreach(target port_i2c_native port_i2c_native_dvp)
+    xiaotai_host_test(${target} SOURCES i2c_native_test.c ../bus_idf.c ../i2c_native.c
+                      ../../common/i2c_shared.c ../../common/bus.c ../../common/chip.c
+                      ../../host/os.c ../../host/mem.c INCLUDE_ONLY xiaotai_port LINK pthread
+                      INCLUDE i2c_idf dsi_idf ../include ../../common ../../tests/idf_mock)
+    target_link_options(${target} PRIVATE "LINKER:--wrap=xiaotai_mutex_lock")
+    target_compile_definitions(${target} PRIVATE BUS_I2C_SHARED=1)
+endforeach()
+target_compile_definitions(port_i2c_native_dvp PRIVATE BUS_DVP_CAPTURE=1)
+
 foreach(target port_dsi_idf port_dsi_idf_disabled)
-    xiaotai_host_test(${target} SOURCES dsi_idf_test.c ../dsi_idf.c ../bus_idf.c
-                      ../../common/bus.c ../../common/chip.c ../../host/os.c ../../host/mem.c
+    xiaotai_host_test(${target} SOURCES dsi_idf_test.c ../dsi_idf.c
+                      ../../common/chip.c ../../host/os.c ../../host/mem.c
                       INCLUDE_ONLY xiaotai_port LINK pthread
                       INCLUDE dsi_idf ../include ../../common)
 endforeach()
@@ -128,6 +138,9 @@ foreach(target port_codec_h264_idf port_codec_h264_only_idf port_codec_h264_comb
 endforeach()
 
 # Simulate a component exporting -include on the production attachment edge.
+add_subdirectory(i2c_component)
+xiaotai_host_test(port_i2c_isolation SOURCES hosted_isolation.c LINK i2c_component_probe)
+
 include(../h264.cmake)
 xiaotai_host_test(port_h264_isolation SOURCES hosted_isolation.c)
 xiaotai_attach_h264(port_h264_isolation hosted_consumer.c hosted_usage)
@@ -147,9 +160,10 @@ add_library(csi_native_usage INTERFACE)
 target_compile_definitions(csi_native_usage INTERFACE CSI_PRIVATE_VIDEO_FLAGS=1)
 target_include_directories(csi_native_usage INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/camera_idf")
 foreach(target port_camera_csi_idf port_camera_csi_idf_unicore)
-    xiaotai_host_test(${target} SOURCES camera_csi_idf_test.c ../bus_idf.c ../../common/chip.c
+    xiaotai_host_test(${target} SOURCES camera_csi_idf_test.c ../bus_idf.c ../i2c_native.c
+                      ../../common/i2c_shared.c ../../common/chip.c
                       INCLUDE_ONLY xiaotai_port INCLUDE camera_idf dsi_idf ../include ../../common LINK pthread)
-    target_compile_definitions(${target} PRIVATE BUS_CAMERA_CSI=1 BUS_CSI_QUEUE=1 BUS_CACHE=1)
+    target_compile_definitions(${target} PRIVATE BUS_CAMERA_CSI=1 BUS_CSI_QUEUE=1 BUS_CACHE=1 BUS_I2C_SHARED=1)
     xiaotai_attach_csi(${target} backend_${target} csi_native_usage)
 endforeach()
 target_compile_definitions(port_camera_csi_idf_unicore PRIVATE portNUM_PROCESSORS=1)
@@ -157,10 +171,10 @@ target_compile_definitions(backend_port_camera_csi_idf_unicore PRIVATE portNUM_P
 
 foreach(target port_camera_dvp_idf port_camera_dvp_idf_external)
     xiaotai_host_test(${target} SOURCES camera_dvp_idf_test.c ../bus_idf.c ../camera_idf.c
-                      ../camera_dvp.c ../../common/camera_dvp.c
+                      ../camera_dvp.c ../../common/camera_dvp.c ../i2c_native.c ../../common/i2c_shared.c
                       ../../common/chip.c ../../common/bus.c
                       INCLUDE_ONLY xiaotai_port INCLUDE dvp_idf camera_idf dsi_idf ../include ../../common)
-    target_compile_definitions(${target} PRIVATE BUS_CAMERA_DVP=1 BUS_DVP_CAPTURE=1)
+    target_compile_definitions(${target} PRIVATE BUS_CAMERA_DVP=1 BUS_DVP_CAPTURE=1 BUS_I2C_SHARED=1)
 endforeach()
 target_compile_definitions(port_camera_dvp_idf_external PRIVATE EXTERNAL_XCLK=1)
 
