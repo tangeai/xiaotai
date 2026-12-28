@@ -69,7 +69,6 @@ static struct {
 
 int xiaotai_i2c_bus_port(const xiaotai_i2c_bus_t *b) { return b ? b->port : -1; }
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *b) { (void)b; return 100000; }
-void *xiaotai_i2c_bus_native(xiaotai_i2c_bus_t *b) { return b; }
 
 xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *b, uint8_t address)
 {

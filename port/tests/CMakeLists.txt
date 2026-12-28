@@ -140,6 +140,7 @@ xiaotai_host_test(port_coprocessor_contract SOURCES coprocessor_contract.c chip_
 xiaotai_host_test(port_bus SOURCES bus_test.c chip_suite.c LINK xiaotai_port)
 target_link_options(port_bus PRIVATE "LINKER:--wrap=pthread_mutex_lock" "LINKER:--wrap=pthread_mutex_unlock")
 
+xiaotai_host_test(port_i2c_shared SOURCES i2c_shared_test.c LINK xiaotai_port)
 configure_file(i2c_contract.c i2c_contract.cpp COPYONLY)
 xiaotai_host_test(port_i2c_contract SOURCES i2c_contract.c chip_suite.c INCLUDE_ONLY xiaotai_port)
 xiaotai_host_test(port_i2c_contract_cpp17 SOURCES "${CMAKE_CURRENT_BINARY_DIR}/i2c_contract.cpp" chip_suite.c

@@ -104,14 +104,5 @@
     "issue": 174,
     "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
     "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
-  },
-  {
-    "rule": "CR-05",
-    "path": "hal/drivers/esp-idf/i2c_bus.c",
-    "target": "driver/i2c_master.h",
-    "count": 1,
-    "issue": 174,
-    "reason": "⑥ 存量 ESP-IDF 专用驱动直接引用原厂 SDK 或 RTOS 头，待迁至 ⑦ 统一总线接口",
-    "remove_when": "完成 #174 跨芯片控制面驱动改写（依赖 #173）并删除原厂头引用后删除"
   }
 ]

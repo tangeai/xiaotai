@@ -1,21 +1,6 @@
 // SPDX-License-Identifier: MIT
-/* Host concurrency and serialization regression test for shared ESP-IDF I2C
- * buses (the board table generated for boards/lckfb/szpi-esp32s3 +
- * hal/adapters/gpio_expander_pca9557.c + hal/drivers/esp-idf/i2c_bus.c +
- * display_spi_lcd.c + audio_es8311.c).
- *
- * Models ESP-IDF v6.1.1 i2c_master.c:1216 where i2c_master_bus_rm_device()
- * rejects deletion with ESP_ERR_INVALID_STATE ("Wrong I2C status") whenever
- * any transfer is in flight on the same bus. Verifies:
- * 1. PCA9557 switches reuse the device handle taken when the expander opened
- *    (add_device == 1, rm_device == 0 across repeated switches).
- * 2. Concurrent FT6X36 touch polling, PCA9557 expander toggling, ES8311/ES7210
- *    codec open/control/close (rm_device), and bus probing on I2C0 never
- *    overlap and produce zero Wrong I2C status errors and zero deadlocks.
- * 3. Independent I2C buses serialize per-bus without cross-bus interference,
- *    covering the ES8311-only PCM path used by other 3.0 boards.
- * 4. i2c_master_bus_rm_device() failures are logged and surfaced, never
- *    silently swallowed. */
+/* Replay the board, audio, expander, touch and probe workers through the
+ * shared I2C discovery table. Native fault injection lives in port tests. */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <pthread.h>
@@ -28,7 +13,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "driver/i2c_master.h"
+#include "xiaotai/port/i2c.h"
 #include "xiaotai/port/log.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/board_ops.h"
@@ -41,11 +26,17 @@
 #include "xiaotai/drivers/network_wifi.h"
 #include "xiaotai/port/mem.h"
 
-/* ---------------- simulated ESP-IDF v6.1.1 I2C master ---------------- */
+typedef struct fake_i2c_bus fake_i2c_bus_t;
+struct xiaotai_i2c {
+    fake_i2c_bus_t *bus;
+    uint32_t address, hz;
+};
 
-typedef struct {
-    int port;
-    esp_err_t probe_error;
+struct fake_i2c_bus {
+    int port, probe_error;
+    pthread_mutex_t lock;
+    xiaotai_i2c_t parent;
+    bool cached[128];
     atomic_int active_calls;
     atomic_int in_flight_ops;
     atomic_int concurrent_bus_overlap;
@@ -55,13 +46,7 @@ typedef struct {
     atomic_bool force_rm_fail;
     atomic_uint add_count[128];
     atomic_uint rm_count[128];
-} fake_i2c_bus_t;
-
-typedef struct {
-    fake_i2c_bus_t *bus;
-    uint16_t address;
-    uint32_t hz;
-} fake_i2c_dev_t;
+};
 
 static fake_i2c_bus_t *s_buses[4];
 static atomic_uint s_audio_errors = 0;
@@ -79,127 +64,130 @@ static void tiny_pause_us(unsigned us)
     nanosleep(&ts, NULL);
 }
 
-esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *config, i2c_master_bus_handle_t *out)
+static int fake_config(const xiaotai_i2c_config_t *cfg, xiaotai_i2c_t **out)
 {
-    assert(config && out && config->i2c_port >= 0 && config->i2c_port < 4);
+    assert(cfg && cfg->struct_size == sizeof(*cfg) && out && cfg->controller < 4 && cfg->hz);
     fake_i2c_bus_t *bus = calloc(1, sizeof(*bus));
-    assert(bus);
-    bus->port = config->i2c_port;
-    s_buses[config->i2c_port] = bus;
-    *out = bus;
-    return ESP_OK;
+    assert(bus && !pthread_mutex_init(&bus->lock, NULL));
+    bus->port = cfg->controller;
+    bus->parent = (xiaotai_i2c_t){bus, 0, cfg->hz};
+    s_buses[bus->port] = bus;
+    *out = &bus->parent;
+    return 0;
 }
 
-static void bus_enter(fake_i2c_bus_t *bus, bool is_transfer)
+static int i2c_fake_open(uint32_t port, uint32_t hz, xiaotai_i2c_t **out)
 {
-    if (atomic_fetch_add(&bus->active_calls, 1) > 0) {
-        atomic_fetch_add(&bus->concurrent_bus_overlap, 1);
-    }
-    if (is_transfer) {
-        atomic_fetch_add(&bus->in_flight_ops, 1);
-    }
-    atomic_fetch_add(&bus->total_ops, 1);
+    (void)port; (void)hz; (void)out;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
 }
 
-static void bus_leave(fake_i2c_bus_t *bus, bool is_transfer)
+static void bus_enter(fake_i2c_bus_t *bus, bool transfer)
 {
-    if (is_transfer) {
-        atomic_fetch_sub(&bus->in_flight_ops, 1);
-    }
-    atomic_fetch_sub(&bus->active_calls, 1);
+    assert(!pthread_mutex_lock(&bus->lock));
+    if (atomic_fetch_add(&bus->active_calls, 1)) ++bus->concurrent_bus_overlap;
+    if (transfer) ++bus->in_flight_ops;
+    ++bus->total_ops;
 }
 
-esp_err_t i2c_master_probe(i2c_master_bus_handle_t handle, uint16_t address, int timeout_ms)
+static void bus_leave(fake_i2c_bus_t *bus, bool transfer)
 {
-    (void)timeout_ms;
-    fake_i2c_bus_t *bus = handle;
-    assert(bus && address < 128);
+    if (transfer) --bus->in_flight_ops;
+    --bus->active_calls;
+    assert(!pthread_mutex_unlock(&bus->lock));
+}
+
+static int fake_probe(xiaotai_i2c_t *h, uint32_t address, uint32_t ms)
+{
+    assert(ms == 20 && !h->address);
+    fake_i2c_bus_t *bus = h->bus;
     bus_enter(bus, true);
-    tiny_pause_us(40);
+    sched_yield();
     bus_leave(bus, true);
-    if (bus->probe_error != ESP_OK) return bus->probe_error;
-    return (address == 0x18 || address == 0x19 || address == 0x38 || address == 0x41)
-               ? ESP_OK : ESP_ERR_NOT_FOUND;
+    if (bus->probe_error) return bus->probe_error;
+    return address == 0x18 || address == 0x19 || address == 0x38 || address == 0x41
+               ? XIAOTAI_OK : XIAOTAI_ERR_NOT_FOUND;
 }
 
-esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t handle, const i2c_device_config_t *config,
-                                    i2c_master_dev_handle_t *out)
+static int fake_device(xiaotai_i2c_t *h, uint32_t address, uint32_t hz, xiaotai_i2c_t **out)
 {
-    fake_i2c_bus_t *bus = handle;
-    assert(bus && config && out && config->device_address < 128 && config->scl_speed_hz > 0);
+    fake_i2c_bus_t *bus = h->bus;
+    assert(!h->address && address < 128 && out);
     bus_enter(bus, false);
-    atomic_fetch_add(&bus->add_count[config->device_address], 1u);
-    fake_i2c_dev_t *dev = calloc(1, sizeof(*dev));
+    ++bus->add_count[address];
+    xiaotai_i2c_t *dev = calloc(1, sizeof(*dev));
     assert(dev);
-    dev->bus = bus;
-    dev->address = config->device_address;
-    dev->hz = config->scl_speed_hz;
+    *dev = (xiaotai_i2c_t){bus, address, hz ? hz : h->hz};
+    if (bus->port == 1 && address == 0x19) assert(dev->hz == 100000 && h->hz == 400000);
     tiny_pause_us(20);
     bus_leave(bus, false);
     *out = dev;
-    return ESP_OK;
+    return 0;
 }
 
-esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t handle)
+static int i2c_fake_close(xiaotai_i2c_t *dev)
 {
-    fake_i2c_dev_t *dev = handle;
-    assert(dev && dev->bus);
     fake_i2c_bus_t *bus = dev->bus;
-    /* Faithful ESP-IDF v6.1.1 i2c_master.c:1216 check BEFORE internal lock. */
-    if (atomic_load(&bus->in_flight_ops) > 0) {
-        atomic_fetch_add(&bus->wrong_status_errors, 1);
-        return ESP_ERR_INVALID_STATE;
-    }
+    assert(dev->address);
     bus_enter(bus, false);
     tiny_pause_us(20);
-    if (atomic_load(&bus->in_flight_ops) > 0) {
-        atomic_fetch_add(&bus->wrong_status_errors, 1);
-        bus_leave(bus, false);
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (atomic_load(&bus->force_rm_fail) || atomic_exchange(&bus->fail_next_rm, 0) != 0) {
-        bus_leave(bus, false);
-        /* Faithful ESP-IDF v6.1.1 i2c_master.c:1216: on failure the device is
-         * neither unlinked nor freed; the caller/bus must retain and retry. */
-        return ESP_ERR_INVALID_STATE;
-    }
-    atomic_fetch_add(&bus->rm_count[dev->address], 1u);
+    if (bus->in_flight_ops) ++bus->wrong_status_errors;
+    int err = bus->force_rm_fail || atomic_exchange(&bus->fail_next_rm, 0) ? XIAOTAI_FAIL : 0;
+    if (!err) ++bus->rm_count[dev->address];
     bus_leave(bus, false);
-    free(dev);
-    return ESP_OK;
+    if (!err) free(dev);
+    return err;
 }
 
-esp_err_t i2c_master_transmit(i2c_master_dev_handle_t handle, const uint8_t *tx, size_t tx_size, int timeout_ms)
+static int fake_release(xiaotai_i2c_t *h)
 {
-    (void)tx;
-    (void)tx_size;
-    (void)timeout_ms;
-    fake_i2c_dev_t *dev = handle;
-    assert(dev && dev->bus);
-    bus_enter(dev->bus, true);
-    tiny_pause_us(50);
-    bus_leave(dev->bus, true);
-    return ESP_OK;
+    fake_i2c_bus_t *bus = h->bus;
+    if (atomic_exchange(&bus->fail_next_rm, 0)) return XIAOTAI_FAIL;
+    for (unsigned i = 0; i < 128; ++i) {
+        if (bus->cached[i]) ++bus->rm_count[i];
+        bus->cached[i] = false;
+    }
+    return 0;
 }
 
-esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t handle, const uint8_t *tx, size_t tx_size,
-                                      uint8_t *rx, size_t rx_size, int timeout_ms)
+static int fake_transfer(xiaotai_i2c_t *dev, uint32_t address, const uint8_t *tx, uint32_t tx_size,
+                         uint8_t *rx, uint32_t rx_size, uint32_t ms)
 {
-    (void)tx;
-    (void)tx_size;
-    (void)timeout_ms;
-    fake_i2c_dev_t *dev = handle;
-    assert(dev && dev->bus && rx && rx_size > 0);
-    bus_enter(dev->bus, true);
-    tiny_pause_us(50);
-    memset(rx, 0, rx_size);
+    fake_i2c_bus_t *bus = dev->bus;
+    assert(!dev->address || dev->address == address);
+    assert(tx && tx_size && ms && address < 128);
+    bus_enter(bus, true);
+    sched_yield();
+    if (!dev->address && !bus->cached[address]) {
+        unsigned used = 0;
+        for (unsigned i = 0; i < 128; ++i) used += bus->cached[i];
+        if (bus->force_rm_fail && used == 8) {
+            bus_leave(bus, true);
+            return XIAOTAI_ERR_BUSY;
+        }
+        bus->cached[address] = true;
+        ++bus->add_count[address];
+    }
+    if (rx_size) memset(rx, 0, rx_size);
     if (tx_size == 1 && rx_size == 1) {
-        if (dev->address == 0x41) *rx = *tx == 0x3d ? 0x72 : *tx == 0x3e ? 0x10 : 0;
-        if (dev->address == 0x18 || dev->address == 0x19)
+        if (address == 0x41) *rx = *tx == 0x3d ? 0x72 : *tx == 0x3e ? 0x10 : 0;
+        if (address == 0x18 || address == 0x19)
             *rx = *tx == 0xfd ? 0x83 : *tx == 0xfe ? 0x11 : 0;
     }
-    bus_leave(dev->bus, true);
-    return ESP_OK;
+    bus_leave(bus, true);
+    return 0;
+}
+
+static int fake_recover(xiaotai_i2c_t *h, uint32_t ms) { (void)h; (void)ms; return 0; }
+
+const xiaotai_chip_cap_t *board_i2c_query(void)
+{
+    static const xiaotai_i2c_shared_ops_t ops = {
+        {i2c_fake_open, fake_transfer, i2c_fake_close}, fake_config, fake_probe, fake_device, fake_release, fake_recover
+    };
+    static const xiaotai_chip_cap_t cap = {sizeof(cap), XIAOTAI_CHIP_I2C, 1, 1, 0, XIAOTAI_I2C_SHARED,
+                                           4092, sizeof(ops), &ops};
+    return &cap;
 }
 
 /* ---------------- minimal board / peripheral stubs ---------------- */
@@ -332,6 +320,8 @@ static void capture_report(void *ctx, const char *line)
 
 int main(void)
 {
+    const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_I2C);
+    assert(cap && (cap->features & XIAOTAI_I2C_SHARED));
     const xiaotai_board_ops_t *board = xiaotai_board_selected();
     assert(board && board->init(NULL) == XIAOTAI_OK);
     fake_i2c_bus_t *bus0 = s_buses[0];
@@ -339,17 +329,17 @@ int main(void)
 
     /* A wiring probe may select the other bus only on a definite NACK. */
     assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x55) == XIAOTAI_ERR_NOT_FOUND);
-    bus0->probe_error = ESP_ERR_TIMEOUT;
+    bus0->probe_error = XIAOTAI_ERR_TIMEOUT;
     assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x38) == XIAOTAI_ERR_TIMEOUT);
-    bus0->probe_error = ESP_ERR_INVALID_ARG;
+    bus0->probe_error = XIAOTAI_ERR_INVALID_ARG;
     assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x38) == XIAOTAI_ERR_INVALID_ARG);
-    bus0->probe_error = ESP_ERR_INVALID_STATE;
+    bus0->probe_error = XIAOTAI_ERR_INVALID_STATE;
     assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x38) == XIAOTAI_ERR_INVALID_STATE);
-    bus0->probe_error = ESP_ERR_NO_MEM;
+    bus0->probe_error = XIAOTAI_ERR_NO_MEM;
     assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x38) == XIAOTAI_ERR_NO_MEM);
-    bus0->probe_error = ESP_FAIL;
+    bus0->probe_error = XIAOTAI_FAIL;
     assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x38) == XIAOTAI_FAIL);
-    bus0->probe_error = ESP_OK;
+    bus0->probe_error = XIAOTAI_OK;
     assert(xiaotai_i2c_bus_probe(s_board_i2c, 0x38) == XIAOTAI_OK);
 
     const xiaotai_display_t *disp = board->display(NULL, 0);
@@ -470,7 +460,7 @@ int main(void)
     /* 5) Cached device release failure retains the cached slot (no leak, no duplicate add)
      * and succeeds on retry. */
     atomic_store(&bus1->fail_next_rm, 1);
-    assert(xiaotai_i2c_bus_esp_release_cached(bus1_obj) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_i2c_bus_esp_release_cached(bus1_obj) == XIAOTAI_FAIL);
     assert(atomic_load(&bus1->rm_count[0x3c]) == 0u);
     const uint8_t oled_cmd2[2] = {0x00, 0xae};
     assert(xiaotai_i2c_bus_write(bus1_obj, 0x3c, oled_cmd2, sizeof(oled_cmd2)) == XIAOTAI_OK);
@@ -491,7 +481,7 @@ int main(void)
         if (add_err == XIAOTAI_OK) {
             assert(dev != NULL);
             ++added_under_fault;
-            assert(xiaotai_i2c_bus_esp_rm_device(bus1_obj, dev) == XIAOTAI_ERR_INVALID_STATE);
+            assert(xiaotai_i2c_bus_esp_rm_device(bus1_obj, dev) == XIAOTAI_FAIL);
         } else {
             assert(add_err == XIAOTAI_ERR_BUSY);
             assert(dev == NULL);
@@ -539,6 +529,7 @@ int main(void)
     assert(s_cam_power_fn(s_cam_power_ctx, false) == XIAOTAI_OK);
     xiaotai_mem_free(mic1->self);
     xiaotai_mem_free(bus1_obj);
+    assert(!pthread_mutex_destroy(&s_buses[1]->lock));
     free(s_buses[1]);
     s_buses[1] = NULL;
 

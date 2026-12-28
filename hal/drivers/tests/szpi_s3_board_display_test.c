@@ -12,7 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "driver/i2c_master.h"
 #include "panel_fake.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/board_ops.h"
@@ -104,7 +103,6 @@ static xiaotai_err_t pca9557_register_read(const uint8_t *tx, size_t tx_size, ui
 }
 
 uint32_t xiaotai_i2c_bus_hz(const xiaotai_i2c_bus_t *bus) { return bus ? bus->hz : 0u; }
-void *xiaotai_i2c_bus_native(xiaotai_i2c_bus_t *bus) { return bus; }
 
 xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *config, const xiaotai_input_t **out)
 {
@@ -255,47 +253,20 @@ const xiaotai_chip_cap_t *board_panel_query(uint32_t id)
     return panel_query(id);
 }
 
-esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus, const i2c_device_config_t *config,
-                                    i2c_master_dev_handle_t *out)
-{
-    (void)bus;
-    assert(config && (config->device_address == 0x38 || config->device_address == 0x19));
-    *out = (i2c_master_dev_handle_t)(config->device_address == 0x19 ? EXPANDER_DEV : (uintptr_t)0x4001u);
-    return ESP_OK;
-}
-
-esp_err_t i2c_master_bus_rm_device(i2c_master_dev_handle_t dev)
-{
-    assert((uintptr_t)dev == 0x4001u);
-    ++s_hw.touch_removes;
-    return ESP_OK;
-}
-
-esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const uint8_t *tx, size_t tx_size,
-                                      uint8_t *rx, size_t rx_size, int timeout_ms)
-{
-    (void)dev; (void)tx; (void)tx_size; (void)timeout_ms;
-    if (s_hw.fail_touch) return ESP_FAIL;
-    memset(rx, 0x11, rx_size);
-    return ESP_OK;
-}
-
 xiaotai_err_t xiaotai_i2c_bus_esp_add_device(xiaotai_i2c_bus_t *bus, uint8_t address, uint32_t hz, void **out_dev)
 {
-    const i2c_device_config_t cfg = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = address, .scl_speed_hz = hz,
-    };
-    i2c_master_dev_handle_t dev = NULL;
-    const esp_err_t err = i2c_master_bus_add_device(xiaotai_i2c_bus_native(bus), &cfg, &dev);
-    if (err != ESP_OK) return XIAOTAI_FAIL;
-    *out_dev = dev;
+    assert(bus == &s_i2c_stub && (address == 0x38 || address == 0x19));
+    assert(!hz || hz == bus->hz);
+    *out_dev = (void *)(address == 0x19 ? EXPANDER_DEV : (uintptr_t)0x4001u);
     return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_i2c_bus_esp_rm_device(xiaotai_i2c_bus_t *bus, void *dev)
 {
     (void)bus;
-    return i2c_master_bus_rm_device((i2c_master_dev_handle_t)dev) == ESP_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+    assert((uintptr_t)dev == 0x4001u);
+    ++s_hw.touch_removes;
+    return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_i2c_bus_esp_transmit_receive(xiaotai_i2c_bus_t *bus, void *dev, const uint8_t *tx,
@@ -303,8 +274,10 @@ xiaotai_err_t xiaotai_i2c_bus_esp_transmit_receive(xiaotai_i2c_bus_t *bus, void 
 {
     (void)bus;
     if ((uintptr_t)dev == EXPANDER_DEV) return pca9557_register_read(tx, tx_size, rx, rx_size);
-    return i2c_master_transmit_receive((i2c_master_dev_handle_t)dev, tx, tx_size, rx, rx_size, timeout_ms) == ESP_OK
-               ? XIAOTAI_OK : XIAOTAI_FAIL;
+    assert((uintptr_t)dev == 0x4001u && timeout_ms > 0);
+    if (s_hw.fail_touch) return XIAOTAI_FAIL;
+    memset(rx, 0x11, rx_size);
+    return XIAOTAI_OK;
 }
 
 xiaotai_err_t xiaotai_i2c_bus_esp_transmit(xiaotai_i2c_bus_t *bus, void *dev, const uint8_t *tx, size_t tx_size,

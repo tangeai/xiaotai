@@ -21,7 +21,7 @@ if(ESP_PLATFORM)
              "${dir}/../adapters/touch_gt911.c" "${dir}/../adapters/gpio_expander_pca9557.c"
         INCLUDE_DIRS "${dir}/include" "${dir}/assembly"
         REQUIRES xiaotai_hal xiaotai_port
-        PRIV_REQUIRES esp_driver_i2c freertos)
+        PRIV_REQUIRES freertos)
     target_sources(${COMPONENT_LIB} PRIVATE "${dir}/../adapters/echo_canceller.c")
     return()
 endif()
@@ -50,7 +50,7 @@ if(XIAOTAI_HOST_TESTS)
                       INCLUDE_ONLY xiaotai_port INCLUDE include assembly)
     xiaotai_host_test(hal_display_spi_lcd_idf SOURCES tests/display_spi_lcd_idf_test.c esp-idf/display_spi_lcd.c
                       esp-idf/display_st7789.c esp-idf/display_st7796.c esp-idf/display_ili9342c.c
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly tests/i2c_bus_idf)
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly)
     xiaotai_host_test(hal_display_co5300_idf SOURCES tests/display_co5300_idf_test.c esp-idf/display_co5300.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly)
     xiaotai_host_test(hal_display_ssd1306_idf SOURCES tests/display_ssd1306_idf_test.c esp-idf/display_ssd1306.c
@@ -87,14 +87,16 @@ if(XIAOTAI_HOST_TESTS)
                       ../adapters/gpio_expander_pca9557.c pca9557/pca9557.c
                       esp-idf/display_st7789.c esp-idf/display_spi_lcd.c
                       LINK xiaotai_port INCLUDE_ONLY xiaotai_hal
-                      INCLUDE include esp-idf camera/include tests/i2c_bus_idf assembly ../../port/esp-idf/include)
+                      INCLUDE include esp-idf camera/include assembly ../../port/esp-idf/include)
     target_compile_definitions(hal_szpi_s3_board_display PRIVATE TEST_BOARD_GPIO)
+    xiaotai_host_test(hal_i2c_adapter SOURCES tests/i2c_adapter_test.c esp-idf/i2c_bus.c
+                      LINK xiaotai_port INCLUDE include esp-idf assembly)
     xiaotai_host_test(hal_i2c_bus_concurrency_idf SOURCES tests/i2c_bus_concurrency_idf_test.c tests/pcm/query.c
                       "${szpi_gen}/xiaotai_board_gen.c"
                       ../adapters/gpio_expander_pca9557.c pca9557/pca9557.c
                       esp-idf/i2c_bus.c esp-idf/display_st7789.c esp-idf/display_spi_lcd.c ${audio_sources}
                       LINK xiaotai_port pthread INCLUDE_ONLY xiaotai_hal
-                      INCLUDE include esp-idf camera/include tests/i2c_bus_idf
+                      INCLUDE include esp-idf camera/include
                       assembly ../../port/esp-idf/include)
     target_link_options(hal_i2c_bus_concurrency_idf PRIVATE "LINKER:--wrap=xiaotai_chip_query")
 endif()

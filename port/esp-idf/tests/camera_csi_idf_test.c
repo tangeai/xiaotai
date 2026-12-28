@@ -27,7 +27,7 @@
 #include "esp_video_init.h"
 #include "esp_video_ioctl.h"
 #include "bus_idf.h"
-#include "bus_internal.h"
+#include "i2c_internal.h"
 #include "linux/videodev2.h"
 #include "xiaotai/port/camera.h"
 #include "xiaotai/port/mem.h"
@@ -327,7 +327,7 @@ int xiaotai_mutex_init(xiaotai_mutex_t *m) { (void)m; return 0; }
 bool xiaotai_mutex_lock(xiaotai_mutex_t *m, uint32_t ms)
 {
     (void)m;
-    assert(ms == UINT32_MAX || ms == 20);
+    assert(ms == UINT32_MAX || ms == 20 || ms == 0);
     if (s.i2c_lock_err) return false;
     assert(s.i2c_lock_depth++ == 0);
     return true;
@@ -339,26 +339,37 @@ void xiaotai_mutex_unlock(xiaotai_mutex_t *m)
     assert(s.i2c_lock_depth-- == 1);
 }
 
-esp_err_t i2c_master_get_bus_handle(int port, i2c_master_bus_handle_t *out)
-{
-    assert(s.i2c_lock_depth == 1);
-    if (port == 1) return ESP_ERR_INVALID_STATE;
-    assert(port == 0);
-    *out = (void *)&s_bus_token;
-    return ESP_OK;
-}
-
+static unsigned masters;
+static int other_token;
+static bool other_open;
 esp_err_t i2c_new_master_bus(const i2c_master_bus_config_t *cfg, i2c_master_bus_handle_t *bus)
 {
-    (void)cfg; (void)bus;
-    abort();
+    if (cfg->i2c_port == 1) {
+        assert(!other_open && s.i2c_lock_depth == 1);
+        *bus = (void *)&other_token;
+        other_open = true;
+        return ESP_OK;
+    }
+    assert(cfg->i2c_port == 0 && s.i2c_lock_depth == 1 && !masters);
+    *bus = (void *)&s_bus_token;
+    ++masters;
+    return ESP_OK;
 }
 
 esp_err_t i2c_del_master_bus(i2c_master_bus_handle_t bus)
 {
-    (void)bus;
-    abort();
+    if ((void *)bus == &other_token) {
+        assert(other_open && s.i2c_lock_depth == 1);
+        other_open = false;
+        return ESP_OK;
+    }
+    assert((void *)bus == &s_bus_token && s.i2c_lock_depth == 1 && masters == 1);
+    --masters;
+    return ESP_OK;
 }
+
+int gpio_get_level(int pin) { (void)pin; return 1; }
+esp_err_t i2c_master_bus_reset(i2c_master_bus_handle_t bus) { (void)bus; abort(); }
 
 esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus, const i2c_device_config_t *cfg,
                                     i2c_master_dev_handle_t *dev)
@@ -402,7 +413,10 @@ esp_err_t i2c_master_probe(i2c_master_bus_handle_t bus, uint16_t address, int ms
     abort();
 }
 
-int bus_reserve_route(int a, int b, int c) { (void)a; (void)b; (void)c; abort(); }
+int bus_registry_lock(void) { return 0; }
+void bus_registry_unlock(void) {}
+int bus_reserve_route(int a, int b, int c) { assert((a == 4 || a == 6) && b == a + 1 && c == -1); return 0; }
+void bus_release_i2c_pins(uint32_t a, uint32_t b) { assert((a == 4 || a == 6) && b == a + 1); }
 int bus_pin_setup(uint32_t p, uint32_t d, uint32_t v) { (void)p; (void)d; (void)v; abort(); }
 int bus_pin_write(uint32_t p, uint32_t v) { (void)p; (void)v; abort(); }
 int bus_pin_reset(uint32_t p) { (void)p; abort(); }
@@ -432,9 +446,21 @@ esp_err_t dw_gdma_del_channel(dw_gdma_channel_handle_t chan)
     return ESP_OK;
 }
 
+static void *competing_prepare(void *arg)
+{
+    (void)arg;
+    const xiaotai_camera_csi_ops_t *camera = xiaotai_chip_query(XIAOTAI_CHIP_CAMERA)->ops;
+    assert(other_open && camera->prepare_csi(0, 1, 0) == XIAOTAI_ERR_BUSY);
+    return NULL;
+}
+
 esp_err_t esp_video_init(const esp_video_init_config_t *config)
 {
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, competing_prepare, NULL));
+    assert(!pthread_join(thread, NULL));
     assert(config && config->csi && config->csi->sccb_config.i2c_handle == (void *)&s_bus_token);
+    assert(masters == 1 && !config->csi->sccb_config.init_sccb);
     pthread_mutex_lock(&s.lock);
     assert(config->csi->sccb_config.freq == 100000 && s.i2c_lock_depth == 1);
     ++s.video_init_calls;
@@ -681,6 +707,16 @@ int main(void)
     io = &ops->base.stream;
     assert(ops->prepare_csi(0, 2, 0) == XIAOTAI_ERR_NOT_FOUND);
     assert(ops->prepare_csi(0, 1, 0) == XIAOTAI_ERR_INVALID_STATE);
+    const xiaotai_chip_cap_t *i2c = xiaotai_chip_query(XIAOTAI_CHIP_I2C);
+    assert(i2c && (i2c->features & XIAOTAI_I2C_SHARED));
+    const xiaotai_i2c_shared_ops_t *shared = i2c->ops;
+    static xiaotai_i2c_t *wire;
+    const xiaotai_i2c_config_t cfg = {sizeof(cfg), 0, 4, 5, 100000, 1};
+    assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!shared->open_config(&cfg, &wire));
+    xiaotai_i2c_t *other = NULL;
+    const xiaotai_i2c_config_t second = {sizeof(second), 1, 6, 7, 100000, 1};
+    assert(!shared->open_config(&second, &other));
     options.fps++;
     assert(configure() == XIAOTAI_ERR_INVALID_STATE && !s.opens);
     options.fps--;
@@ -749,6 +785,9 @@ int main(void)
     s.video_init_err = ESP_ERR_NO_MEM;
     assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_ERR_NO_MEM && s.dma_live == 1);
     assert(configure() == XIAOTAI_ERR_INVALID_STATE);
+    // Failed video initialization did not leave a borrow on the controller.
+    assert(!shared->base.close(wire) && !masters);
+    assert(!shared->open_config(&cfg, &wire));
     s.video_init_err = ESP_OK;
     assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_OK);
     assert(s.dma_new_calls == 4U && s.dma_live == 1 && s.video_init_calls == 2U);
@@ -793,17 +832,20 @@ int main(void)
     assert(ops->prepare_csi(0, 0, 0) == XIAOTAI_OK);
     assert(s.dma_new_calls == 4U && s.dma_live == 1 && s.video_init_calls == 2U);
 #endif
+    assert(!shared->base.close(other) && !other_open);
     assert(ops->prepare_csi(0, 2, 0) == XIAOTAI_ERR_NOT_FOUND);
     assert(ops->prepare_csi(0, 1, 0) == XIAOTAI_ERR_INVALID_STATE);
     assert(ops->prepare_csi(0, 0, 1234) == XIAOTAI_ERR_NOT_SUPPORTED);
-    assert(!bus_i2c_start(0));
-    xiaotai_i2c_t client = {0, 100000};
+    xiaotai_i2c_t *client = NULL;
+    assert(!shared->base.open(0, 100000, &client) && masters == 1);
     const uint8_t tx[] = {0x30, 0x0a};
     uint8_t id = 0;
-    assert(!bus_i2c_io(&client, 0x36, tx, sizeof(tx), &id, 1, budget_start(20)) && id == 0x56);
+    assert(!shared->base.transfer(client, 0x36, tx, sizeof(tx), &id, 1, 20) && id == 0x56);
+    assert(!shared->release_cached(client));
+    assert(!shared->base.close(client));
     test_capture_faults();
     test_queue();
-    assert(bus_i2c_stop(0) == XIAOTAI_ERR_BUSY);
+    assert(shared->base.close(wire) == XIAOTAI_ERR_BUSY && masters == 1);
     assert(s.internal_live == 0 && s.bulk_live == 0 && s.signals_live == 0);
 #if defined(portNUM_PROCESSORS) && (portNUM_PROCESSORS <= 1)
     puts("port_camera_csi_idf_unicore: ok");
@@ -916,7 +958,6 @@ static void test_queue(void)
 }
 
 // Other discovery entries do not participate in these isolated device tests.
-const xiaotai_i2c_ops_t bus_i2c = {0};
 const xiaotai_spi_ops_t bus_spi = {0};
 const xiaotai_gpio_ops_t bus_gpio = {0};
 const xiaotai_pwm_config_ops_t bus_pwm = {0};
