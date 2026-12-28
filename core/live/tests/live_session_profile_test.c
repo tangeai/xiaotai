@@ -3,7 +3,7 @@
 #include "live_session_internal.h"
 
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-#include "local.h"
+#include "live_local_queue.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -67,6 +67,30 @@ bool __wrap_live_ota_held_locked(void) { return ota_held; }
 
 int main(void)
 {
+    assert(!live_preference_key(XIAOTAI_UI_SETTING_VOLUME));
+    assert(!live_preference_key(XIAOTAI_UI_SETTING_SPEAKER_ENABLED));
+    assert(!live_preference_key(XIAOTAI_UI_SETTING_VOICE_WAKE));
+    assert(!strcmp(live_preference_key(XIAOTAI_UI_SETTING_MIC_ENABLED), "mic_enabled"));
+    live_lock_acquire();
+    g_sess.waiting_count = 1;
+    g_sess.waiting[0].call.generation = 7;
+    assert(live_has_waiting_call_locked(7));
+    assert(!live_has_waiting_call_locked(8));
+    g_sess.waiting_count = 0;
+    g_sess.waiting[0].call.generation = 0;
+    live_lock_release();
+    xiaotai_ui_request_t mic = {.action = XIAOTAI_UI_CALL_MIC_TOGGLE, .generation = 9};
+    live_lock_acquire();
+    live_reserve_input_locked(&mic);
+    live_lock_release();
+    assert(g_live_variant.queued_mic == 9 && !g_live_variant.queued_camera);
+    --mic.generation;
+    live_finish_input_owner(&mic);
+    assert(g_live_variant.queued_mic == 9);
+    ++mic.generation;
+    live_finish_input_owner(&mic);
+    assert(!g_live_variant.queued_mic);
+
     g_live.registered = true;
     g_live_variant.system_hooks.station_submit = station;
     live_station_t initial = {.wifi = {.list_revision = 7, .current_security = XIAOTAI_UI_WIFI_WPA2_PSK},

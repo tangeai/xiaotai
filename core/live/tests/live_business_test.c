@@ -16,6 +16,7 @@
 
 #include "live_session_internal.h"
 #include "live_state.h"
+#include "live_local_runtime.h"
 #include "xiaotai/cloud_ai_wire.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/business_live.h"
@@ -998,6 +999,18 @@ static void test_config_and_validation(void)
     assert(xiaotai_ui_snapshot(NULL) == XIAOTAI_ERR_INVALID_ARG);
 
     /* Request prefix & reserved checks. */
+    xiaotai_ui_request_t profile = make_req(XIAOTAI_UI_WIFI_PROFILE, 7);
+    profile.value = XIAOTAI_UI_WIFI_JOIN;
+    assert(xiaotai_ui_post(&profile) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_ui_post_external(&profile) == XIAOTAI_ERR_INVALID_ARG);
+    assert(!strcmp(live_preference_key(XIAOTAI_UI_SETTING_VOLUME), "volume"));
+    live_lock_acquire();
+    assert(!live_watch_owned_locked());
+    assert(!live_watch_defer_locked(7, true));
+    assert(!live_has_waiting_call_locked(7));
+    live_lock_release();
+    assert(live_local_sound_idle());
+
     assert(xiaotai_ui_post(NULL) == XIAOTAI_ERR_INVALID_ARG);
     xiaotai_ui_request_t r = make_req(XIAOTAI_UI_AI_START, 0);
     r.version = 1U;

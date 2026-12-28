@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "live_session_internal.h"
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-#include "live_watch.h"
-#endif
+#include "live_local_runtime.h"
 
 #include <string.h>
 
@@ -303,9 +300,7 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
     if (!live_sess_enter_operation()) return;
 
     const xiaotai_lease_event_t ev = *(const xiaotai_lease_event_t *)event->data;
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     live_watch_lease_owner(&ev);
-#endif
 
     switch (ev.change) {
     case XIAOTAI_LEASE_GRANTED: {

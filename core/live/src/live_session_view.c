@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* live_view and H5 stream-14 downlink talkback domain for core/desk live session. */
-#include "live_session_internal.h"
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-#include "live_watch.h"
-#include "local.h"
-#endif
+#include "live_local_runtime.h"
 
 #include "xiaotai/port/log.h"
 
@@ -734,11 +730,7 @@ void live_sess_reconcile_passive_view_owner(void)
         g_live.draining_rtc_gen != 0U || live_sess_has_pending_view_io_locked() ||
         g_live.ai.transfer != AI_FREE || g_live.ai.target == AI_INFLIGHT ||
         g_live.view.passive_retry_timer_id != 0U || g_live.view.backoff_on_drain ||
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
         (!xiaotai_lease_idle() && !live_watch_owned_locked())) {
-#else
-        !xiaotai_lease_idle()) {
-#endif
         live_lock_release();
         return;
     }
@@ -775,15 +767,7 @@ void live_sess_reconcile_passive_view_owner(void)
         (void)xiaotai_lease_confirm_return(key, XIAOTAI_RESOURCE_LINK);
         goto done;
     }
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-    /* A passive listener has not prepared its media yet. Reserve earlier
-     * media IDs for any intervening sensor restarts. On promotion, the RTC
-     * generation must still be strictly newer than every attempted path. */
-    g_live_variant.local_media_next = live_alloc_rtc_gen_locked(gen);
-    const uint64_t rtc_gen = live_alloc_rtc_gen_locked(g_live_variant.local_media_next + UINT32_MAX);
-#else
-    const uint64_t rtc_gen = live_alloc_rtc_gen_locked(gen);
-#endif
+    const uint64_t rtc_gen = live_passive_rtc_gen_locked(gen);
     g_live.fg_lease = (live_lease_t){
         .key = key, .mask = XIAOTAI_RESOURCE_LINK, .active = true, .granted = true,
     };
@@ -857,13 +841,11 @@ void live_sess_start_view_owner(void)
         if (offered) live_start_rejected_owner("view drain", XIAOTAI_ERR_BUSY);
         return;
     }
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     if (live_watch_defer_locked(can_promote_passive ? g_live.fg_rtc_gen : 0, false)) {
         live_lock_release();
         live_local_tick();
         return;
     }
-#endif
     ++g_sess.view_depth;
     live_sess_cancel_passive_view_timer_locked();
     const uint64_t gen = live_alloc_gen_locked();
@@ -998,13 +980,11 @@ static void promote_passive_inbound_locked(uint64_t rtc_gen)
         return;
     }
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     if (live_watch_defer_locked(rtc_gen, true)) {
         live_lock_release();
         live_local_tick();
         return;
     }
-#endif
     ++g_sess.view_depth;
     const uint64_t biz_gen = live_alloc_gen_locked();
     const bool want_playback = !g_live.view.playback_disabled;
