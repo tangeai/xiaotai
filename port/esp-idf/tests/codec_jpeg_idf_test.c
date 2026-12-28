@@ -62,7 +62,30 @@ int main(void)
     uint32_t alignment, samples;
     assert(!both->open_aec(&cfg, &a, &audio, &alignment, &samples));
 #endif
+#ifdef BUS_CODEC_H264
+    const xiaotai_chip_cap_t *video = xiaotai_chip_query(XIAOTAI_CHIP_CODEC);
+    assert(video && video->ops_size >= sizeof(xiaotai_codec_h264_ops_t));
+    const xiaotai_codec_h264_ops_t *all = video->ops;
+    assert(all->open_h264 && all->submit_h264 && all->base.base.open_jpeg);
+    const uint32_t bits = XIAOTAI_CODEC_H264_ENCODE | XIAOTAI_CODEC_H264_CONFIG;
+    assert((video->features & bits) == bits);
+#ifndef BUS_CODEC_AEC
+    assert(!all->base.open_aec && !(video->features & (XIAOTAI_CODEC_AEC | XIAOTAI_CODEC_AEC_CONFIG)));
+#endif
+    xiaotai_stream_config_t vc = {sizeof(vc), 0, XIAOTAI_CODEC_H264_ENCODE,
+                                  XIAOTAI_FORMAT_YUV420_PAIRED, 1280, 960, 0, 0};
+    xiaotai_codec_h264_config_t options = {sizeof(options), 960, 15, 30, 2500000, 18, 40, 0};
+    xiaotai_stream_t *encoder;
+    uint32_t in, out;
+    assert(!all->open_h264(&vc, &options, &encoder, &in, &out));
+    vc.mode = XIAOTAI_CODEC_JPEG_ENCODE;
+    vc.format = XIAOTAI_FORMAT_YUYV;
+    assert(all->base.base.open_jpeg(&vc, 75, &stream, &in) == XIAOTAI_ERR_INVALID_SIZE);
+#endif
     exercise();
+#ifdef BUS_CODEC_H264
+    assert(!all->base.base.stream.close(encoder, 0));
+#endif
 #ifdef BUS_CODEC_AEC
     assert(!both->base.stream.close(audio, 0));
 #endif
