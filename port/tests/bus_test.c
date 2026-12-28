@@ -84,9 +84,16 @@ static void *transactions(void *arg)
 static void test_i2c(void)
 {
     i2c = xiaotai_chip_query(XIAOTAI_CHIP_I2C)->ops;
-    xiaotai_i2c_t *a = NULL, *b = NULL;
+    xiaotai_i2c_t *a = NULL, *b = NULL, *other = NULL;
+    assert(i2c->open(1, XIAOTAI_I2C_MAX_HZ, &other) == XIAOTAI_OK);
+    assert(other);
+    a = other;
+    assert(i2c->open(0, 0, &a) == XIAOTAI_ERR_INVALID_ARG && a == other);
+    assert(i2c->open(0, XIAOTAI_I2C_MIN_HZ - 1, &a) == XIAOTAI_ERR_NOT_SUPPORTED && a == other);
+    assert(i2c->open(0, XIAOTAI_I2C_MAX_HZ + 1, &a) == XIAOTAI_ERR_NOT_SUPPORTED && a == other);
     assert(i2c->open(0, 100000, &a) == 0 && i2c->open(0, 400000, &b) == 0);
     uint8_t x = 0, y = 0;
+    assert(i2c->transfer(a, 8, NULL, 0, NULL, 0, 0) == XIAOTAI_ERR_INVALID_SIZE);
     assert(i2c->transfer(a, 7, &x, 1, &y, 1, 0) == XIAOTAI_ERR_INVALID_ARG);
     assert(i2c->transfer(a, 120, &x, 1, &y, 1, 0) == XIAOTAI_ERR_INVALID_ARG);
     assert(i2c->transfer(a, 8, &x, UINT32_MAX, &y, 1, 0) == XIAOTAI_ERR_INVALID_SIZE);
@@ -99,6 +106,9 @@ static void test_i2c(void)
         xiaotai_delay_ms(1);
     assert(i2c->transfer(b, 32, &x, 1, &y, 1, 1) == XIAOTAI_ERR_TIMEOUT);
     assert(i2c->close(b) == XIAOTAI_ERR_BUSY);
+    /* Controller 0 is still locked. Controller 1 must reach its own wire. */
+    assert(i2c->transfer(other, 8, NULL, 0, &y, 1, 0) == XIAOTAI_ERR_INVALID_RESPONSE);
+    assert(i2c->close(other) == XIAOTAI_OK);
     hold = 0;
     assert(!pthread_create(&u, NULL, transactions, b));
     assert(!pthread_join(t, NULL) && !pthread_join(u, NULL));

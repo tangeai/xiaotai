@@ -57,6 +57,21 @@ CHECK_LAYOUT(XIAOTAI_CHIP_API_VERSION_MINOR >= 7U && XIAOTAI_CHIP_CACHE == 9U &&
 CHECK_LAYOUT(offsetof(xiaotai_cache_ops_t, clean) == 0 &&
              offsetof(xiaotai_cache_ops_t, invalidate) == sizeof(void *), "cache v1 order");
 TABLE(i2c, 3);
+TABLE(i2c_shared, 8);
+CHECK_LAYOUT(XIAOTAI_CHIP_I2C == 16U && XIAOTAI_I2C_API_VERSION_MINOR >= 1U &&
+             XIAOTAI_I2C_SHARED == 1U, "I2C shared discovery");
+CHECK_LAYOUT(sizeof(xiaotai_i2c_config_t) == 24 && ALIGN(xiaotai_i2c_config_t) == ALIGN(uint32_t) &&
+             offsetof(xiaotai_i2c_config_t, struct_size) == 0 &&
+             offsetof(xiaotai_i2c_config_t, controller) == 4 &&
+             offsetof(xiaotai_i2c_config_t, sda) == 8 && offsetof(xiaotai_i2c_config_t, scl) == 12 &&
+             offsetof(xiaotai_i2c_config_t, hz) == 16 && offsetof(xiaotai_i2c_config_t, pullup) == 20,
+             "I2C route layout");
+CHECK_LAYOUT(offsetof(xiaotai_i2c_shared_ops_t, base) == 0 &&
+             offsetof(xiaotai_i2c_shared_ops_t, open_config) == sizeof(xiaotai_i2c_ops_t) &&
+             offsetof(xiaotai_i2c_shared_ops_t, probe) == 4 * sizeof(void *) &&
+             offsetof(xiaotai_i2c_shared_ops_t, open_device) == 5 * sizeof(void *) &&
+             offsetof(xiaotai_i2c_shared_ops_t, release_cached) == 6 * sizeof(void *) &&
+             offsetof(xiaotai_i2c_shared_ops_t, recover) == 7 * sizeof(void *), "I2C v1.1 order");
 TABLE(spi, 3);
 TABLE(spi_panel, 11);
 CHECK_LAYOUT(XIAOTAI_CHIP_SPI == 17U && XIAOTAI_SPI_API_VERSION_MAJOR == 1U &&
@@ -236,9 +251,10 @@ static xiaotai_err_t transfer(xiaotai_i2c_t *bus, uint32_t address,
 {
     (void)bus;
     (void)timeout_ms;
-    if (address < 8 || address > 0x77 || (!written && !read_len) ||
+    if (address < 8 || address > 0x77 ||
         (written && !tx) || (read_len && !rx))
         return XIAOTAI_ERR_INVALID_ARG;
+    if (!written && !read_len) return XIAOTAI_ERR_INVALID_SIZE;
     return XIAOTAI_OK;
 }
 
@@ -280,10 +296,16 @@ static int test_i2c(void)
     xiaotai_i2c_ops_t ops = {i2c_open, transfer, i2c_close};
     struct extended { xiaotai_chip_cap_t cap; uint32_t tail; };
     struct extended item = {{sizeof(struct extended), XIAOTAI_CHIP_I2C, 1, 1, 0,
-                             UINT32_MAX, 256, sizeof(ops), &ops}, 42};
+                             UINT32_MAX & ~XIAOTAI_I2C_SHARED, 256, sizeof(ops), &ops}, 42};
     xiaotai_chip_cap_t *cap = &item.cap;
     REQUIRE(chip_check_cap(NULL, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
     REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_OK);
+    cap->features |= XIAOTAI_I2C_SHARED;
+    cap->minor = 0;
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap->minor = 1;
+    REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 0) == XIAOTAI_ERR_INVALID_SIZE);
+    cap->features &= ~XIAOTAI_I2C_SHARED;
     REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_I2C, 2) == XIAOTAI_ERR_NOT_SUPPORTED);
     REQUIRE(chip_check_cap(cap, XIAOTAI_CHIP_SPI, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
     ops.open = NULL;
@@ -313,7 +335,7 @@ static int test_i2c(void)
     REQUIRE(ops.transfer(bus, 0x20, &reg, 1, &value, 1, 0) == XIAOTAI_OK);
     REQUIRE(ops.transfer(bus, 0x80, &reg, 1, NULL, 0, 0) == XIAOTAI_ERR_INVALID_ARG);
     REQUIRE(ops.transfer(bus, 8, NULL, 1, NULL, 0, UINT32_MAX) == XIAOTAI_ERR_INVALID_ARG);
-    REQUIRE(ops.transfer(bus, 8, NULL, 0, NULL, 0, 0) == XIAOTAI_ERR_INVALID_ARG);
+    REQUIRE(ops.transfer(bus, 8, NULL, 0, NULL, 0, 0) == XIAOTAI_ERR_INVALID_SIZE);
     REQUIRE(ops.close(bus) == XIAOTAI_OK);
     return 0;
 }

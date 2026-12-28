@@ -86,6 +86,14 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
         break;
     }
     case XIAOTAI_CHIP_I2C: {
+        if (bits & XIAOTAI_I2C_SHARED) {
+            NEED(cap->minor >= 1U);
+            LOAD(xiaotai_i2c_shared_ops_t);
+            NEED(ops->base.open && ops->base.transfer && ops->base.close &&
+                 ops->open_config && ops->probe && ops->open_device &&
+                 ops->release_cached && ops->recover);
+            break;
+        }
         LOAD(xiaotai_i2c_ops_t);
         NEED(ops->open && ops->transfer && ops->close);
         break;
