@@ -1086,6 +1086,7 @@ static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t
         const bool id_ok = items[i].id[0] && memchr(items[i].id, 0, sizeof items[i].id);
         if (items[i].source == XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT) {
             ++wechat;
+            if (!id_ok) ++skipped;
             if (refresh) continue;
             if (id_ok && wechat_entries >= LIVE_MAX_WECHATS) {
                 leave_out(&g_live.left_out_wechats, items[i].name);
@@ -1122,6 +1123,15 @@ static xiaotai_err_t set_book(const xiaotai_cloud_service_contact *items, size_t
     changed |= devices != previous;
     if (devices < previous) memset(g_live.devices + devices, 0, (previous - devices) * sizeof g_live.devices[0]);
     live_view_set_device_count_locked(devices);
+    /* The ticketed provider fills a mixed buffer of 64 without forwarding
+     * its overflow stats. Exactly full cannot prove absence either. */
+    const bool partial = dropped || skipped ||
+        (stats && (stats->dropped || stats->count > count || stats->devices > devices ||
+                   stats->wechat != wechat_entries)) ||
+        (refresh && (count >= 64U || wx_count != wechat || wx_count > LIVE_MAX_WECHATS));
+    const live_book_state_t book = partial ? LIVE_BOOK_PARTIAL : LIVE_BOOK_COMPLETE;
+    changed |= g_live.contact_identity.book != book;
+    g_live.contact_identity.book = book;
     const uint64_t book_gen = refresh ? publish_routes_locked(items, count, entries, wx_count, changed)
                                       : publish_book_locked(changed, wechat_entries,
                                                             stats ? (uint16_t)stats->wechat : wechat, has_first_wx);
@@ -1159,6 +1169,9 @@ xiaotai_err_t xiaotai_live_set_wechat_entries(const xiaotai_cloud_service_wechat
 {
     if (count > 0U && !entries) return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
+    /* Route-only updates do not establish a complete set of stable IDs. */
+    if (g_live.contact_identity.book != LIVE_BOOK_UNAVAILABLE)
+        g_live.contact_identity.book = LIVE_BOOK_PARTIAL;
     publish_routes_locked(NULL, 0U, entries, count, false);
     live_lock_release();
     return XIAOTAI_OK;

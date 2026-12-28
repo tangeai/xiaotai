@@ -402,6 +402,14 @@ typedef struct {
     uint64_t unsub_done_rtc_gen;
 } live_view_domain_t;
 
+typedef enum { LIVE_BOOK_UNAVAILABLE, LIVE_BOOK_PARTIAL, LIVE_BOOK_COMPLETE } live_book_state_t;
+
+typedef struct {
+    uint64_t salt[2];
+    uint32_t epoch;
+    live_book_state_t book;
+} live_contact_identity_t;
+
 typedef struct {
     bool registered;
     bool business_installed;
@@ -423,6 +431,7 @@ typedef struct {
     uint64_t next_rtc_gen;
     uint64_t online_gen;
     uint64_t contacts_refresh;
+    live_contact_identity_t contact_identity;
     /* Independent notifications may arrive in either order. */
     bool net_connected;
     bool cloud_online;
@@ -479,6 +488,8 @@ void live_lock_ensure(void);
 void live_lock_acquire(void);
 bool live_lock_try_acquire(void);
 void live_lock_release(void);
+uint32_t live_contact_binding_locked(const xiaotai_ui_binding_t *binding);
+void live_contact_derive_salt(uint32_t epoch);
 
 bool live_normalize_contact_name(const char *src, char *dst, size_t cap);
 /* Whether a contact left out carries this normalized name. */
