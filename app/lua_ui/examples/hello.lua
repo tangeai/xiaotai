@@ -6,7 +6,7 @@ return {
   uses = {
     states  = { "revision", "call.state", "call.peer", "call.talking_s", "call.end_reason", "ai.state", "ptt", "ai_text", "online", "muted",
                 "provisioning", "setup_name", "setup_address", "binding.state", "binding.code", "room.state", "room_code", "room_members", "talker" },
-    actions = { "answer", "reject", "hangup", "ai_start", "ai_submit", "ai_stop", "room_talk", "room_listen", "room_leave", "set_output", "bind_confirm", "bind_retry", "bind_cancel" },
+    actions = { "answer", "reject", "hangup", "ai_start", "ai_stop", "room_talk", "room_listen", "room_leave", "set_output", "bind_confirm", "bind_retry", "bind_cancel" },
   },
   mount = function(ui)
     local d = ui.dp
@@ -24,14 +24,13 @@ return {
       return ui.box{ hidden=hidden, on_tap=action, radius="full", bg=color or "#7c2d12", pad={ d(6), d(18), d(6), d(18) }, ui.text{ words, color="#ffffff" } }
     end
 
-    -- 主页一句话：按重要程度挑一条。第 1 版 Lua 接口暂未开放 AI 在听、在想还是在说，只拿得到接通没有、字幕变没变；
-    -- 「想一想」只在用户自己刚点过「说完了」时写（asked）。ptt 只管多人对讲，和 AI 说话时一直是 false
-    local function line(net, online, room, talker, ai, ptt, asked, text, reason, muted)
+    -- AI 由云端自动断句，只显示接通状态和字幕；ptt 只管多人对讲。
+    local function line(net, online, room, talker, ai, ptt, text, reason, muted)
       if net ~= "off" then return setup[net] end
       if not online then return "还没连上网" end
       if room == "active" then return ptt and "你在说话，松开结束" or talker ~= "" and talker .. "在说话" or "多人对讲中，按住说话" end
       if ai == "connecting" then return "正在接通" end
-      if ai == "active" then return asked and "想一想" or text ~= "" and text or "说吧" end
+      if ai == "active" then return text ~= "" and text or "说吧" end
       if ended[reason] then return ended[reason] end
       return muted and "扬声器已静音，点一下和我说话" or "点一下，和我说话"
     end
@@ -39,7 +38,6 @@ return {
     pages = ui.pages{ start="home",
       home = function()
         local words = ui.text{ "", color="#7c2d12", text_align="center", w="86%", page_ms=2500, lines=3 }
-        local asked, late = false
         local ball = ui.box{ w=d(84), h=d(84), radius="full", on_tap=function() if ui.state.ai.state == "idle" and ui.state.room.state ~= "active" then ui.post("ai_start") end end,
           bg=ui.bind({ "ai.state", "ptt", "room.state" }, function(ai, ptt, room) return room == "active" and ptt and "#0284c7" or room == "active" and "#0d9488" or ai == "active" and "#f97316" or "#fb923c" end),
           -- 对讲时按住说话；松手、滑出、来电盖住时都会收到 on_release
@@ -47,19 +45,12 @@ return {
           anim={ dy=d(-6), ms=1400, ease="in_out", back=true, loop=true } }
         local function refresh()
           local s = ui.state
-          words:set{ line(s.provisioning, s.online, s.room.state, s.talker, s.ai.state, s.ptt, asked, s.ai_text, s.call.end_reason, s.muted) }
+          words:set{ line(s.provisioning, s.online, s.room.state, s.talker, s.ai.state, s.ptt, s.ai_text, s.call.end_reason, s.muted) }
         end
-        local function answered() asked = false if late then late:stop() late = nil end refresh() end
-        local function submit() -- 字幕会留到下一句来才换；万一没有下一句，8 秒后也收起「想一想」
-          if ui.post("ai_submit") then answered() asked = true late = ui.after(8000, answered) refresh() end
-        end
-        ui.watch("ai_text", answered) ui.watch("ai.state", answered)
         ui.watch("revision", refresh)
         ui.after(0, refresh)
         return ui.box{ w="fill", h="fill", bg={ "#fff7ed", "#fed7aa" }, flex="column", justify="center", items="center", gap=d(12), ball, words,
-          -- 接通后「说完了」和「结束」一直都在；还在接通时也能结束
-          ui.box{ flex="row", gap=d(12), hidden=ui.bind("ai.state", { connecting=false, active=false, _=true }),
-            pill("说完了", submit, ui.bind("ai.state", function(st) return st ~= "active" end)), pill("结束", "ai_stop", false, "#991b1b") },
+          pill("结束", "ai_stop", ui.bind("ai.state", { connecting=false, active=false, _=true }), "#991b1b"),
           pill("退出对讲", "room_leave", ui.bind("room.state", function(r) return r ~= "active" end)),
           pill("恢复声音", function(ui) ui.post("set_output", { muted=false }) end, ui.bind("muted", function(m) return not m end)) }
       end,

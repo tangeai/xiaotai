@@ -51,7 +51,7 @@ int main(void)
     strcpy(v.tabs[2], "ROOM");
     strcpy(v.lines[0].text, "AI: IDLE");
     v.buttons[0] = (xiaotai_ui_button_t){.label = "START AI", .action = XIAOTAI_UI_USER, .primary = true};
-    v.buttons[2] = (xiaotai_ui_button_t){.label = "DONE", .action = XIAOTAI_UI_USER + 1, .disabled = true};
+    v.buttons[2] = (xiaotai_ui_button_t){.label = "STOP", .action = XIAOTAI_UI_USER + 1, .disabled = true};
     bool painted = false;
     assert(xiaotai_ui_draw(&ui, &v, &painted) == XIAOTAI_OK && painted);
     for (unsigned y = 0; y < H; ++y) assert(s_covered[y] == 1);
@@ -111,10 +111,12 @@ int main(void)
     strcpy(c.tabs[2], "对讲");
     strcpy(c.lines[0].text, "AI：对话中  情绪：开心");
     strcpy(c.lines[1].text, "你好呀，1 加 1 等于 2。");
-    c.buttons[0] = (xiaotai_ui_button_t){.label = "说完", .action = XIAOTAI_UI_USER, .primary = true};
-    c.buttons[1] = (xiaotai_ui_button_t){.label = "结束", .action = XIAOTAI_UI_USER + 1};
+    c.buttons[0] = (xiaotai_ui_button_t){.action = XIAOTAI_UI_USER, .disabled = true};
+    c.buttons[1] = (xiaotai_ui_button_t){.label = "结束对话", .action = XIAOTAI_UI_USER + 1};
     assert(xiaotai_ui_draw(&ui, &c, &painted) == XIAOTAI_OK && painted);
-    /* 4 (title), 2 + 3 + 2 (tabs), 1 + 3 + 2 + 1 + 2 (line 0), 3 + 1 + 1 + 2 + 1 (line 1), 2 + 2 (buttons) */
+    assert(xiaotai_ui_hit(&ui, W / 4U, row_y) == XIAOTAI_UI_NONE);
+    assert(xiaotai_ui_hit(&ui, 3U * W / 4U, row_y) == XIAOTAI_UI_USER + 1);
+    /* 4 (title), 2 + 3 + 2 (tabs), 1 + 3 + 2 + 1 + 2 (line 0), 3 + 1 + 1 + 2 + 1 (line 1), 4 (button) */
     assert(ui.cjk_shown == 4U + 7U + 9U + 8U + 4U && ui.missing_shown == 0);
     unsigned lit = 0;
     const unsigned band = ui.lines.y + ui.line_height;
