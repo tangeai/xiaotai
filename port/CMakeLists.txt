@@ -95,9 +95,14 @@ if(ESP_PLATFORM)
             target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_CODEC_JPEG=1)
         endif()
     elseif(IDF_TARGET STREQUAL "esp32p4" AND "espressif__esp_video" IN_LIST build_components)
-        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/camera_idf.c")
-        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_CAMERA_CSI=1)
-        idf_component_optional_requires(PRIVATE espressif__esp_video)
+        # Keep video headers and native usage requirements out of mqtt.c.
+        idf_component_get_property(video_lib espressif__esp_video COMPONENT_LIB)
+        idf_component_get_property(dma_lib esp_driver_dma COMPONENT_LIB)
+        idf_component_get_property(i2c_lib esp_driver_i2c COMPONENT_LIB)
+        include("${dir}/esp-idf/camera_csi.cmake")
+        xiaotai_attach_csi(${COMPONENT_LIB} xiaotai_csi_backend ${video_lib} ${dma_lib} ${i2c_lib})
+        set_property(SOURCE "${dir}/common/chip.c" "${dir}/esp-idf/bus_idf.c"
+                     APPEND PROPERTY COMPILE_DEFINITIONS BUS_CAMERA_CSI=1 BUS_CSI_QUEUE=1)
     endif()
     if("espressif__esp-sr" IN_LIST build_components)
         # Contain ESP-SR compile options in its own archive (especially for mqtt.c).
@@ -190,7 +195,8 @@ endif()
 
 set(port_common common/clock_gate.c common/clock_ntp.c common/console_text.c common/http_rules.c
     common/kv_worker.c common/mqtt_stop.c common/mqtt_config.c common/log_gate.c common/log_store.c)
-set(port_host common/panel.c host/panel_host.c host/coprocessor.c host/cache.c common/bus.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/kv_ro_host.c host/digest.c
+set(port_host common/panel.c host/panel_host.c common/camera_csi.c host/camera_csi.c host/coprocessor.c host/cache.c
+    common/bus.c common/chip.c host/bus_host.c host/os.c host/mem.c host/sys.c host/diag.c host/kv_memory.c host/kv_ro_host.c host/digest.c
     host/clock.c host/console.c host/http.c host/mqtt.c host/scratch.c)
 find_package(Threads REQUIRED)
 find_package(JPEG QUIET)
@@ -213,7 +219,7 @@ function(xiaotai_port_host_library name)
         target_compile_definitions(${name} PRIVATE BUS_CODEC_JPEG=1)
         target_link_libraries(${name} PRIVATE JPEG::JPEG)
     endif()
-    target_compile_definitions(${name} PRIVATE BUS_SPI_PANEL=1 XIAOTAI_CLOCK_TEST_CONTROLS=1 BUS_HASH=1 BUS_CACHE=1 BUS_COPROCESSOR=1)
+    target_compile_definitions(${name} PRIVATE BUS_SPI_PANEL=1 BUS_CSI_QUEUE=1 XIAOTAI_CLOCK_TEST_CONTROLS=1 BUS_HASH=1 BUS_CACHE=1 BUS_COPROCESSOR=1)
     target_link_libraries(${name} PUBLIC Threads::Threads)
     target_compile_features(${name} PUBLIC c_std_11)
 endfunction()

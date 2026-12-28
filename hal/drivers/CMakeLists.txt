@@ -67,13 +67,8 @@ if(XIAOTAI_HOST_TESTS)
                       camera/esp-idf/camera_dvp.c camera/src/h264_scan.c
                       ../adapters/h264_encoder.c ../adapters/jpeg_encoder.c
                       LINK xiaotai_port INCLUDE_ONLY xiaotai_hal INCLUDE include camera/include camera/src)
-    xiaotai_host_test(hal_camera_csi_idf SOURCES tests/camera_csi_idf_test.c camera/esp-idf/camera_csi.c
-                      LINK pthread INCLUDE_ONLY xiaotai_hal xiaotai_port
-                      INCLUDE include esp-idf camera/include assembly tests/camera_idf)
-    xiaotai_host_test(hal_camera_csi_idf_unicore SOURCES tests/camera_csi_idf_test.c camera/esp-idf/camera_csi.c
-                      LINK pthread INCLUDE_ONLY xiaotai_hal xiaotai_port
-                      INCLUDE include esp-idf camera/include assembly tests/camera_idf)
-    target_compile_definitions(hal_camera_csi_idf_unicore PRIVATE portNUM_PROCESSORS=1)
+    xiaotai_host_test(hal_camera_csi SOURCES tests/camera_csi_test.c camera/esp-idf/camera_csi.c
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include camera/include assembly)
     xiaotai_host_test(hal_waveshare_c6_amoled_hooks SOURCES tests/waveshare_c6_amoled_hooks_test.c
                       ../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board_hooks.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include)

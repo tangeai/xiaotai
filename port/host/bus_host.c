@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "bus_internal.h"
 #include "bus_host.h"
+#include "csi_internal.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -31,15 +32,28 @@ void bus_host_i2c(uint32_t port, bus_responder fn)
     if (port < BUS_PORTS)
         responders[port] = fn;
 }
+enum wire_state { CLOSED, OPEN, BOUND };
+static atomic_int wire_state[BUS_PORTS];
+
 int bus_i2c_start(uint32_t port)
 {
-    (void)port;
-    return 0;
+    wire_state[port] = OPEN;
+    return XIAOTAI_OK;
 }
 int bus_i2c_stop(uint32_t port)
 {
-    (void)port;
-    return 0;
+    int state = OPEN;
+    return atomic_compare_exchange_strong(&wire_state[port], &state, CLOSED) ? XIAOTAI_OK : XIAOTAI_ERR_BUSY;
+}
+
+int csi_device_prepare(uint32_t port, uint32_t hz, bool bind)
+{
+    if (port >= BUS_PORTS) return XIAOTAI_ERR_NOT_FOUND;
+    if (wire_state[port] == CLOSED) return XIAOTAI_ERR_INVALID_STATE;
+    if (hz != 100000 && hz != 400000) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!bind) return XIAOTAI_OK;
+    int state = OPEN;
+    return atomic_compare_exchange_strong(&wire_state[port], &state, BOUND) ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
 }
 int bus_i2c_io(xiaotai_i2c_t *d, uint32_t addr, const uint8_t *tx, uint32_t n, uint8_t *rx, uint32_t m,
                bus_budget b)

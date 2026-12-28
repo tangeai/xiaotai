@@ -28,7 +28,7 @@ struct v4l2_pix_format {
     uint32_t height;
     uint32_t pixelformat;
     uint32_t field;
-    uint32_t sizeimage;
+    uint32_t sizeimage, bytesperline;
 };
 
 struct v4l2_format {

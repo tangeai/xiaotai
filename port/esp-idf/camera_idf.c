@@ -15,6 +15,10 @@ static camera_fb_t *frame;
 #include <errno.h>
 #include <sys/ioctl.h>
 #include "linux/videodev2.h"
+#ifdef BUS_CSI_QUEUE
+#include "csi_internal.h"
+#include "esp_video_ioctl.h"
+#endif
 static uint32_t index_held;
 #endif
 
@@ -24,8 +28,15 @@ static bus_camera_route_t route;
 static bool active, stopping, held;
 static uint32_t image_bytes;
 
+#ifdef BUS_CSI_QUEUE
+bool csi_base_routed(void) { return route.width != 0; }
+#endif
+
 int bus_route_camera(const bus_camera_route_t *r)
 {
+#ifdef BUS_CSI_QUEUE
+    if (csi_bound()) return XIAOTAI_ERR_BUSY;
+#endif
     if (active) return XIAOTAI_ERR_BUSY;
     if (!r) {
         route = (bus_camera_route_t){0};

@@ -277,7 +277,7 @@ class P4TiRtcStackTest(unittest.TestCase):
             self.assertFalse(out_dir.exists())
 
     def test_43c_mipi_csi_dsi_dw_gdma_core0_affinity_hardening(self):
-        camera_csi = (ROOT / "hal/drivers/camera/esp-idf/camera_csi.c").read_text(encoding="utf-8")
+        camera_csi = (ROOT / "port/esp-idf/camera_csi.c").read_text(encoding="utf-8")
         dsi_idf = (ROOT / "port/esp-idf/dsi_idf.c").read_text(encoding="utf-8")
         self.assertNotIn("no other user (a MIPI DSI", camera_csi)
         self.assertIn('#include "xiaotai/port/os.h"', camera_csi)

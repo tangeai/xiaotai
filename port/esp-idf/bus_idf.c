@@ -2,6 +2,9 @@
 #include "esp_heap_caps.h"
 #include "bus_internal.h"
 #include "bus_idf.h"
+#ifdef BUS_CSI_QUEUE
+#include "csi_internal.h"
+#endif
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/spi_master.h"
@@ -14,6 +17,9 @@ static struct {
     i2c_master_bus_handle_t bus;
     xiaotai_mutex_t io_lock;
     bool io_lock_ready;
+#ifdef BUS_CSI_QUEUE
+    bool csi_bound;
+#endif
 } wires[BUS_PORTS];
 static struct {
     bool routed;
@@ -62,8 +68,46 @@ int bus_route_i2c(uint32_t p, int sda, int scl, bus_i2c_topology topology)
     wires[p].topology = topology;
     return 0;
 }
+#ifdef BUS_CSI_QUEUE
+/* Board assembly may already own the master for the whole boot. Borrow
+ * that handle, never create a second master or delete the board's one.
+ * The native master serializes transactions with legacy devices. Port
+ * transfers and video control sequences additionally share io_lock. */
+int csi_bus_lock(uint32_t p, void **native)
+{
+    if (p >= BUS_PORTS || p >= SOC_I2C_NUM) return XIAOTAI_ERR_NOT_FOUND;
+    int err = i2c_io_lock_ensure(p);
+    if (err) return err;
+    if (!xiaotai_mutex_lock(&wires[p].io_lock, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_ERR_TIMEOUT;
+    i2c_master_bus_handle_t bus = NULL;
+    if (i2c_master_get_bus_handle(p, &bus) != ESP_OK || !bus ||
+        (wires[p].bus && wires[p].bus != bus)) {
+        xiaotai_mutex_unlock(&wires[p].io_lock);
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    *native = bus;
+    return XIAOTAI_OK;
+}
+
+void csi_bus_unlock(uint32_t p, bool bind)
+{
+    if (bind) wires[p].csi_bound = true;
+    xiaotai_mutex_unlock(&wires[p].io_lock);
+}
+#endif
+
 int bus_i2c_start(uint32_t p)
 {
+#ifdef BUS_CSI_QUEUE
+    if (wires[p].csi_bound) {
+        void *bus = NULL;
+        int err = csi_bus_lock(p, &bus);
+        if (err) return err;
+        wires[p].bus = bus;
+        csi_bus_unlock(p, false);
+        return XIAOTAI_OK;
+    }
+#endif
     if (bus_check_topology(wires[p].topology))
         return XIAOTAI_ERR_NOT_SUPPORTED;
     int lock_err = i2c_io_lock_ensure(p);
@@ -81,6 +125,12 @@ int bus_i2c_stop(uint32_t p)
         return XIAOTAI_ERR_INVALID_STATE;
     if (!xiaotai_mutex_lock(&wires[p].io_lock, XIAOTAI_WAIT_FOREVER))
         return XIAOTAI_ERR_BUSY;
+#ifdef BUS_CSI_QUEUE
+    if (wires[p].csi_bound) {
+        xiaotai_mutex_unlock(&wires[p].io_lock);
+        return XIAOTAI_ERR_BUSY;
+    }
+#endif
     int e = wires[p].bus ? i2c_del_master_bus(wires[p].bus) : XIAOTAI_OK;
     if (!e)
         wires[p].bus = NULL;

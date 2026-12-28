@@ -230,3 +230,4 @@ if(X264_FOUND)
 endif()
 
 xiaotai_host_test(port_spi_panel SOURCES spi_panel_test.c LINK xiaotai_port)
+xiaotai_host_test(port_camera_csi SOURCES camera_csi_test.c LINK xiaotai_port)
