@@ -23,6 +23,16 @@ xiaotai_host_test(port_byle_ble_gatt
 target_compile_definitions(port_byle_ble_gatt PRIVATE XIAOTAI_BYLE_BLE_PROVISION=1
     XIAOTAI_BYLE_GPIO_SDK_HEADER="mock_gpio.h" XIAOTAI_BYLE_GATT_SDK_HEADER="mock_gatt.h")
 
+# Faults latch until restart. Use separate processes with the same production objects.
+add_test(NAME port_byle_ble_gatt_publish COMMAND port_byle_ble_gatt publish)
+add_test(NAME port_byle_ble_gatt_install_fault COMMAND port_byle_ble_gatt install-fault)
+add_test(NAME port_byle_ble_gatt_close COMMAND port_byle_ble_gatt close)
+add_test(NAME port_byle_ble_gatt_fault COMMAND port_byle_ble_gatt fault)
+add_test(NAME port_byle_ble_gatt_forever COMMAND port_byle_ble_gatt forever)
+set_tests_properties(port_byle_ble_gatt_publish port_byle_ble_gatt_install_fault
+    port_byle_ble_gatt_close port_byle_ble_gatt_fault port_byle_ble_gatt_forever
+    PROPERTIES LABELS byle TIMEOUT 10)
+
 xiaotai_host_test(port_byle_clock_dns
     SOURCES clock_dns_test.c ../clock_dns.c
     INCLUDE_ONLY xiaotai_port
