@@ -52,7 +52,8 @@ foreach(suffix "" "_no_config")
     target_compile_definitions(net_cloud_ota${suffix} PRIVATE XIAOTAI_CLOUD_OTA=1)
 endforeach()
 target_compile_definitions(net_cloud_ota_no_config PRIVATE TEST_OTA_NO_CONFIG=1)
-target_compile_definitions(net_cloud_ota PRIVATE
+target_link_options(net_cloud_ota PRIVATE LINKER:--wrap=xiaotai_delay_ms)
+target_compile_definitions(net_cloud_ota PRIVATE TEST_CANCEL_WAIT=1
     XIAOTAI_OTA_DEVICE_ORIGIN="https://device.test")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(net_cloud_ota PRIVATE OTA_WRAP_CREATE=1)
@@ -94,6 +95,8 @@ target_link_options(cloud_service PRIVATE
     LINKER:--wrap=xiaotai_task_create
     LINKER:--wrap=xiaotai_mem_calloc LINKER:--wrap=xiaotai_mem_alloc
     LINKER:--wrap=xiaotai_mem_has_external LINKER:--wrap=xiaotai_mem_free)
+add_test(NAME net_cloud_online_wake COMMAND cloud_service online_wake)
+set_tests_properties(net_cloud_online_wake PROPERTIES TIMEOUT 15 LABELS xiaotai_api)
 target_include_directories(cloud_service PRIVATE ../../rtc/include ../../rtc/tirtc/include)
 
 set_source_files_properties(live_pump_test.c ../src/live_pump.c PROPERTIES

@@ -561,7 +561,10 @@ static void cleanup(Attempt *a)
             xiaotai_console_write(fault, sizeof fault - 1);
             reported = true;
         }
-        xiaotai_delay_ms(reported ? 1000 : 10);
+        /* A wait timeout leaves the stop ticket live. Only submission,
+         * destruction or terminal failures need a separate retry backoff. */
+        if (stopped || !ticket || e != XIAOTAI_ERR_TIMEOUT)
+            (void)xiaotai_signal_take(&a->work, reported ? 1000 : 10);
     }
     // Successful destruction fences callbacks. No reader borrows a ring
     // entry beyond consume(), even if the logical grant survives for retry.

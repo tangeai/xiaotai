@@ -58,6 +58,7 @@ xiaotai_frame_result_t media_video_submit_locked(media_session_t *s, const xiaot
     xiaotai_frame_result_t result = !ok ? XIAOTAI_FRAME_INVALID : s->decoder ? s->decoder->submit(f) : XIAOTAI_FRAME_OK;
     media_lock();
     s->submitting = false;
+    media_wake(MEDIA_CONTROL);
     if (s->phase != RUNNING) return XIAOTAI_FRAME_INACTIVE;
     return result;
 }
@@ -194,30 +195,24 @@ static void hw_dec_log_stats(const hw_dec_stats_t *st, int64_t elapsed_us, uint8
                  (unsigned long)dec_avg_us, (unsigned)slots);
 }
 
-static bool hw_dec_ensure_sync(void)
+/* Only the serialized decoder opener initializes these objects. Readers
+ * already reject unpublished state. A concurrent opener must not spin on
+ * an initializer which can be preempted by the caller itself. */
+static xiaotai_media_status_t hw_dec_ensure_sync(void)
 {
-    for (;;) {
-        const unsigned char st = atomic_load_explicit(&s_hw_dec.sync_state, memory_order_acquire);
-        if (st == DEC_SYNC_READY) return true;
-        if (st == DEC_SYNC_UNINIT) {
-            unsigned char expected = DEC_SYNC_UNINIT;
-            if (atomic_compare_exchange_strong_explicit(&s_hw_dec.sync_state, &expected, DEC_SYNC_INITING,
-                                                        memory_order_acq_rel, memory_order_acquire)) {
-                if (xiaotai_mutex_init(&s_hw_dec.lock) != XIAOTAI_OK) {
-                    atomic_store_explicit(&s_hw_dec.sync_state, DEC_SYNC_UNINIT, memory_order_release);
-                    return false;
-                }
-                if (xiaotai_signal_init(&s_hw_dec.released) != XIAOTAI_OK) {
-                    xiaotai_mutex_deinit(&s_hw_dec.lock);
-                    atomic_store_explicit(&s_hw_dec.sync_state, DEC_SYNC_UNINIT, memory_order_release);
-                    return false;
-                }
-                atomic_store_explicit(&s_hw_dec.sync_state, DEC_SYNC_READY, memory_order_release);
-                return true;
-            }
+    unsigned char expected = DEC_SYNC_UNINIT;
+    if (!atomic_compare_exchange_strong_explicit(&s_hw_dec.sync_state, &expected, DEC_SYNC_INITING,
+                                                 memory_order_acq_rel, memory_order_acquire))
+        return expected == DEC_SYNC_READY ? XIAOTAI_MEDIA_OK : XIAOTAI_MEDIA_BUSY;
+    if (!xiaotai_mutex_init(&s_hw_dec.lock)) {
+        if (!xiaotai_signal_init(&s_hw_dec.released)) {
+            atomic_store_explicit(&s_hw_dec.sync_state, DEC_SYNC_READY, memory_order_release);
+            return XIAOTAI_MEDIA_OK;
         }
-        xiaotai_delay_ms(1U);
+        xiaotai_mutex_deinit(&s_hw_dec.lock);
     }
+    atomic_store_explicit(&s_hw_dec.sync_state, DEC_SYNC_UNINIT, memory_order_release);
+    return XIAOTAI_MEDIA_NO_MEMORY;
 }
 
 static bool hw_dec_frame_valid(const xiaotai_hal_video_frame_t *hf)
@@ -244,7 +239,8 @@ static bool hw_dec_query(xiaotai_video_mode_t up, xiaotai_video_mode_t down)
 static xiaotai_media_status_t hw_dec_open(xiaotai_video_mode_t down)
 {
     if (down != XIAOTAI_VIDEO_MJPEG) return XIAOTAI_MEDIA_UNSUPPORTED;
-    if (!hw_dec_ensure_sync()) return XIAOTAI_MEDIA_NO_MEMORY;
+    xiaotai_media_status_t sync = hw_dec_ensure_sync();
+    if (sync) return sync;
 
     xiaotai_hal_video_decoder_caps_t caps = {0};
     xiaotai_err_t err = xiaotai_hal_video_decoder_query(XIAOTAI_CODEC_JPEG, &caps);
@@ -550,7 +546,7 @@ static void hw_dec_release(void *ctx, const xiaotai_live_video_frame_t *frame)
 void media_hw_decoder_test_set_sequence(uint32_t seq);
 void media_hw_decoder_test_set_sequence(uint32_t seq)
 {
-    if (!hw_dec_ensure_sync()) return;
+    if (hw_dec_ensure_sync()) return;
     (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
     s_hw_dec.sequence = seq;
     xiaotai_mutex_unlock(&s_hw_dec.lock);
@@ -561,7 +557,7 @@ void media_hw_decoder_test_get_stats(uint32_t *rx_frames, uint32_t *dec_frames,
 void media_hw_decoder_test_get_stats(uint32_t *rx_frames, uint32_t *dec_frames,
                                      uint32_t *drop_again, uint32_t *drop_overwritten)
 {
-    if (!hw_dec_ensure_sync()) return;
+    if (hw_dec_ensure_sync()) return;
     (void)xiaotai_mutex_lock(&s_hw_dec.lock, XIAOTAI_WAIT_FOREVER);
     if (rx_frames) *rx_frames = s_hw_dec.stats.rx_frames;
     if (dec_frames) *dec_frames = s_hw_dec.stats.dec_frames;
@@ -730,7 +726,11 @@ static bool reopen_locked(media_session_t *s, capture_run_t *run, xiaotai_err_t 
     /* Bound the whole generation, including open-success/first-frame-failure loops. */
     while (run->retries < 3U && can_reopen_locked(s, run)) {
         const int64_t until = xiaotai_time_us() + (20000LL << run->retries);
-        while (can_reopen_locked(s, run) && xiaotai_time_us() < until) media_pause_locked();
+        while (can_reopen_locked(s, run)) {
+            int64_t left = until - xiaotai_time_us();
+            if (left <= 0) break;
+            media_wait_locked(MEDIA_CAMERA, (uint32_t)((left + 999) / 1000));
+        }
         if (!can_reopen_locked(s, run)) return false;
         ++run->retries;
         media_unlock();
@@ -763,10 +763,20 @@ static bool reopen_locked(media_session_t *s, capture_run_t *run, xiaotai_err_t 
     return false;
 }
 
+static void publish_video_locked(media_session_t *s, const xiaotai_media_frame_t *packet)
+{
+    if (s->phase != RUNNING || s->video_off) return;
+    media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_VIDEO];
+    lane->frame = *packet;
+    lane->ready = true;
+    while ((lane->ready && s->phase == RUNNING && !s->video_off) || lane->busy)
+        media_wait_locked(MEDIA_CAMERA, XIAOTAI_WAIT_FOREVER);
+    lane->ready = false;
+}
+
 static void stream(media_session_t *s, capture_run_t *run)
 {
     const xiaotai_camera_t *c = s->camera;
-    media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_VIDEO];
     const bool pace = s->ops && s->cfg.video == XIAOTAI_VIDEO_MJPEG &&
                       (s->cfg.decode_audio || s->cfg.down_video != XIAOTAI_VIDEO_OFF ||
                        s->mode.format == XIAOTAI_CAMERA_YUV420_PAIRED);
@@ -789,13 +799,11 @@ static void stream(media_session_t *s, capture_run_t *run)
             has_key_req_us = false;
             s->key = true;
         }
-        /* Wait without a camera loan. Recheck stop at least every 20 ms. */
+        /* Stop and input changes wake the worker without a camera loan. */
         if (pace && next_us) {
             int64_t left = next_us - xiaotai_time_us();
             if (left > 0) {
-                media_unlock();
-                xiaotai_delay_ms(left > 20000 ? 20 : (uint32_t)((left + 999) / 1000));
-                media_lock();
+                media_wait_locked(MEDIA_CAMERA, (uint32_t)((left + 999) / 1000));
                 continue;
             }
         }
@@ -813,7 +821,10 @@ static void stream(media_session_t *s, capture_run_t *run)
         uint32_t wait = elapsed(start);
         if (err) {
             if (err == XIAOTAI_ERR_NOT_FOUND || err == XIAOTAI_ERR_TIMEOUT || err == XIAOTAI_ERR_BUSY) {
-                xiaotai_delay_ms(err == XIAOTAI_ERR_NOT_FOUND ? 1 : 20);
+                media_lock();
+                if (s->phase == RUNNING && !s->video_off)
+                    media_wait_locked(MEDIA_CAMERA, err == XIAOTAI_ERR_NOT_FOUND ? 1 : 20);
+                continue;
             } else {
                 capture_error = err;
                 media_fault(s);
@@ -895,14 +906,7 @@ static void stream(media_session_t *s, capture_run_t *run)
         media_lock();
         if (loan) d->encode_us = duration;
         if (!good) media_add(&d->video_drops, 1);
-        if (good && s->phase == RUNNING && !s->video_off) {
-            lane->frame = packet;
-            lane->ready = true;
-            while ((lane->ready && s->phase == RUNNING && !s->video_off) || lane->busy) {
-                media_pause_locked();
-            }
-            lane->ready = false;
-        }
+        if (good) publish_video_locked(s, &packet);
         media_unlock();
         const bool failed = loan && s->ops->release(s->encoder, &packet);
         capture_error = c->release(c->self, &raw);
@@ -910,7 +914,9 @@ static void stream(media_session_t *s, capture_run_t *run)
             media_fault(s);
         } else if (failed || (!good && !awaiting_key)) {
             if (failed || err != XIAOTAI_ERR_BUSY) media_fault(s);
-            xiaotai_delay_ms(20);
+            media_lock();
+            if (s->phase == RUNNING && !s->video_off) media_wait_locked(MEDIA_CAMERA, 20);
+            media_unlock();
         } else if (awaiting_key) {
             request_camera_keyframe(c, &has_key_req_us, &last_key_req_us);
         }
@@ -951,7 +957,8 @@ void media_camera_task(void *arg)
     s->camera_worker = true;
     s->video_status = media_error(err);
     s->video_starting = false;
-    while (s->phase == STARTING) media_pause_locked();
+    media_wake(MEDIA_CONTROL);
+    while (s->phase == STARTING) media_wait_locked(MEDIA_CAMERA, XIAOTAI_WAIT_FOREVER);
     capture_run_t run = {.generation = s->generation, .close_due = power};
     if (!err) stream(s, &run);
     media_unlock();

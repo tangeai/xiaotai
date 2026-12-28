@@ -29,39 +29,104 @@ uint64_t cloud_token_copy(Session *s, char out[XIAOTAI_API_TOKEN_MAX])
     return version;
 }
 
-// OTA pins the login but never borrows the scheduler's mutable room state.
-// A long download must not starve heartbeats or room renewal.
-xiaotai_err_t cloud_enter(Session *s, enum admission mode)
+/* A binary signal has one consumer. Allocate an internal waiter only on
+ * contention, so a renewal cannot consume a cancellation's wakeup. Linked
+ * waiters pin the session until they reacquire the gate and unlink. */
+typedef struct GateWait {
+    struct GateWait *next;
+    xiaotai_signal_t ready;
+} GateWait;
+
+static void gate_lock(Session *s) { (void)xiaotai_mutex_lock(&s->gate_mutex, XIAOTAI_WAIT_FOREVER); }
+static void gate_unlock(Session *s) { xiaotai_mutex_unlock(&s->gate_mutex); }
+
+static void gate_changed(Session *s)
 {
-    if (!s)
-        return XIAOTAI_ERR_INVALID_ARG;
-    unsigned old = atomic_load(&s->gate);
-    for (;;) {
-        if (old & DRAINING)
-            return mode == OTA_REQUEST || mode == OTA_CONTROL ? XIAOTAI_ERR_BUSY : XIAOTAI_ERR_INVALID_STATE;
-        // A short timer inspection must never surface as a spurious BUSY.
+    for (GateWait *w = s->waiters; w; w = w->next) xiaotai_signal_give(&w->ready);
+}
+
+static xiaotai_err_t gate_wait(Session *s, uint32_t ms)
+{
+    if (!ms) return XIAOTAI_ERR_TIMEOUT;
+    GateWait *w = xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, sizeof *w);
+    if (!w || xiaotai_signal_init(&w->ready)) {
+        xiaotai_mem_free(w);
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    w->next = s->waiters;
+    s->waiters = w;
+    gate_unlock(s);
+    bool ready = xiaotai_signal_take(&w->ready, ms);
+    gate_lock(s);
+    GateWait **link = &s->waiters;
+    while (*link != w) link = &(*link)->next;
+    *link = w->next;
+    xiaotai_signal_deinit(&w->ready);
+    xiaotai_mem_free(w);
+    return ready ? XIAOTAI_OK : XIAOTAI_ERR_TIMEOUT;
+}
+
+enum online_op { ORDINARY, START_ONLINE, STOP_ONLINE };
+
+/* OTA pins the login but never borrows the scheduler's mutable room state.
+ * A long download must not starve heartbeats or room renewal. */
+static xiaotai_err_t admit(Session *s, enum admission mode, int64_t deadline, enum online_op op)
+{
+    if (!s) return XIAOTAI_ERR_INVALID_ARG;
+    gate_lock(s);
+    xiaotai_err_t e = XIAOTAI_OK;
+    while (!e) {
+        unsigned old = atomic_load(&s->gate);
+        if (old & DRAINING) {
+            e = mode == OTA_REQUEST || mode == OTA_CONTROL ? XIAOTAI_ERR_BUSY : XIAOTAI_ERR_INVALID_STATE;
+            break;
+        }
         const unsigned regular = old & ~(unsigned)(OTA_REQUEST | OTA_CONTROL);
         if ((regular == TICK && mode != TICK && mode != OTA_REQUEST && mode != OTA_CONTROL) ||
-            (mode == OTA_CONTROL && (old & OTA_CONTROL))) {
-            xiaotai_delay_ms(1);
-            old = atomic_load(&s->gate);
+            (mode == OTA_CONTROL && (old & OTA_CONTROL)) || (deadline && regular)) {
+            e = gate_wait(s, deadline ? left_ms(deadline) : XIAOTAI_WAIT_FOREVER);
             continue;
         }
         if ((mode == TICK && regular) || (mode == EXCLUSIVE && old) ||
-            (mode == OTA_REQUEST && (old & OTA_CONTROL)) || (old & (EXCLUSIVE | mode)))
-            return XIAOTAI_ERR_BUSY;
-        if (atomic_compare_exchange_weak(&s->gate, &old, old | mode))
-            break;
+            (mode == OTA_REQUEST && (old & OTA_CONTROL)) || (old & (EXCLUSIVE | mode))) {
+            if (op == STOP_ONLINE && s->startup == ONLINE_STARTING) {
+                s->startup = ONLINE_CANCEL;
+                xiaotai_signal_give(&s->wake);
+            }
+            e = XIAOTAI_ERR_BUSY;
+        } else if (mode != EXCLUSIVE && !s->data->device[0]) {
+            e = XIAOTAI_ERR_INVALID_STATE;
+        } else {
+            atomic_store(&s->gate, old | mode);
+            if (op == START_ONLINE) {
+                (void)xiaotai_signal_take(&s->wake, 0);
+                s->startup = ONLINE_STARTING;
+            }
+        }
+        break;
     }
-    /* Only login commits the device id. A concurrent refresh may replace the
-     * bearer but cannot change this stable admission marker. */
-    if (mode != EXCLUSIVE && !s->data->device[0])
-        return cloud_leave(s, mode, XIAOTAI_ERR_INVALID_STATE);
-    return XIAOTAI_OK;
+    gate_unlock(s);
+    return e;
 }
+
+xiaotai_err_t cloud_enter(Session *s, enum admission mode)
+{
+    return admit(s, mode, 0, ORDINARY);
+}
+
+xiaotai_err_t cloud_enter_renewal(Session *s, int64_t deadline)
+{
+    return admit(s, TICK, deadline, ORDINARY);
+}
+
 xiaotai_err_t cloud_leave(Session *s, enum admission mode, xiaotai_err_t result)
 {
-    atomic_fetch_and(&s->gate, ~(unsigned)mode);
+    gate_lock(s);
+    if (mode == EXCLUSIVE) s->startup = ONLINE_IDLE;
+    unsigned old = atomic_fetch_and(&s->gate, ~(unsigned)mode);
+    gate_changed(s);
+    if (mode == TICK && (old & DRAINING)) xiaotai_signal_give(&s->wake);
+    gate_unlock(s);
     return result;
 }
 
@@ -445,7 +510,7 @@ static void scheduler(void *ctx)
                     s->next_online = after_ms(30000);
                 }
             }
-            if (s->online_ready && !atomic_exchange(&s->signal_busy, true)) {
+            if (s->online_ready && signal_try_lock(s)) {
                 if (*s->data->signals.closed_room && !strcmp(s->data->signals.closed_room, s->data->joined.room.id) &&
                     s->data->signals.version >= s->data->joined.room.version) {
                     s->next_room = 0;
@@ -466,8 +531,37 @@ static void scheduler(void *ctx)
         }
         xiaotai_signal_take(&s->tick, delay);
     }
-    atomic_store(&s->finished, true);
+    gate_lock(s);
+    xiaotai_signal_give(&s->wake);
+    gate_unlock(s);
     xiaotai_task_exit();
+}
+
+static void deinit_sync(Session *s)
+{
+    xiaotai_signal_deinit(&s->wake);
+    xiaotai_signal_deinit(&s->tick);
+    xiaotai_mutex_deinit(&s->gate_mutex);
+    xiaotai_mutex_deinit(&s->signal_mutex);
+    xiaotai_mutex_deinit(&s->ticket.mutex);
+}
+
+static xiaotai_err_t init_sync(Session *s)
+{
+    xiaotai_err_t e = xiaotai_mutex_init(&s->ticket.mutex);
+    if (e) return e;
+    if (!(e = xiaotai_mutex_init(&s->signal_mutex))) {
+        if (!(e = xiaotai_mutex_init(&s->gate_mutex))) {
+            if (!(e = xiaotai_signal_init(&s->tick))) {
+                if (!(e = xiaotai_signal_init(&s->wake))) return XIAOTAI_OK;
+                xiaotai_signal_deinit(&s->tick);
+            }
+            xiaotai_mutex_deinit(&s->gate_mutex);
+        }
+        xiaotai_mutex_deinit(&s->signal_mutex);
+    }
+    xiaotai_mutex_deinit(&s->ticket.mutex);
+    return e;
 }
 
 xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_session_options *opts,
@@ -504,19 +598,12 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
             return XIAOTAI_ERR_NO_MEM;
         }
     } while (!atomic_compare_exchange_weak(&sequence, &serial, serial + 1));
-    atomic_init(&s->signal_busy, false);
+    atomic_init(&s->gate, 0);
     atomic_init(&s->receiving, false);
     atomic_init(&s->bind_close_epoch, 0);
-#if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
-    atomic_init(&s->ota_lock, false);
-#endif
     s->serial = serial + 1;
     e = xiaotai_discovery_url(opts->override_base, opts->builtin_url, s->data->url, sizeof s->data->url, NULL);
-    if (!e) e = xiaotai_mutex_init(&s->ticket.mutex);
-    if (!e) {
-        e = xiaotai_signal_init(&s->tick);
-        if (e) xiaotai_mutex_deinit(&s->ticket.mutex);
-    }
+    if (!e) e = init_sync(s);
     if (!e) {
         /* The scheduler wakes presence and launches room_renew; the latter
          * owns the HTTP request and its separate stack. */
@@ -528,10 +615,7 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
                                      .priority = 4,
                                      .core = XIAOTAI_CORE_ANY};
         e = xiaotai_task_create(&cfg, &s->timer);
-        if (e) {
-            xiaotai_signal_deinit(&s->tick);
-            xiaotai_mutex_deinit(&s->ticket.mutex);
-        }
+        if (e) deinit_sync(s);
     }
     if (e) {
         erase(s->data, sizeof *s->data);
@@ -573,7 +657,7 @@ static xiaotai_err_t stop_online(Session *s)
 }
 xiaotai_err_t xiaotai_cloud_service_online_stop(Session *s)
 {
-    xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
+    xiaotai_err_t e = admit(s, EXCLUSIVE, 0, STOP_ONLINE);
     if (e)
         return e;
     return cloud_leave(s, EXCLUSIVE, stop_online(s));
@@ -596,7 +680,7 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
 {
     if (!timeout_ms)
         return XIAOTAI_ERR_INVALID_ARG;
-    xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
+    xiaotai_err_t e = admit(s, EXCLUSIVE, 0, START_ONLINE);
     if (e)
         return e;
     if (!s->data->device[0] || s->online)
@@ -637,14 +721,21 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
     }
     if (!e)
         e = xiaotai_presence_start(s->online);
+    uint32_t probe_ms = 1;
     while (!e) {
         xiaotai_presence_stats_t st;
         xiaotai_presence_stats(s->online, &st);
-        if (!left_ms(end)) {
+        gate_lock(s);
+        uint32_t left = left_ms(end);
+        if (s->startup == ONLINE_CANCEL || (atomic_load(&s->gate) & DRAINING))
+            e = XIAOTAI_ERR_INVALID_STATE;
+        else if (!left)
             e = XIAOTAI_ERR_TIMEOUT;
-            break;
-        }
-        if (st.connected && st.online - st.offline == 1U) {
+        bool ready = st.connected && st.online - st.offline == 1U;
+        if (ready || e) s->startup = ONLINE_IDLE;
+        gate_unlock(s);
+        if (e) break;
+        if (ready) {
             s->next_online = after_ms(30000);
             s->online_count = st.online;
             signal_lock(s);
@@ -652,7 +743,10 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
             signal_unlock(s);
             break;
         }
-        xiaotai_delay_ms(1);
+        /* Presence exposes a snapshot, not a connection waiter. A stop
+         * interrupts the bounded broker probe even before take starts. */
+        (void)xiaotai_signal_take(&s->wake, left < probe_ms ? left : probe_ms);
+        if (probe_ms < 16) probe_ms *= 2;
     }
     if (e)
         stop_online(s);
@@ -667,7 +761,12 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
     Session *s = *ptr;
     if (!s)
         return XIAOTAI_OK;
+    gate_lock(s);
     unsigned g = atomic_fetch_or(&s->gate, DRAINING);
+    bool pending = s->waiters != NULL;
+    gate_changed(s);
+    if (s->startup == ONLINE_STARTING) xiaotai_signal_give(&s->wake);
+    gate_unlock(s);
     if (!cloud_tts_drain(s))
         return XIAOTAI_ERR_BUSY;
 #if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
@@ -676,24 +775,35 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
         return XIAOTAI_ERR_BUSY;
     }
 #endif
-    if (g & TICK) {
-        while (atomic_load(&s->gate) & TICK)
-            xiaotai_delay_ms(1);
-    } else if (g & ~DRAINING)
+    if (pending || (g & ~(DRAINING | TICK))) return XIAOTAI_ERR_BUSY;
+    gate_lock(s);
+    /* Claim the single destroy waiter before joining a running tick. */
+    if (atomic_fetch_or(&s->gate, EXCLUSIVE) & EXCLUSIVE) {
+        gate_unlock(s);
         return XIAOTAI_ERR_BUSY;
-    if (atomic_fetch_or(&s->gate, EXCLUSIVE) & EXCLUSIVE)
-        return XIAOTAI_ERR_BUSY;
+    }
+    while (atomic_load(&s->gate) & TICK) {
+        gate_unlock(s);
+        (void)xiaotai_signal_take(&s->wake, XIAOTAI_WAIT_FOREVER);
+        gate_lock(s);
+    }
+    gate_unlock(s);
     if (!cloud_rtc_drain(s) || !cloud_collect_room(s))
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_BUSY);
-    atomic_store(&s->quit, true);
-    xiaotai_signal_give(&s->tick);
     xiaotai_err_t e = cloud_release_binding(s);
     if (!e)
         e = stop_online(s);
     if (e)
         return cloud_leave(s, EXCLUSIVE, e);
-    while (!atomic_load(&s->finished))
-        xiaotai_delay_ms(1);
+    /* No more retries. Discard the last TICK/startup notification
+     * before handing wake exclusively to the exiting scheduler. */
+    (void)xiaotai_signal_take(&s->wake, 0);
+    atomic_store(&s->quit, true);
+    xiaotai_signal_give(&s->tick);
+    (void)xiaotai_signal_take(&s->wake, XIAOTAI_WAIT_FOREVER);
+    /* The scheduler has returned from give before we destroy the signal. */
+    gate_lock(s);
+    gate_unlock(s);
     invalidate_access(s);
     cloud_set_wechat_cache(s, NULL, 0);
 #if defined(XIAOTAI_CLOUD_OTA) && XIAOTAI_CLOUD_OTA
@@ -702,8 +812,7 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
     erase(s->data, sizeof *s->data);
     xiaotai_mem_free(s->data);
     s->data = NULL;
-    xiaotai_signal_deinit(&s->tick);
-    xiaotai_mutex_deinit(&s->ticket.mutex);
+    deinit_sync(s);
     erase(s, sizeof *s);
     xiaotai_mem_free(s);
     *ptr = NULL;

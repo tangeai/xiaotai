@@ -43,7 +43,13 @@ void xt_pcm_capture(void *ctx)
                 stream_fail(s, -ETIMEDOUT);
                 break;
             }
-            if (rc != XIAOTAI_ERR_TIMEOUT) xiaotai_delay_ms(2);
+            if (rc != XIAOTAI_ERR_TIMEOUT) {
+                media_lock();
+                if (!atomic_load(&s->stopped) && !atomic_load(&s->draining) &&
+                    gate == atomic_load(&s->audio_gate))
+                    media_wait_locked(MEDIA_INPUT, 2);
+                media_unlock();
+            }
             ++sequence;
             continue;
         }
@@ -216,7 +222,10 @@ void xt_pcm_playback(void *ctx)
             tail = next_fill = tick();
             s->priming = continuous;
             atomic_store(&s->dac_tail_ms, tail);
+            media_lock();
             atomic_store(&s->applied, round);
+            media_wake(MEDIA_CONTROL);
+            media_unlock();
         }
         if (!b) b = audio_take(&s->rx);
         uint32_t now = tick();
@@ -313,6 +322,7 @@ void xt_pcm_playback(void *ctx)
         audio_release(&s->rx, b);
         b = NULL;
         atomic_store(&s->playing, false);
+        if (atomic_load(&s->draining)) media_wake(MEDIA_CONTROL);
     }
     if (b) audio_release(&s->rx, b);
     memset(pcm, 0, sizeof(pcm));

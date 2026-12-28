@@ -27,6 +27,12 @@ xiaotai_host_test(core_media_encoder SOURCES encoder_test.c camera_fixture.c LIN
 xiaotai_host_test(core_media_jpeg SOURCES jpeg_test.c camera_fixture.c LINK xiaotai_media xiaotai_hal)
 xiaotai_host_test(core_media_native_h264 SOURCES native_h264_test.c LINK xiaotai_media xiaotai_hal xiaotai_framework)
 if(XIAOTAI_HOST_SANITIZE)
+    target_link_options(core_media_pipeline PRIVATE LINKER:--wrap=xiaotai_signal_take)
+    target_compile_definitions(core_media_pipeline PRIVATE TEST_WORKER_WAKE=1)
+    add_test(NAME core_media_capture_wake COMMAND core_media_pipeline capture_wake)
+    add_test(NAME core_media_audio_wake COMMAND core_media_pipeline audio_wake)
+    add_test(NAME core_media_video_wake COMMAND core_media_pipeline video_wake)
+    set_tests_properties(core_media_capture_wake core_media_audio_wake core_media_video_wake PROPERTIES TIMEOUT 15 LABELS media)
     add_test(NAME core_media_unpaced COMMAND core_media_pipeline unpaced)
     set_tests_properties(core_media_unpaced PROPERTIES TIMEOUT 20 LABELS media)
 endif()
@@ -119,6 +125,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         target_compile_definitions(core_media_stream PRIVATE XIAOTAI_MEDIA_STREAM_IO=1
             XIAOTAI_HAL_INTEGRATED_AV=1 XIAOTAI_HAL_AUDIO_TIMING=1)
         target_link_options(core_media_stream PRIVATE "LINKER:--wrap=xiaotai_hal_audio_output")
+        target_link_options(core_media_stream PRIVATE LINKER:--wrap=xiaotai_signal_take)
+        target_compile_definitions(core_media_stream PRIVATE TEST_CAMERA_WAKE=1)
+        add_test(NAME core_media_stream_wake COMMAND core_media_stream wake)
+        set_tests_properties(core_media_stream_wake PROPERTIES TIMEOUT 15 LABELS media)
         xiaotai_host_test(core_media_scene
             SOURCES vision_test.c ../../../hal/src/tensor.c ${stream_sources} ../vision/worker.c
                     ../vision/image_model.c

@@ -424,6 +424,7 @@ static void bulk_heap_allocations(void);
 static void wechat_cache_follows_contacts(void);
 static void authenticated(xiaotai_cloud_service_session *s);
 void cloud_extension_test(const char *only);
+void cloud_online_wake_test(xiaotai_cloud_service_session *s);
 int main(int argc, char **argv)
 {
     assert(strcmp(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, "cloud.service.rtc") == 0);
@@ -439,6 +440,14 @@ int main(int argc, char **argv)
             mem_audit_reset(true);
             cloud_extension_test(NULL);
             atomic_store(&mem_audit_active, false);
+        } else if (!strcmp(argv[1], "online_wake")) {
+            xiaotai_cloud_service_login_fields login = {.identity = {"fixture", "test"}, .fingerprint = "fixture"};
+            for (unsigned i = 0; i < 5; ++i) {
+                xiaotai_cloud_service_session *s = NULL;
+                assert(!xiaotai_cloud_service_session_create(&config, &s));
+                assert(!xiaotai_cloud_service_session_login(s, &login, 500));
+                cloud_online_wake_test(s);
+            }
         } else if (!strcmp(argv[1], "bulk_heap")) bulk_heap_allocations();
         else if (!strcmp(argv[1], "wechat_cache")) wechat_cache_follows_contacts();
         else regression(argv[1]);

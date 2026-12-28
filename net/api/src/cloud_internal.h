@@ -47,6 +47,7 @@ typedef struct {
         bool bound;
     } cancelled[8];
     unsigned cancel_next;
+    xiaotai_cloud_service_voip_signal *after_answer; /* Borrowed only under signal_lock during replay. */
     EarlySignal *early; /* Borrowed under signal_lock while an outgoing call awaits its HTTP reply. */
     xiaotai_cloud_service_room room;
     int64_t version;
@@ -103,7 +104,12 @@ struct xiaotai_cloud_service_session {
     SessionData *data;
     CloudTicket ticket;
     int64_t overflow_until;
-    atomic_bool signal_busy;
+    xiaotai_mutex_t signal_mutex;
+    /* Short state transitions only. Never hold across transport or user code. */
+    xiaotai_mutex_t gate_mutex;
+    struct GateWait *waiters;
+    xiaotai_signal_t wake; /* Exclusive online startup, then scheduler shutdown. */
+    enum { ONLINE_IDLE, ONLINE_STARTING, ONLINE_CANCEL } startup;
     uint64_t voip_access_id;
     // Only READY publishes services. Once published the table is immutable.
     atomic_uint discovery;
@@ -113,7 +119,6 @@ struct xiaotai_cloud_service_session {
     bool device_access, ai_access, online_ready, online_stopped;
     uint32_t online_epoch;
     atomic_bool receiving;
-    atomic_bool ota_lock;
     bool ota_trusted;
     atomic_uint bind_close_epoch;
     struct CloudRtc *rtc;
@@ -125,7 +130,7 @@ struct xiaotai_cloud_service_session {
     uint32_t heartbeat_s, joined_interval_s, online_count;
     xiaotai_task_t timer;
     xiaotai_signal_t tick;
-    atomic_bool quit, finished;
+    atomic_bool quit;
     Binding *binding;
     /* Guarded by signal_lock. Only a listening binding is published. */
     struct {
@@ -184,6 +189,7 @@ static inline const char *service(Session *s, const char *name)
     return xiaotai_discovery_find(&s->data->services, name);
 }
 xiaotai_err_t cloud_enter(Session *s, enum admission mode);
+xiaotai_err_t cloud_enter_renewal(Session *s, int64_t deadline);
 xiaotai_err_t cloud_leave(Session *s, enum admission mode, xiaotai_err_t result);
 static inline xiaotai_err_t revocation_result(xiaotai_err_t e, const xiaotai_api_result_t *r)
 {
@@ -218,10 +224,10 @@ static inline void invalidate_access(Session *s)
 }
 static inline void signal_lock(Session *s)
 {
-    while (atomic_exchange(&s->signal_busy, true))
-        xiaotai_delay_ms(1);
+    (void)xiaotai_mutex_lock(&s->signal_mutex, XIAOTAI_WAIT_FOREVER);
 }
-static inline void signal_unlock(Session *s) { atomic_store(&s->signal_busy, false); }
+static inline bool signal_try_lock(Session *s) { return xiaotai_mutex_lock(&s->signal_mutex, 0); }
+static inline void signal_unlock(Session *s) { xiaotai_mutex_unlock(&s->signal_mutex); }
 xiaotai_err_t cloud_reject_invite(Session *s, const char *body, const char *token, uint8_t reason);
 bool cloud_collect_room(Session *s);
 void cloud_repeat_room(Session *s);

@@ -165,7 +165,7 @@ static void process(void *arg)
         if (!local.wake.error) break;
         atomic_store(&local.close_error, true);
         atomic_store(&local.fault, true);
-        xiaotai_delay_ms(delay);
+        (void)xiaotai_signal_take(&local.signal, delay);
         if (delay < 160) delay *= 2;
     }
 }

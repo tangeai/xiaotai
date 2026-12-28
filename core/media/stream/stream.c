@@ -182,7 +182,7 @@ static void capture(void *arg)
 {
     media_session_t *s = arg;
     media_lock();
-    while (s->phase == STARTING) media_pause_locked();
+    while (s->phase == STARTING) media_wait_locked(MEDIA_INPUT, XIAOTAI_WAIT_FOREVER);
     bool run = s->phase == RUNNING;
     media_unlock();
     if (run) xt_pcm_capture(s->stream);
@@ -193,7 +193,7 @@ static void playback(void *arg)
 {
     media_session_t *s = arg;
     media_lock();
-    while (s->phase == STARTING) media_pause_locked();
+    while (s->phase == STARTING) media_wait_locked(MEDIA_OUTPUT, XIAOTAI_WAIT_FOREVER);
     bool run = s->phase == RUNNING || s->phase == STOPPING;
     media_unlock();
     if (run) xt_pcm_playback(s->stream);
@@ -260,8 +260,10 @@ void xt_stream_started(media_session_t *s, xiaotai_media_status_t status)
 {
     if (!status)
         xt_local_start();
-    else
+    else {
         atomic_store(&s->stream->stopped, true);
+        if (s->stream->camera_signal) xiaotai_signal_give(&s->stream->camera_work);
+    }
 }
 
 xiaotai_err_t xt_output_close(const xiaotai_audio_output_t *p)
@@ -294,10 +296,20 @@ bool xt_drained(const Stream *io)
            (int32_t)(tick() - atomic_load(&io->dac_tail_ms)) >= 0;
 }
 
-void xt_stream_stop_locked(media_session_t *s)
+/* Fence sources before joining sinks. Playback can still drain. */
+void media_stream_quiesce_locked(media_session_t *s)
 {
     Stream *io = s->stream;
     atomic_store(&io->draining, true);
+    if (io->camera_signal) {
+        atomic_fetch_add(&io->video_gate, REVISION);
+        xiaotai_signal_give(&io->camera_work);
+    }
+}
+
+void xt_stream_stop_locked(media_session_t *s)
+{
+    Stream *io = s->stream;
     atomic_store(&io->round_ended, true);
     xiaotai_signal_give(&io->rx_work);
     if (s->deadline > 0 && s->cfg.decode_audio && s->workers) {
@@ -306,7 +318,14 @@ void xt_stream_stop_locked(media_session_t *s)
                 s->timeout = true;
                 break;
             }
-            media_pause_locked();
+            /* The DAC tail expires without a callback. */
+            int32_t tail = (int32_t)(atomic_load(&io->dac_tail_ms) - tick());
+            int64_t left = s->deadline - xiaotai_time_us();
+            if (left > 0) {
+                uint32_t ms = (uint32_t)((left + 999) / 1000);
+                uint32_t check = tail > 0 ? (uint32_t)tail : 20;
+                media_wait_locked(MEDIA_CONTROL, ms < check ? ms : check);
+            }
         }
     }
     atomic_store(&io->stopped, true);
