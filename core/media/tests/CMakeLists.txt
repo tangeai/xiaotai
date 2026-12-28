@@ -181,3 +181,5 @@ target_link_options(core_media_device_playout PRIVATE "LINKER:--wrap=xiaotai_mem
 
 xiaotai_host_test(core_media_prompt SOURCES prompt_test.c LINK xiaotai_media xiaotai_hal xiaotai_framework)
 target_link_options(core_media_prompt PRIVATE "LINKER:--wrap=xiaotai_event_emit")
+xiaotai_host_test(media_stream_av_sync SOURCES av_sync_test.c LINK xiaotai_media INCLUDE ../stream)
+xiaotai_host_test(media_stream_alaw SOURCES alaw_test.c LINK xiaotai_media INCLUDE ../stream)

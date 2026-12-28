@@ -2,7 +2,7 @@
 # Device pipeline and frame exchange. Only the event bus, device abstraction and port are needed.
 set(media_sources src/g711.c src/resample.c src/bridge.c src/mjpeg.c
                   stream/prompt.c sense/speech.c src/pipeline.c src/audio.c src/video.c src/encoder.c
-                  stream/jitter.c stream/plc.c stream/av_sync.c)
+                  stream/jitter.c stream/plc.c stream/av_sync.c stream/alaw_framer.c)
 if(ESP_PLATFORM)
     list(TRANSFORM media_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     idf_component_register(SRCS ${media_sources} INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
