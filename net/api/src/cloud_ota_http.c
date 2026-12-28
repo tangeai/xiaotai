@@ -68,7 +68,8 @@ static bool stop_before_io(void *ctx)
     return cloud_ota_cancelled(t->session) || (t->chunk && !current(t->offer));
 }
 
-static OtaResult perform(OtaTransfer *t, xiaotai_http_request_t *req, xiaotai_http_response_t *reply)
+static OtaResult perform(OtaTransfer *t, xiaotai_http_request_t *req, xiaotai_http_response_t *reply,
+                         uint64_t version)
 {
     xiaotai_http_t *client = NULL;
     xiaotai_err_t err = xiaotai_http_create(NULL, &client);
@@ -83,8 +84,14 @@ static OtaResult perform(OtaTransfer *t, xiaotai_http_request_t *req, xiaotai_ht
     req->io_timeout_ms = req->timeout_ms > 5000U ? 5000U : req->timeout_ms;
     if (t->chunk && !current(t->offer)) err = XIAOTAI_ERR_INVALID_STATE;
     else err = req->timeout_ms ? xiaotai_http_perform(client, req, reply) : XIAOTAI_ERR_TIMEOUT;
+    if (!err && !t->chunk && (reply->status == 401 || reply->status == 410)) {
+        CloudRefreshHttp refresh = {.client = client, .token_url = XIAOTAI_OTA_DEVICE_ORIGIN XIAOTAI_API_PATH_TOKEN,
+                                    .cancelled = stop_before_io, .ctx = t};
+        err = cloud_http_auth_result(&t->session->ticket, version, t->deadline, reply, &refresh);
+    }
     cloud_ota_detach(t->session);
     xiaotai_http_destroy(client);
+    if (err == XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND) return (OtaResult)XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND;
     if (err == XIAOTAI_ERR_INVALID_STATE && t->chunk && !current(t->offer))
         return XIAOTAI_CLOUD_OTA_MISMATCH;
     if (err == XIAOTAI_ERR_TIMEOUT) return XIAOTAI_CLOUD_OTA_TIMEOUT;
@@ -112,14 +119,14 @@ typedef struct {
 
 static OtaResult query(OtaTransfer *t, QueryBuffers *buf)
 {
-    const char *token = t->session->data->token;
+    char *token = buf->bearer + 7;
+    uint64_t version = cloud_token_copy(t->session, token);
     const size_t size = strnlen(token, sizeof t->session->data->token);
     if (!size || size == sizeof t->session->data->token) return XIAOTAI_CLOUD_OTA_INVALID_STATE;
     for (size_t i = 0; i < size; ++i)
         if ((unsigned char)token[i] <= 32 || (unsigned char)token[i] >= 127)
             return XIAOTAI_CLOUD_OTA_INVALID_STATE;
     memcpy(buf->bearer, "Bearer ", 7);
-    memcpy(buf->bearer + 7, token, size + 1U);
     const OtaQuery *in = &t->offer->input;
     xiaotai_json_writer_t w;
     xiaotai_json_writer_init(&w, buf->request, sizeof buf->request);
@@ -137,7 +144,7 @@ static OtaResult query(OtaTransfer *t, QueryBuffers *buf)
                                   .header_count = 2, .body = (uint8_t *)buf->request, .body_size = bytes};
     xiaotai_http_response_t reply = {.body = (uint8_t *)buf->reply, .capacity = sizeof buf->reply};
     t->offer->issued_us = xiaotai_time_us();
-    OtaResult result = perform(t, &req, &reply);
+    OtaResult result = perform(t, &req, &reply, version);
     if (result) return result;
     result = cloud_ota_parse(in, buf->reply, reply.size, &t->offer->snapshot,
                              t->offer->url, sizeof t->offer->url, &t->offer->expiry);
@@ -206,7 +213,7 @@ static OtaResult download(OtaTransfer *t)
     xiaotai_http_request_t req = {.method = XIAOTAI_HTTP_GET, .url = offer->url};
     stream.reply = (xiaotai_http_response_t){.sink = sink, .sink_ctx = &stream,
                                              .sink_limit = offer->snapshot.image_bytes};
-    OtaResult result = perform(t, &req, &stream.reply);
+    OtaResult result = perform(t, &req, &stream.reply, 0);
     if (stream.failure) result = stream.failure;
     if (!result && stream.offset != offer->snapshot.image_bytes) result = XIAOTAI_CLOUD_OTA_MISMATCH;
     if (result) {

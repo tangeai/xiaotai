@@ -5,12 +5,29 @@
 #include "cloud_ota_internal.h"
 #endif
 #include "xiaotai/json.h"
+#include "xiaotai/framework.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/sys.h"
 #include <stdio.h>
 #include <limits.h>
 
 static atomic_uint sequence;
+
+static void ticket_lock(CloudTicket *ticket)
+{
+    (void)xiaotai_mutex_lock(&ticket->mutex, XIAOTAI_WAIT_FOREVER);
+}
+
+static void ticket_unlock(CloudTicket *ticket) { xiaotai_mutex_unlock(&ticket->mutex); }
+
+uint64_t cloud_token_copy(Session *s, char out[XIAOTAI_API_TOKEN_MAX])
+{
+    ticket_lock(&s->ticket);
+    uint64_t version = s->ticket.version;
+    memcpy(out, s->data->token, sizeof s->data->token);
+    ticket_unlock(&s->ticket);
+    return version;
+}
 
 // OTA pins the login but never borrows the scheduler's mutable room state.
 // A long download must not starve heartbeats or room renewal.
@@ -36,7 +53,9 @@ xiaotai_err_t cloud_enter(Session *s, enum admission mode)
         if (atomic_compare_exchange_weak(&s->gate, &old, old | mode))
             break;
     }
-    if (mode != EXCLUSIVE && !s->data->token[0])
+    /* Only login commits the device id. A concurrent refresh may replace the
+     * bearer but cannot change this stable admission marker. */
+    if (mode != EXCLUSIVE && !s->data->device[0])
         return cloud_leave(s, mode, XIAOTAI_ERR_INVALID_STATE);
     return XIAOTAI_OK;
 }
@@ -167,6 +186,133 @@ static void parse_bind_expiry(const char *body, size_t body_bytes, const char *t
     }
 }
 
+static xiaotai_err_t sign_identity(xiaotai_api_auth_t *auth, const Identity *id)
+{
+    if (!xiaotai_clock_synced()) return XIAOTAI_ERR_INVALID_STATE;
+    auth->device_id = id->device_id;
+    auth->device_key = id->device_key;
+    auth->unix_s = (uint64_t)(xiaotai_clock_unix_ms() / 1000);
+    auth->nonce_high = xiaotai_random();
+    auth->nonce_low = xiaotai_random();
+    return XIAOTAI_OK;
+}
+
+/* Long transfers retain their cancellable HTTP client. OTA also pins the
+ * original HTTPS device origin instead of using the normalized discovery URL. */
+static xiaotai_err_t refresh_transport(void *ctx, const xiaotai_api_request_t *q, xiaotai_api_reply_t *reply)
+{
+    CloudRefreshHttp *http = ctx;
+    xiaotai_http_header_t headers[6];
+    if (q->header_count > sizeof headers / sizeof *headers) return XIAOTAI_ERR_INVALID_ARG;
+    for (size_t i = 0; i < q->header_count; ++i)
+        headers[i] = (xiaotai_http_header_t){q->headers[i].name, q->headers[i].value};
+    xiaotai_http_request_t req = {.method = XIAOTAI_HTTP_POST, .url = http->token_url ? http->token_url : q->url,
+                                  .headers = headers, .header_count = q->header_count, .timeout_ms = q->timeout_ms,
+                                  .cancelled = http->cancelled, .cancel_ctx = http->ctx};
+    xiaotai_http_response_t res = {.body = (uint8_t *)reply->body, .capacity = reply->capacity};
+    xiaotai_err_t e = xiaotai_http_perform(http->client, &req, &res);
+    reply->status = res.status;
+    reply->size = res.size;
+    reply->redirect = res.redirect;
+    return e;
+}
+
+/* Refresh only the bearer. The login generation, MQTT client, invitations,
+ * access references, room deadlines and contact cache must survive a 401. */
+static xiaotai_err_t cloud_refresh(CloudTicket *ticket, uint64_t version, int64_t deadline, CloudRefreshHttp *http)
+{
+    struct Refresh {
+        Identity id;
+        char fingerprint[XIAOTAI_API_FINGERPRINT_MAX], token[XIAOTAI_API_TOKEN_MAX];
+        char body[XIAOTAI_DISCOVERY_DOCUMENT_MAX];
+    } *work = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *work);
+    if (!work) return XIAOTAI_ERR_NO_MEM;
+    ticket_lock(ticket);
+    const char *base = ticket->base; /* Discovery is immutable once published. */
+    if (base && ticket->version == version) {
+        strcpy(work->id.device_id, ticket->device);
+        strcpy(work->id.device_key, ticket->key);
+        strcpy(work->fingerprint, ticket->fingerprint);
+    }
+    ticket_unlock(ticket);
+    xiaotai_err_t e = XIAOTAI_ERR_INVALID_STATE;
+    if (work->id.device_id[0]) {
+        xiaotai_api_auth_t auth = {.fingerprint = work->fingerprint};
+        e = sign_identity(&auth, &work->id);
+        xiaotai_api_t api = {.transport = http ? refresh_transport : xiaotai_api_http_transport,
+                             .transport_ctx = http, .body = work->body,
+                             .capacity = sizeof work->body, .timeout_ms = left_ms(deadline)};
+        if (!e && !api.timeout_ms) e = XIAOTAI_ERR_TIMEOUT;
+        if (!e) {
+            xiaotai_api_result_t result;
+            e = xiaotai_api_login(&api, base, &auth, work->token, sizeof work->token, &result);
+            e = revocation_result(e, &result);
+        }
+        ticket_lock(ticket);
+        if (ticket->version != version) e = XIAOTAI_ERR_INVALID_STATE;
+        else if (!e) {
+            memcpy(ticket->token, work->token, sizeof work->token);
+            ++ticket->version;
+        }
+        ticket_unlock(ticket);
+    }
+    erase(work, sizeof *work);
+    xiaotai_mem_free(work);
+    return e;
+}
+
+/* Only for a completed, authenticated transfer, never a file download. */
+xiaotai_err_t cloud_http_auth_result(CloudTicket *ticket, uint64_t version, int64_t deadline,
+                                      const xiaotai_http_response_t *reply, CloudRefreshHttp *http)
+{
+    if (reply->redirect || reply->size > reply->capacity) return XIAOTAI_FAIL;
+    if (reply->status == 401) {
+        xiaotai_err_t e = cloud_refresh(ticket, version, deadline, http);
+        return e ? e : XIAOTAI_FAIL;
+    }
+    int64_t code;
+    if (reply->status == 410 && !xiaotai_api_code((const char *)reply->body, reply->size, &code) &&
+        code == XIAOTAI_API_CODE_UNBOUND)
+        return XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND;
+    return XIAOTAI_OK;
+}
+
+/* Only a complete bearer exchange can turn NOT_FOUND into revocation.
+ * A successful refresh does not complete a rejected operation. Only callers
+ * with a read-only request offer a retry slot, and then only once. */
+xiaotai_err_t cloud_session_result(Session *s, uint64_t version, int64_t deadline, xiaotai_err_t e,
+                                     const xiaotai_api_result_t *r, bool *retry)
+{
+    if (e == XIAOTAI_FAIL && !r->transport && r->status == 401) {
+        xiaotai_err_t refreshed = cloud_refresh(&s->ticket, version, deadline, NULL);
+        if (refreshed) return refreshed;
+        if (retry) *retry = true;
+    }
+    return revocation_result(e, r);
+}
+
+xiaotai_err_t cloud_session_request(Session *s, xiaotai_api_t *api, const char *base, const char *path,
+                                      const char *json, size_t len, xiaotai_api_result_t *result)
+{
+    const int64_t deadline = after_ms(api->timeout_ms);
+    bool retry = false;
+    size_t size;
+    /* exchange copies the bearer into its own scratch before receiving any
+     * bytes. Reuse the private response buffer to keep it off task stacks. */
+    if (api->capacity < XIAOTAI_API_TOKEN_MAX) return XIAOTAI_ERR_INVALID_SIZE;
+    uint64_t version = cloud_token_copy(s, api->body);
+    xiaotai_err_t e = xiaotai_api_session(api, base, path, api->body, json, len, &size, result);
+    e = cloud_session_result(s, version, deadline, e, result, json ? NULL : &retry);
+    if (retry) {
+        api->timeout_ms = left_ms(deadline);
+        if (!api->timeout_ms) return XIAOTAI_ERR_TIMEOUT;
+        cloud_token_copy(s, api->body);
+        e = xiaotai_api_session(api, base, path, api->body, NULL, 0, &size, result);
+        e = revocation_result(e, result);
+    }
+    return e;
+}
+
 xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint, uint32_t ms,
                          xiaotai_api_binding_t *report, CloudBindExpiry *expiry_out)
 {
@@ -189,17 +335,7 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
         return XIAOTAI_ERR_NO_MEM;
     err = discover(s, body, ms);
     xiaotai_api_auth_t auth = {.fingerprint = fingerprint};
-    if (!err && id) {
-        if (!xiaotai_clock_synced())
-            err = XIAOTAI_ERR_INVALID_STATE;
-        else {
-            auth.device_id = id->device_id;
-            auth.device_key = id->device_key;
-            auth.unix_s = (uint64_t)(xiaotai_clock_unix_ms() / 1000);
-            auth.nonce_high = xiaotai_random();
-            auth.nonce_low = xiaotai_random();
-        }
-    }
+    if (!err && id) err = sign_identity(&auth, id);
     xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
                          .body = body,
                          .capacity = XIAOTAI_DISCOVERY_DOCUMENT_MAX,
@@ -216,10 +352,19 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
             char token[1024] = {0};
             err = xiaotai_api_login(&api, service(s, "device"), &auth, token, sizeof token, NULL);
             if (!err) {
+                ticket_lock(&s->ticket);
                 memcpy(s->data->token, token, sizeof token);
                 strcpy(s->data->device, id->device_id);
                 erase(s->data->device_secret, sizeof s->data->device_secret);
                 strcpy(s->data->device_secret, id->device_key);
+                s->ticket.base = service(s, "device");
+                s->ticket.device = s->data->device;
+                s->ticket.key = s->data->device_secret;
+                s->ticket.token = s->data->token;
+                erase(s->ticket.fingerprint, sizeof s->ticket.fingerprint);
+                strcpy(s->ticket.fingerprint, fingerprint);
+                ++s->ticket.version;
+                ticket_unlock(&s->ticket);
                 invalidate_access(s);
                 cloud_set_wechat_cache(s, NULL, 0);
                 s->wechat_cache_gen = 0;
@@ -287,6 +432,7 @@ static void scheduler(void *ctx)
         uint32_t delay = 100;
         if (!cloud_enter(s, TICK)) {
             if (s->online_ready) {
+                presence_retry(s->online);
                 xiaotai_presence_stats_t st;
                 xiaotai_presence_stats(s->online, &st);
                 if (!st.connected)
@@ -366,8 +512,11 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
 #endif
     s->serial = serial + 1;
     e = xiaotai_discovery_url(opts->override_base, opts->builtin_url, s->data->url, sizeof s->data->url, NULL);
-    if (!e)
+    if (!e) e = xiaotai_mutex_init(&s->ticket.mutex);
+    if (!e) {
         e = xiaotai_signal_init(&s->tick);
+        if (e) xiaotai_mutex_deinit(&s->ticket.mutex);
+    }
     if (!e) {
         /* The scheduler wakes presence and launches room_renew; the latter
          * owns the HTTP request and its separate stack. */
@@ -379,8 +528,10 @@ xiaotai_err_t xiaotai_cloud_service_session_create(const xiaotai_cloud_service_s
                                      .priority = 4,
                                      .core = XIAOTAI_CORE_ANY};
         e = xiaotai_task_create(&cfg, &s->timer);
-        if (e)
+        if (e) {
             xiaotai_signal_deinit(&s->tick);
+            xiaotai_mutex_deinit(&s->ticket.mutex);
+        }
     }
     if (e) {
         erase(s->data, sizeof *s->data);
@@ -427,6 +578,20 @@ xiaotai_err_t xiaotai_cloud_service_online_stop(Session *s)
         return e;
     return cloud_leave(s, EXCLUSIVE, stop_online(s));
 }
+static xiaotai_err_t receive_signal(void *ctx, presence_source_t source, presence_origin_t origin,
+                                    const char *data, size_t size)
+{
+    Session *s = ctx;
+    uint64_t current;
+    if (!origin.online || !origin.connection || !atomic_load(&s->receiving) ||
+        origin.online != online_generation(s) || presence_connection(s->online, &current) ||
+        current != origin.connection)
+        return XIAOTAI_OK;
+    if (source != PRESENCE_UNBIND) return cloud_signal(s, source, data, size);
+    xiaotai_cloud_service_connection event = {origin.online, origin.connection};
+    return xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_UNBIND, NULL, &event, sizeof event);
+}
+
 xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms)
 {
     if (!timeout_ms)
@@ -434,7 +599,7 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
     xiaotai_err_t e = cloud_enter(s, EXCLUSIVE);
     if (e)
         return e;
-    if (!s->data->token[0] || s->online)
+    if (!s->data->device[0] || s->online)
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_INVALID_STATE);
     if (!service(s, "mqtt"))
         return cloud_leave(s, EXCLUSIVE, XIAOTAI_ERR_NOT_FOUND);
@@ -450,7 +615,6 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
     xiaotai_presence_config_t c = {.uri = service(s, "mqtt"),
                                    .client_id = id,
                                    .username = s->data->device,
-                                   .password = s->data->token,
                                    .status_topic = up,
                                    .frame_topic = cmd,
                                    .signal_topic = notify,
@@ -462,7 +626,11 @@ xiaotai_err_t xiaotai_cloud_service_online_start(Session *s, uint32_t timeout_ms
     ++s->online_epoch;
     signal_unlock(s);
     c.task_stack_bytes = 12288;
-    e = presence_create_receiver(&c, &s->online, cloud_signal, s);
+    char token[XIAOTAI_API_TOKEN_MAX];
+    cloud_token_copy(s, token);
+    c.password = token;
+    e = presence_create_receiver(&c, &s->online, receive_signal, s, online_generation(s));
+    erase(token, sizeof token);
     if (!e) {
         s->online_stopped = false;
         atomic_store(&s->receiving, true);
@@ -535,6 +703,7 @@ xiaotai_err_t xiaotai_cloud_service_session_destroy(Session **ptr)
     xiaotai_mem_free(s->data);
     s->data = NULL;
     xiaotai_signal_deinit(&s->tick);
+    xiaotai_mutex_deinit(&s->ticket.mutex);
     erase(s, sizeof *s);
     xiaotai_mem_free(s);
     *ptr = NULL;
@@ -553,6 +722,19 @@ xiaotai_err_t xiaotai_cloud_service_online_generation(Session *s, uint64_t *out)
         *out = online_generation(s);
     else
         e = XIAOTAI_ERR_INVALID_STATE;
+    return cloud_leave(s, BUSINESS, e);
+}
+
+xiaotai_err_t xiaotai_cloud_service_connection_snapshot(Session *s, xiaotai_cloud_service_connection *out)
+{
+    if (!out) return XIAOTAI_ERR_INVALID_ARG;
+    *out = (xiaotai_cloud_service_connection){0};
+    xiaotai_err_t e = cloud_enter(s, BUSINESS);
+    if (e) return e;
+    if (!s->online_ready || !atomic_load(&s->receiving))
+        return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_STATE);
+    e = presence_connection(s->online, &out->connection_generation);
+    if (!e) out->online_generation = online_generation(s);
     return cloud_leave(s, BUSINESS, e);
 }
 

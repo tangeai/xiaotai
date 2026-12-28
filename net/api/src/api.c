@@ -101,9 +101,14 @@ static xiaotai_err_t open_envelope(const char *body, size_t size, reply_doc_t *r
     size_t count = 0;
     if (!body || !size ||
         xiaotai_json_parse(body, size, r->tokens, XIAOTAI_API_REPLY_TOKENS, &count, &r->doc) != XIAOTAI_OK ||
-        r->tokens[0].type != XIAOTAI_JSON_OBJECT ||
-        xiaotai_json_int(&r->doc, xiaotai_json_get(&r->doc, 0, "code"), code) != XIAOTAI_OK)
+        r->tokens[0].type != XIAOTAI_JSON_OBJECT)
         return XIAOTAI_ERR_INVALID_RESPONSE;
+    /* The parser selects the first member. Never accept contradictory codes. */
+    const int first = xiaotai_json_get(&r->doc, 0, "code");
+    if (xiaotai_json_int(&r->doc, first, code) != XIAOTAI_OK) return XIAOTAI_ERR_INVALID_RESPONSE;
+    for (size_t i = (size_t)first + 1; i < count; ++i)
+        if (r->tokens[i].parent == 0 && xiaotai_json_equals(&r->doc, (int)i, "code"))
+            return XIAOTAI_ERR_INVALID_RESPONSE;
     return XIAOTAI_OK;
 }
 
@@ -206,9 +211,12 @@ static xiaotai_err_t exchange(const xiaotai_api_t *api, const char *base, const 
 done:
     wipe(scratch, bytes);
     xiaotai_mem_free(scratch);
-    if (err == XIAOTAI_OK)
-        result->has_code = xiaotai_api_code(api->body, result->body_bytes, &result->code) == XIAOTAI_OK;
-    return err;
+    if (err != XIAOTAI_OK) return err;
+    result->has_code = xiaotai_api_code(api->body, result->body_bytes, &result->code) == XIAOTAI_OK;
+    if (result->status == 410 && result->has_code && result->code == XIAOTAI_API_CODE_UNBOUND &&
+        (bearer || !strcmp(result->path, XIAOTAI_API_PATH_TOKEN)))
+        return XIAOTAI_ERR_NOT_FOUND;
+    return XIAOTAI_OK;
 }
 
 /* HTTP 200 with business code 200. */
@@ -274,8 +282,6 @@ xiaotai_err_t xiaotai_api_login(const xiaotai_api_t *api, const char *device_bas
     err = exchange(api, device_base, NULL, headers, n + 2U, NULL, 0, result);
     wipe(&sig, sizeof sig);
     if (err != XIAOTAI_OK) return err;
-    if (result->status == 410 && result->has_code && result->code == XIAOTAI_API_CODE_UNBOUND)
-        return XIAOTAI_ERR_NOT_FOUND;
     err = envelope_ok(result);
     if (err != XIAOTAI_OK) return err;
     return decode_login(api->body, result->body_bytes, token, capacity);

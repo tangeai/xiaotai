@@ -370,11 +370,65 @@ static void loopback(void)
     }
 }
 
+static xiaotai_err_t redirected(void *ctx, const xiaotai_api_request_t *request, xiaotai_api_reply_t *reply)
+{
+    (void)ctx;
+    (void)request;
+    const char body[] = "{\"code\":6006}";
+    reply->redirect = true;
+    reply->status = 410;
+    reply->size = sizeof body - 1;
+    memcpy(reply->body, body, reply->size);
+    return XIAOTAI_OK;
+}
+
+static void revocation(void)
+{
+    static const struct { int status; const char *body; xiaotai_err_t expected; } cases[] = {
+        {410, "{\"code\":6006}", XIAOTAI_ERR_NOT_FOUND},
+        {410, "{\"code\":6006.0}", XIAOTAI_FAIL},
+        {410, "{\"code\":6006e0}", XIAOTAI_FAIL},
+        {410, "{\"code\":\"6006\"}", XIAOTAI_FAIL},
+        {410, "{\"code\":6006,\"co\\u0064e\":500}", XIAOTAI_FAIL},
+        {410, "{\"code\":6006}junk", XIAOTAI_FAIL},
+        {410, "{\"code\":6007}", XIAOTAI_FAIL},
+        {410, "{}", XIAOTAI_FAIL},
+        {401, "{\"code\":6006}", XIAOTAI_FAIL},
+        {403, "{\"code\":6006}", XIAOTAI_FAIL},
+        {404, "{\"code\":6006}", XIAOTAI_FAIL},
+        {503, "{\"code\":6006}", XIAOTAI_FAIL},
+    };
+    char token[64] = KEEP;
+    size_t n;
+    xiaotai_api_ai_t ai;
+    xiaotai_api_binding_t binding;
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        peer(cases[i].status, cases[i].body);
+        const xiaotai_err_t e = cases[i].expected;
+        CHECK(xiaotai_api_login(&HTTP, BASE, &AUTH, token, sizeof token, NULL) == e && !strcmp(token, KEEP));
+        CHECK(xiaotai_api_profile(&HTTP, BASE, KEEP, "{}", 2, NULL) == e);
+        CHECK(xiaotai_api_contacts(&HTTP, BASE, KEEP, &n, NULL) == e && !n);
+        CHECK(xiaotai_api_ai_token(&HTTP, BASE, KEEP, &ai, NULL) == e);
+        CHECK(xiaotai_api_session(&HTTP, BASE, "/resource", KEEP, NULL, 0, &n, NULL) == e && !n);
+        CHECK(xiaotai_api_report(&HTTP, BASE, &AUTH, &binding, NULL) == XIAOTAI_FAIL);
+    }
+    xiaotai_api_t redirect = HTTP;
+    redirect.transport = redirected;
+    CHECK(xiaotai_api_login(&redirect, BASE, &AUTH, token, sizeof token, NULL) == XIAOTAI_FAIL);
+    CHECK(xiaotai_api_profile(&redirect, BASE, KEEP, "{}", 2, NULL) == XIAOTAI_FAIL);
+    peer(410, "{\"code\":6006}");
+    s_peer.fail_stage = XIAOTAI_HTTP_STAGE_RECEIVE;
+    s_peer.fail_after = strlen(s_peer.body);
+    s_peer.error = XIAOTAI_ERR_TIMEOUT;
+    CHECK(xiaotai_api_profile(&HTTP, BASE, KEEP, "{}", 2, NULL) == XIAOTAI_ERR_TIMEOUT);
+}
+
 int main(void)
 {
     memset(s_long, 'x', sizeof s_long - 1U);
     xiaotai_http_host_set_responder(respond, NULL, true);
     signature();
+    revocation();
     login();
     profile_and_contacts();
     report();

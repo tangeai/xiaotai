@@ -31,6 +31,8 @@ typedef struct {
 
 typedef struct {
     Query query;
+    CloudTicket *ticket;
+    uint64_t version;
     char url[768], device[sizeof(((SessionData *)0)->device)];
     char bearer[sizeof(((SessionData *)0)->token) + sizeof("Bearer ") - 1];
     RecReply reply;
@@ -87,8 +89,7 @@ xiaotai_err_t xiaotai_cloud_recognition_open(Session *s, const Query *query, Req
     if (rc) return rc;
     const char *url = service(s, "recognition");
     if (!url || !url[0]) return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NOT_SUPPORTED);
-    if (!s->data->device[0] || !memchr(s->data->device, 0, sizeof(s->data->device)) ||
-        !token_ok(s->data->token, sizeof(s->data->token)))
+    if (!s->data->device[0] || !memchr(s->data->device, 0, sizeof(s->data->device)))
         return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_RESPONSE);
     Request *request = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*request));
     if (!request) return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NO_MEM);
@@ -115,7 +116,13 @@ xiaotai_err_t xiaotai_cloud_recognition_open(Session *s, const Query *query, Req
     data->reply.info.op = query->op;
     memcpy(data->device, s->data->device, sizeof(data->device));
     memcpy(data->bearer, "Bearer ", sizeof("Bearer ") - 1);
-    memcpy(data->bearer + sizeof("Bearer ") - 1, s->data->token, strlen(s->data->token) + 1);
+    data->ticket = &s->ticket;
+    char *token = data->bearer + sizeof("Bearer ") - 1;
+    data->version = cloud_token_copy(s, token);
+    if (!token_ok(token, XIAOTAI_API_TOKEN_MAX)) {
+        (void)xiaotai_cloud_recognition_close(&request);
+        return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_RESPONSE);
+    }
     cloud_leave(s, BUSINESS, XIAOTAI_OK);
     rc = xiaotai_http_create(NULL, &request->http);
     if (rc) {
@@ -213,6 +220,7 @@ static xiaotai_err_t finish_transfer(Request *r, xiaotai_err_t rc)
 
 static xiaotai_err_t transmit(Request *r, const void *pcm, size_t bytes, uint32_t timeout_ms)
 {
+    int64_t deadline = after_ms(timeout_ms);
     Storage *store = r->store;
     RecReply *reply = &store->reply;
     const Query *q = &store->query;
@@ -256,6 +264,10 @@ static xiaotai_err_t transmit(Request *r, const void *pcm, size_t bytes, uint32_
     reply->info.uploaded = atomic_load(&r->progress);
     reply->info.http_status = response.status;
     reply->info.started = reply->info.uploaded || response.stage >= XIAOTAI_HTTP_STAGE_SEND;
+    if (!rc && !cancelled(r) && (response.status == 401 || response.status == 410)) {
+        CloudRefreshHttp refresh = {.client = r->http, .cancelled = cancelled, .ctx = r};
+        rc = cloud_http_auth_result(store->ticket, store->version, deadline, &response, &refresh);
+    }
     rc = finish_transfer(r, rc);
     if (!rc) {
         if (response.size > capacity) {

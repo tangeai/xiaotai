@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Device presence over the port's MQTT client: include/xiaotai/presence.h. */
 #include "../internal/presence_frame.h"
-#include <stdatomic.h>
+#include "xiaotai/port/atomic.h"
 #include <stdio.h>
 #include <string.h>
 #include "xiaotai/framework.h"
@@ -22,9 +22,13 @@ struct xiaotai_presence {
     char signal_topic[XIAOTAI_MQTT_TOPIC_MAX];
     char frame_topic[XIAOTAI_MQTT_TOPIC_MAX];
     char reply_topic[XIAOTAI_MQTT_TOPIC_MAX];
-    atomic_bool online;
+    atomic_bool online, retry, heartbeat;
+    atomic_uint revision, high, low;
     atomic_uint_least32_t counters[COUNTERS];
     /* Client task only. */
+    uint64_t generation;
+    presence_origin_t first;
+    bool delivered;
     uint32_t heartbeat_seq, online_seq;
     int32_t subscribe_id;
     xiaotai_signal_scan_t scan;
@@ -52,8 +56,32 @@ static bool copy_topic(char *out, const char *topic, bool required)
     return true;
 }
 
+/* One writer on the MQTT task, or stop after it joins. Publish the two
+ * halves together even on ports without 64-bit atomics. */
+static void publish_connection(xiaotai_presence_t *p, uint64_t generation)
+{
+    atomic_fetch_add(&p->revision, 1U);
+    atomic_store(&p->high, (uint32_t)(generation >> 32));
+    atomic_store(&p->low, (uint32_t)generation);
+    atomic_fetch_add(&p->revision, 1U);
+    p->delivered = false;
+    atomic_store(&p->retry, false);
+}
+
+xiaotai_err_t presence_connection(xiaotai_presence_t *p, uint64_t *out)
+{
+    *out = 0;
+    unsigned revision = atomic_load(&p->revision);
+    uint64_t generation = (uint64_t)atomic_load(&p->high) << 32 | atomic_load(&p->low);
+    if ((revision & 1U) || revision != atomic_load(&p->revision)) return XIAOTAI_ERR_BUSY;
+    if (!generation) return XIAOTAI_ERR_INVALID_STATE;
+    *out = generation;
+    return XIAOTAI_OK;
+}
+
 static void set_online(xiaotai_presence_t *p, bool online)
 {
+    if (!online) publish_connection(p, 0);
     if (atomic_exchange(&p->online, online) == online) return;
     count(p, online ? ONLINE : OFFLINE);
     emit(p, XIAOTAI_EVENT_PRESENCE_CHANGED, online ? 1 : 0, NULL);
@@ -78,6 +106,12 @@ static void on_connected(xiaotai_presence_t *p)
     p->scanning = false;
     p->framing = false;
     p->frame_dropping = false;
+    if (p->generation == UINT64_MAX) {
+        set_online(p, false);
+        count(p, ERRORS);
+        return;
+    }
+    publish_connection(p, ++p->generation);
     p->subscribe_id = -1;
     xiaotai_mqtt_topic_t topics[2];
     size_t n = 0;
@@ -115,16 +149,31 @@ static void on_heartbeat(xiaotai_presence_t *p)
 
 static bool topic_is(const char *topic, const xiaotai_mqtt_event_t *event)
 {
-    return topic[0] && event->topic_size == strlen(topic) && memcmp(event->topic, topic, event->topic_size) == 0;
+    return topic[0] && event->topic && event->topic_size == strlen(topic) &&
+           memcmp(event->topic, topic, event->topic_size) == 0;
+}
+
+static void deliver_unbind(xiaotai_presence_t *p)
+{
+    if (p->delivered || !atomic_load(&p->online)) return;
+    p->delivered = !p->receiver(p->receiver_ctx, PRESENCE_UNBIND, p->first, NULL, 0);
+    atomic_store(&p->retry, !p->delivered);
+}
+
+void presence_retry(xiaotai_presence_t *p)
+{
+    if (atomic_load(&p->retry)) (void)xiaotai_mqtt_wake(p->client);
 }
 
 /* MQTT serializes messages. A new first fragment always replaces the
  * previous assembly, including when it belongs to another subscription. */
 static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
 {
+    if (!atomic_load(&p->online)) return;
     const bool cmd = topic_is(p->frame_topic, event);
     const bool notify = topic_is(p->signal_topic, event);
     if (!event->offset) {
+        p->first.connection = p->generation;
         p->framing = cmd;
         p->scanning = notify;
         p->frame_dropping = false;
@@ -132,7 +181,7 @@ static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
         p->total = event->total;
         p->message_id = event->message_id;
         p->retained = event->retained;
-        if (notify) memset(&p->scan, 0, sizeof p->scan);
+        if (notify || p->receiver) presence_scan_begin(&p->scan);
     }
     if (!p->framing && !p->scanning) {
         if (cmd && (!p->frame_dropping || p->message_id != event->message_id)) {
@@ -145,10 +194,11 @@ static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
     }
     const size_t limit = p->receiver ? PRESENCE_SIGNAL_MAX : XIAOTAI_PRESENCE_FRAME_MAX;
     const bool over = p->total > limit;
-    if (cmd != p->framing || notify != p->scanning || event->message_id != p->message_id ||
+    if (p->first.connection != p->generation || cmd != p->framing || notify != p->scanning ||
+        event->message_id != p->message_id ||
         event->retained != p->retained || event->total != p->total || event->offset != p->frame_size ||
         event->size > p->total - p->frame_size || (event->size && !event->data) ||
-        (cmd && (!p->total || over))) {
+        (cmd && (!p->total || (over && !p->receiver)))) {
         XIAOTAI_LOGW("presence", "topic=%s total_len=%zu over=%d drop=1", p->framing ? "cmd" : "notify",
                      p->total, over);
         if (p->framing) {
@@ -160,25 +210,34 @@ static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
         return;
     }
     /* Unbind scanning is streaming and independent of the private size cap. */
-    if (notify) xiaotai_signal_scan_feed(&p->scan, event->data, event->size);
-    if (!over && (cmd || (p->receiver && !p->retained)) && event->size) memcpy(p->frame + p->frame_size, event->data, event->size);
+    if (notify || p->receiver) xiaotai_signal_scan_feed(&p->scan, event->data, event->size);
+    if (!over && (cmd || (p->receiver && !p->retained)) && event->size)
+        memcpy(p->frame + p->frame_size, event->data, event->size);
     p->frame_size += event->size;
     if (p->frame_size != p->total) return;
     p->framing = p->scanning = false;
-    if (over && p->receiver)
-        XIAOTAI_LOGW("presence", "topic=notify total_len=%zu over=1 drop=1", p->total);
+    if (!p->retained && (notify || p->receiver) && xiaotai_signal_scan_unbind(&p->scan)) {
+        count(p, notify ? SIGNALS : FRAMES);
+        count(p, UNBINDS);
+        if (p->receiver && !atomic_load(&p->retry)) deliver_unbind(p);
+        if (!over) memset(p->frame, 0, p->total);
+        return;
+    }
+    if (over && p->receiver) {
+        count(p, cmd ? FRAMES_REJECTED : REJECTED);
+        return;
+    }
     if (!over && p->receiver && !p->retained)
         XIAOTAI_LOGI("presence", "topic=%s total_len=%zu over=0 drop=0", cmd ? "cmd" : "notify", p->total);
     if (notify && !xiaotai_signal_scan_valid(&p->scan)) {
         count(p, REJECTED);
         return;
     }
-    const bool unbind = notify && xiaotai_signal_scan_unbind(&p->scan);
     bool raw = cmd && p->total <= XIAOTAI_PRESENCE_FRAME_MAX;
     bool rejected = false;
-    if (p->receiver && !over && !unbind && (cmd || !p->retained)) {
+    if (p->receiver && !over && (cmd || !p->retained)) {
         presence_source_t source = notify ? PRESENCE_NOTIFY : p->retained ? PRESENCE_RETAINED_CMD : PRESENCE_CMD;
-        xiaotai_err_t e = p->receiver(p->receiver_ctx, source, p->frame, p->total);
+        xiaotai_err_t e = p->receiver(p->receiver_ctx, source, p->first, p->frame, p->total);
         rejected = cmd && !raw && e == XIAOTAI_ERR_NOT_FOUND;
         raw = raw && e == XIAOTAI_ERR_NOT_FOUND;
         if (e && e != XIAOTAI_ERR_NOT_FOUND) count(p, DROPPED);
@@ -194,9 +253,6 @@ static void on_data(xiaotai_presence_t *p, const xiaotai_mqtt_event_t *event)
     }
     if (!notify) return;
     count(p, SIGNALS);
-    if (unbind) count(p, UNBINDS);
-    emit(p, XIAOTAI_EVENT_PRESENCE_SIGNAL, p->total > INT32_MAX ? INT32_MAX : (int32_t)p->total,
-         unbind ? "unbind" : NULL);
 }
 
 static void on_mqtt(void *ctx, const xiaotai_mqtt_event_t *event)
@@ -212,7 +268,10 @@ static void on_mqtt(void *ctx, const xiaotai_mqtt_event_t *event)
         break;
     case XIAOTAI_MQTT_SUBSCRIBED: on_subscribed(p, event); break;
     case XIAOTAI_MQTT_DATA: on_data(p, event); break;
-    case XIAOTAI_MQTT_WAKE: on_heartbeat(p); break;
+    case XIAOTAI_MQTT_WAKE:
+        if (atomic_load(&p->retry)) deliver_unbind(p);
+        if (atomic_exchange(&p->heartbeat, false)) on_heartbeat(p);
+        break;
     case XIAOTAI_MQTT_ERROR: count(p, ERRORS); break;
     default: break;
     }
@@ -220,11 +279,11 @@ static void on_mqtt(void *ctx, const xiaotai_mqtt_event_t *event)
 
 xiaotai_err_t xiaotai_presence_create(const xiaotai_presence_config_t *config, xiaotai_presence_t **out)
 {
-    return presence_create_receiver(config, out, NULL, NULL);
+    return presence_create_receiver(config, out, NULL, NULL, 0);
 }
 
 xiaotai_err_t presence_create_receiver(const xiaotai_presence_config_t *config, xiaotai_presence_t **out,
-                                       presence_receiver_t receiver, void *ctx)
+                                       presence_receiver_t receiver, void *ctx, uint64_t online)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     *out = NULL;
@@ -239,9 +298,15 @@ xiaotai_err_t presence_create_receiver(const xiaotai_presence_config_t *config, 
         xiaotai_mem_free(p);
         return XIAOTAI_ERR_INVALID_ARG;
     }
+    p->first.online = online;
     p->receiver = receiver;
     p->receiver_ctx = ctx;
     atomic_init(&p->online, false);
+    atomic_init(&p->revision, 0);
+    atomic_init(&p->high, 0);
+    atomic_init(&p->low, 0);
+    atomic_init(&p->retry, false);
+    atomic_init(&p->heartbeat, false);
     for (unsigned i = 0; i < COUNTERS; ++i) atomic_init(&p->counters[i], 0U);
     p->subscribe_id = -1;
     const xiaotai_mqtt_config_t mqtt = {
@@ -271,7 +336,11 @@ xiaotai_err_t xiaotai_presence_start(xiaotai_presence_t *p)
 
 xiaotai_err_t xiaotai_presence_heartbeat(xiaotai_presence_t *p)
 {
-    return p ? xiaotai_mqtt_wake(p->client) : XIAOTAI_ERR_INVALID_ARG;
+    if (!p) return XIAOTAI_ERR_INVALID_ARG;
+    atomic_store(&p->heartbeat, true);
+    xiaotai_err_t e = xiaotai_mqtt_wake(p->client);
+    if (e) atomic_store(&p->heartbeat, false);
+    return e;
 }
 
 xiaotai_err_t xiaotai_presence_stop(xiaotai_presence_t *p)
