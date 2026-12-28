@@ -41,5 +41,9 @@ int main(void)
     event.name = "presence.frame";
     meta = xiaotai_event_meta(&event);
     assert(meta.payload_type == XIAOTAI_EVENT_PAYLOAD_BYTES && meta.payload_size == XIAOTAI_EVENT_VARIABLE_SIZE);
+    event.name = "cloud.service.unbind";
+    meta = xiaotai_event_meta(&event);
+    assert(meta.id == 60 && meta.payload_type == XIAOTAI_EVENT_PAYLOAD_CLOUD_CONNECTION &&
+           meta.payload_ver == 1 && meta.payload_size == 16);
     return 0;
 }

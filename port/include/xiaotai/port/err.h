@@ -24,6 +24,7 @@ typedef int xiaotai_err_t;
  *   0x7000..0x70FF  shared by every component (below)
  *   0x7100..0x71FF  platform core (xiaotai/platform.h)
  *   0x7200..0x72FF  console engine (xiaotai/at_command.h)
+ *   0x7300..0x73FF  cloud service (xiaotai/cloud_service.h)
  * A new block is the next free one and is added to this list. */
 #define XIAOTAI_ERR_BUSY 0x7001 /* the resource is held: a foreground activity, a session, a pending request */
 /* Refused by policy whatever the state: a local-only intent asked for over an

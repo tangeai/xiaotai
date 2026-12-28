@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Compile only: standalone C11 and C++17 verification of cloud_service.h
- * multi-WeChat routing (opaque refs, no wx_* leakage) and binding code exp. */
+ * routing, binding, online signals and domain APIs. */
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/cloud_recognition.h"
 #include <stdbool.h>
@@ -16,6 +16,7 @@
 #endif
 
 #ifdef __cplusplus
+#include <string_view>
 #define CHECK static_assert
 template <typename A, typename B>
 struct xiaotai_cs_same_type {
@@ -82,6 +83,21 @@ CHECK_EXPR_TYPE(&xiaotai_cloud_service_bind_report, ordinary_report_fn);
 CHECK_EXPR_TYPE(&xiaotai_cloud_service_rebind_report, signed_rebind_fn);
 CHECK_EXPR_TYPE(&xiaotai_cloud_service_rebind_read_identity, rebind_read_fn);
 CHECK_FIELD_TYPE(xiaotai_cloud_service_report_fields, identity, const xiaotai_cloud_service_identity *);
+
+/* A reconnect changes the transport generation, not the online service. */
+typedef xiaotai_cloud_service_connection connection;
+CHECK(sizeof(XIAOTAI_EVENT_CLOUD_SERVICE_UNBIND "") == sizeof("cloud.service.unbind"), "unbind topic");
+#ifdef __cplusplus
+CHECK(std::string_view(XIAOTAI_EVENT_CLOUD_SERVICE_UNBIND) == "cloud.service.unbind", "catalog route");
+#endif
+CHECK_FIELD_TYPE(connection, online_generation, uint64_t);
+CHECK_FIELD_TYPE(connection, connection_generation, uint64_t);
+CHECK(offsetof(connection, online_generation) == 0 &&
+      offsetof(connection, connection_generation) == 8 &&
+      sizeof(connection) == 16, "only the source generation pair crosses the bus");
+CHECK(XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND == 0x7301 &&
+      XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND != XIAOTAI_ERR_NOT_FOUND,
+      "missing business resources never mean revocation");
 
 /* Binding code expiry contract: carries server exp timestamp and remaining seconds. */
 CHECK_FIELD_TYPE(xiaotai_cloud_service_expiry, known, bool);
@@ -276,6 +292,16 @@ extern "C" {
     typedef result name##_signature args; \
     CHECK_EXPR_TYPE(&name, name##_signature *); \
     extern name##_signature name
+DOMAIN_API(xiaotai_cloud_service_connection_snapshot, xiaotai_err_t,
+           (xiaotai_cloud_service_session *, connection *));
+DOMAIN_API(xiaotai_cloud_service_online_generation, xiaotai_err_t,
+           (xiaotai_cloud_service_session *, uint64_t *));
+DOMAIN_API(xiaotai_cloud_service_session_login, xiaotai_err_t,
+           (xiaotai_cloud_service_session *, const xiaotai_cloud_service_login_fields *, uint32_t));
+DOMAIN_API(xiaotai_cloud_service_session_login_with_client_id, xiaotai_err_t,
+           (xiaotai_cloud_service_session *, const xiaotai_cloud_service_login_fields *, const char *, uint32_t));
+DOMAIN_API(xiaotai_cloud_service_profile, xiaotai_err_t,
+           (xiaotai_cloud_service_session *, const xiaotai_cloud_service_profile_fields *));
 DOMAIN_API(xiaotai_cloud_service_rtc_send, xiaotai_err_t,
            (xiaotai_cloud_service_session *, const rtc_request *));
 DOMAIN_API(xiaotai_cloud_service_reject_invitation, xiaotai_err_t,

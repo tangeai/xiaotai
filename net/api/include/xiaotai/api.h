@@ -49,7 +49,7 @@ extern "C" {
 #define XIAOTAI_API_TIMEOUT_MS 15000U
 
 #define XIAOTAI_API_CODE_OK 200
-#define XIAOTAI_API_CODE_UNBOUND 6006       /* login: HTTP 410, the device is not bound */
+#define XIAOTAI_API_CODE_UNBOUND 6006       /* only with HTTP 410 on login or a session request */
 #define XIAOTAI_API_CODE_CODE_ACTIVE 40901  /* report: the previous code is still valid */
 
 #define XIAOTAI_API_PATH_TOKEN "/v1/device/token"
@@ -165,10 +165,16 @@ xiaotai_err_t xiaotai_api_code(const char *body, size_t size, int64_t *code);
  *                                 "http://" base, no transport or buffer
  *   XIAOTAI_ERR_TIMEOUT           the request timed out
  *   XIAOTAI_ERR_INVALID_SIZE      the reply is longer than the buffer
+ *   XIAOTAI_ERR_NOT_FOUND         login, profile and other session-token requests only:
+ *                                 complete, non-redirect HTTP 410 with integer code 6006
  *   XIAOTAI_FAIL                  no complete response, a redirect, or a
- *                                 status or business code other than 200
+ *                                 different unsuccessful status or business code
  *   XIAOTAI_ERR_INVALID_RESPONSE  HTTP 200 with a body that is not the
- *                                 expected envelope */
+ *                                 expected envelope
+ *
+ * HTTP 401 is never evidence of unbinding, even with code 6006. The cloud
+ * service handles session renewal by signed login, outside this single
+ * exchange. A failed login must not recursively renew. */
 
 /* [worker task, blocking] Login. token receives data.mqtt_token (printable
  * ASCII, shorter than capacity). XIAOTAI_ERR_NOT_FOUND: the device is not

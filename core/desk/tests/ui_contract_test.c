@@ -64,6 +64,14 @@ CHECK(XIAOTAI_UI_RING_TIMEOUT != XIAOTAI_UI_ANSWER_TIMEOUT, "separate deadlines"
 CHECK(XIAOTAI_UI_BUSY_REJECT != XIAOTAI_UI_LOCAL_HANGUP, "second call");
 CHECK(XIAOTAI_UI_BIND_SAVE_FAILED != XIAOTAI_UI_BOUND &&
       XIAOTAI_UI_DELIVERY_UNKNOWN != XIAOTAI_UI_DELIVERY_CONFIRMED, "storage and delivery");
+CHECK(XIAOTAI_UI_UNBOUND == 0 && XIAOTAI_UI_BIND_REASON_NONE == 0 &&
+      XIAOTAI_UI_BIND_REASON_IDENTITY_MISMATCH == 1 && XIAOTAI_UI_BIND_REASON_MALFORMED_GRANT == 2 &&
+      XIAOTAI_UI_BIND_REASON_SUBSCRIPTION_REJECTED == 3 && XIAOTAI_UI_BIND_REASON_EXPIRED == 4 &&
+      XIAOTAI_UI_BIND_REASON_NETWORK == 5 && XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND == 6,
+      "append remote unbind without changing startup, cancel or failure reasons");
+CHECK(offsetof(xiaotai_ui_snapshot_t, bind_reason) == (ALIGNOF(uint64_t) == 8U ? 561U : 553U) &&
+      sizeof(((xiaotai_ui_snapshot_t *)0)->bind_reason) == 1, "reuse the v3 reason byte");
+CHECK(sizeof(&xiaotai_ui_snapshot) > 0, "snapshot reader declared");
 CHECK(XIAOTAI_UI_ROOM_CODE_DIGITS == 6 && XIAOTAI_UI_ROOM_PASSWORD_DIGITS == 4, "room digits");
 CHECK(sizeof(xiaotai_ui_room_invite_t) == 12, "copied invitation");
 CHECK(sizeof(((xiaotai_ui_request_t *)0)->invite.code) == 7, "terminated code");

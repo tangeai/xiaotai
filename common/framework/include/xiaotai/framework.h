@@ -203,6 +203,7 @@ enum {
     XIAOTAI_EVENT_PAYLOAD_MEDIA_OBSERVATION = 20,
     XIAOTAI_EVENT_PAYLOAD_GENERATION = 21,
     XIAOTAI_EVENT_PAYLOAD_GENERATION_VALUE = 22,
+    XIAOTAI_EVENT_PAYLOAD_CLOUD_CONNECTION = 23,
 };
 #define XIAOTAI_EVENT_SIZE_NONE 0
 #define XIAOTAI_EVENT_SIZE_LEASE 24
@@ -227,6 +228,7 @@ enum {
 #define XIAOTAI_EVENT_SIZE_MEDIA_OBSERVATION 288
 #define XIAOTAI_EVENT_SIZE_GENERATION sizeof(uint64_t)
 #define XIAOTAI_EVENT_SIZE_GENERATION_VALUE sizeof(uint64_t[2])
+#define XIAOTAI_EVENT_SIZE_CLOUD_CONNECTION sizeof(uint64_t[2])
 
 /* X(id, routing name, payload tag suffix, major version) */
 #define XIAOTAI_EVENT_CATALOG(X) \
@@ -288,7 +290,8 @@ enum {
     X(56, "media.fault", GENERATION, 1) \
     X(57, "media.cleanup_error", GENERATION_VALUE, 1) \
     X(58, "media.input_level", GENERATION_VALUE, 1) \
-    X(59, "media.output_level", GENERATION_VALUE, 1)
+    X(59, "media.output_level", GENERATION_VALUE, 1) \
+    X(60, "cloud.service.unbind", CLOUD_CONNECTION, 1)
 
 #define XIAOTAI_EVENT_CHECK(id, name, tag, ver) \
     XIAOTAI_EVENT_ASSERT((id) > 0 && (id) <= UINT16_MAX && (ver) > 0 && (ver) <= UINT8_MAX && \
