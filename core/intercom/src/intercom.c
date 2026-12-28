@@ -8,7 +8,9 @@
 
 #include "xiaotai/media.h"
 #include "xiaotai/cloud_service.h"
-#include "../../call/src/cloud_sim.h"
+#include "../../internal/cloud_sim.h"
+#include "../../internal/rtc_generation.h"
+#include "../../internal/rtc_link.h"
 #define RTC(x) XIAOTAI_CLOUD_SERVICE_RTC_##x
 
 #define RETRY_MS 20U

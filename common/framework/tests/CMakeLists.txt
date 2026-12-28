@@ -35,6 +35,13 @@ if(XIAOTAI_HOST_SANITIZE)
         "-I${XIAOTAI_ROOT}/common/framework/include"
         "-I${XIAOTAI_ROOT}/port/include"
         "-I${XIAOTAI_ROOT}/port/host/include"
+        "-I${XIAOTAI_ROOT}/app/status_panel/include"
+        "-I${XIAOTAI_ROOT}/app/desk_console/include"
+        "-I${XIAOTAI_ROOT}/core/desk/include"
+        "-I${XIAOTAI_ROOT}/core/media/include"
+        "-I${XIAOTAI_ROOT}/net/include"
+        "-I${XIAOTAI_ROOT}/net/api/include"
+        "-I${XIAOTAI_ROOT}/hal/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/live_assembly_contract_test.c")
     add_test(NAME framework_live_assembly_contract_c11
              COMMAND ${CMAKE_C_COMPILER} -std=c11 ${live_assembly_contract_flags})
@@ -85,6 +92,8 @@ target_link_options(framework_terminal_reserve PRIVATE "LINKER:--wrap=xiaotai_qu
 xiaotai_host_test(framework_resource_lease SOURCES resource_lease_test.c LINK xiaotai_framework)
 target_link_options(framework_resource_lease PRIVATE "LINKER:--wrap=xiaotai_time_us")
 
-xiaotai_host_test(framework_live_options_c11 SOURCES live_options_test.c INCLUDE_ONLY xiaotai_framework)
-xiaotai_host_test(framework_live_options_cpp20 SOURCES live_options_test.cpp INCLUDE_ONLY xiaotai_framework)
+xiaotai_host_test(framework_live_options_c11 SOURCES live_options_test.c INCLUDE_ONLY xiaotai_framework
+                  INCLUDE "${XIAOTAI_ROOT}/assembly" "${XIAOTAI_ROOT}/app/status_panel/include")
+xiaotai_host_test(framework_live_options_cpp20 SOURCES live_options_test.cpp INCLUDE_ONLY xiaotai_framework
+                  INCLUDE "${XIAOTAI_ROOT}/assembly" "${XIAOTAI_ROOT}/app/status_panel/include")
 xiaotai_host_test(framework_event_catalog SOURCES event_catalog_test.c INCLUDE_ONLY xiaotai_framework)

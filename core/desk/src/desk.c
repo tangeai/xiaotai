@@ -8,7 +8,7 @@
 #include "xiaotai/contacts.h"
 #include "xiaotai/media.h"
 #include "xiaotai/cloud_protocol.h"
-#include "../../call/src/cloud_sim.h"
+#include "../../internal/cloud_sim.h"
 
 #include <stddef.h>
 #include <stdio.h>

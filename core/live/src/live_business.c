@@ -5,7 +5,7 @@
  * vs external origin separation, and A0 callback-slot injection. */
 #include "live_session_internal.h"
 #include "call_video.h"
-#include "../../call/src/cloud_link.h"
+#include "../../internal/rtc_generation.h"
 #include "live_ota.h"
 #include "live_local_queue.h"
 

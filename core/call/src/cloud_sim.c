@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "cloud_sim.h"
+#include "../../internal/cloud_sim.h"
 
 static void deliver(cloud_sim *sim, const char *name, const void *data, size_t size)
 {

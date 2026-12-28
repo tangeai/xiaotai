@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Compile as a composition root, before the compatibility declarations. */
+/* Compile as a composition root using each provider's own declarations. */
 #include "xiaotai/ui_live.h"
 #include "xiaotai/ui_live.h"
 #include "xiaotai/console_live.h"
@@ -63,6 +63,3 @@ void check_live_providers(void)
     xiaotai_live_surface_close();
     (void)boot;
 }
-
-/* Reject signature, linkage or type drift while the legacy header exists. */
-#include "xiaotai/live_assembly.h"

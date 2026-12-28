@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Layer-1 companion_ui contract and end-to-end 4-resolution pixel & concurrency tests.
 if(XIAOTAI_HOST_SANITIZE)
-    # Reject direct and transitive dependencies on the frozen assembly header.
-    set(companion_isolation "${CMAKE_CURRENT_BINARY_DIR}/header-isolation")
-    file(WRITE "${companion_isolation}/xiaotai/live_assembly.h"
-        "#error \"companion_ui.h must not include live_assembly.h\"\n")
-    set(companion_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
-        "-I${companion_isolation}"
+    set(companion_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only -H
         "-I${XIAOTAI_ROOT}/app/companion_ui/include"
         "-I${XIAOTAI_ROOT}/common/framework/include"
         "-I${XIAOTAI_ROOT}/port/include"
@@ -19,7 +14,8 @@ if(XIAOTAI_HOST_SANITIZE)
     add_test(NAME app_companion_ui_headers_cpp20
              COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -x c++ ${companion_contract_flags})
     set_tests_properties(app_companion_ui_headers_c11 app_companion_ui_headers_cpp17
-                         app_companion_ui_headers_cpp20 PROPERTIES LABELS "companion_ui" TIMEOUT 30)
+                         app_companion_ui_headers_cpp20 PROPERTIES LABELS "companion_ui" TIMEOUT 30
+                         FAIL_REGULAR_EXPRESSION "/xiaotai/[^/ ]+_assembly[.]h")
 endif()
 
 if((APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND NOT CMAKE_CROSSCOMPILING)

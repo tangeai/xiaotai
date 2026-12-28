@@ -1120,7 +1120,7 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         self.assertIn("untrusted-grant", out)
 
     def test_exact_ratcheted_declarations(self):
-        name = "common/framework/include/xiaotai/live_assembly.h"
+        name = "common/framework/include/xiaotai/legacy.h"
         old = "void xiaotai_hal_old(void);\n"
         write(self.root, name, old)
         self.git("add", name)

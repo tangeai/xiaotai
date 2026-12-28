@@ -412,7 +412,7 @@ void xiaotai_live_screen_invalidate(xiaotai_live_screen_t *screen)
     screen->resume_y = 0U;
 }
 
-/* ------------------------------------------- live_assembly.h L1 wiring */
+/* ------------------------------------------- ui_live.h L1 wiring */
 
 enum {
     LIVE_UI_INSTALL_EMPTY = 0U,

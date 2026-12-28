@@ -14,9 +14,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_check_3_0_boundaries import BOARD, PRODUCT, PROFILES, REPO, boundaries, policy_fixture, write  # noqa: E402
 
 # 用真实目录和公开头路径建最小工程。仅构造空头，避免引入传递依赖或改写归属表。
+# Exercise every remaining assembly header until the last one is retired.
+ASSEMBLY_STEMS = tuple(sorted(p.stem for p in (REPO / "common/framework/include/xiaotai").glob("*_assembly.h")))
 HEADERS = {
     "esp_app": "firmware/esp-idf/common/xiaotai_esp_app",
-    "app_start": "common/framework", "live_assembly": "common/framework",
+    "app_start": "common/framework", **dict.fromkeys(ASSEMBLY_STEMS, "common/framework"),
     "view": "common/framework", "framework": "common/framework",
     "eventlog": "common/eventlog", "json": "common/json",
     "touch_ui": "app/status_panel", "call": "core/call", "media": "core/media",
@@ -134,7 +136,7 @@ class AssemblyBoundary(Fixture):
 
     def test_root_is_closed_by_default(self):
         for key in ("drivers/button_gpio", "port/kv", "api", "net", "rtc_backend", "hal",
-                    "live_assembly", "touch_ui", "media", "board_ops"):
+                    *ASSEMBLY_STEMS, "touch_ui", "media", "board_ops"):
             self.probe("assembly/root.c", f'#include "xiaotai/{key}.h"')
         for code in ('#include "../net/src/store.h"', '#include "unknown.h"', '#include HEADER',
                      'extern void hidden(void);', '__attribute__((weak)) void hidden(void) {}'):
@@ -477,7 +479,8 @@ class BoundaryMatrix(Fixture):
         self.probe(BOOT, '#include "xiaotai/app_start.h"', True)
         self.probe(GLUE + "live_ai.c", '#include "xiaotai/app_start.h"')
         self.probe("firmware/demo/main.c", '#include "xiaotai/app_start.h"')
-        self.probe(BOOT, '#include "xiaotai/live_assembly.h"')
+        for key in ASSEMBLY_STEMS:
+            self.probe(BOOT, f'#include "xiaotai/{key}.h"')
 
     def test_cr01_assembly(self):
         self.probe(BOOT, '#include "xiaotai/board_ops.h"')

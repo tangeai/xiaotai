@@ -42,7 +42,7 @@ class TerminalLayers(unittest.TestCase):
         self.assertNotRegex(boot, r"xt_console_request|xt_live_present|xt_live_ui_")
         self.assertIn(".shutdown = live_local_shutdown", boot)
         self.assertIn("xiaotai_app_run_process(", boot)
-        self.assertNotIn("xiaotai/live_assembly.h", boot)
+        self.assertNotRegex(boot, r"xiaotai/\w+_assembly\.h")
         self.assertLess(boot.index("ui.shutdown()"), boot.index("xiaotai_framework_reset()"))
         self.assertNotIn("void xiaotai_app_start(", boot)
         self.assertIn("xiaotai_app_start(", boot)
@@ -266,7 +266,7 @@ class TerminalLayers(unittest.TestCase):
         self.assertNotRegex(runtime, r'xiaotai/(?:port/|net\.h|hal\.h)|xiaotai_entry_options_t|xiaotai_product_config')
         adapter = (ROOT / "net/src/live_profiles.c").read_text(encoding="utf-8")
         start = (ROOT / "assembly/live_start.c").read_text("utf-8")
-        self.assertNotRegex(runtime, r"xiaotai_net_live_|xiaotai/(?:live_assembly|net_live)\.h")
+        self.assertNotRegex(runtime, r"xiaotai_net_live_|xiaotai/(?:\w+_assembly|net_live)\.h")
         self.assertIn("xiaotai_live_station_bind(", runtime)
         for entry in ("profiles", "profile_submit", "profile_row", "retry"):
             self.assertIn("station." + entry.removeprefix("profile_"), runtime)

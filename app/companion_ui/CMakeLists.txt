@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Layer-1 pure C11 stateless companion UI projector (app/companion_ui):
-# consumes only frozen ui_contract.h, view.h, framework.h, live_assembly.h,
+# consumes only frozen ui_contract.h, view.h, framework.h, live_types.h,
 # app/ui_core (ui.h, key_gesture.h), and falls back cleanly to app/status_panel
 # when full_ui_capable is false. Zero L2/L4/L5/L6/L7 private includes and zero
 # raw heap allocations.

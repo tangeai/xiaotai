@@ -21,7 +21,8 @@
 #include "xiaotai/intercom.h"
 #include "xiaotai/media.h"
 #include "xiaotai/port/os.h"
-#include "../../call/src/cloud_sim.h"
+#include "../../internal/cloud_sim.h"
+#include "../../internal/rtc_generation.h"
 #include "../../call/tests/cloud_stub.h"
 
 /* Compile only. Neither cloud entry point needs to be linked here. */

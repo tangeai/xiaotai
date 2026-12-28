@@ -2729,7 +2729,7 @@ class P4DsiTouchAdcAndKeysTests(unittest.TestCase):
 #include <string.h>
 #include "xiaotai/board_ops.h"
 #include "xiaotai/hal.h"
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/hal_live.h"
 #include "xiaotai/drivers/i2c_bus.h"
 #include "xiaotai/drivers/button_gpio.h"
 #include "xiaotai/drivers/audio_es8311.h"
