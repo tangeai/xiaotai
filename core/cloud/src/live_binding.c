@@ -299,6 +299,10 @@ static void notify_state_owner(void *ctx)
     exp_cb = s_bind.env.on_expiry;
     cb_ctx = s_bind.env.on_state_ctx;
     unlock();
+    /* Keep the remote transition visible while the signed report is
+     * in flight, until either the real code or a failure is available. */
+    if (copy.state == XIAOTAI_UI_BIND_WAITING && !copy.code[0] &&
+        bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND) return;
     if (cb) cb(&copy, cb_ctx);
     if (exp_cb) exp_cb(&expiry, bind_reason, cb_ctx);
 }
@@ -925,6 +929,7 @@ xiaotai_err_t xiaotai_live_first_bind_start(uint64_t generation)
         return werr;
     }
     bind_worker_ctx_t *w = s_bind.worker;
+    const bool entering = signed_retry && s_bind.state.state == XIAOTAI_UI_UNBOUND && !s_bind.state.generation;
     s_bind.last_generation = generation;
     s_bind.state.generation = generation;
     s_bind.busy = true;
@@ -937,6 +942,7 @@ xiaotai_err_t xiaotai_live_first_bind_start(uint64_t generation)
     w->pending_work = recover ? WORK_RECOVER : WORK_START;
     publish_state_locked(recover ? XIAOTAI_UI_BIND_SAVING : XIAOTAI_UI_BIND_WAITING,
                          XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
+    if (entering) s_bind.bind_reason = XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND;
     xiaotai_signal_give(&w->wake);
     unlock();
 

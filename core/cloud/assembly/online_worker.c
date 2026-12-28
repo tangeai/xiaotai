@@ -43,6 +43,17 @@ void cloud_online_worker(void *arg)
             continue;
         }
 
+        if (binding.draining) {
+            if (online_active || online_stop_pending) {
+                if (!cloud_stop_session(session)) continue;
+            } else if (cloud_replace_session(&session)) {
+                cloud_finish_rebind();
+                continue;
+            }
+            (void)xiaotai_signal_take(&cloud_worker.sig, LIVE_START_BUSY_RETRY_MS);
+            continue;
+        }
+
         if (binding.rebinding) {
             cloud_post_rebind();
             (void)xiaotai_signal_take(&cloud_worker.sig, LIVE_START_BUSY_RETRY_MS);
@@ -103,6 +114,8 @@ void cloud_online_worker(void *arg)
             cloud_login_step(session, mac, net_gen, online_retry_net_gen, online_next_retry_us, idle_wait);
             continue;
         }
+
+        if (cloud_check_revocation(session)) continue;
 
         if (profile_dirty) {
             cloud_reconnect_profile(session);
@@ -176,10 +189,91 @@ void cloud_stop_online_worker(void)
     cloud_link.stats_log_dirty = false;
     cloud_link.pending_sig_head = 0U;
     cloud_link.pending_sig_count = 0U;
+    cloud_link.notice_count = 0;
+    cloud_link.revoked_login = 0;
     cloud_binding_stop_locked();
     bool release_reset_hold;
     const uint32_t cancel_tid = cloud_reset_stop_locked(&release_reset_hold);
     cloud_coord_unlock();
     if (cancel_tid != 0U && xiaotai_on_owner()) xiaotai_timer_cancel(cancel_tid);
     if (release_reset_hold) xiaotai_restart_release();
+}
+
+/* Keep distinct notifications across startup and BUSY. A duplicate cannot
+ * evict the valid notification, even when a stale event follows it. */
+void cloud_on_unbind(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    xiaotai_cloud_service_connection id;
+    if (!event || !event->data || event->size != sizeof id) return;
+    memcpy(&id, event->data, sizeof id);
+    cloud_coord_lock();
+    size_t i = 0;
+    while (i < cloud_link.notice_count && memcmp(&cloud_link.notices[i], &id, sizeof id)) ++i;
+    if (i == cloud_link.notice_count) {
+        if (i == LIVE_START_PENDING_SIG_CAP) {
+            memmove(cloud_link.notices, cloud_link.notices + 1, (i - 1) * sizeof id);
+            --cloud_link.notice_count;
+        }
+        cloud_link.notices[cloud_link.notice_count++] = id;
+    }
+    cloud_coord_unlock();
+    cloud_wake_worker();
+}
+
+void cloud_on_revoked_login(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    uint64_t login;
+    if (!event || !event->data || event->size != sizeof login) return;
+    memcpy(&login, event->data, sizeof login);
+    cloud_coord_lock();
+    if (login && cloud_link.active && login == cloud_link.gen) cloud_link.revoked_login = login;
+    cloud_coord_unlock();
+    cloud_wake_worker();
+}
+
+/* Only the online worker writes the login basis. Network callbacks can
+ * replace the current MAC but cannot change the one used to sign in. */
+void cloud_revoke_login(uint64_t online)
+{
+    if (online)
+        cloud_confirm_revocation(cloud_link.identity_gen, cloud_link.session_net_gen, cloud_link.login_mac, online);
+}
+
+bool cloud_check_revocation(xiaotai_cloud_service_session *session)
+{
+    cloud_coord_lock();
+    const uint64_t revoked = cloud_link.revoked_login;
+    cloud_link.revoked_login = 0;
+    const size_t count = cloud_link.notice_count;
+    xiaotai_cloud_service_connection notices[LIVE_START_PENDING_SIG_CAP];
+    memcpy(notices, cloud_link.notices, count * sizeof *notices);
+    cloud_coord_unlock();
+    if (revoked) {
+        cloud_revoke_login(revoked);
+        return true;
+    }
+    if (!count) return false;
+    xiaotai_cloud_service_connection current;
+    const xiaotai_err_t err = xiaotai_cloud_service_connection_snapshot(session, &current);
+    if (err == XIAOTAI_ERR_BUSY) {
+        (void)xiaotai_signal_take(&cloud_worker.sig, LIVE_START_BUSY_RETRY_MS);
+        return true;
+    }
+    cloud_coord_lock();
+    if (!memcmp(notices, cloud_link.notices, count * sizeof *notices)) {
+        cloud_link.notice_count -= count;
+        memmove(cloud_link.notices, cloud_link.notices + count, cloud_link.notice_count * sizeof *notices);
+    }
+    cloud_coord_unlock();
+    for (size_t i = 0; !err && i < count; ++i) {
+        if (current.online_generation && current.connection_generation &&
+            notices[i].online_generation == current.online_generation &&
+            notices[i].connection_generation == current.connection_generation) {
+            cloud_revoke_login(current.online_generation);
+            break;
+        }
+    }
+    return true;
 }

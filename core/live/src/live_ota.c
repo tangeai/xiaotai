@@ -2,7 +2,7 @@
 /* The owner is the only writer of business stages. Workers publish to a
  * mailbox under the live lock, never to the UI or the lease manager. */
 #include "live_ota.h"
-#include "live_state.h"
+#include "live_session_internal.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/os.h"
 #include <string.h>
@@ -136,6 +136,19 @@ static bool occupied_locked(void)
 
 bool live_ota_held_locked(void) { return s.ticket != 0; }
 
+bool live_ota_borrowed_locked(void)
+{
+    return s.io.running || s.io.cancelling || s.owner_busy;
+}
+
+void live_ota_session_locked(xiaotai_cloud_service_session *session)
+{
+    /* Local boot observation may run while the new login is being prepared.
+     * Neither local job uses the cloud session. */
+    if (s.epoch && !s.stopping && !s.io.cancelling &&
+        (!s.io.running || s.job == PROBE || s.job == OBSERVE)) s.session = session;
+}
+
 xiaotai_err_t live_ota_post_locked(const xiaotai_ui_request_t *req)
 {
     if (!s.view.generation || s.stopping) return XIAOTAI_ERR_NOT_SUPPORTED;
@@ -196,6 +209,7 @@ static void worker(void *ctx)
         memcpy(running.version, s.local.firmware_version, sizeof running.version);
         boot = s.observer->read(&running);
     }
+    if ((int)result == XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND) live_report_revocation(s.online_gen);
     live_lock_acquire();
     s.io.boot = boot;
     s.io.query_result = result;

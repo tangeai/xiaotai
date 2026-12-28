@@ -44,6 +44,8 @@ xiaotai_host_test(cloud_live_start SOURCES live_start_test.c LINK xiaotai_live_s
 target_include_directories(cloud_live_start PRIVATE ../src)
 target_compile_definitions(cloud_live_start PRIVATE LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1)
 target_link_options(cloud_live_start PRIVATE
+    LINKER:--wrap=xiaotai_live_set_cloud LINKER:--wrap=xiaotai_live_wait_workers_idle
+    LINKER:--wrap=xiaotai_cloud_service_connection_snapshot LINKER:--wrap=xiaotai_cloud_service_reject_invitation
     LINKER:--wrap=xiaotai_cloud_service_bind_fetch_tts LINKER:--wrap=xiaotai_media_load_prompt
     LINKER:--wrap=xiaotai_live_set_media
     LINKER:--wrap=xiaotai_media_prompt_start LINKER:--wrap=xiaotai_media_prompt_cancel
@@ -94,6 +96,7 @@ if(TEST cloud_live_start)
     foreach(case contacts_before contacts_after contacts_replaced contacts_network contacts_complete
                  contacts_rearm contacts_first_busy contacts_mid_busy contacts_read_error contacts_empty contacts_full
                  bind_fetch_retry bind_cancel_now bind_expiry bind_cancel bind_reconnect bind_task_retry
+                 unbind_event unbind_room unbind_reject unbind_race unbind_profile unbind_contacts unbind_refresh
                  issue_160_410 issue_420_replace issue_420_delayed_bound issue_420_save_retry)
         add_test(NAME cloud_live_start_${case} COMMAND cloud_live_start ${case})
         set_tests_properties(cloud_live_start_${case} PROPERTIES LABELS cloud TIMEOUT 40)

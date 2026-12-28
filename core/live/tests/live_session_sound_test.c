@@ -55,6 +55,12 @@ void live_lock_release(void)
     locked = false;
 }
 void live_watch_relinquish_owner(void) {}
+static uint64_t revoked;
+void live_report_revocation(uint64_t login)
+{
+    assert(!locked && !revoked);
+    revoked = login;
+}
 uint32_t xiaotai_identity_generation(void)
 {
     return epoch;
@@ -332,6 +338,12 @@ int main(void)
     tick(true);
     assert(cancels == 3 && !s_view.sound.enabled && !s_view.sound.count && !s_view.sound.pending);
     assert(!path.config.samples && !s_view.sound.requested && !s_view.sound.results_revision);
+    g_live_variant.login = 123;
+    live_sound_control_owner(&control);
+    tick(true);
+    expect(XIAOTAI_RECOGNITION_CONFIG);
+    answer((xiaotai_cloud_recognition_info){.error = XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND});
+    assert(revoked == 123);
     live_sound_reset_owner();
     assert(!locked && opens == closed && opens == step);
     /* Failed listener, logout and restart share the same session barrier.

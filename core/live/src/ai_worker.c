@@ -508,10 +508,9 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
                                             (live_snap_locked()->call.end_reason == XIAOTAI_UI_PEER_CANCEL ||
                                              live_snap_locked()->call.end_reason == XIAOTAI_UI_PEER_REJECT ||
                                              live_snap_locked()->call.end_reason == XIAOTAI_UI_PEER_HANGUP);
-                    if (same_wx) {
-                        g_sess.outgoing = attempt;
-                    } else if (!peer_ended) {
-                        g_sess.cancel_pending = attempt;
+                    if (g_live_variant.account != ACCOUNT_REVOKED) {
+                        if (same_wx) g_sess.outgoing = attempt;
+                        else if (!peer_ended) g_sess.cancel_pending = attempt;
                     }
                     live_lock_release();
                 }
@@ -527,8 +526,9 @@ void live_sess_ai_exec_io_op(live_ai_io_op_t *op)
                                             g_live.online_gen == op->online_gen &&
                                             live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
                                             live_snap_locked()->call.generation == op->biz_gen;
+                    const bool compensate = !still_dial && g_live_variant.account != ACCOUNT_REVOKED;
                     live_lock_release();
-                    if (!still_dial) {
+                    if (compensate) {
                         /* Compensate immediately off-owner if user hung up, timed out,
                          * went offline, or reset while call_request was in-flight. */
                         if (op->cops.call_cancel) (void)op->cops.call_cancel(op->cs, room);

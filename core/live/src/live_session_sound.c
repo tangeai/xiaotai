@@ -26,6 +26,7 @@ typedef struct {
 
 static struct {
     uint32_t binding, samples;
+    uint64_t login;
     xiaotai_cloud_recognition_op op;
     bool busy, refresh, online, playing, canceled, recording;
     int64_t refresh_at;
@@ -390,7 +391,10 @@ static void complete_owner(int64_t now)
     if (!sound.busy || !sound_worker_take(&r)) return;
     sound.busy = false;
     if (!r.canceled && r.query.id.epoch == sound.binding && sound.binding == xiaotai_identity_generation()) {
-        if (r.query.op == XIAOTAI_RECOGNITION_CONFIG)
+        if (r.rc == XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND) {
+            live_report_revocation(sound.login);
+            sound.online = false;
+        } else if (r.query.op == XIAOTAI_RECOGNITION_CONFIG)
             config_reply(&r, now);
         else if (r.query.op == XIAOTAI_RECOGNITION_SPEECH) {
             if (r.rc)
@@ -409,6 +413,7 @@ static bool start(xiaotai_cloud_recognition_query *q, unsigned slot, sound_bytes
 {
     live_lock_acquire();
     xiaotai_cloud_service_session *cs = current_locked() && live_snap_locked()->online ? g_live.cloud_session : NULL;
+    const uint64_t login = g_live_variant.login;
     live_lock_release();
     if (!cs || serial == UINT32_MAX || sound.busy) return false;
     q->id = (xiaotai_cloud_recognition_id){sound.binding, ++serial};
@@ -418,6 +423,7 @@ static bool start(xiaotai_cloud_recognition_query *q, unsigned slot, sound_bytes
         return false;
     }
     sound.busy = true;
+    sound.login = login;
     sound.op = q->op;
     return true;
 }

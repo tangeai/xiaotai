@@ -82,6 +82,8 @@ typedef struct {
 typedef struct {
     xiaotai_live_media_ops_t media_ops;
     xiaotai_live_system_hooks_t system_hooks;
+    enum { ACCOUNT_OPEN, ACCOUNT_REVOKED } account;
+    uint64_t login, revoked_login;
     live_call_notice_t notices[LIVE_CALL_NOTICE_CAP]; /* oldest first */
 #if LIVE_LOCAL_WORKERS
     live_inputs_t inputs;
@@ -94,6 +96,10 @@ typedef struct {
 } live_variant_t;
 
 extern live_variant_t g_live_variant;
+
+void live_sess_revoke_owner(void);
+void live_report_revocation(uint64_t online);
+void live_view_forget_account_locked(void);
 
 typedef struct {
     xiaotai_media_status_t media;

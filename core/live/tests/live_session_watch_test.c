@@ -300,6 +300,12 @@ int main(void)
     current = (xiaotai_lease_key_t){0}; /* Framework reset discarded its lease. */
     g_live_variant.media_ops.prompt_start = start_ring;
     g_live_variant.media_ops.prompt_cancel = stop_ring;
+    snap.call.state = XIAOTAI_UI_CALL_RINGING;
+    g_live_variant.account = ACCOUNT_REVOKED;
+    live_ring_start_owner();
+    assert(!prompt);
+    g_live_variant.account = ACCOUNT_OPEN;
+    snap.call.state = XIAOTAI_UI_CALL_IDLE;
     for (unsigned withdrawn = 0; withdrawn < 2; ++withdrawn) {
         tick();
         complete();

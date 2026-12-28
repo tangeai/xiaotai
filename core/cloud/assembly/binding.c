@@ -15,7 +15,7 @@ typedef struct {
     uint64_t pending_retry_gen;
     uint32_t rebind_gen;
     uint64_t rebind_after_bind_gen;
-    enum { REBIND_IDLE, REBIND_NEEDED, REBIND_POSTED } rebind_transition;
+    enum { REBIND_IDLE, REBIND_NEEDED, REBIND_POSTED, REBIND_DRAINING } rebind_transition;
 } cloud_binding_t;
 static cloud_binding_t cloud_binding = {.require_local_confirm = (XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM != 0)};
 
@@ -137,17 +137,21 @@ static void owner_enter_rebind(void *ctx)
         (void)cloud_business.resident(false);
         (void)cloud_business.device_id("");
         const xiaotai_ui_binding_t unbound = {.state = (uint8_t)XIAOTAI_UI_UNBOUND};
+        (void)cloud_business.expiry(NULL, XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND);
         (void)cloud_business.binding(&unbound);
+        /* No old guest worker may borrow the session after rotation. */
+        xiaotai_live_binding_reset_timeout(0);
     }
     cloud_coord_lock();
     if (pending) {
         cloud_binding.started = false;
+        cloud_binding.cancelled = false;
         cloud_binding.auto_retried = false;
         cloud_bind_retry_clear_locked();
         cloud_link.next_retry_us = 0;
         cloud_link.retry_net_gen = 0U;
     }
-    cloud_binding.rebind_transition = REBIND_IDLE;
+    cloud_binding.rebind_transition = pending ? REBIND_DRAINING : REBIND_IDLE;
     cloud_coord_unlock();
     cloud_wake_worker();
 }
@@ -287,11 +291,41 @@ void cloud_forget_rebind_locked(void)
     cloud_binding.rebind_gen = 0U;
 }
 
-void cloud_schedule_rebind_locked(uint64_t prior_bind)
+/* The login endpoints alone report a revoked identity as NOT_FOUND. All
+ * other sources arrive here with a validated online generation. */
+void cloud_confirm_revocation(uint32_t identity, uint32_t network, const uint8_t *mac, uint64_t online)
 {
+    const uint64_t prior_bind = xiaotai_live_binding_last_generation();
+    if (!identity || xiaotai_identity_state() != XIAOTAI_IDENTITY_VALID) return;
+    cloud_coord_lock();
+    if (cloud_worker.stop || cloud_reset_pending_locked() || !cloud_link.mac_valid ||
+        cloud_binding.rebind_transition != REBIND_IDLE || cloud_binding.rebind_gen == identity ||
+        !cloud_link.net_up || cloud_link.net_gen != network ||
+        memcmp(cloud_link.mac, mac, sizeof cloud_link.mac) || xiaotai_identity_generation() != identity ||
+        (online && (!cloud_link.active || cloud_link.stop_pending || online != cloud_link.gen))) {
+        cloud_coord_unlock();
+        return;
+    }
+    cloud_link.notice_count = 0;
+    cloud_link.revoked_login = 0;
+    cloud_link.starting = false;
+    cloud_link.pending_sig_count = 0;
+    memset(cloud_link.pending_signals, 0, sizeof cloud_link.pending_signals);
+    cloud_binding.pending_bind_gen = cloud_binding.pending_retry_gen = 0;
+    cloud_binding.failed_gen = 0;
     cloud_binding.rebind_gen = xiaotai_identity_generation_advance();
-    cloud_binding.rebind_after_bind_gen = prior_bind;
+    if (cloud_binding.gen < prior_bind) cloud_binding.gen = prior_bind;
+    cloud_binding.rebind_after_bind_gen = cloud_binding.gen;
     cloud_binding.rebind_transition = REBIND_NEEDED;
+    cloud_coord_unlock();
+    cloud_post_rebind();
+}
+
+void cloud_finish_rebind(void)
+{
+    cloud_coord_lock();
+    cloud_binding.rebind_transition = REBIND_IDLE;
+    cloud_coord_unlock();
 }
 
 bool cloud_local_confirm_locked(void)
@@ -305,6 +339,7 @@ cloud_bind_snapshot_t cloud_binding_snapshot_locked(void)
         .started = cloud_binding.started,
         .cancelled = cloud_binding.cancelled,
         .rebinding = cloud_binding.rebind_transition != REBIND_IDLE,
+        .draining = cloud_binding.rebind_transition == REBIND_DRAINING,
         .next_retry_us = cloud_binding.next_retry_us,
     };
 }

@@ -92,8 +92,18 @@ xiaotai_err_t cloud_sync_contacts(xiaotai_cloud_service_session *session)
         cerr = current ? cloud_business.commit_contacts(refresh, items, stats.count, wx, wx_count)
                        : XIAOTAI_ERR_INVALID_STATE;
     }
-    if (wx) xiaotai_mem_free(wx);
-    if (items) xiaotai_mem_free(items);
+    if (wx) {
+        cloud_business.wipe(wx, LIVE_START_CONTACTS_CAP * sizeof *wx);
+        xiaotai_mem_free(wx);
+    }
+    if (items) {
+        cloud_business.wipe(items, LIVE_START_CONTACTS_CAP * sizeof *items);
+        xiaotai_mem_free(items);
+    }
+    if (cerr == XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND) {
+        cloud_revoke_login(online);
+        return cerr;
+    }
     cloud_business.wipe(&stats.first_wechat, sizeof stats.first_wechat);
 
     if (cerr == XIAOTAI_OK) {

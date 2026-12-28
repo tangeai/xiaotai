@@ -119,6 +119,22 @@ static void retire_profile_locked(void)
     atomic_fetch_and(&cloud_boot_health, ~(unsigned)BOOT_PROFILE_ACCEPTED);
 }
 
+/* Check queued revocations at startup and between blocking requests. A
+ * stale notice must not suppress the initial profile or contact sync. */
+static bool login_current(xiaotai_cloud_service_session *session)
+{
+    bool pending;
+    do {
+        cloud_coord_lock();
+        const bool stop = cloud_worker.stop || !cloud_link.net_up || cloud_reset_pending_locked() ||
+                          cloud_link.net_gen != cloud_link.session_net_gen || cloud_binding_snapshot_locked().rebinding;
+        cloud_coord_unlock();
+        if (stop) return false;
+        pending = cloud_check_revocation(session);
+    } while (pending);
+    return true;
+}
+
 static bool publish_profile(xiaotai_cloud_service_session *session)
 {
     cloud_coord_lock();
@@ -131,13 +147,15 @@ static bool publish_profile(xiaotai_cloud_service_session *session)
     xiaotai_err_t perr = XIAOTAI_FAIL;
     for (unsigned n = 0; n < 3; ++n) {
         if (n) (void)xiaotai_signal_take(&cloud_worker.sig, 150U * n);
-        cloud_coord_lock();
-        const bool stop = cloud_worker.stop || !cloud_link.net_up || cloud_link.net_gen != cloud_link.session_net_gen;
-        cloud_coord_unlock();
-        if (stop) return false;
+        if (!login_current(session)) return false;
         perr = xiaotai_cloud_service_profile(session, &profile);
+        if (perr == XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND) {
+            cloud_revoke_login(online);
+            return false;
+        }
         if (!perr || perr == XIAOTAI_ERR_INVALID_ARG) break;
     }
+    if (!login_current(session)) return false;
     if (perr == XIAOTAI_OK) {
         XIAOTAI_LOGI(TAG, "cloud online stage=profile ok");
     } else {
@@ -167,6 +185,8 @@ xiaotai_err_t cloud_stop_session(xiaotai_cloud_service_session *session)
     const bool was_active = cloud_link.active;
     retire_profile_locked();
     cloud_link.gen = 0U;
+    cloud_link.notice_count = 0;
+    cloud_link.revoked_login = 0;
     cloud_link.profile_dirty = false;
     cloud_contacts_session_locked(false);
     cloud_link.stats_log_dirty = false;
@@ -246,7 +266,7 @@ static void owner_drain_pending_signals(void *ctx)
 }
 
 static xiaotai_err_t start_online_session(xiaotai_cloud_service_session *session,
-                                          uint32_t net_gen, uint32_t id_gen)
+                                          uint32_t net_gen, uint32_t id_gen, const uint8_t *mac)
 {
     /* Buffer any call signals emitted while online_start is connecting so the
      * opening window never drops the first incoming packet. */
@@ -315,6 +335,7 @@ static xiaotai_err_t start_online_session(xiaotai_cloud_service_session *session
     cloud_link.session_net_gen = net_gen;
     cloud_link.gen = online_gen;
     cloud_link.identity_gen = id_gen;
+    memcpy(cloud_link.login_mac, mac, sizeof cloud_link.login_mac);
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     if (!cloud_reset_pending_locked() && !cloud_worker.stop) cloud_business.resume();
 #endif
@@ -325,6 +346,7 @@ static xiaotai_err_t start_online_session(xiaotai_cloud_service_session *session
     cloud_link.stats_log_dirty = false;
     cloud_coord_unlock();
 
+    if (!login_current(session)) return XIAOTAI_ERR_INVALID_STATE;
     if (xiaotai_run(owner_drain_pending_signals, NULL) != XIAOTAI_OK) {
         cloud_coord_lock();
         cloud_link.starting = false;
@@ -336,8 +358,8 @@ static xiaotai_err_t start_online_session(xiaotai_cloud_service_session *session
     }
 
     if (!publish_profile(session)) return XIAOTAI_ERR_INVALID_STATE;
-    (void)cloud_sync_contacts(session);
-    (void)cloud_business.resident(true);
+    if (cloud_sync_contacts(session) != XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND)
+        (void)cloud_business.resident(true);
     return XIAOTAI_OK;
 }
 
@@ -394,7 +416,7 @@ static xiaotai_err_t login_with_identity(xiaotai_cloud_service_session *session,
     if (err != XIAOTAI_OK) {
         if (err == XIAOTAI_ERR_BUSY) {
             cloud_handle_bound_receipt_busy();
-        } else if (login_called && err == XIAOTAI_ERR_NOT_FOUND) {
+        } else if (login_called && (err == XIAOTAI_ERR_NOT_FOUND || err == XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND)) {
             if (login_unbound) *login_unbound = true;
             if (login_id_gen) *login_id_gen = id_gen;
             XIAOTAI_LOGW(TAG, "cloud online stage=login unbound (410/6006); signed rebind required");
@@ -405,7 +427,7 @@ static xiaotai_err_t login_with_identity(xiaotai_cloud_service_session *session,
     }
     XIAOTAI_LOGI(TAG, "cloud online stage=login ok");
 
-    return start_online_session(session, net_gen, id_gen);
+    return start_online_session(session, net_gen, id_gen, mac);
 }
 
 void cloud_on_net_up_event(const xiaotai_event_t *event, void *ctx)
@@ -500,6 +522,10 @@ void cloud_on_call_signal_event(const xiaotai_event_t *event, void *ctx)
         memcpy(&sig.device, event->data, sizeof sig.device);
     else return;
     cloud_coord_lock();
+    if (cloud_binding_snapshot_locked().rebinding) {
+        cloud_coord_unlock();
+        return;
+    }
     if (cloud_link.starting) {
         if (cloud_link.pending_drain_ready) {
             /* online_gen is already armed: drain all earlier buffered handshake
@@ -540,7 +566,7 @@ void cloud_on_presence_changed_event(const xiaotai_event_t *event, void *ctx)
         return;
     }
     cloud_coord_lock();
-    const bool active = cloud_link.active;
+    const bool active = cloud_link.active && !cloud_binding_snapshot_locked().rebinding;
     const uint64_t online_gen = cloud_link.gen;
     if (active) cloud_link.profile_dirty = true;
     cloud_coord_unlock();
@@ -586,18 +612,13 @@ void cloud_login_step(xiaotai_cloud_service_session *session, const uint8_t *mac
     const xiaotai_err_t oerr = login_with_identity(session, mac, net_gen, &login_unbound, &login_id_gen);
     if (oerr != XIAOTAI_OK) {
         if (login_unbound) {
-            const uint64_t prior_bind = xiaotai_live_binding_last_generation();
-            const bool same_valid_id = (xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID &&
-                                        xiaotai_identity_generation() == login_id_gen);
-            cloud_coord_lock();
-            const bool same_link = cloud_link.net_up && cloud_link.net_gen == net_gen && cloud_link.mac_valid &&
-                                   !memcmp(cloud_link.mac, mac, sizeof cloud_link.mac);
-            if (same_link && same_valid_id && login_id_gen && !cloud_worker.stop && !cloud_reset_pending_locked()) {
-                cloud_schedule_rebind_locked(prior_bind);
-            }
-            cloud_coord_unlock();
+            cloud_confirm_revocation(login_id_gen, net_gen, mac, 0);
             return;
         }
+        cloud_coord_lock();
+        const bool revoked = cloud_binding_snapshot_locked().rebinding;
+        cloud_coord_unlock();
+        if (revoked) return;
         const uint32_t wait_ms = (oerr == XIAOTAI_ERR_BUSY) ? LIVE_START_BUSY_RETRY_MS : LIVE_START_RETRY_MS;
         XIAOTAI_LOGW(TAG, "cloud online retry scheduled: err=%d retry_ms=%lu", (int)oerr,
                      (unsigned long)wait_ms);

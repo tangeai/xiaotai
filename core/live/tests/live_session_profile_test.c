@@ -158,6 +158,25 @@ int main(void)
     assert(xiaotai_ui_post_wifi_local(&req, &p) == XIAOTAI_ERR_BUSY);
     no_profile();
     ota_held = false;
+    const uint64_t wifi = (UINT64_C(1) << XIAOTAI_UI_NETWORK_RETRY) |
+        (UINT64_C(1) << XIAOTAI_UI_WIFI_SCAN) | (UINT64_C(1) << XIAOTAI_UI_WIFI_PROFILE);
+    const uint64_t private_actions = (UINT64_C(1) << XIAOTAI_UI_ALERT_ARM) |
+        (UINT64_C(1) << XIAOTAI_UI_ALERT_DISARM) | (UINT64_C(1) << XIAOTAI_UI_OBSERVE) |
+        (UINT64_C(1) << XIAOTAI_UI_SOUND_CONTROL);
+    live_lock_acquire();
+    g_live_variant.account = ACCOUNT_REVOKED;
+    g_live.system_action = SYS_REPROVISION;
+    live_publish_locked();
+    assert(!(live_snap_locked()->actions & wifi));
+    g_live.system_action = SYS_IDLE;
+    live_view_set_ai_state_locked(XIAOTAI_UI_SESSION_ACTIVE);
+    live_publish_locked();
+    assert(!(live_snap_locked()->actions & wifi));
+    live_view_set_ai_state_locked(XIAOTAI_UI_SESSION_IDLE);
+    live_publish_locked();
+    assert((live_snap_locked()->actions & wifi) == wifi);
+    assert(!(live_snap_locked()->actions & private_actions));
+    live_lock_release();
     assert(!xiaotai_ui_post_wifi_local(&req, &p));
     xiaotai_live_wipe(&p, sizeof p);
     run_pending();

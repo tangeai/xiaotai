@@ -73,7 +73,7 @@ typedef struct {
 } pending_signal_t;
 
 /* The worker and owner take cloud_coord_lock for shared link and worker
- * fields. Session destruction runs only after the worker has joined. */
+ * fields. The worker owns session rotation until it joins at shutdown. */
 typedef struct {
     bool net_up;
     uint32_t net_gen;
@@ -88,6 +88,10 @@ typedef struct {
     uint32_t session_net_gen;
     uint64_t gen;
     uint32_t identity_gen;
+    uint8_t login_mac[XIAOTAI_IDENTITY_MAC_BYTES];
+    uint64_t revoked_login;
+    xiaotai_cloud_service_connection notices[LIVE_START_PENDING_SIG_CAP];
+    size_t notice_count;
     uint64_t pending_drain_gen;
     int64_t next_retry_us;
     uint32_t retry_net_gen;
@@ -138,7 +142,13 @@ void cloud_bind_retry_clear_locked(void);
 void cloud_handle_bound_receipt_busy(void);
 uint32_t cloud_rebind_pending(void);
 void cloud_post_rebind(void);
-void cloud_schedule_rebind_locked(uint64_t prior_bind);
+void cloud_on_unbind(const xiaotai_event_t *event, void *ctx);
+void cloud_on_revoked_login(const xiaotai_event_t *event, void *ctx);
+void cloud_revoke_login(uint64_t online);
+bool cloud_check_revocation(xiaotai_cloud_service_session *session);
+bool cloud_replace_session(xiaotai_cloud_service_session **session);
+void cloud_confirm_revocation(uint32_t identity, uint32_t network, const uint8_t *mac, uint64_t online);
+void cloud_finish_rebind(void);
 void cloud_forget_rebind_locked(void);
 void cloud_binding_stop_locked(void);
 bool cloud_local_confirm_locked(void);
@@ -146,6 +156,7 @@ typedef struct {
     bool started;
     bool cancelled;
     bool rebinding;
+    bool draining;
     int64_t next_retry_us;
 } cloud_bind_snapshot_t;
 cloud_bind_snapshot_t cloud_binding_snapshot_locked(void);
