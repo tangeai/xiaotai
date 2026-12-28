@@ -16,6 +16,9 @@ concurrency:
 
 jobs:
   arch-metrics:
+    permissions:
+      contents: read
+      issues: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -37,6 +40,10 @@ jobs:
           python3 tools/arch_metrics.py --diff "$BASE" | tee "$RUNNER_TEMP/metrics.diff" || status=$?
           sed 's/^/    /' "$RUNNER_TEMP/metrics.diff" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: Verify ledger owner issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/arch_metrics.py --check-orphan-issues
       - name: Test architecture rules
         run: python3 tools/tests/test_arch_metrics.py
 
@@ -51,6 +58,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes python3
+
+      - name: Verify thread inventory and priorities
+        run: |
+          python3 tools/diagnostics/thread_inventory.py
+          python3 tools/tests/test_check_threads.py
 
       - name: Check 3.0 layer boundaries
         run: |

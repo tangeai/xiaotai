@@ -166,8 +166,19 @@ PORT_BASE = frozenset(
 )
 
 
+def changed_grant_fields(item, base, *, file_entry=False):
+    """Only ownership and (separately checked) file counts may change."""
+    fields = set(item) | set(base)
+    fields.discard("issue")
+    if file_entry:
+        fields.discard("count")
+    # JSON comparison keeps booleans, integers and floats distinct even in nested scopes.
+    return sorted(k for k in fields if k not in item or k not in base or
+                  json.dumps(item[k], sort_keys=True) != json.dumps(base[k], sort_keys=True))
+
+
 def load_policy(root, baseline_ref, found):
-    """Only whole, unchanged grants from the target branch can survive."""
+    """Only existing grants can survive, possibly with a new owner issue."""
     try:
         current = json.loads(read_text(root / POLICY_FILE))
         old = _git_run(root, "show", f"{baseline_ref}:{POLICY_FILE}")
@@ -180,8 +191,12 @@ def load_policy(root, baseline_ref, found):
         grants = defaultdict(list)
         for item in current:
             key = item["id"]
-            if remaining.pop(key, None) != item:
-                raise ValueError(f"许可 {key} 新增、重复或已变更，只允许删除")
+            base = remaining.pop(key, None)
+            issue = item.get("issue")
+            if type(issue) is not int or issue <= 0 or issue == 169:
+                raise ValueError(f"许可 {key} 的迁移 issue 必须为正整数且非 169")
+            if base is None or changed_grant_fields(item, base):
+                raise ValueError(f"许可 {key} 新增、重复或已变更，只允许删除或转挂 issue")
             grants[item["category"]].append(item)
         return grants
     except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -2282,7 +2297,7 @@ def apply_exception_ledger(
         if isinstance(item, dict):
             baseline_map[_ledger_entry_key(item)] = item
 
-    # 3) 只许删不许增，不许增长 count，不许等量替换，不许重引入，不许篡改元信息（issue/reason/remove_when）
+    # 3) 只许删不许增，不许增长 count，不许等量替换，不许重引入，仅允许转挂合法 issue 和下调文件 count
     approved_entries: list[dict] = []
     for entry in valid_entries:
         key = _ledger_entry_key(entry)
@@ -2293,17 +2308,15 @@ def apply_exception_ledger(
                 f"禁止新增、替换或重新引入已退役的台账条目（基线 {baseline_ref} 无此项）：{key}",
             ))
             continue
-        meta_mutated = False
-        for meta_field in ("issue", "reason", "remove_when"):
-            if entry.get(meta_field) != base_entry.get(meta_field):
-                ledger_findings.append(Finding(
-                    "LEDGER", "规则", EXCEPTION_LEDGER, 0,
-                    f"禁止修改基线台账条目的 {meta_field}（仅允许删除条目或下调 count）：{key}",
-                ))
-                meta_mutated = True
-        if meta_mutated:
+        file_entry = not entry["path"].endswith("/")
+        changed = changed_grant_fields(entry, base_entry, file_entry=file_entry)
+        if changed:
+            ledger_findings.append(Finding(
+                "LEDGER", "规则", EXCEPTION_LEDGER, 0,
+                f"禁止修改基线台账条目的 {', '.join(changed)}：{key}",
+            ))
             continue
-        if not entry["path"].endswith("/"):
+        if file_entry:
             base_count = base_entry.get("count")
             if type(base_count) is not int or entry["count"] > base_count:
                 ledger_findings.append(Finding(

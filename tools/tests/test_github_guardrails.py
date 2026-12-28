@@ -490,6 +490,17 @@ class RepositoryGateTests(unittest.TestCase):
         self.assertIn("needs-triage", triage)
         self.assertIn("layer:", triage)
 
+    def test_ledger_and_thread_gates(self):
+        gates = (REPO / ".github/workflows/gates-3.0.yml").read_text()
+        metrics, boundaries = gates.split("  boundaries:", 1)
+        self.assertIn("issues: read", metrics)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", metrics)
+        self.assertIn("python3 tools/arch_metrics.py --check-orphan-issues", metrics)
+        self.assertIn("python3 tools/diagnostics/thread_inventory.py", boundaries)
+        local = (REPO / "tools/check.sh").read_text()
+        self.assertIn('python3 "$repo_dir/tools/diagnostics/thread_inventory.py"', local)
+        self.assertNotIn("--check-orphan-issues", local)
+
     def test_issue_triage_without_checkout(self):
         workflow = (REPO / ".github/workflows/issue-triage.yml").read_text(encoding="utf-8")
         self.assertIn("types: [opened, edited, labeled, unlabeled]", workflow)

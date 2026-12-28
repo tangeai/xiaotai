@@ -11,7 +11,7 @@
     "path": "hal/drivers/camera/include/xiaotai/drivers/camera_csi.h",
     "target": "xiaotai/hal.h",
     "count": 1,
-    "issue": 174,
+    "issue": 935,
     "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
     "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
   },
@@ -20,7 +20,7 @@
     "path": "hal/drivers/camera/include/xiaotai/drivers/camera_dvp.h",
     "target": "xiaotai/hal.h",
     "count": 1,
-    "issue": 174,
+    "issue": 935,
     "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
     "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
   },
@@ -29,7 +29,7 @@
     "path": "hal/drivers/camera/include/xiaotai/drivers/h264_encoder.h",
     "target": "xiaotai/hal.h",
     "count": 1,
-    "issue": 174,
+    "issue": 935,
     "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
     "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
   },
@@ -38,7 +38,7 @@
     "path": "hal/drivers/camera/include/xiaotai/drivers/jpeg_encoder.h",
     "target": "xiaotai/hal.h",
     "count": 1,
-    "issue": 174,
+    "issue": 935,
     "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
     "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
   },
@@ -47,7 +47,7 @@
     "path": "hal/drivers/hosted/include/xiaotai/drivers/coprocessor_hosted.h",
     "target": "xiaotai/hal.h",
     "count": 1,
-    "issue": 174,
+    "issue": 935,
     "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
     "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
   },
@@ -56,7 +56,7 @@
     "path": "hal/drivers/include/xiaotai/drivers/audio_es8311.h",
     "target": "xiaotai/hal.h",
     "count": 1,
-    "issue": 174,
+    "issue": 935,
     "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
     "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
   },
@@ -65,7 +65,7 @@
     "path": "hal/drivers/include/xiaotai/drivers/button_gpio.h",
     "target": "xiaotai/hal.h",
     "count": 1,
-    "issue": 174,
+    "issue": 935,
     "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
     "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
   },
@@ -74,7 +74,7 @@
     "path": "hal/drivers/include/xiaotai/drivers/display_co5300.h",
     "target": "xiaotai/hal.h",
     "count": 1,
-    "issue": 174,
+    "issue": 935,
     "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
     "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
   },
@@ -83,7 +83,7 @@
     "path": "hal/drivers/include/xiaotai/drivers/display_spi_lcd.h",
     "target": "xiaotai/hal.h",
     "count": 1,
-    "issue": 174,
+    "issue": 935,
     "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
     "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
   },
@@ -92,7 +92,7 @@
     "path": "hal/drivers/include/xiaotai/drivers/display_ssd1306.h",
     "target": "xiaotai/hal.h",
     "count": 1,
-    "issue": 174,
+    "issue": 935,
     "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
     "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
   },
@@ -101,7 +101,7 @@
     "path": "hal/drivers/include/xiaotai/drivers/network_wifi.h",
     "target": "xiaotai/hal.h",
     "count": 1,
-    "issue": 174,
+    "issue": 935,
     "reason": "⑥ 驱动公开头存量依赖 ⑤ hal.h 部件描述类型，待 ⑥ 驱动注册契约与 ⑤ 解耦",
     "remove_when": "完成 #174 改写 ⑥ 驱动控制面契约并移除对 hal.h 的依赖后删除"
   }
