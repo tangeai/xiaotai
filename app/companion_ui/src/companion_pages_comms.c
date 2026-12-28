@@ -10,19 +10,18 @@ void companion_project_detail(companion_ui_state_t *st)
     const bool wechat = st->detail_wechat;
     const uint16_t i = st->detail_index;
     const char *name = wechat ? st->wechat_cache[i].name : st->device_cache[i].name;
-    const bool offline = !wechat && st->device_cache[i].online_known && !st->device_cache[i].online;
-    const uint64_t mask = offline ? 0 : st->snap.actions;
+    const companion_presence_t presence = wechat ? COMP_PRESENCE_UNKNOWN : companion_device_presence(&st->device_cache[i]);
     const int32_t ticket = companion_dial_value(st->dial_serial, i);
     static xiaotai_view_item_t items[2];
     static const xiaotai_view_action_t back = {
         .label = "返回", .icon = XIAOTAI_ICON_BACK, .intent = COMP_INTENT_OVERLAY_DISMISS, .role = XIAOTAI_ROLE_BACK,
     };
     size_t count = 0;
-    if (companion_dial_action(mask, wechat, false, 0))
+    if (companion_dial_action(st->snap.actions, wechat, presence, false, 0))
         items[count++] = (xiaotai_view_item_t){
             .label = "语音通话", .intent = COMP_INTENT_DETAIL_AUDIO, .value = ticket,
         };
-    if (companion_dial_action(mask, wechat, true, st->detail_dir))
+    if (companion_dial_action(st->snap.actions, wechat, presence, true, st->detail_dir))
         items[count++] = (xiaotai_view_item_t){
             .label = companion_mode_label(st->detail_dir, true), .intent = COMP_INTENT_DETAIL_VIDEO, .value = ticket,
         };
@@ -30,7 +29,7 @@ void companion_project_detail(companion_ui_state_t *st)
         items[count++] = (xiaotai_view_item_t){.label = "暂不可呼叫", .state = XIAOTAI_STATE_DISABLED};
     const xiaotai_view_t view = {
         .kind = XIAOTAI_VIEW_LIST, .layer = XIAOTAI_LAYER_OVERLAY, .display = st->cfg.display,
-        .id = "contact.detail", .title = name[0] ? name : "联系人", .status = offline ? "离线" : NULL,
+        .id = "contact.detail", .title = name[0] ? name : "联系人", .status = presence == COMP_PRESENCE_OFFLINE ? "离线" : NULL,
         .items = items, .item_count = count, .actions = &back, .action_count = 1U,
     };
     companion_show_overlay(st, &view);
@@ -69,7 +68,9 @@ void companion_project_contacts(companion_ui_state_t *st)
 
     for (uint16_t i = 0U; i < st->device_cache_count && count < XIAOTAI_VIEW_ITEMS_MAX; ++i) {
         const xiaotai_ui_contact_t *dc = &st->device_cache[i];
-        const char *st_text = !dc->online_known ? "设备" : (dc->online ? "设备在线" : "设备离线");
+        const companion_presence_t presence = companion_device_presence(dc);
+        const char *st_text = presence == COMP_PRESENCE_UNKNOWN ? "设备" :
+                              presence == COMP_PRESENCE_ONLINE ? "设备在线" : "设备离线";
         companion_copy(device_details[i], sizeof device_details[i], st_text);
         items[count++] = (xiaotai_view_item_t){
             .label = dc->name[0] ? dc->name : "设备联系人",
@@ -77,7 +78,7 @@ void companion_project_contacts(companion_ui_state_t *st)
             .intent = COMP_INTENT_CALL_DEVICE,
             .value = companion_dial_value(st->dial_serial, i),
             .icon = XIAOTAI_ICON_CONTACTS,
-            .state = (dc->online_known && !dc->online) ? (uint8_t)XIAOTAI_STATE_DISABLED : 0U,
+            .state = presence == COMP_PRESENCE_OFFLINE ? (uint8_t)XIAOTAI_STATE_DISABLED : 0U,
         };
     }
 

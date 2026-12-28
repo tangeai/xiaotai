@@ -323,7 +323,7 @@ static int perform(const char *line,const AppUiSnapshot *s,Writer *w)
             xiaotai_json_object_begin(w,NULL);
             NUM("index",p->index);
             STR("name",p->name);
-            BOOL("online",p->online);
+            BOOL("online",p->presence==COMP_PRESENCE_ONLINE);
             xiaotai_json_object_end(w);
         }
         xiaotai_json_array_end(w);

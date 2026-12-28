@@ -763,9 +763,10 @@ static void select_contact_cb(lv_event_t *e)
 }
 static uint8_t selected_action(bool video)
 {
-    if(!u.shown_book || u.shown_book!=u.app.live.contacts_generation || u.selected.offline ||
+    if(!u.shown_book || u.shown_book!=u.app.live.contacts_generation ||
        u.app.contacts_loading || u.shown_contact_epoch!=u.app.contact_owner_epoch)return 0;
-    const uint8_t action=companion_dial_action(u.app.live.actions,u.selected.wechat,video,u.selected.video_dir);
+    const uint8_t action=companion_dial_action(u.app.live.actions,u.selected.wechat,u.selected.presence,
+                                               video,u.selected.video_dir);
     /* A video selection must never dispatch audio or target the other directory. */
     if(video && action!=(u.selected.wechat?XIAOTAI_UI_WECHAT_VIDEO_DIAL:XIAOTAI_UI_VIDEO_DIAL))return 0;
     return action;
@@ -795,7 +796,10 @@ static void render_contacts(void)
         lv_obj_clear_flag(avatar,LV_OBJ_FLAG_CLICKABLE);
         lv_obj_t *glyph=label(avatar,c->wechat?"微":"友",0,10,56,38,&ui_font_28,TEXT);centered(glyph);
         label(b,c->name[0]?c->name:"未命名联系人",92,12,500,36,&ui_font_24,TEXT);
-        label(b,c->wechat?"微信联系人":c->online?"设备 · 在线":c->offline?"设备 · 离线":"设备 · 状态未知",92,50,500,30,&ui_font_24,c->online?ACCENT:MUTED);
+        const bool online=c->presence==COMP_PRESENCE_ONLINE;
+        const char *status=c->wechat?"微信联系人":online?"设备 · 在线":
+                           c->presence==COMP_PRESENCE_OFFLINE?"设备 · 离线":"设备 · 状态未知";
+        label(b,status,92,50,500,30,&ui_font_24,online?ACCENT:MUTED);
         ++row;
     }
     if(!row){
@@ -809,7 +813,10 @@ static void render_contact(void)
     lv_obj_t *card=panel(u.screen,24,125,672,350,SURFACE);
     centered(label(card,u.selected.wechat?"微信联系人":"设备联系人",24,40,624,40,&ui_font_24,ACCENT));
     centered(label(card,u.selected.name[0]?u.selected.name:"未命名联系人",40,120,592,100,&ui_font_36,TEXT));
-    centered(label(card,u.selected.wechat?"通话前请确认对方已授权":u.selected.online?"当前在线":u.selected.offline?"当前离线":"状态未知",24,267,624,40,&ui_font_24,MUTED));
+    const char *status=u.selected.wechat?"通话前请确认对方已授权":
+                       u.selected.presence==COMP_PRESENCE_ONLINE?"当前在线":
+                       u.selected.presence==COMP_PRESENCE_OFFLINE?"当前离线":"状态未知";
+    centered(label(card,status,24,267,624,40,&ui_font_24,MUTED));
     bool audio=selected_action(false),video=selected_action(true);
     if(audio)button(u.screen,"语音通话",24,535,672,76,ACCEPT,dial_cb,0);
     if(video)button(u.screen,companion_mode_label(u.selected.video_dir,true),24,audio?622:535,672,76,BUTTON,dial_cb,1);
