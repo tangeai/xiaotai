@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* Layer-1 pure C key gesture classifier, debounce filter, combo-key suppressor,
- * and anti-conflict timing engine consuming xiaotai/live_assembly.h edge bits.
+ * and anti-conflict timing engine consuming XIAOTAI_LIVE_KEY_* edge bits.
  * Zero heap allocation, zero OS dependencies, zero hardware/chip symbols. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "xiaotai/live_assembly.h"
+#include "xiaotai/live_types.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -88,7 +88,7 @@ typedef struct {
 /* Initialize or reset gesture state for the board's declared_keys mask. */
 void xiaotai_key_gesture_init(xiaotai_key_gesture_state_t *st, uint32_t declared_keys);
 
-/* Mask raw live_assembly key edge bits to only explicitly declared active keys.
+/* Mask raw key edge bits to only explicitly declared active keys.
  * aux1/aux2 and any undeclared keys are always stripped (zero response). */
 uint32_t xiaotai_key_gesture_filter_keys(uint32_t declared_keys, uint32_t raw_keys);
 
@@ -114,7 +114,7 @@ void xiaotai_key_gesture_suppress_combo_rescue(xiaotai_key_gesture_state_t *st);
  * room PTT hold was released. */
 bool xiaotai_key_gesture_consume_busy(xiaotai_key_gesture_state_t *st, uint32_t filtered_keys, uint32_t now_ms);
 
-/* Process one poll tick of live_assembly key edges at monotonic time now_ms in
+/* Process one poll tick of key edges at monotonic time now_ms in
  * context ctx. Writes emitted gesture events to out_events (up to capacity) and
  * returns the number of emitted events. */
 size_t xiaotai_key_gesture_step(xiaotai_key_gesture_state_t *st, uint32_t raw_keys, uint32_t now_ms,
