@@ -9,11 +9,10 @@
  * colour themes depend on the kit, not on this component, so a product with
  * a larger display does not build this theme.
  *
- * Match: 100 for RGB565 320x240; 0 for anything else (larger colour displays
- * belong to xiaotai_theme_lcd480, mono displays to xiaotai_theme_mono128),
- * and 0 for a display with XIAOTAI_UI_SURFACE_SLOW_REFRESH: the face animates
- * and the clock redraws every second, which such a panel cannot follow. The
- * manifest's display rule is the same at build time: RGB565, 320x240.
+ * Match: RGB565 surfaces 320..479 pixels wide and 240..478 pixels high
+ * score 100 at 320x240 and 60 otherwise. Other surfaces score 0, as do
+ * surfaces with XIAOTAI_UI_SURFACE_SLOW_REFRESH because the face animates
+ * and the clock redraws every second.
  *
  * Emotions: those of the kit (xiaotai/theme_lcd.h, included below, with
  * XIAOTAI_THEME_LCD_EMOTION_COUNT and xiaotai_theme_lcd_emotion_name()). */
