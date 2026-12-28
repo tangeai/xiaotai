@@ -36,18 +36,13 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_st7789 SOURCES st7789/tests/contract.c st7789/st7789.c
                       pca9557/pca9557.c LINK xiaotai_port)
     xiaotai_host_test(hal_st7701 SOURCES st7701/tests/contract.c st7701/st7701.c LINK xiaotai_port)
-    foreach(model pca9557 es8311)
-        xiaotai_host_test(hal_${model} SOURCES ${model}/tests/contract.c ${model}/${model}.c
-                          LINK xiaotai_port)
-    endforeach()
+    xiaotai_host_test(hal_pca9557 SOURCES pca9557/tests/contract.c pca9557/pca9557.c LINK xiaotai_port)
+    xiaotai_host_test(hal_es8311 SOURCES es8311/tests/contract.c es8311/es8311.c LINK xiaotai_port)
     xiaotai_host_test(hal_es7210 SOURCES es7210/tests/contract.c es7210/es7210.c LINK xiaotai_port)
     xiaotai_host_test(hal_gt911 SOURCES gt911/tests/contract.c gt911/gt911.c LINK xiaotai_port)
     set(audio_sources esp-idf/audio_es8311.c es8311/es8311.c es7210/es7210.c)
     xiaotai_host_test(hal_audio_es8311_idf SOURCES tests/audio_es8311_idf_test.c ${audio_sources}
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly LINK pthread)
-    xiaotai_host_test(hal_power_gpio_idf SOURCES tests/power_gpio_idf_test.c esp-idf/power_gpio.c
-                      ../../boards/espressif/esp-mosaico-v3/board_hooks.c
-                      INCLUDE_ONLY xiaotai_port INCLUDE include assembly)
     xiaotai_host_test(hal_display_spi_lcd_idf SOURCES tests/display_spi_lcd_idf_test.c esp-idf/display_spi_lcd.c
                       esp-idf/display_st7789.c esp-idf/display_st7796.c esp-idf/display_ili9342c.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly)
@@ -67,36 +62,23 @@ if(XIAOTAI_HOST_TESTS)
                       LINK xiaotai_port INCLUDE_ONLY xiaotai_hal INCLUDE include camera/include camera/src assembly)
     xiaotai_host_test(hal_camera_csi SOURCES tests/camera_csi_test.c camera/esp-idf/camera_csi.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include camera/include assembly)
-    xiaotai_host_test(hal_waveshare_c6_amoled_hooks SOURCES tests/waveshare_c6_amoled_hooks_test.c
-                      ../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board_hooks.c
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include)
-    # The board table under test comes from board.json at configure time; it is not committed.
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    set(szpi_board "${XIAOTAI_ROOT}/boards/lckfb/szpi-esp32s3/board.json")
-    set(szpi_gen "${CMAKE_CURRENT_BINARY_DIR}/gen/szpi-esp32s3")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${szpi_board}")
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${XIAOTAI_ROOT}/tools/generate_3_0_config.py"
-                            --board "${szpi_board}" --product "${XIAOTAI_ROOT}/products/companion/product.json"
-                            --out "${szpi_gen}"
-                    RESULT_VARIABLE rc OUTPUT_VARIABLE log ERROR_VARIABLE log)
-    if(NOT rc EQUAL 0)
-        message(FATAL_ERROR "hal/drivers: cannot generate the board table of ${szpi_board}\n${log}")
-    endif()
-    xiaotai_host_test(hal_szpi_s3_board_display SOURCES tests/szpi_s3_board_display_test.c tests/pcm/board_stub.c
-                      "${szpi_gen}/xiaotai_board_gen.c"
-                      ../adapters/gpio_expander_pca9557.c pca9557/pca9557.c
-                      esp-idf/display_st7789.c esp-idf/display_spi_lcd.c
-                      LINK xiaotai_port INCLUDE_ONLY xiaotai_hal
-                      INCLUDE include esp-idf camera/include assembly ../../port/esp-idf/include)
-    target_compile_definitions(hal_szpi_s3_board_display PRIVATE TEST_BOARD_GPIO)
     xiaotai_host_test(hal_i2c_adapter SOURCES tests/i2c_adapter_test.c esp-idf/i2c_bus.c
                       LINK xiaotai_port INCLUDE include esp-idf assembly)
-    xiaotai_host_test(hal_i2c_bus_concurrency_idf SOURCES tests/i2c_bus_concurrency_idf_test.c tests/pcm/query.c
-                      "${szpi_gen}/xiaotai_board_gen.c"
-                      ../adapters/gpio_expander_pca9557.c pca9557/pca9557.c
-                      esp-idf/i2c_bus.c esp-idf/display_st7789.c esp-idf/display_spi_lcd.c ${audio_sources}
-                      LINK xiaotai_port pthread INCLUDE_ONLY xiaotai_hal
-                      INCLUDE include esp-idf camera/include
-                      assembly ../../port/esp-idf/include)
-    target_link_options(hal_i2c_bus_concurrency_idf PRIVATE "LINKER:--wrap=xiaotai_chip_query")
+
+    # Pin-specific regressions belong to the board that supplies their wiring.
+    # A new board using the same drivers needs no test registration.
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    function(xiaotai_register_driver_tests test_file)
+        # Keep each fixture's generator inputs and source lists local.
+        include("${test_file}")
+    endfunction()
+    file(GLOB board_tests CONFIGURE_DEPENDS "${XIAOTAI_ROOT}/boards/*/*/tests/hal_drivers.cmake")
+    foreach(board_test IN LISTS board_tests)
+        xiaotai_register_driver_tests("${board_test}")
+    endforeach()
+    if(XIAOTAI_HOST_SANITIZE)
+        add_test(NAME hal_board_discovery COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/board_discovery_test.py")
+        set_tests_properties(hal_board_discovery PROPERTIES TIMEOUT 60 LABELS drivers)
+    endif()
 endif()
