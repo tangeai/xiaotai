@@ -162,3 +162,19 @@ xiaotai_host_test(cloud_station_service SOURCES station_service_test.c ../assemb
 target_compile_definitions(cloud_station_service PRIVATE XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
 xiaotai_host_test(cloud_process_lifecycle SOURCES process_lifecycle_test.c ../assembly/live_process.c
     INCLUDE ../assembly ../../desk/companion INCLUDE_ONLY xiaotai_live_start)
+
+# Compile only. Offline builds need no cloud startup symbols.
+if(XIAOTAI_HOST_SANITIZE)
+    set(cloud_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+        "-I${XIAOTAI_ROOT}/core/cloud/include"
+        "-I${XIAOTAI_ROOT}/net/api/include"
+        "-I${XIAOTAI_ROOT}/common/framework/include"
+        "-I${XIAOTAI_ROOT}/port/include"
+        "-I${XIAOTAI_ROOT}/port/host/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cloud_live_contract_test.c")
+    add_test(NAME cloud_live_contract_c11 COMMAND ${CMAKE_C_COMPILER} -std=c11 ${cloud_contract_flags})
+    add_test(NAME cloud_live_contract_cpp17 COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -x c++ ${cloud_contract_flags})
+    add_test(NAME cloud_live_contract_cpp20 COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -x c++ ${cloud_contract_flags})
+    set_tests_properties(cloud_live_contract_c11 cloud_live_contract_cpp17 cloud_live_contract_cpp20
+                         PROPERTIES LABELS "cloud;headers" TIMEOUT 30)
+endif()
