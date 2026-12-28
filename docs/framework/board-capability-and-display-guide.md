@@ -677,3 +677,20 @@ python3 tools/check_3_0_boundaries.py
 - 板级适配可配合 [HAL 头文件](../../hal/include/xiaotai/hal.h) 使用 `XIAOTAI_BOARD_DISPLAY_FLAGS`。先判断是否有显示对象，有屏时再用 `XIAOTAI_DISPLAY_SCREEN_COUNT(desc.flags)` 解码屏数。完整界面能力通过 `XIAOTAI_DISPLAY_FULL_UI_MASK` 读取，两个能力位均未设置时表示未知。
 - `XIAOTAI_BOARD_KEY_COUNT` 是物理键声明数，包含不可读键。按 `keys` 数组从 0 编号，`XIAOTAI_BOARD_KEY_0_NAME` 是首键物理名，`XIAOTAI_BOARD_KEY_0_LOGICAL` 是逻辑名。兼任主键时逻辑名为 `XIAOTAI_KEY_NAME_MAIN`，不可读时为 `XIAOTAI_KEY_NAME_NONE`。数组序号不代表 GPIO 编号。
 - 界面层只通过已注册的动作提交意图，按业务状态绘制内容。选用 `eyes` 或 `custom` 后，仍需提供相应的渲染实现。双屏按逻辑画布分区绘制，在实物上核对左右顺序、镜像、色彩和刷新同步。触屏还要确认坐标，按键要确认启动时已按住的键先松开才生效，无屏设备要确认提示音与语音唤醒。
+
+## RGB565 条带屏的可选视频加速契约
+
+以下为[组装根](../adr/0006-composition-root.md)的接线约定。借还与绑定入口只声明接口，现有固件仍沿用原有渲染路径。只有组装根同时使用[⑤ 层显示契约](../../hal/include/xiaotai/hal_live.h)和[① 层界面契约](../../app/status_panel/include/xiaotai/ui_live.h)。显示描述符的布局、按键能力和零初始化方式保持不变。
+
+1. 在启动任务上完成 `xiaotai_hal_live_prepare`、`xiaotai_live_ui_install` 和可选视频源安装。只有选择伴侣界面、有 RGB565 输出和有效视频源时才借用加速。无视频时仍可安装伴侣界面。无屏或仅状态面板产品无需链接伴侣工厂。
+2. 在组装根中为本次启动保留地址固定、全零的 `xiaotai_hal_live_accel_t`。调用 `xiaotai_hal_live_accel_borrow(&loan)` 后，只有成功才取得归还责任。`XIAOTAI_ERR_NOT_SUPPORTED` 时走软件绘制，其他错误中止本次启动。不要把栈上临时副本交给归还函数。
+3. 调用 `xiaotai_live_ui_companion_bind(&loan.ops, loan.ctx, &ui)`，未借用时可传两个空指针。伴侣工厂从公开快照复制面板与视频源，不查询外设。成功后立即保存 `ui.cleanup`，再校验 `ui.options`、构造应用并启动框架。两套界面不能同时轮询和送显。
+4. 框架启动失败、重置和进程退出共用逆序清理。先停止前台刷新并确认框架已停止，再调用本次的 `ui.cleanup`，等它收回帧并停止渲染后才用原记录调用 `xiaotai_hal_live_accel_release`。最后用 `xiaotai_live_ui_reset` 清除本次安装的面板和视频源。只撤销本次成功取得的资源。框架仍活动时保留记录，待停机后再清理。归还失败时保留原记录和提供方，禁止开始下一轮借用。
+
+绑定时先校验参数、框架和已有绑定的状态，再检查显示能力和容量。即使没有视频源，也要检查整屏大小。注册显示面时，由 `xiaotai_ui_surface_register` 判断引擎是否已初始化，再检查注册槽。
+
+只有能力不支持（`NOT_SUPPORTED`）、整屏或视频画布的大小或对齐超出容量（`INVALID_SIZE`）、注册槽不足（`NO_MEM`）允许归还本次借用后改用状态面板。其他绑定错误均中止启动，包括引擎已初始化时的 `INVALID_STATE`。仅画布分配失败时保留伴侣界面。
+
+归还时先拒绝空指针（`INVALID_ARG`），再判断记录是否为空。空记录即使在框架活动时也返回成功，不影响其他借用。非空记录在框架活动时返回 `INVALID_STATE`，停机后仍须用原记录归还。
+
+XRGB8888 显示面继续使用 `xiaotai_live_surface_open` 返回的 `surface.accel` 和 `surface.ctx`。退出时先停止刷新、卸载已安装的显示面，再关闭成功打开的设备，最后随框架停机清除面板绑定。显示面安装失败时只关闭已打开的设备，不归还条带屏借用。

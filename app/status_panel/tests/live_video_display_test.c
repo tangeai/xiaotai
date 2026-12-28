@@ -231,6 +231,19 @@ static void test_install_contract(void)
     xiaotai_live_video_source_t zero = {0};
     assert(xiaotai_live_video_ui_install(&zero) == XIAOTAI_OK);
     assert(!xiaotai_live_video_ui_installed(NULL));
+
+    /* Reset after a partial start clears both copies. Empty reads must not
+     * overwrite either caller's last successful snapshot. */
+    xiaotai_live_display_t display = {.declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT};
+    assert(xiaotai_live_ui_install(&display) == XIAOTAI_OK);
+    assert(xiaotai_live_video_ui_install(&good) == XIAOTAI_OK);
+    assert(xiaotai_live_ui_installed(NULL) && xiaotai_live_video_ui_installed(NULL));
+    xiaotai_live_ui_reset();
+    xiaotai_live_ui_reset();
+    assert(!xiaotai_live_ui_installed(&display) && display.declared_keys == XIAOTAI_LIVE_KEY_CAPS_EXPLICIT);
+    assert(!xiaotai_live_video_ui_installed(&out) && out.ctx == &mock);
+    assert(xiaotai_live_ui_install(&display) == XIAOTAI_OK);
+    xiaotai_live_ui_reset();
 }
 
 static void test_800x480_centering_stride_swap_and_recovery(void)

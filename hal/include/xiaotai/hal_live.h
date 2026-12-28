@@ -18,6 +18,57 @@ extern "C" {
 xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs,
                                        xiaotai_live_display_t *out);
 
+/* Optional acceleration for the prepared RGB565 strip display. Independent
+ * of surface_open and its ctx. The root owns one stable, initially zero
+ * record through release. Only its address identifies the loan. Pass ops
+ * by value and ctx unchanged to the renderer, never the release authority.
+ * The provider owns ctx (NULL is valid) and keeps it and the callbacks
+ * valid until release. Empty means both operations and ctx are NULL.
+ * Each missing operation selects software rendering. */
+typedef struct {
+    xiaotai_ui_surface_accel_t ops;
+    void *ctx;
+} xiaotai_hal_live_accel_t;
+
+/* [glue] Once after successful prepare and before framework start. Serialize
+ * both calls on the preparing task with prepare, startup and teardown.
+ * No ISR, reentry or concurrent access. Neither call invokes the renderer.
+ * Check in order: NULL out -> XIAOTAI_ERR_INVALID_ARG; not ready (including
+ * failed prepare or reset), active framework or outstanding loan (even for
+ * the same out) -> XIAOTAI_ERR_INVALID_STATE; nonempty out -> INVALID_ARG;
+ * no strip presenter, no accelerator or failed optional warmup ->
+ * XIAOTAI_ERR_NOT_SUPPORTED. Only the last case selects software fallback.
+ * XIAOTAI_OK writes at least one operation and starts the loan. All errors
+ * preserve *out and any existing loan. Do not modify or move a live record.
+ *
+ * [renderer] fill/blit run synchronously, serially on one rendering task,
+ * never in an ISR. Pass the borrowed ctx even when NULL. The provider
+ * serializes shared hardware and retains no buffers or work after return.
+ * Use XIAOTAI_UI_SURFACE_* statuses, not xiaotai_err_t. NULL required buffer,
+ * pixels or rect, zero area, out-of-bounds rect or insufficient capacity ->
+ * ERR_INVALID_ARG. Only RGB565, clockwise rotations 0..3, a packed dst
+ * and a src stride of at least 2 * width bytes (0 means packed). A short
+ * src stride -> ERR_INVALID_ARG. Unsupported format, stride or rotation
+ * -> ERR_NOT_SUPPORTED.
+ * Wrong ctx or unready hardware -> ERR_INVALID_STATE. Contention -> ERR_BUSY,
+ * expired deadline -> ERR_TIMEOUT, other device failure -> ERR_FAIL.
+ * On any failure allow software redraw of the entire destination rectangle
+ * immediately. Never write outside it or modify the source. */
+xiaotai_err_t xiaotai_hal_live_accel_borrow(xiaotai_hal_live_accel_t *out);
+
+/* [glue] After framework shutdown and UI cleanup, also on startup failure
+ * before framework start. All calls and frame loans must have ended. Never
+ * reset/stop the provider first. Check in order:
+ * - NULL loan -> XIAOTAI_ERR_INVALID_ARG.
+ * - Empty record -> XIAOTAI_OK even while the framework is active.
+ *   This no-op never releases another loan.
+ * - Active framework, no outstanding loan or wrong record address
+ *   (including a copy) -> XIAOTAI_ERR_INVALID_STATE without mutation.
+ * Success on the original invalidates all copies, zeros *loan and permits
+ * another borrow without closing the display. No use of old callbacks or
+ * ctx after release. */
+xiaotai_err_t xiaotai_hal_live_accel_release(xiaotai_hal_live_accel_t *loan);
+
 /* ----------------------------- optional surface presentation at live startup
  *
  * Keep xiaotai_live_display_t, xiaotai_live_video_source_t and their zero
