@@ -37,6 +37,70 @@ xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out);
  * XIAOTAI_ERR_INVALID_STATE while the framework is active. */
 xiaotai_err_t xiaotai_live_video_ui_install(const xiaotai_live_video_source_t *source);
 
+/* [glue/renderer] Nonblocking snapshots of the panel bindings. True for an
+ * installed display/input value (even headless), or a nonempty video source,
+ * respectively. On true copy the table by value if out is non-NULL. NULL
+ * only tests presence. False leaves *out untouched. No callback or transfer
+ * of ownership. Read only while bindings are stable, never during install,
+ * replacement, clear or reset. Discard copies before such changes or before
+ * provider teardown. Never use these snapshots from an ISR. */
+bool xiaotai_live_ui_installed(xiaotai_live_display_t *out);
+bool xiaotai_live_video_ui_installed(xiaotai_live_video_source_t *out);
+
+/* [glue] Optional companion factory for RGB565 products only. On the
+ * installing task, after ui_install and optional video_ui_install, before
+ * framework start. Use the two snapshots above. Keep both bindings fixed
+ * through cleanup. Serialize install, startup, cleanup and reset. No ISR,
+ * callback reentry or concurrent lifecycle calls.
+ *
+ * Check in order (XIAOTAI_ERR_*):
+ * - INVALID_ARG: NULL out or non-NULL accel_ctx without an operation.
+ * - INVALID_STATE: active framework, missing display/input installation,
+ *   or existing companion binding (including a repeat).
+ * - NOT_SUPPORTED: no RGB565 presenter, non-primary display selection,
+ *   or configuration selects the panel.
+ * - INVALID_SIZE: display or video canvas size or alignment overflows capacity.
+ * - At surface registration, xiaotai_ui_surface_register reports INVALID_STATE
+ *   for an initialized engine before checking for a free slot (NO_MEM).
+ * Only NOT_SUPPORTED, INVALID_SIZE and NO_MEM allow the root to select the
+ * installed status panel. All other errors abort startup, including
+ * INVALID_STATE at registration.
+ * All failures unwind only this attempt, preserve *out and previous
+ * bindings and retain no new callbacks. The caller still owns its loans.
+ *
+ * Without a video source or if canvas allocation fails, keep the base
+ * companion UI without using video or acceleration. With NULL accel_ctx,
+ * NULL accel or two NULL operations select software. Either operation
+ * alone is valid, including with NULL ctx. Missing or failed operations
+ * fall back to software for that operation without retry in this frame.
+ * Only the renderer calls fill/blit, serially and synchronously, with the
+ * supplied accel_ctx. Finish reading a frame before its matching release.
+ *
+ * XIAOTAI_OK copies the tables by value, never retaining their addresses.
+ * Write valid v1 options (non-NULL ui_app, immutable modules) and a
+ * non-NULL cleanup into *out. The root assumes cleanup immediately,
+ * even if option validation or the later factory call fails. Keep borrowed
+ * contexts and module storage valid through cleanup. Call ui_app once
+ * before framework start. NULL output -> INVALID_ARG, inactive binding,
+ * repeat call or active framework -> INVALID_STATE. Only OK writes the
+ * application by value. Propagate its error without retry.
+ *
+ * [glue] After stopping ticks and the framework, invoke cleanup on the
+ * installing task, also on partial startup failure. It stops and joins
+ * rendering, returns outstanding frames and clears the companion canvas,
+ * callbacks and contexts without releasing provider resources or changing
+ * panel bindings. While active it does nothing and must be retried. Safe
+ * to repeat before rebind. Discard the old cleanup before a new bind. */
+xiaotai_err_t xiaotai_live_ui_companion_bind(
+    const xiaotai_ui_surface_accel_t *accel, void *accel_ctx, xiaotai_live_ui_provider_t *out);
+
+/* [glue] On the installing task, after quiescing callers, framework shutdown
+ * and any companion cleanup or surface uninstall. Also after partial startup
+ * failure. Clear the panel's input/display and video copies and rendering
+ * state. No provider callbacks, device close or loan release. Safe to repeat
+ * before reinstall. Never race install, rendering or other teardown. */
+void xiaotai_live_ui_reset(void);
+
 /* [glue] Once after successful xiaotai_live_ui_install (input only,
  * present == NULL) and before framework start. Copy *surface and both
  * function pointers on success. The provider owns its context until close.

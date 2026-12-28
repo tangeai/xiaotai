@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Compile as a composition root, before the compatibility declarations. */
 #include "xiaotai/ui_live.h"
+#include "xiaotai/ui_live.h"
 #include "xiaotai/console_live.h"
 #include "xiaotai/business_live.h"
 #include "xiaotai/net_live.h"

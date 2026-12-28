@@ -45,6 +45,7 @@ set(live_provider_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
     "-I${XIAOTAI_ROOT}/core/identity/include"
     "-I${XIAOTAI_ROOT}/core/live/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/cloud_provider_contract_test.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/live_accel_contract_test.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/live_providers_contract_test.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/live_business_contract_test.c")
 add_test(NAME live_providers_contract_c11
