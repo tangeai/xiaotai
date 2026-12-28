@@ -1501,12 +1501,20 @@ done:
     return e;
 }
 
+static xiaotai_err_t emit_contacts(uint64_t generation, xiaotai_cloud_service_contacts_scope scope)
+{
+    const xiaotai_cloud_service_contacts_updated update = {.online_generation = generation, .scope = scope};
+    return xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED, NULL, &update, sizeof update);
+}
+
 xiaotai_err_t cloud_signal(void *ctx, presence_source_t source, const char *data, size_t size)
 {
     Session *s = ctx;
     if (!atomic_load(&s->receiving))
         return XIAOTAI_OK;
     xiaotai_cloud_service_call_signal event = {.online_generation = online_generation(s)};
+    if (source == PRESENCE_CONTACTS_RETRY)
+        return emit_contacts(event.online_generation, CLOUD(CONTACTS_ALL));
     xiaotai_json_token_t tokens[128];
     xiaotai_json_doc_t doc;
     size_t count;
@@ -1523,14 +1531,15 @@ xiaotai_err_t cloud_signal(void *ctx, presence_source_t source, const char *data
     if (!strcmp(type, "callers_update")) {
         if (source != PRESENCE_NOTIFY || !event.online_generation || !atomic_load(&s->receiving))
             return XIAOTAI_OK;
-        xiaotai_cloud_service_contacts_updated update = {.online_generation = event.online_generation,
-                                                          .scope = CLOUD(CONTACTS_ALL)};
+        if (presence_coalesce_contacts(s->online)) return XIAOTAI_OK;
+        xiaotai_cloud_service_contacts_scope scope = CLOUD(CONTACTS_ALL);
         /* A delta is only a refresh hint. Never merge unversioned capabilities into a live book. */
         if (!*channel && payload >= 0) optional_field(&doc, payload, "contact_type", channel, sizeof channel);
-        if (wechat(channel)) update.scope = CLOUD(CONTACTS_WECHAT);
-        if (!strcmp(channel, "device")) update.scope = CLOUD(CONTACTS_DEVICE);
-        return xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED, NULL, &update, sizeof update)
-                   ? XIAOTAI_FAIL : XIAOTAI_OK;
+        if (wechat(channel)) scope = CLOUD(CONTACTS_WECHAT);
+        if (!strcmp(channel, "device")) scope = CLOUD(CONTACTS_DEVICE);
+        xiaotai_err_t e = emit_contacts(event.online_generation, scope);
+        if (e) presence_defer_contacts(s->online);
+        return e;
     }
     bool wx = wechat(channel) || wechat(nested);
     if (wx && source == PRESENCE_RETAINED_CMD)
