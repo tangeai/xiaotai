@@ -14,6 +14,17 @@ static xiaotai_err_t business_result(xiaotai_err_t err, const xiaotai_api_result
                ? XIAOTAI_OK : err;
 }
 
+static bool scene_without_video(xiaotai_cloud_service_profile_scene scene, bool previous, bool published)
+{
+    if (scene.op == XIAOTAI_CLOUD_SERVICE_PROFILE_OMIT)
+        return previous;
+    /* HTTP has committed. If MQTT failed, resume video where needed but
+     * never disable a pool based on an incomplete publication. */
+    return (published || previous) && scene.op == XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE &&
+           scene.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
+           scene.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+}
+
 static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fields *f, Request *r)
 {
     xiaotai_api_t api = {.transport = xiaotai_api_http_transport,
@@ -23,7 +34,9 @@ static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fie
     size_t len = 0;
     xiaotai_err_t err = submit_profile(&api, service(s, "device"), s->data->token, f, r, &len);
     err = business_result(err, &r->result);
-    if (err == XIAOTAI_OK && s->online_ready && s->online && len > 0) {
+    if (err)
+        return err;
+    if (s->online_ready && s->online && len > 0) {
         /* MQTT alone needs the event discriminator. Reuse the response buffer. */
         static const char prefix[] = "{\"type\":\"device.profile\",";
         _Static_assert(sizeof r->json + sizeof prefix <= PRESENCE_PROFILE_MAX, "profile exceeds MQTT budget");
@@ -31,15 +44,19 @@ static xiaotai_err_t profile(Session *s, const xiaotai_cloud_service_profile_fie
         const size_t size = sizeof prefix - 2 + len;
         memcpy(r->body, prefix, sizeof prefix - 1);
         memcpy(r->body + sizeof prefix - 1, r->json + 1, len);
-        xiaotai_err_t sent = size <= XIAOTAI_PRESENCE_FRAME_MAX
-                                 ? xiaotai_presence_publish(s->online, r->body, size)
-                                 : presence_publish_profile(s->online, r->body, size);
-        if (sent) {
+        err = size <= XIAOTAI_PRESENCE_FRAME_MAX
+                  ? xiaotai_presence_publish(s->online, r->body, size)
+                  : presence_publish_profile(s->online, r->body, size);
+        if (err) {
             r->failed_field = "mqtt.device.profile";
             r->result.body_bytes = 0; /* The staging buffer no longer contains the HTTP response. */
-            return sent;
         }
     }
+    const bool published = err == XIAOTAI_OK;
+    CloudNoVideo *v = &s->data->no_video;
+    v->stream = scene_without_video(f->stream, v->stream, published);
+    v->call = scene_without_video(f->call, v->call, published);
+    v->voip = scene_without_video(f->voip, v->voip, published);
     return err;
 }
 

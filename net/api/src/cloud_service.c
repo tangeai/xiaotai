@@ -270,6 +270,7 @@ xiaotai_err_t xiaotai_cloud_service_session_login_with_client_id(
         cloud_ota_reset(s, false);
 #endif
         clear_signals(&s->data->signals);
+        memset(&s->data->no_video, 0, sizeof s->data->no_video);
         erase(s->data->rtc_client_id, sizeof s->data->rtc_client_id);
         if (length)
             memcpy(s->data->rtc_client_id, client_id, length);

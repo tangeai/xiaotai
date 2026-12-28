@@ -1800,11 +1800,9 @@ static void owner(void *arg)
      * both require done, so the owner can borrow it without taking the gate. */
     Session *s = r->session;
 #ifdef XIAOTAI_CLOUD_TIRTC
-    r->pool_frame_bytes = xiaotai_mem_has_external()
-        ? CLOUD_RTC_VIDEO_POOL_FRAME_EXTERNAL
-        : CLOUD_RTC_VIDEO_POOL_FRAME_INTERNAL;
-    r->pool = xiaotai_mem_alloc(XIAOTAI_MEM_BULK,
-                                (size_t)CLOUD_RTC_VIDEO_POOL_SLOTS * r->pool_frame_bytes);
+    if (r->pool_frame_bytes)
+        r->pool = xiaotai_mem_alloc(XIAOTAI_MEM_BULK,
+                                    (size_t)CLOUD_RTC_VIDEO_POOL_SLOTS * r->pool_frame_bytes);
     if (!r->pool && r->pool_frame_bytes > CLOUD_RTC_VIDEO_POOL_FRAME_INTERNAL) {
         r->pool_frame_bytes = CLOUD_RTC_VIDEO_POOL_FRAME_INTERNAL;
         r->pool = xiaotai_mem_alloc(XIAOTAI_MEM_BULK,
@@ -1945,6 +1943,15 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     r->session = s;
     r->generation = generation;
     r->mode = mode;
+#ifdef XIAOTAI_CLOUD_TIRTC
+    /* Snapshot under BUSINESS before publishing the run. A later profile
+     * must not change the video storage borrowed by this owner. */
+    const CloudNoVideo v = s->data->no_video;
+    if (!(v.stream && v.call && v.voip))
+        r->pool_frame_bytes = xiaotai_mem_has_external()
+            ? CLOUD_RTC_VIDEO_POOL_FRAME_EXTERNAL
+            : CLOUD_RTC_VIDEO_POOL_FRAME_INTERNAL;
+#endif
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
     if (mode == RTC(LISTEN)) r->live_formats.down = XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS;
 #endif

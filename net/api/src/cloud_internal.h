@@ -68,12 +68,16 @@ typedef struct {
     int64_t expires_at_unix_s;
 } CloudBindExpiry;
 typedef struct {
+    bool stream, call, voip;
+} CloudNoVideo;
+typedef struct {
     /* Pure-data payload in XIAOTAI_MEM_BULK (no kernel sync primitives). */
     PendingCancel ambiguous[4];
     Signals signals;
     char access_room[64];
     xiaotai_cloud_service_session_options opts;
     char url[256], device[65], token[1024];
+    CloudNoVideo no_video; /* Explicit scene withdrawals for this login, under BUSINESS. */
     xiaotai_discovery_t services;
     char device_secret[257], rtc_client_id[65];
     xiaotai_api_ai_t access;
