@@ -9,7 +9,7 @@
 #define LIVE_MAX_RECENT_CALLS 16U
 
 /* One projection per live runtime. Credentials, requests and session ownership
- * stay in live_state_t. The live lock covers both objects in the same epoch. */
+ * stay in business storage. The live lock covers all objects in the same epoch. */
 typedef struct {
     xiaotai_ui_snapshot_t snap;
     xiaotai_ui_settings_view_t settings_view;

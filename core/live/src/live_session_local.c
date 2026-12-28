@@ -127,13 +127,13 @@ static void refresh_station_owner(void)
     live_lock_acquire();
     bool needed = live_view_locked()->station_dirty || !live_view_locked()->station.list_revision ||
                   live_view_locked()->network_view.cloud_connected != live_snap_locked()->online;
-    xiaotai_live_system_hooks_t hooks = g_live.system_hooks;
+    xiaotai_live_system_hooks_t hooks = g_live_variant.system_hooks;
     live_lock_release();
     if (!needed || !hooks.station_read) return;
     live_station_t p;
     if (hooks.station_read(&p)) return;
     live_lock_acquire();
-    if (g_live.registered && !g_live.local_stopping) {
+    if (g_live.registered && !g_live_variant.local_stopping) {
         live_view_station_locked(&p);
     }
     live_lock_release();
@@ -147,7 +147,7 @@ void live_local_dispatch_owner(const xiaotai_ui_request_t *q, const xiaotai_ui_w
     case XIAOTAI_UI_WIFI_SCAN:
     case XIAOTAI_UI_WIFI_PROFILE:
         live_lock_acquire();
-        xiaotai_live_system_hooks_t hooks = g_live.system_hooks;
+        xiaotai_live_system_hooks_t hooks = g_live_variant.system_hooks;
         live_lock_release();
         result = hooks.station_submit ? hooks.station_submit(q, p) : XIAOTAI_ERR_NOT_SUPPORTED;
         break;
@@ -179,8 +179,8 @@ xiaotai_err_t xiaotai_ui_wifi_row(uint64_t revision, uint16_t index, xiaotai_ui_
 {
     if (!revision || !out) return XIAOTAI_ERR_INVALID_ARG;
     if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
-    const bool valid = g_live.registered && live_view_locked()->station.list_revision == revision && !g_live.local_stopping;
-    xiaotai_live_system_hooks_t hooks = g_live.system_hooks;
+    const bool valid = g_live.registered && live_view_locked()->station.list_revision == revision && !g_live_variant.local_stopping;
+    xiaotai_live_system_hooks_t hooks = g_live_variant.system_hooks;
     live_lock_release();
     if (!valid) return XIAOTAI_ERR_INVALID_STATE;
     return hooks.station_row ? hooks.station_row(revision, index, out) : XIAOTAI_ERR_NOT_SUPPORTED;
@@ -192,8 +192,8 @@ static void tick_owner(void *unused)
 {
     (void)unused;
     live_lock_acquire();
-    g_live.local_tick_pending = false;
-    bool active = g_live.registered && !g_live.local_stopping;
+    g_live_variant.local_tick_pending = false;
+    bool active = g_live.registered && !g_live_variant.local_stopping;
     live_lock_release();
     if (!active) return;
     live_sess_inputs_done_owner(NULL);
@@ -215,8 +215,8 @@ bool live_local_portrait(void)
 void live_local_tick(void)
 {
     if (!live_lock_try_acquire()) return;
-    if (g_live.registered && !g_live.local_stopping && !g_live.local_tick_pending)
-        g_live.local_tick_pending = xiaotai_run(tick_owner, NULL) == XIAOTAI_OK;
+    if (g_live.registered && !g_live_variant.local_stopping && !g_live_variant.local_tick_pending)
+        g_live_variant.local_tick_pending = xiaotai_run(tick_owner, NULL) == XIAOTAI_OK;
     live_lock_release();
 }
 
@@ -233,10 +233,10 @@ static void reset_owner(void *ticket)
 void live_local_shutdown(void)
 {
     live_lock_acquire();
-    bool started = g_live.registered && !g_live.local_stopping && live_view_locked()->local_revisions.sound;
-    g_live.local_stopping = true;
-    xiaotai_live_wipe(&g_live.station_profile, sizeof g_live.station_profile);
-    g_live.profile_pending = false;
+    bool started = g_live.registered && !g_live_variant.local_stopping && live_view_locked()->local_revisions.sound;
+    g_live_variant.local_stopping = true;
+    xiaotai_live_wipe(&g_live_variant.station_profile, sizeof g_live_variant.station_profile);
+    g_live_variant.profile_pending = false;
     live_publish_locked();
     live_lock_release();
     /* Called only by the main task, including a failed foreground start.

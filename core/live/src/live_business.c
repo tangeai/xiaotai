@@ -9,6 +9,9 @@
 #include "live_ota.h"
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 #include "local.h"
+enum { HAS_LOCAL_UI = 1, LAST_SETTING = XIAOTAI_UI_SETTING_WAKE_SENSITIVITY };
+#else
+enum { HAS_LOCAL_UI = 0, LAST_SETTING = XIAOTAI_UI_SETTING_HOME_EMOTION };
 #endif
 
 #include <string.h>
@@ -21,6 +24,7 @@
 #define LIVE_BIZ_TAG "live_biz"
 
 static live_state_t s_live;
+live_variant_t g_live_variant;
 static xiaotai_mutex_t s_live_lock;
 static atomic_bool s_live_lock_ready;
 
@@ -60,7 +64,7 @@ void live_lock_release(void) { xiaotai_mutex_unlock(&s_live_lock); }
 
 const xiaotai_live_media_ops_t *live_media_ops(void)
 {
-    return g_live.has_custom_media ? &g_live.media_ops : &k_null_media_ops;
+    return g_live.has_custom_media ? &g_live_variant.media_ops : &k_null_media_ops;
 }
 
 void live_copy_utf8(char *dst, size_t cap, const char *src)
@@ -174,10 +178,8 @@ static bool setting_value_valid(uint8_t key, uint16_t value)
         return value <= XIAOTAI_UI_ACK_TONE_MALE;
     case XIAOTAI_UI_SETTING_HOME_EMOTION:
         return value <= 22U;
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     case XIAOTAI_UI_SETTING_WAKE_SENSITIVITY:
-        return value >= 1U && value <= 100U;
-#endif
+        return HAS_LOCAL_UI && value >= 1U && value <= 100U;
     default:
         return false;
     }
@@ -218,10 +220,8 @@ static uint32_t live_settings_mask(uint32_t needs)
     if (needs & XIAOTAI_NEED_CAMERA) mask |= 1U << XIAOTAI_UI_SETTING_AI_VISION;
     if (needs & XIAOTAI_NEED_DISPLAY) {
         mask |= (1U << XIAOTAI_UI_SETTING_AUTO_SLEEP_S) | (1U << XIAOTAI_UI_SETTING_HOME_EMOTION);
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
         /* The ordinary live display contract has no backlight control. */
-        mask |= 1U << XIAOTAI_UI_SETTING_BRIGHTNESS;
-#endif
+        if (HAS_LOCAL_UI) mask |= 1U << XIAOTAI_UI_SETTING_BRIGHTNESS;
     }
     return mask;
 }
@@ -269,18 +269,14 @@ xiaotai_err_t live_restore_settings(uint32_t needs, live_preference_load_fn load
     return xiaotai_live_set_settings(&settings);
 }
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 static bool is_local_ui_action(uint8_t action)
 {
-    return action >= XIAOTAI_UI_NETWORK_RETRY && action <= XIAOTAI_UI_ALERT_DISARM;
+    return HAS_LOCAL_UI && action >= XIAOTAI_UI_NETWORK_RETRY && action <= XIAOTAI_UI_ALERT_DISARM;
 }
-#endif
 
 static bool action_is_local_only(uint8_t action)
 {
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     if (is_local_ui_action(action)) return true;
-#endif
     return action == XIAOTAI_UI_BIND_CONFIRM ||
            action == XIAOTAI_UI_BIND_RETRY ||
            action == XIAOTAI_UI_BIND_CANCEL ||
@@ -451,11 +447,7 @@ static xiaotai_err_t check_target_locked(const xiaotai_ui_request_t *req)
         if (req->generation != live_snap_locked()->binding.generation) return XIAOTAI_ERR_INVALID_STATE;
         break;
     case XIAOTAI_UI_SETTING_SET:
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-        if (req->muted == 0U || req->muted > XIAOTAI_UI_SETTING_WAKE_SENSITIVITY) {
-#else
-        if (req->muted == 0U || req->muted > XIAOTAI_UI_SETTING_HOME_EMOTION) {
-#endif
+        if (req->muted == 0U || req->muted > LAST_SETTING) {
             return XIAOTAI_ERR_INVALID_ARG;
         }
         if ((live_view_locked()->settings_view.supported_mask & (UINT32_C(1) << req->muted)) == 0U) {
@@ -473,8 +465,8 @@ static xiaotai_err_t check_target_locked(const xiaotai_ui_request_t *req)
  * The independent hardware target takes over when the owner consumes it. */
 static uint64_t *queued_input_locked(uint8_t action)
 {
-    if (action == XIAOTAI_UI_CALL_MIC_TOGGLE) return &g_live.queued_mic;
-    if (action == XIAOTAI_UI_CALL_CAMERA_TOGGLE) return &g_live.queued_camera;
+    if (action == XIAOTAI_UI_CALL_MIC_TOGGLE) return &g_live_variant.queued_mic;
+    if (action == XIAOTAI_UI_CALL_CAMERA_TOGGLE) return &g_live_variant.queued_camera;
     return NULL;
 }
 #endif
@@ -493,9 +485,9 @@ static void owner_drain_queue(void *ctx)
             item = g_live.queue[g_live.q_head];
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
             if (item.req.action == XIAOTAI_UI_WIFI_PROFILE) {
-                profile = g_live.station_profile;
-                xiaotai_live_wipe(&g_live.station_profile, sizeof g_live.station_profile);
-                g_live.profile_pending = false;
+                profile = g_live_variant.station_profile;
+                xiaotai_live_wipe(&g_live_variant.station_profile, sizeof g_live_variant.station_profile);
+                g_live_variant.profile_pending = false;
             }
 #endif
             xiaotai_live_wipe(&g_live.queue[g_live.q_head], sizeof(g_live.queue[g_live.q_head]));
@@ -580,7 +572,7 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
     if (err == XIAOTAI_OK && is_local_ui_action(request->action)) {
         /* A local action must not queue credentials after OTA takes the desk. */
         err = live_ota_held_locked() ? XIAOTAI_ERR_BUSY : live_local_target_locked(request, profile);
-        if (err == XIAOTAI_OK && profile && g_live.profile_pending) err = XIAOTAI_ERR_BUSY;
+        if (err == XIAOTAI_OK && profile && g_live_variant.profile_pending) err = XIAOTAI_ERR_BUSY;
     }
 #endif
     if (err == XIAOTAI_OK) {
@@ -592,8 +584,8 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
             g_live.queue[tail].external = external;
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
             if (profile) {
-                g_live.station_profile = *profile;
-                g_live.profile_pending = true;
+                g_live_variant.station_profile = *profile;
+                g_live_variant.profile_pending = true;
             }
 #endif
             ++g_live.q_count;
@@ -602,8 +594,8 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
                 --g_live.q_count;
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
                 if (profile) {
-                    xiaotai_live_wipe(&g_live.station_profile, sizeof g_live.station_profile);
-                    g_live.profile_pending = false;
+                    xiaotai_live_wipe(&g_live_variant.station_profile, sizeof g_live_variant.station_profile);
+                    g_live_variant.profile_pending = false;
                 }
 #endif
                 xiaotai_live_wipe(&g_live.queue[tail], sizeof(g_live.queue[tail]));
@@ -825,10 +817,10 @@ void xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
     live_lock_acquire();
     g_live.caps = caps;
     if (ops) {
-        g_live.media_ops = *ops;
+        g_live_variant.media_ops = *ops;
         g_live.has_custom_media = true;
     } else {
-        memset(&g_live.media_ops, 0, sizeof g_live.media_ops);
+        memset(&g_live_variant.media_ops, 0, sizeof g_live_variant.media_ops);
         g_live.has_custom_media = false;
     }
     if (g_live.registered) live_publish_locked();
@@ -847,8 +839,8 @@ void xiaotai_live_set_bind_hooks(const xiaotai_live_bind_hooks_t *hooks)
 void xiaotai_live_set_system_hooks(const xiaotai_live_system_hooks_t *hooks)
 {
     live_lock_acquire();
-    if (hooks) g_live.system_hooks = *hooks;
-    else memset(&g_live.system_hooks, 0, sizeof g_live.system_hooks);
+    if (hooks) g_live_variant.system_hooks = *hooks;
+    else memset(&g_live_variant.system_hooks, 0, sizeof g_live_variant.system_hooks);
     if (g_live.registered) live_publish_locked();
     live_lock_release();
 }

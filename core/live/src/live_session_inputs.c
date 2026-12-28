@@ -15,18 +15,18 @@ static bool current_locked(uint64_t call, uint64_t rtc)
 static void queue_inputs_owner(void)
 {
     live_lock_acquire();
-    const uint64_t call = g_live.inputs.call, rtc = g_live.inputs.rtc;
-    if (!current_locked(call, rtc) || g_live.inputs.busy) {
+    const uint64_t call = g_live_variant.inputs.call, rtc = g_live_variant.inputs.rtc;
+    if (!current_locked(call, rtc) || g_live_variant.inputs.busy) {
         live_lock_release();
         return;
     }
-    const bool muted = g_live.inputs.muted;
-    const bool off = g_live.inputs.off;
+    const bool muted = g_live_variant.inputs.muted;
+    const bool off = g_live_variant.inputs.off;
     if (muted == !!live_snap_locked()->call_mic_muted && off == !!live_snap_locked()->call_camera_off) {
         live_lock_release();
         return;
     }
-    g_live.inputs.busy = true;
+    g_live_variant.inputs.busy = true;
     const bool video = g_live.call.video_mode != XIAOTAI_VIDEO_OFF;
     live_lock_release();
     const live_ai_io_op_t op = {
@@ -51,15 +51,15 @@ void live_sess_toggle_inputs_owner(uint64_t call, bool camera)
         live_diag_count_stale();
         return;
     }
-    if (g_live.inputs.call != call || g_live.inputs.rtc != rtc || !g_live.inputs.busy) {
-        g_live.inputs = (live_inputs_t){.call = call, .rtc = rtc,
+    if (g_live_variant.inputs.call != call || g_live_variant.inputs.rtc != rtc || !g_live_variant.inputs.busy) {
+        g_live_variant.inputs = (live_inputs_t){.call = call, .rtc = rtc,
                                         .muted = live_snap_locked()->call_mic_muted != 0,
                                         .off = live_snap_locked()->call_camera_off != 0};
     }
     /* UI actions toggle the last acknowledged value. A repeat before
      * the hardware fence requests the same target, never its inverse. */
-    if (camera) g_live.inputs.off = !live_snap_locked()->call_camera_off;
-    else g_live.inputs.muted = !live_snap_locked()->call_mic_muted;
+    if (camera) g_live_variant.inputs.off = !live_snap_locked()->call_camera_off;
+    else g_live_variant.inputs.muted = !live_snap_locked()->call_mic_muted;
     live_publish_locked();
     live_lock_release();
     queue_inputs_owner();
@@ -69,12 +69,12 @@ void live_sess_inputs_done_owner(void *unused)
 {
     (void)unused;
     live_lock_acquire();
-    live_inputs_t a = g_live.inputs;
+    live_inputs_t a = g_live_variant.inputs;
     if (!a.done) {
         live_lock_release();
         return;
     }
-    g_live.inputs.done = g_live.inputs.busy = false;
+    g_live_variant.inputs.done = g_live_variant.inputs.busy = false;
     if (!current_locked(a.call, a.rtc)) {
         live_lock_release();
         return;
@@ -109,12 +109,12 @@ void live_sess_inputs_worker(const live_ai_io_op_t *op)
         media.set_inputs(op->rtc_gen, !op->talk, gate) != XIAOTAI_MEDIA_OK;
     live_lock_acquire();
     const bool complete = current_locked(op->biz_gen, op->rtc_gen) &&
-        g_live.inputs.call == op->biz_gen && g_live.inputs.rtc == op->rtc_gen;
+        g_live_variant.inputs.call == op->biz_gen && g_live_variant.inputs.rtc == op->rtc_gen;
     if (complete) {
-        g_live.inputs.sent_muted = !op->talk;
-        g_live.inputs.sent_off = !op->subscribe_video;
-        g_live.inputs.failed = failed;
-        g_live.inputs.done = true;
+        g_live_variant.inputs.sent_muted = !op->talk;
+        g_live_variant.inputs.sent_off = !op->subscribe_video;
+        g_live_variant.inputs.failed = failed;
+        g_live_variant.inputs.done = true;
     }
     live_lock_release();
     /* The regular owner tick also consumes a completion if its queue is full. */

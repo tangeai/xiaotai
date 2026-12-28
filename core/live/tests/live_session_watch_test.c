@@ -12,6 +12,7 @@
 #include <string.h>
 
 static live_state_t state;
+live_variant_t g_live_variant;
 static bool locked, queued, active, deny, web, fail, cancel, refuse;
 static uint64_t hardware, last, seen;
 static live_watch_config_t config = {.camera = true, .threshold = 850000, .samples = 48000, .holdoff = 30000};
@@ -57,7 +58,7 @@ void live_local_tick(void)
 static xiaotai_ui_snapshot_t snap;
 static uint64_t prompt;
 const xiaotai_ui_snapshot_t *live_snap_locked(void) { return &snap; }
-const xiaotai_live_media_ops_t *live_media_ops(void) { return &state.media_ops; }
+const xiaotai_live_media_ops_t *live_media_ops(void) { return &g_live_variant.media_ops; }
 static xiaotai_media_status_t start_ring(uint64_t gen, uint32_t id, const xiaotai_media_prompt_options_t *opts)
 {
     assert(!locked && !queued && !hardware && !current.id && !prompt);
@@ -237,7 +238,7 @@ int main(void)
 {
     state.view.role = VIEW_STANDBY;
     state.fg_rtc_gen = 1000;
-    state.local_media_next = 1;
+    g_live_variant.local_media_next = 1;
     deny = true;
     tick();
     assert(!queued && !current.id);
@@ -297,8 +298,8 @@ int main(void)
     assert(!hardware && closed == 3);
 #ifdef TEST_CALL_RING
     current = (xiaotai_lease_key_t){0}; /* Framework reset discarded its lease. */
-    state.media_ops.prompt_start = start_ring;
-    state.media_ops.prompt_cancel = stop_ring;
+    g_live_variant.media_ops.prompt_start = start_ring;
+    g_live_variant.media_ops.prompt_cancel = stop_ring;
     for (unsigned withdrawn = 0; withdrawn < 2; ++withdrawn) {
         tick();
         complete();

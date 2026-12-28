@@ -41,9 +41,9 @@ static void run_pending(void)
 
 static void no_profile(void)
 {
-    const unsigned char *bytes = (const unsigned char *)&g_live.station_profile;
-    assert(!g_live.profile_pending);
-    for (size_t k = 0; k < sizeof g_live.station_profile; ++k) assert(!bytes[k]);
+    const unsigned char *bytes = (const unsigned char *)&g_live_variant.station_profile;
+    assert(!g_live_variant.profile_pending);
+    for (size_t k = 0; k < sizeof g_live_variant.station_profile; ++k) assert(!bytes[k]);
 }
 
 static xiaotai_err_t station(const xiaotai_ui_request_t *req, const xiaotai_ui_wifi_profile_t *p)
@@ -68,7 +68,7 @@ bool __wrap_live_ota_held_locked(void) { return ota_held; }
 int main(void)
 {
     g_live.registered = true;
-    g_live.system_hooks.station_submit = station;
+    g_live_variant.system_hooks.station_submit = station;
     live_station_t initial = {.wifi = {.list_revision = 7, .current_security = XIAOTAI_UI_WIFI_WPA2_PSK},
                               .link = {.ssid = "实验室"}};
     live_lock_acquire();
@@ -147,7 +147,7 @@ int main(void)
      * was discarded. Both paths must retire readers before joining sound. */
     for (unsigned i = 0; i < 2; ++i) {
         live_lock_acquire();
-        g_live.local_stopping = false;
+        g_live_variant.local_stopping = false;
         live_view_set_sound_locked(&(xiaotai_ui_sound_view_t){0});
         live_lock_release();
         drop_tail = i != 0;
@@ -155,6 +155,14 @@ int main(void)
         live_local_shutdown();
         assert(!owner_active && joins == i + 1);
     }
+    g_live_variant.queued_mic = 12;
+    g_live_variant.inputs.call = 34;
+    g_live_variant.station_profile = p;
+    g_live_variant.profile_pending = true;
+    xiaotai_live_reset();
+    no_profile();
+    assert(!g_live_variant.queued_mic && !g_live_variant.inputs.call && !g_live_variant.local_stopping);
+    assert(!g_live_variant.system_hooks.station_submit);
     puts("wifi request queue: local input, stale list, rollback, secret lifetime and confirmation passed");
     return 0;
 }

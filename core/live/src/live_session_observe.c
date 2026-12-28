@@ -70,7 +70,7 @@ static void save_owner(bool now)
 static bool authorized_locked(void)
 {
     return live_snap_locked()->binding.state == XIAOTAI_UI_BOUND && observer.epoch == xiaotai_identity_generation() &&
-           g_live.system_action != SYS_FACTORY_RESET && !g_live.local_stopping;
+           g_live.system_action != SYS_FACTORY_RESET && !g_live_variant.local_stopping;
 }
 
 static bool recipient_locked(uint64_t book, uint16_t n)
@@ -86,7 +86,7 @@ static bool recipient_locked(uint64_t book, uint16_t n)
 
 bool live_observation_busy_locked(void)
 {
-    return !g_live.registered || g_live.local_stopping || g_live.ai.io_stopping || live_sess_system_busy_locked() ||
+    return !g_live.registered || g_live_variant.local_stopping || g_live.ai.io_stopping || live_sess_system_busy_locked() ||
            g_live.pending_fg.lease.active || g_live.call.pending_dial.active || g_live.call.lease.active ||
            g_live.view.media_lease.active || (g_live.fg_lease.active && g_live.view.role != VIEW_STANDBY) ||
            live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE || live_snap_locked()->room.state || live_snap_locked()->ai.state ||
@@ -399,7 +399,7 @@ xiaotai_err_t xiaotai_ui_local_revisions(xiaotai_ui_local_revisions_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
-    bool valid = g_live.registered && !g_live.local_stopping && observer.epoch == xiaotai_identity_generation();
+    bool valid = g_live.registered && !g_live_variant.local_stopping && observer.epoch == xiaotai_identity_generation();
     if (valid) *out = live_view_locked()->local_revisions;
     live_lock_release();
     return valid ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
@@ -409,7 +409,7 @@ static xiaotai_err_t lock_local_view(uint64_t revision, const void *out)
 {
     if (!revision || !out) return XIAOTAI_ERR_INVALID_ARG;
     if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
-    if (g_live.registered && !g_live.local_stopping) return XIAOTAI_OK;
+    if (g_live.registered && !g_live_variant.local_stopping) return XIAOTAI_OK;
     live_lock_release();
     return XIAOTAI_ERR_INVALID_STATE;
 }

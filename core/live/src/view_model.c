@@ -92,13 +92,13 @@ void live_recompute_actions_locked(void)
     }
 
     if (g_live.system_action != SYS_FACTORY_RESET && g_live.sys_pending != SYS_FACTORY_RESET) {
-        if (g_live.system_hooks.reprovision != NULL &&
+        if (g_live_variant.system_hooks.reprovision != NULL &&
             g_live.system_action != SYS_REPROVISION &&
             g_live.sys_pending == SYS_IDLE &&
             s_view.snap.call.state == XIAOTAI_UI_CALL_IDLE) {
             mask |= (UINT64_C(1) << XIAOTAI_UI_REPROVISION);
         }
-        if (g_live.system_hooks.factory_reset != NULL) {
+        if (g_live_variant.system_hooks.factory_reset != NULL) {
             mask |= (UINT64_C(1) << XIAOTAI_UI_FACTORY_RESET);
         }
     }
@@ -186,12 +186,12 @@ void live_recompute_actions_locked(void)
     }
 
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-    if (!sys_busy && !g_live.local_stopping) mask |= live_local_actions_locked(busy || view_open);
+    if (!sys_busy && !g_live_variant.local_stopping) mask |= live_local_actions_locked(busy || view_open);
     const uint64_t gen = s_view.snap.call.generation;
-    const bool current = gen && g_live.inputs.call == gen && g_live.inputs.rtc == g_live.call.rtc_gen;
-    if (gen && (g_live.queued_mic == gen || (current && g_live.inputs.muted != !!s_view.snap.call_mic_muted)))
+    const bool current = gen && g_live_variant.inputs.call == gen && g_live_variant.inputs.rtc == g_live.call.rtc_gen;
+    if (gen && (g_live_variant.queued_mic == gen || (current && g_live_variant.inputs.muted != !!s_view.snap.call_mic_muted)))
         mask &= ~(UINT64_C(1) << XIAOTAI_UI_CALL_MIC_TOGGLE);
-    if (gen && (g_live.queued_camera == gen || (current && g_live.inputs.off != !!s_view.snap.call_camera_off)))
+    if (gen && (g_live_variant.queued_camera == gen || (current && g_live_variant.inputs.off != !!s_view.snap.call_camera_off)))
         mask &= ~(UINT64_C(1) << XIAOTAI_UI_CALL_CAMERA_TOGGLE);
 #endif
     live_view_set_actions_locked(mask);

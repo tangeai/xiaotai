@@ -129,3 +129,11 @@ xiaotai_host_test(live_room_sm SOURCES room_sm_test.c
     INCLUDE ../src INCLUDE_ONLY xiaotai_framework xiaotai_port)
 
 xiaotai_host_test(desk_domain_sm SOURCES domain_sm_test.c INCLUDE ../src)
+
+# Compare independent translation units with the provider switches paired.
+xiaotai_host_test(live_state_layout SOURCES live_state_layout_test.c live_state_layout_local.c
+    INCLUDE ../src INCLUDE_ONLY xiaotai_desk)
+set_source_files_properties(live_state_layout_test.c PROPERTIES
+    COMPILE_DEFINITIONS "XIAOTAI_LIVE_LOCAL_UI=0;XIAOTAI_LIVE_PACKET_AUDIO=0")
+set_source_files_properties(live_state_layout_local.c PROPERTIES
+    COMPILE_DEFINITIONS "XIAOTAI_LIVE_LOCAL_UI=1;XIAOTAI_LIVE_PACKET_AUDIO=1")

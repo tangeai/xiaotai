@@ -18,6 +18,7 @@
 #include "view_model_fixture.h"
 
 static live_state_t state;
+live_variant_t g_live_variant;
 static uint32_t epoch = 1;
 static uint64_t generation = 10, detections;
 static int64_t now = 1000000;
