@@ -20,7 +20,9 @@ class SharedUiIcons(unittest.TestCase):
         self.assertEqual(svg.attrib['viewBox'],'0 0 28 28')
         self.assertEqual(svg.find('{http://www.w3.org/2000/svg}path').attrib['fill-rule'],'evenodd')
         self.assertEqual(len((ASSETS / 'icon_small.a4').read_bytes()),392)
-        subprocess.run(['python3',str(ROOT / 'tools/generate_ui_icons.py'),'--check'],check=True)
+        for directory in ('tools', 'tools/legacy'):
+            with self.subTest(directory=directory):
+                subprocess.run(['python3', '-I', str(ROOT / directory / 'generate_ui_icons.py'), '--check'], check=True)
         self.assertEqual(manifest['variants'],{'small':[28,28],'big':[56,56]})
 
     def test_shared_alpha_access_and_native_size_selection(self):

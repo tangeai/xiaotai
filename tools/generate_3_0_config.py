@@ -26,6 +26,7 @@ import argparse
 import json
 import re
 import sys
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -114,8 +115,8 @@ COMPONENTS = (
     ("xiaotai_bridge", lambda b: True),
     ("xiaotai_desk_console", lambda b: True),
     ("xiaotai_status_panel", lambda b: b.device and "display" in b.caps),
-    # ESP-IDF 板共用的 L6 应用（firmware/esp-idf/common/xiaotai_esp_app）：带屏、带网的板才有它的整套开机检查。
-    ("xiaotai_esp_app", lambda b: b.esp and "display" in b.caps and b.network),
+    # first-use 枚举这份目录；组件是否启用由平台插件决定。
+    ("xiaotai_esp_app", lambda b: "xiaotai_esp_app" in b.platform_components),
 )
 
 
@@ -136,9 +137,21 @@ class BoardFacts:
     def __init__(self, data: dict[str, Any]) -> None:
         self.caps = set(data["capabilities"])
         self.device = data["platform"] != "host"
-        self.esp = data["platform"] == "esp-idf"
         self.camera = any(item.startswith("camera-") for item in self.caps)
         self.network = any(item.startswith("wifi") or item.startswith("ethernet") for item in self.caps)
+
+        self.plugin = CONFIG_PLUGINS.get(data["platform"])
+
+    @cached_property
+    def platform_components(self) -> tuple[str, ...]:
+        if self.plugin is None or self.plugin.shared_components is None:
+            return ()
+        return self.plugin.shared_components(self.caps, self.network)
+
+    def shared_components(self):
+        components = [name for name, wanted in COMPONENTS if wanted(self)]
+        # New plugins can also supply components outside the built-in catalog.
+        return list(dict.fromkeys([*components, *self.platform_components]))
 
 
 def read_json(path: Path) -> Any:
@@ -209,8 +222,8 @@ def validate_host_board(root: Path, path: Path, data: dict[str, Any]) -> None:
 
 
 def _pin_wiring(board: dict[str, Any]) -> bool:
-    """A kernel-managed network selection has no MCU GPIO or memory budget."""
-    return "wiring" in board and board.get("platform") != "linux"
+    plugin = CONFIG_PLUGINS.get(board["platform"])
+    return "wiring" in board and plugin is not None and plugin.pin_wiring
 
 
 def validate(root: Path, board_path: Path, product_path: Path, *,
@@ -239,16 +252,17 @@ def _resolve_pair(root: Path, board_path: Path, product_path: Path, *, variant: 
         if plugin is None:
             raise ConfigError(f"登记平台 {platform} 缺少配置生成插件")
         try:
-            if _pin_wiring(board) and not board_path.resolve().is_relative_to((root / "boards").resolve()):
-                board = {**board, "project_dir": board_registry.GENERIC_APP}
+            if (plugin.draft_project is not None and _pin_wiring(board)
+                    and not board_path.resolve().is_relative_to((root / "boards").resolve())):
+                board = {**board, "project_dir": plugin.draft_project}
             board = board_registry.validate_manifest(
                 root, board_path, board, board_registry.load_interaction_profiles(root),
-                board_registry.load_layout_profiles(root), check_project=platform != "beken").data
+                board_registry.load_layout_profiles(root), check_project=plugin.check_project).data
         except board_registry.ManifestError as exc:
             raise ConfigError(f"板清单不合格：{exc}") from None
     registry = product_registry.load_interaction_registry(root)
     directory = product_path.parent.name
-    if ((_pin_wiring(board) or "sdk_managed" in board or board.get("platform") == "linux")
+    if (plugin is not None and plugin.supports_external(board)
             and not product_path.resolve().is_relative_to((root / "products").resolve())):
         directory = product.get("id")
     errors = product_registry.validate_product(product, directory, registry)
@@ -261,7 +275,7 @@ def _resolve_pair(root: Path, board_path: Path, product_path: Path, *, variant: 
         raise ConfigError(f"产品与板不兼容：{exc}") from None
 
 
-def _select_primary_coprocessor(board: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+def _select_primary_coprocessor(board: dict[str, Any], preferred_stack: str | None) -> tuple[str, dict[str, Any]] | None:
     coprocessors = board.get("coprocessors")
     if not isinstance(coprocessors, dict) or not coprocessors:
         return None
@@ -269,10 +283,11 @@ def _select_primary_coprocessor(board: dict[str, Any]) -> tuple[str, dict[str, A
         ref = board["wiring"].get("devices", {}).get("network", {}).get("coprocessor")
         if isinstance(ref, str) and ref in coprocessors:
             return ref, coprocessors[ref]
-    for key in sorted(coprocessors):
-        if coprocessors[key].get("firmware", {}).get("stack") == "esp-hosted":
-            return key, coprocessors[key]
-    first = sorted(coprocessors)[0]
+    if preferred_stack is not None:
+        for key in sorted(coprocessors):
+            if coprocessors[key].get("firmware", {}).get("stack") == preferred_stack:
+                return key, coprocessors[key]
+    first = min(coprocessors)
     return first, coprocessors[first]
 
 
@@ -395,11 +410,13 @@ def c_string(value: str) -> str:
 
 def board_title(board: dict[str, Any]) -> str:
     """屏上和开机打印用的短板名：设备板写厂商加芯片短名（Waveshare P4），主机虚拟板写型号。"""
+    plugin = CONFIG_PLUGINS.get(board["platform"])
     if board["platform"] == "host":
         title = board["model"]
+    elif plugin is not None and plugin.title is not None:
+        title = plugin.title(board)
     else:
-        chip = board["target"].upper()
-        title = f"{board['vendor']} {chip[5:] if chip.startswith('ESP32') and len(chip) > 5 else chip}"
+        title = f"{board['vendor']} {board['target'].upper()}"
     if len(title.encode("utf-8")) >= 24:
         raise ConfigError(f"板名标题 {title!r} 超过 23 字节（core/desk 的 XIAOTAI_DESK_BOARD_MAX）")
     return title
@@ -440,7 +457,6 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
     bits = need_bits(root)
     mask = sum(bits[name] for name in needs)
     facts = BoardFacts(board)
-    components = [name for name, wanted in COMPONENTS if wanted(facts)]
     interaction = product["interaction"]
     voice = interaction.get("voice_control", "display" not in facts.caps)
     timeout = product.get("arbitration", {}).get("ring_timeout_s", 0)
@@ -454,7 +470,7 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
                 or type(build) is not int or not 0 < build <= 0xFFFFFFFF):
             raise ConfigError("--cloud-ota requires 3.0.x and a positive uint32 build number")
     revision = board.get("revision") or ""
-    if ((_pin_wiring(board) or "sdk_managed" in board or board.get("platform") == "linux")
+    if (plugin is not None and plugin.supports_external(board)
             and not board_path.resolve().is_relative_to((root / "boards").resolve())):
         board_rel = f'external/{board["id"]}/board.json'
     else:
@@ -484,9 +500,9 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         ("PRODUCT_VOICE_CONTROL", "1" if voice else "0"),
         ("PRODUCT_RING_TIMEOUT_S", f"{timeout}"),
     )
-    if "sdk_managed" in board:
-        values += tuple(product_build.managed_values(board, c_string))
-    primary_co = _select_primary_coprocessor(board)
+    config = plugin.render(board, c_string) if plugin is not None else PlatformConfig()
+    values += tuple(config.header_values)
+    primary_co = _select_primary_coprocessor(board, plugin.preferred_stack if plugin else None)
     if primary_co is not None:
         co_key, co = primary_co
         fw = co["firmware"]
@@ -509,10 +525,6 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         if "app_project" in fw:
             values += (("COPROCESSOR_APP_PROJECT", c_string(fw["app_project"])),)
         values += (("COPROCESSOR_PROVISIONING", c_string(fw["provisioning"])),)
-    if _pin_wiring(board):
-        sdio_bus = board["wiring"]["buses"].get("sdio")
-        if sdio_bus and "slave_version" in sdio_bus:
-            values += (("HOSTED_SLAVE_VERSION", c_string(sdio_bus["slave_version"])),)
     flags = {}
     legacy = (board_rel, product_rel) in {(b, p) for b, p, _ in LEGACY_TARGETS}
     display = physical_board["peripherals"].get("display", {})
@@ -530,17 +542,12 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
     if isolated:
         shared = product_build.components(product)
         selected = {"xiaotai_port", "xiaotai_hal", "xiaotai_hal_hosted", "xiaotai_hal_camera", *shared}
-        # IDF must register all link dependencies even when a board capability is absent.
-        required = {"xiaotai_hal_drivers"}
-        if selected & {"xiaotai_call", "xiaotai_intercom"}:
-            # Intercom shares the call worker. Both require the full cloud API.
-            required.update(("xiaotai_call", "xiaotai_media", "xiaotai_rtc", "xiaotai_api",
-                             "xiaotai_json", "xiaotai_discovery", "xiaotai_signaling"))
-        if selected & {"xiaotai_ai_chat", "xiaotai_contacts"}:
-            selected.add("xiaotai_json")
+        required = plugin.standalone_requires(selected) if plugin.standalone_requires else set()
         components = [c for c, wanted in COMPONENTS if c in required or (c in selected and wanted(facts))]
         flags["display"] = "display" in facts.caps
         flags["color"] = board["peripherals"].get("display", {}).get("kind") == "color-lcd"
+    else:
+        components = facts.shared_components()
     values += tuple(("ENABLE_" + k.upper(), str(int(v))) for k, v in flags.items())
     if isolated:
         values += tuple(("BOARD_" + k.upper(), str(v if v is not None else -1))
@@ -609,7 +616,6 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         cmake.insert(-1, f"set(XIAOTAI_{key} {value})")
     for key, enabled in flags.items():
         cmake.insert(-1, f'set(XIAOTAI_ENABLE_{key.upper()} {int(enabled)})')
-    config = plugin.render(board, c_string) if plugin is not None else PlatformConfig()
     files.update(config.files)
     cmake[-1:-1] = config.board_cmake
     cmake[-1:-1] = legacy_storage_lines(board)
@@ -647,7 +653,7 @@ def main_component_drift(root: Path, board_path: Path, *, variant: str | None = 
     if not main.is_file():
         return []
     facts = BoardFacts(board)
-    allowed = {name for name, wanted in COMPONENTS if wanted(facts)} | OPTIONAL_MAIN_COMPONENTS
+    allowed = set(facts.shared_components()) | OPTIONAL_MAIN_COMPONENTS
     required = set()
     for block in MAIN_REGISTER_RE.findall(main.read_text(encoding="utf-8")):
         required |= set(MAIN_COMPONENT_RE.findall(block))
