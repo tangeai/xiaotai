@@ -7,8 +7,16 @@
 static const uint8_t key[] = {0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 9};
 static const uint8_t delta[] = {0, 0, 1, 0x41, 7};
 static unsigned loans, releases, opens, closes, attempts;
-static int64_t stamps[3];
+enum { PACED_FRAMES = 20 };
+static int64_t stamps[PACED_FRAMES];
 static unsigned pictures;
+
+static void late_camera(void)
+{
+    /* Miss two live deadlines while waiting for a camera buffer. */
+    if (pictures == 16) xiaotai_delay_ms(178);
+}
+
 static bool fail_init = true, stop_in_encode;
 static atomic_bool fail_enc_release;
 static atomic_uint release_hold_at, release_seen;
@@ -120,10 +128,10 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
         return XIAOTAI_OK;
     }
     if (camera_desc.formats) {
-        if (pictures < (raw->format == XIAOTAI_CAMERA_YUV422 ? 3U : 2U)) {
+        if (pictures < (raw->format == XIAOTAI_CAMERA_YUV422 ? PACED_FRAMES : 2U)) {
             stamps[pictures++] = xiaotai_time_us();
             /* Overrun one 12 fps period on the controlled capture clock. */
-            if (pictures == 2 && raw->format == XIAOTAI_CAMERA_YUV422) xiaotai_delay_ms(100);
+            if (pictures == 13 && raw->format == XIAOTAI_CAMERA_YUV422) xiaotai_delay_ms(100);
         }
         ++loans;
         *f = (xiaotai_media_frame_t){XIAOTAI_FRAME_MJPEG, jpeg, sizeof jpeg, 42, true};
@@ -367,17 +375,24 @@ int main(void)
     camera_desc = (xiaotai_camera_desc_t){.formats = XIAOTAI_CAMERA_YUV422, .max_width = 320, .max_height = 240};
     cfg = (xiaotai_media_config_t){.video = XIAOTAI_VIDEO_MJPEG, .decode_audio = true};
     use_camera_clock = true;
+    on_camera_borrow = late_camera;
     assert(!xiaotai_media_prepare(4, &cfg) && !xiaotai_media_start(4));
-    assert(!poll_video(4, sink) && !poll_video(4, sink) && !poll_video(4, sink));
+    for (unsigned i = 0; i < PACED_FRAMES; ++i) assert(!poll_video(4, sink));
     assert(!xiaotai_media_stop(4, 0));
+    on_camera_borrow = NULL;
     use_camera_clock = false;
+    assert(pictures == PACED_FRAMES);
 #if defined(XIAOTAI_MJPEG_VIEW_FPS) && XIAOTAI_MJPEG_VIEW_FPS == 12
-    /* A 12 fps deadline rounds up to 84 ms in the millisecond delay API. */
-    assert(pictures == 3 && stamps[1] - stamps[0] == 84000);
-    assert(stamps[2] - stamps[1] == 100000 + 8000);
+    for (unsigned i = 1; i <= 12; ++i)
+        assert(stamps[i] - stamps[0] == ((i * 1000 + 11) / 12) * 1000);
+    assert(stamps[13] - stamps[12] == 100000 + 8000);
+    assert(stamps[14] - stamps[13] == 84000);
+    assert(stamps[16] - stamps[13] == 250000 + 178000);
+    assert(stamps[17] - stamps[16] == 84000);
+    assert(stamps[19] - stamps[16] == 250000);
 #else
-    assert(pictures == 3 && stamps[1] - stamps[0] == 125000);
-    assert(stamps[2] - stamps[1] == 125000);
+    for (unsigned i = 1; i < PACED_FRAMES; ++i)
+        assert(stamps[i] - stamps[i - 1] == 125000 + (i == 16 ? 178000 : 0));
 #endif
     assert(borrowed == returned && loans == releases);
 
