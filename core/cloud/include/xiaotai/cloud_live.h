@@ -13,13 +13,21 @@ extern "C" {
 xiaotai_err_t xiaotai_live_station_bind(const xiaotai_station_service_t *service);
 
 /* [glue] Serialize begin -> prepare -> finish on the startup thread.
- * Before the boot hook, install AT board identity, clear health to pending
- * and seal station selection. A prior binding wins. Otherwise copy defaults
- * by value (callbacks valid through reset). NULL is allowed only when no
- * station is needed or one is bound. Incomplete tables return INVALID_ARG.
- * Active framework or unfinished attempt: INVALID_STATE. A rejected begin
- * leaves health and bindings intact and needs no finish. A new attempt after
- * failure must first drain retained cleanup, or return BUSY. */
+ * On success, before the boot hook, install AT board identity, clear health
+ * to pending and seal station selection. A prior binding wins. Otherwise
+ * copy defaults by value (callbacks valid through reset).
+ *
+ * Check in order. Each rejection sets xiaotai_live_start_last_error() to
+ * the returned code, preserves health and bindings, and requires the caller
+ * to skip both boot and finish for the rejected call:
+ * - INVALID_STATE: framework active or attempt unfinished. STARTED stays
+ *   STARTED (OTA READY is not revoked). An unfinished attempt still owes
+ *   its own finish, which publishes its result in place of this error.
+ * - INVALID_ARG: incomplete defaults or NULL when a station is required
+ *   and none is bound. Do not attempt cleanup.
+ * - BUSY: retained cleanup from an earlier failure could not drain. Keep
+ *   ownership for reset or another begin. Unlike BUSY from finish, this
+ *   new rejection replaces the previous startup error in last_error. */
 xiaotai_err_t xiaotai_cloud_live_begin(const xiaotai_station_service_t *defaults);
 
 #define XIAOTAI_CLOUD_LIVE_URL_MAX 256U /* includes NUL */
