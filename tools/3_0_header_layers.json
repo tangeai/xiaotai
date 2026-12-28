@@ -147,7 +147,6 @@
     "xiaotai/theme_lcd_caption.h": "app",
     "xiaotai/theme_lcd_config.h": "app",
     "xiaotai/theme_lcd_simple_face.h": "app",
-    "xiaotai/theme_mono128.h": "app",
     "xiaotai/touch_ui.h": "app",
     "xiaotai/ui.h": "app",
     "xiaotai/ui_config.h": "app",
