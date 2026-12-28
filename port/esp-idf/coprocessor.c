@@ -42,11 +42,13 @@ static xiaotai_err_t link_result(esp_err_t err, int64_t start)
         ready = false;
         return XIAOTAI_ERR_INVALID_STATE;
     }
+    /* A successful reply may be observed late after task preemption. */
+    if (err == ESP_OK) return XIAOTAI_OK;
     if (err == ESP_ERR_TIMEOUT ||
         xiaotai_time_us() - start >= (int64_t)RPC_TIMEOUT_MS * 1000)
         return XIAOTAI_ERR_TIMEOUT;
     if (err == ESP_ERR_NOT_FOUND) return XIAOTAI_ERR_NOT_FOUND;
-    return err == ESP_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+    return XIAOTAI_FAIL;
 }
 
 static xiaotai_err_t identify(xiaotai_coprocessor_identity_t *out)

@@ -72,6 +72,10 @@ static xiaotai_err_t discover(const xiaotai_coprocessor_ops_t **out)
 
 static xiaotai_err_t identify(hosted_t *h, xiaotai_coprocessor_info_t *info)
 {
+    _Static_assert(sizeof(info->project) == sizeof(info->version) &&
+                   sizeof(info->project) == sizeof(info->platform) &&
+                   sizeof(info->project) == sizeof(info->protocol),
+                   "coprocessor identity uses one capacity for all text fields");
     memset(info, 0, sizeof(*info));
     xiaotai_coprocessor_identity_t id = {
         sizeof(id), sizeof(info->project), info->project, info->version, info->platform, info->protocol, {0}

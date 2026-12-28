@@ -79,3 +79,9 @@ target_compile_options(hosted_usage INTERFACE
     "SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/hosted_marker.h\"")
 xiaotai_host_test(port_hosted_isolation SOURCES hosted_isolation.c)
 xiaotai_attach_coprocessor(port_hosted_isolation hosted_consumer.c hosted_usage)
+
+xiaotai_host_test(port_coprocessor_idf SOURCES coprocessor_idf_test.c ../coprocessor.c ../../common/chip.c
+                  INCLUDE_ONLY xiaotai_port INCLUDE coprocessor_idf ../../common)
+target_compile_definitions(port_coprocessor_idf PRIVATE BUS_COPROCESSOR=1)
+xiaotai_host_test(port_coprocessor_idf_disabled SOURCES coprocessor_idf_test.c ../../common/chip.c
+                  INCLUDE_ONLY xiaotai_port INCLUDE ../../common)
