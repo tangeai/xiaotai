@@ -325,6 +325,48 @@ static void reconnect(void)
     puts("reconnect: down, backoff 1 s then 2 s, rejoin with a new generation; no address in the info log");
 }
 
+/* A module can still be associated with an earlier network when we try the
+ * saved one. The right token alone must not turn that into a successful join. */
+static void saved_rejoin(void)
+{
+    static const uint32_t waits[] = {10000};
+    const xiaotai_net_config_t config = {.retry = {.steps_ms = waits, .step_count = 1}};
+    boot(&config);
+    assert(xiaotai_net_set_credentials(&saved) == XIAOTAI_OK);
+    assert(xiaotai_net_retry() == XIAOTAI_OK);
+    settle();
+    const uint32_t first = last_join(1);
+    up(first, 123);
+    const uint32_t generation = xiaotai_net_generation();
+    assert(generation);
+    lost(first, XIAOTAI_NET_LOSS_SIGNAL);
+    expect_wait_and_join(1, 10000);
+
+    const uint32_t wrong = last_join(2);
+    const unsigned ups = events.ups;
+    const xiaotai_net_driver_event_t other = {
+        .kind = XIAOTAI_NET_DRIVER_JOINED, .token = wrong, .ssid = "saved-other",
+    };
+    emit(other);
+    emit(other);
+    emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = wrong, .ipv4 = 456});
+    assert(!xiaotai_net_generation() && events.ups == ups);
+    assert(status().state == XIAOTAI_NET_WAITING && status().failures == 2);
+    assert(calls(XIAOTAI_NET_HOST_LEAVE, NULL) == 1 && xiaotai_net_has_saved_credentials());
+    lost(wrong, XIAOTAI_NET_LOSS_REQUESTED);
+    expect_wait_and_join(2, 10000);
+
+    const uint32_t fresh = last_join(3);
+    up(wrong, 456);
+    assert(!xiaotai_net_generation() && last_join(3) == fresh);
+    /* A store during this attempt applies only to the next join. */
+    assert(xiaotai_net_set_credentials(&candidate) == XIAOTAI_OK);
+    up(fresh, 789);
+    assert(status().ipv4 == 789 && events.ups == ups + 1 && !status().failures);
+    assert(xiaotai_net_generation() && xiaotai_net_generation() != generation);
+    stop();
+}
+
 static void controls(void)
 {
     boot(NULL);
@@ -737,6 +779,19 @@ static void ordering(void)
     assert(xiaotai_net_generation() && status().ipv4 == 123 && !calls(XIAOTAI_NET_HOST_LEAVE, NULL));
     lost(third, XIAOTAI_NET_LOSS_SIGNAL);
     assert(diag().first.loss == XIAOTAI_NET_LOSS_SIGNAL);
+
+    /* ADDRESS alone is supported. A later contradictory JOINED must retire it. */
+    expect_wait_and_join(3, 1000);
+    const uint32_t fourth = last_join(4);
+    emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = fourth, .ipv4 = 456});
+    assert(xiaotai_net_generation());
+    emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_JOINED, .token = fourth, .ssid = "other"});
+    assert(!xiaotai_net_generation() && events.downs == 2 && status().state == XIAOTAI_NET_WAITING);
+    assert(xiaotai_net_disconnect() == XIAOTAI_OK);
+    settle();
+    lost(fourth, XIAOTAI_NET_LOSS_REQUESTED);
+    advance(XIAOTAI_NET_ADDRESS_TIMEOUT_MS);
+    assert(status().state == XIAOTAI_NET_HELD && status().user_disconnected && last_join(4) == fourth);
     stop();
 }
 
@@ -971,7 +1026,10 @@ int main(int argc, char **argv)
     else if (!strcmp(test, "retry_after_stop")) retry_after_stop(false);
     else if (!strcmp(test, "retry_immediately_after_stop")) retry_after_stop(true);
     else if (!strcmp(test, "controls")) controls();
-    else if (!strcmp(test, "reconnect")) reconnect();
+    else if (!strcmp(test, "reconnect")) {
+        reconnect();
+        saved_rejoin();
+    }
     else if (!strcmp(test, "control_notice")) control_notice();
     else if (!strcmp(test, "timeout")) timeout();
     else if (!strcmp(test, "capacity")) capacity();

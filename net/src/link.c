@@ -679,6 +679,13 @@ static void link_joined(const xiaotai_net_driver_event_t *event)
 {
     net_link_t *link = &net_state->link;
     if (link->joined) return;
+    /* The module can report a different association for this token. A store
+     * during join changes the next attempt, not the network requested here. */
+    if (!link->verifying && link->attempt_credentials.ssid[0] &&
+        strcmp(event->ssid, link->attempt_credentials.ssid) != 0) {
+        lose_address(XIAOTAI_NET_LOSS_UNKNOWN, XIAOTAI_ERR_INVALID_RESPONSE);
+        return;
+    }
     link->joined = true;
     link->channel = event->channel;
     link->joined_us = xiaotai_time_us();
