@@ -188,7 +188,7 @@ static xiaotai_err_t decode(Session *s, const Input *a, Request *r)
 {
     xiaotai_err_t e;
     if (a->op == ASSIGN) {
-        xiaotai_cloud_service_room room = {0};
+        xiaotai_cloud_service_room room = {.id = ""};
         r->failed_field = "data";
         int data = xiaotai_json_get(&r->doc, 0, "data");
         if (data < 0 || (r->tokens[data].type != XIAOTAI_JSON_OBJECT && r->tokens[data].type != XIAOTAI_JSON_NULL))
@@ -231,7 +231,7 @@ static xiaotai_err_t decode(Session *s, const Input *a, Request *r)
             return XIAOTAI_ERR_INVALID_SIZE;
         strcpy(a->out, room);
     } else if (a->op == CONNECT || a->op == INFO) {
-        xiaotai_api_ai_t access = {0};
+        xiaotai_api_ai_t access = {.peer = ""};
         bool group = a->op == CONNECT;
         e = read_text(r, group ? "data.peer_id" : "data.device_id", access.peer, group ? sizeof access.peer : 65);
         if (!e && !group && strcmp(access.peer, a->peer))
@@ -308,7 +308,7 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
     if (a->op == LEAVE) {
         signal_lock(s);
         if (!strcmp(a->assignment->id, s->data->signals.room.id))
-            s->data->signals.room = (xiaotai_cloud_service_room){0};
+            s->data->signals.room = (xiaotai_cloud_service_room){.id = ""};
         signal_unlock(s);
     }
     if (a->op == LEAVE || a->op == HANGUP || a->op == CANCEL)
@@ -501,7 +501,7 @@ xiaotai_err_t xiaotai_cloud_service_room_assignment(Session *s, xiaotai_cloud_se
 {
     if (!out)
         return XIAOTAI_ERR_INVALID_ARG;
-    *out = (xiaotai_cloud_service_room){0};
+    *out = (xiaotai_cloud_service_room){.id = ""};
     return run(s, (Input){.op = ASSIGN, .assigned = out});
 }
 xiaotai_err_t xiaotai_cloud_service_room_connect(Session *s, const xiaotai_cloud_service_link *link,
@@ -509,7 +509,7 @@ xiaotai_err_t xiaotai_cloud_service_room_connect(Session *s, const xiaotai_cloud
 {
     if (!out)
         return XIAOTAI_ERR_INVALID_ARG;
-    *out = (xiaotai_cloud_service_access){0};
+    *out = (xiaotai_cloud_service_access){.heartbeat_s = 0};
     return run(s, (Input){.op = CONNECT, .link = link, .access = out});
 }
 xiaotai_err_t xiaotai_cloud_service_room_presence(Session *s, const xiaotai_cloud_service_link *link,
@@ -526,7 +526,7 @@ xiaotai_err_t xiaotai_cloud_service_call_info(Session *s, const char *peer, cons
 {
     if (!out)
         return XIAOTAI_ERR_INVALID_ARG;
-    *out = (xiaotai_cloud_service_access){0};
+    *out = (xiaotai_cloud_service_access){.heartbeat_s = 0};
     return run(s, (Input){.op = INFO, .peer = peer, .room = room, .access = out});
 }
 xiaotai_err_t xiaotai_cloud_service_call_request(Session *s, const char *peer, bool video, char *room, size_t cap)
@@ -640,7 +640,7 @@ static xiaotai_err_t keep_contacts(Session *s, const xiaotai_json_doc_t *doc, Co
     }
     for (size_t i = 0; i < count; ++i) {
         const int item = wx_tokens[i];
-        Contact c = {0};
+        Contact c = {.id = ""};
         /* Same immutable token already validated by read_contacts_full. */
         contact(doc, item, &c);
         fill_voip_contact(doc, item, &c, &entries[i].contact);
@@ -658,7 +658,7 @@ static xiaotai_err_t keep_contacts(Session *s, const xiaotai_json_doc_t *doc, Co
 xiaotai_err_t xiaotai_cloud_service_contacts(Session *s, Contact *items, size_t cap, ContactStats *stats)
 {
     if (stats)
-        *stats = (ContactStats){0};
+        *stats = (ContactStats){.count = 0};
     if (items && cap <= 256)
         memset(items, 0, cap * sizeof *items);
     if (!items || !stats || !s)
@@ -674,7 +674,7 @@ xiaotai_err_t xiaotai_cloud_service_contacts(Session *s, Contact *items, size_t 
     if (!book.api.body)
         return cloud_leave(s, BUSINESS, XIAOTAI_ERR_NO_MEM);
     size_t n = 0, count = 0;
-    xiaotai_api_result_t r = {0};
+    xiaotai_api_result_t r = {.path = NULL};
     e = xiaotai_api_contacts(&book.api, service(s, "call"), s->data->token, &n, &r);
     e = response_error(e, &r);
     char *body = book.api.body;
@@ -701,7 +701,7 @@ xiaotai_err_t xiaotai_cloud_service_wechat_contact_get(Session *s, uint16_t inde
                                                        xiaotai_cloud_service_wechat_entry *out)
 {
     if (out)
-        *out = (xiaotai_cloud_service_wechat_entry){0};
+        *out = (xiaotai_cloud_service_wechat_entry){.name = ""};
     if (!s || !out)
         return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
@@ -727,7 +727,7 @@ xiaotai_err_t xiaotai_cloud_service_ai_access(Session *s, xiaotai_cloud_service_
 {
     if (!out)
         return XIAOTAI_ERR_INVALID_ARG;
-    *out = (xiaotai_cloud_service_access){0};
+    *out = (xiaotai_cloud_service_access){.heartbeat_s = 0};
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e)
         return e;
@@ -741,7 +741,7 @@ xiaotai_err_t xiaotai_cloud_service_ai_access(Session *s, xiaotai_cloud_service_
                          .body = w->body,
                          .capacity = sizeof w->body,
                          .timeout_ms = s->data->opts.http_ms};
-    xiaotai_api_result_t r = {0};
+    xiaotai_api_result_t r = {.path = NULL};
     e = xiaotai_api_ai_token(&api, service(s, "ai"), s->data->token, &w->access, &r);
     if (e != XIAOTAI_OK && business_result(e, &r) == XIAOTAI_OK)
         e = cloud_decode_ai(w->body, r.body_bytes, &w->access);
@@ -854,7 +854,7 @@ static Invitation *invitation(Session *s, VoipRef ref)
 xiaotai_cloud_service_peer_match xiaotai_cloud_service_match_peer(
     const xiaotai_cloud_service_voip_contact *peer, const char *target)
 {
-    xiaotai_cloud_service_peer_match match = {0};
+    xiaotai_cloud_service_peer_match match = {.matches = false};
     if (!peer) return match;
     const char *fields[] = {peer->wx_user_openid, peer->wx_app_id, peer->wx_model_id, peer->name};
     for (unsigned i = 0; i < 4; ++i)
@@ -868,7 +868,7 @@ xiaotai_cloud_service_peer_match xiaotai_cloud_service_match_peer(
 static xiaotai_err_t voip_result(const char *path, Request *r, xiaotai_err_t err)
 {
     if (err) {
-        xiaotai_api_result_t res = r ? r->result : (xiaotai_api_result_t){0};
+        xiaotai_api_result_t res = r ? r->result : (xiaotai_api_result_t){.path = NULL};
         XIAOTAI_LOGW("cloud", "%s http_status=%d has_code=%d code=%lld transport=%d err=%d msg=%s",
                      path, res.status, res.has_code, (long long)res.code, (int)res.transport, (int)err,
                      r ? safe_message(r) : "no-http");
@@ -880,7 +880,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_access(Session *s, VoipRef ref, xiaotai
 {
     static const char path[] = "/v1/voip/access";
     if (!out) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
-    *out = (xiaotai_cloud_service_access){0};
+    *out = (xiaotai_cloud_service_access){.heartbeat_s = 0};
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e) return voip_result(path, NULL, e);
     signal_lock(s);
@@ -1008,7 +1008,7 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
         /* Only validated WeChat envelopes enter these slots. Resolve both
          * before a concurrent cancel can inspect the HTTP result. A terminal
          * event supersedes an answer that has not been published yet. */
-        WxReplay pending = {0};
+        WxReplay pending = {.count = 0};
         s->data->signals.early = NULL;
         for (unsigned i = 0; i < EARLY_SIGNAL_SLOTS; ++i) {
             EarlySignal *slot = &early[i];
@@ -1342,7 +1342,7 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
                      (!*call || (!http_id && local && (match || (native_id && !*openid))));
     bool outgoing = false;
     bool emit = false;
-    xiaotai_cloud_service_voip_signal event = {0};
+    xiaotai_cloud_service_voip_signal event = {.online_gen = 0};
     xiaotai_err_t e = XIAOTAI_OK;
     if (!atomic_load(&s->receiving)) goto done;
     /* A rejected, unbound room may be reused by an exact HTTP match.
@@ -1417,7 +1417,7 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
         if (!*room || (v->id && !strcmp(v->room, room)) || (outgoing && *v->room)) goto done;
         if (kind == CLOUD(CALLEE_ANSWERED) && !outgoing) goto done;
         Invitation next = {.attempt = v->attempt, .strict_call_id_only = v->strict_call_id_only};
-        InvitationData fields = {0};
+        InvitationData fields = {.server = ""};
 #define WX(key, dst) signal_field(doc, obj, key, dst, sizeof dst)
         bool ok = WX("peer_id", fields.access.peer) && *fields.access.peer && WX("token", fields.access.token) &&
                   *fields.access.token;

@@ -75,7 +75,7 @@ static bool valid_join(const xiaotai_json_doc_t *doc, int result)
 
 static Signal room_response(Requests *set, const xiaotai_json_doc_t *doc, const char *room)
 {
-    Signal signal = {0};
+    Signal signal = {.generation = 0};
     int64_t id;
     if (xiaotai_json_int(doc, xiaotai_json_get(doc, 0, "id"), &id) || id <= 0) return signal;
     for (size_t i = set->count; i; --i) {

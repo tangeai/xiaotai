@@ -122,7 +122,7 @@ static bool parse_jwt_exp(const char *token, int64_t *out_exp)
 static void parse_bind_expiry(const char *body, size_t body_bytes, const char *temp_token, CloudBindExpiry *out)
 {
     if (!out) return;
-    *out = (CloudBindExpiry){0};
+    *out = (CloudBindExpiry){.known = false};
     int64_t abs_exp = 0;
     int64_t rel_s = 0;
     if (body && body_bytes > 0U) {
@@ -171,7 +171,7 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
                          xiaotai_api_binding_t *report, CloudBindExpiry *expiry_out)
 {
     if (expiry_out)
-        *expiry_out = (CloudBindExpiry){0};
+        *expiry_out = (CloudBindExpiry){.known = false};
     int64_t end = after_ms(ms);
     if (!ms)
         return XIAOTAI_ERR_INVALID_ARG;
@@ -208,7 +208,7 @@ xiaotai_err_t cloud_auth(Session *s, const Identity *id, const char *fingerprint
         err = XIAOTAI_ERR_TIMEOUT;
     if (!err) {
         if (report) {
-            xiaotai_api_result_t rep_res = {0};
+            xiaotai_api_result_t rep_res = {.path = NULL};
             err = xiaotai_api_report(&api, service(s, "device"), &auth, report, &rep_res);
             if (!err && expiry_out)
                 parse_bind_expiry(body, rep_res.body_bytes, report->temp_token, expiry_out);
@@ -560,7 +560,7 @@ xiaotai_err_t xiaotai_cloud_service_online_snapshot(Session *s, xiaotai_cloud_se
 {
     if (!out)
         return XIAOTAI_ERR_INVALID_ARG;
-    *out = (xiaotai_cloud_service_online_stats){0};
+    *out = (xiaotai_cloud_service_online_stats){.connected = false};
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e)
         return e;

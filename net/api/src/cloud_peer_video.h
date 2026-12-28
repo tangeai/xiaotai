@@ -7,11 +7,11 @@
 static inline xiaotai_json_view_t peer_field(xiaotai_json_view_t object, const char *name)
 {
     xiaotai_json_view_iter_t iter;
-    xiaotai_json_view_t key, value, found = {0};
+    xiaotai_json_view_t key, value, found = {.type = 0};
     xiaotai_json_view_iter(&object, &iter);
     while (xiaotai_json_view_next(&iter, &key, &value)) {
         if (!xiaotai_json_view_equals(&key, name)) continue;
-        if (found.type) return (xiaotai_json_view_t){0};
+        if (found.type) return (xiaotai_json_view_t){.type = 0};
         found = value;
     }
     return found;
