@@ -21,14 +21,10 @@ static bool match_answer_locked(bool video, uint8_t dir, xiaotai_cloud_service_p
 /* Consumes live_lock on every exit. */
 static void voip_incoming_locked(const xiaotai_cloud_service_voip_signal *sig)
 {
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-    for (unsigned i = 0; i < g_sess.waiting_count; ++i) {
-        if (!memcmp(&sig->ref, &g_sess.waiting[i].voip.ref, sizeof sig->ref)) {
-            live_lock_release();
-            return;
-        }
+    if (live_waiting_voip_locked(sig)) {
+        live_lock_release();
+        return;
     }
-#endif
     if (sig->attempt || !memcmp(&sig->ref, &g_live.call.last_incoming, sizeof sig->ref) ||
         !memcmp(&sig->ref, &g_live.call.voip_ref, sizeof sig->ref)) {
         live_lock_release();
@@ -45,12 +41,10 @@ static void voip_incoming_locked(const xiaotai_cloud_service_voip_signal *sig)
         return;
     }
     const bool busy = live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE;
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     if (busy && live_call_wait_for_answer_locked(NULL, &invitation, sig->name, sig->video, pair)) {
         live_lock_release();
         return;
     }
-#endif
     const uint64_t incoming = live_alloc_gen_locked();
     uint32_t timer;
     if (busy || xiaotai_timer_start(g_live.config.ring_timeout_ms, live_call_on_ring_timeout,
@@ -106,17 +100,10 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
         voip_incoming_locked(sig);
         return;
     }
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-    if (sig->kind >= XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED) {
-        for (unsigned i = 0; i < g_sess.waiting_count; ++i) {
-            if (memcmp(&sig->ref, &g_sess.waiting[i].voip.ref, sizeof sig->ref)) continue;
-            xiaotai_timer_cancel(live_call_take_waiting_locked(i).timer);
-            live_publish_locked();
-            live_lock_release();
-            return;
-        }
+    if (sig->kind >= XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED && live_waiting_voip_locked(sig)) {
+        live_lock_release();
+        return;
     }
-#endif
     const bool inflight_wx = g_live.ai.target == AI_INFLIGHT && !live_snap_locked()->call.incoming &&
                              state == XIAOTAI_UI_CALL_DIALING && sig->attempt != 0U && sig->attempt == gen;
     if (!live_snap_locked()->call_is_wechat || g_live.call.online != sig->online_gen ||
@@ -216,25 +203,16 @@ static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
     }
     if (live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE) {
         /* Deduplicate repeated notices for the same room + caller. */
-        if (strcmp(g_live.call_room, sig->room_id) == 0 && strcmp(g_live.call.peer_id, sig->caller_id) == 0) {
+        if ((!strcmp(g_live.call_room, sig->room_id) && !strcmp(g_live.call.peer_id, sig->caller_id)) ||
+            live_waiting_device_locked(sig)) {
             live_lock_release();
             live_diag_count_dup_ring();
             return;
-        }
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-        for (unsigned i = 0; i < g_sess.waiting_count; ++i) {
-            const live_waiting_call_t *item = &g_sess.waiting[i];
-            if (!item->wechat && !strcmp(item->room, sig->room_id) && !strcmp(item->peer, sig->caller_id)) {
-                live_lock_release();
-                live_diag_count_dup_ring();
-                return;
-            }
         }
         if (live_call_wait_for_answer_locked(sig, NULL, NULL, sig->video, pair)) {
             live_lock_release();
             return;
         }
-#endif
         /* Second distinct incoming call: auto BUSY_REJECT, keep primary untouched! */
         live_view_count_busy_rejects_locked();
         live_view_set_call_second_reason_locked(XIAOTAI_UI_BUSY_REJECT);
@@ -296,18 +274,10 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
         return;
     }
 
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-    if (sig->kind == XIAOTAI_CLOUD_SERVICE_CALL_CANCEL) {
-        for (unsigned i = 0; i < g_sess.waiting_count; ++i) {
-            const live_waiting_call_t *item = &g_sess.waiting[i];
-            if (item->wechat || strcmp(item->room, sig->room_id)) continue;
-            xiaotai_timer_cancel(live_call_take_waiting_locked(i).timer);
-            live_publish_locked();
-            live_lock_release();
-            return;
-        }
+    if (sig->kind == XIAOTAI_CLOUD_SERVICE_CALL_CANCEL && live_waiting_device_locked(sig)) {
+        live_lock_release();
+        return;
     }
-#endif
     if (live_snap_locked()->call_is_wechat && sig->kind != XIAOTAI_CLOUD_SERVICE_CALL_INCOMING) {
         live_lock_release();
         return;

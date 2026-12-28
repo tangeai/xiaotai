@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "live_session_internal.h"
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-#include "live_watch.h"
-#include "local.h"
-#endif
+#include "live_local_runtime.h"
 
 #include <string.h>
 
@@ -51,9 +47,7 @@ bool live_sess_wait_progress(int64_t deadline_us, uint32_t max_ms)
 
 void live_session_reset_timers_locked(void)
 {
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     live_sess_cancel_waiting_locked();
-#endif
     live_sess_cancel_call_timers_locked();
     live_sess_cancel_room_timer_locked();
     live_sess_cancel_ai_connect_timer_locked();
@@ -71,11 +65,7 @@ xiaotai_err_t xiaotai_live_wait_workers_idle(uint32_t timeout_ms)
         live_lock_acquire();
         const bool running = g_live.ai.io_reserving || g_live.ai.worker != AI_STOPPED || live_sess_call_notice_thread_locked();
         live_lock_release();
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
         if (!running && live_local_sound_idle()) return XIAOTAI_OK;
-#else
-        if (!running) return XIAOTAI_OK;
-#endif
         if (!timeout_ms || xiaotai_time_us() >= deadline) return XIAOTAI_ERR_BUSY;
         if (!live_sess_wait_progress(deadline, 50U) && !atomic_load(&s_progress_ready))
             return XIAOTAI_ERR_BUSY;
@@ -160,9 +150,7 @@ static void free_ai_io(live_ai_io_op_t *op)
 
 bool live_session_prepare_reset(void)
 {
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     live_local_sound_pause();
-#endif
     live_sess_drop_call_notices();
     live_lock_acquire();
     live_sess_cancel_ai_connect_timer_locked();
@@ -201,9 +189,7 @@ bool live_session_prepare_reset(void)
     /* Never wipe g_live or drain cloud while an in-flight async worker holds
      * BUSINESS or references g_live/cloud_session. */
     if (xiaotai_live_wait_workers_idle(20000U) != XIAOTAI_OK) return false;
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     live_watch_quiesced();
-#endif
     return drain_pending_cloud_for_reset();
 }
 
@@ -291,14 +277,12 @@ static void execute_ai_io_op(live_ai_io_op_t *op)
     case LIVE_VIEW_UNSUBSCRIBE:
         live_sess_view_exec_io_op(op);
         break;
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     case LIVE_CALL_INPUTS:
         live_sess_inputs_worker(op);
         break;
     case LIVE_LOCAL_MEDIA:
         live_watch_worker();
         break;
-#endif
     case LIVE_CALL_INFO:
     case LIVE_CALL_SUBSCRIBE:
         live_sess_call_exec_io_op(op);

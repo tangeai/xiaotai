@@ -134,8 +134,22 @@ static inline unsigned live_waiting_index_locked(uint64_t gen)
     return LIVE_WAITING_CALLS;
 }
 
+void live_sess_inputs_worker(const live_ai_io_op_t *op);
 void live_sess_cancel_waiting_locked(void);
 void live_sess_drop_online_rings_locked(void);
+
+static inline bool live_has_waiting_call_locked(uint64_t gen)
+{
+    return live_waiting_index_locked(gen) != LIVE_WAITING_CALLS;
+}
+#else
+static inline void live_sess_cancel_waiting_locked(void) {}
+static inline void live_sess_drop_online_rings_locked(void) {}
+static inline bool live_has_waiting_call_locked(uint64_t gen)
+{
+    (void)gen;
+    return false;
+}
 #endif
 
 static inline bool live_sess_deadline_expired(int64_t deadline_us)
@@ -241,7 +255,6 @@ bool live_sess_flush_voip_rejections(void);
 void live_sess_expire_rejections_locked(void);
 bool live_sess_retry_rejection_worker(unsigned i);
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
-void live_sess_inputs_worker(const live_ai_io_op_t *op);
 void live_sess_toggle_inputs_owner(uint64_t call, bool camera);
 void live_sess_inputs_done_owner(void *unused);
 #endif

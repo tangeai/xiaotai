@@ -16,8 +16,31 @@ void live_call_connect_owner(uint64_t gen);
 void live_call_request_answer_lease_owner(uint64_t gen);
 
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-live_waiting_call_t live_call_take_waiting_locked(unsigned slot);
+bool live_waiting_device_locked(const xiaotai_cloud_service_call_signal *sig);
+bool live_waiting_voip_locked(const xiaotai_cloud_service_voip_signal *sig);
 bool live_call_wait_for_answer_locked(const xiaotai_cloud_service_call_signal *device,
                                       const live_sess_voip_rejection_t *wx,
                                       const char *name, bool video, live_call_video_t pair);
+#else
+static inline bool live_waiting_device_locked(const xiaotai_cloud_service_call_signal *sig)
+{
+    (void)sig;
+    return false;
+}
+static inline bool live_waiting_voip_locked(const xiaotai_cloud_service_voip_signal *sig)
+{
+    (void)sig;
+    return false;
+}
+static inline bool live_call_wait_for_answer_locked(const xiaotai_cloud_service_call_signal *device,
+                                                    const live_sess_voip_rejection_t *invitation,
+                                                    const char *name, bool video, live_call_video_t pair)
+{
+    (void)device;
+    (void)invitation;
+    (void)name;
+    (void)video;
+    (void)pair;
+    return false;
+}
 #endif

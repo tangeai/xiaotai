@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Incoming offers, waiting queue, acceptance and terminal cleanup. */
 #include "call_internal.h"
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
-#include "live_watch.h"
-#include "local.h"
-#endif
+#include "live_local_runtime.h"
 
 #include <string.h>
 #include "xiaotai/port/log.h"
@@ -41,7 +38,6 @@ void live_ring_start_owner(void)
         live_lock_release();
         return;
     }
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     /* The local worker owns the pipeline through its final close, including
      * in-flight prepare and BUSY retries. Resume only after lease release. */
     if (!session && live_watch_owned_locked()) {
@@ -50,7 +46,6 @@ void live_ring_start_owner(void)
         live_local_tick();
         return;
     }
-#endif
     const xiaotai_live_media_ops_t *media = live_media_ops();
     live_ring_t ring = {.session = session};
     if (session) ring.mix_cancel = media->mix_cancel;
@@ -196,7 +191,7 @@ const char *live_call_resolve_peer_name_locked(const char *peer_id)
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
 /* Caller holds live_lock. Moving an invitation keeps its generation, timer
  * and original absolute expiry. No queued invitation owns a media resource. */
-live_waiting_call_t live_call_take_waiting_locked(unsigned slot)
+static live_waiting_call_t live_call_take_waiting_locked(unsigned slot)
 {
     live_waiting_call_t *q = g_sess.waiting;
     const live_waiting_call_t item = q[slot];
@@ -204,6 +199,37 @@ live_waiting_call_t live_call_take_waiting_locked(unsigned slot)
     memmove(q + slot, q + slot + 1, (g_sess.waiting_count - slot) * sizeof *q);
     q[g_sess.waiting_count] = (live_waiting_call_t){0};
     return item;
+}
+
+static void cancel_waiting_slot_locked(unsigned slot)
+{
+    xiaotai_timer_cancel(live_call_take_waiting_locked(slot).timer);
+    live_publish_locked();
+}
+
+/* A repeated offer matches room and caller. A cancellation only names the room. */
+bool live_waiting_device_locked(const xiaotai_cloud_service_call_signal *sig)
+{
+    for (unsigned i = 0; i < g_sess.waiting_count; ++i) {
+        const live_waiting_call_t *item = &g_sess.waiting[i];
+        if (item->wechat || strcmp(item->room, sig->room_id)) continue;
+        if (sig->kind == XIAOTAI_CLOUD_SERVICE_CALL_CANCEL) {
+            cancel_waiting_slot_locked(i);
+            return true;
+        }
+        if (!strcmp(item->peer, sig->caller_id)) return true;
+    }
+    return false;
+}
+
+bool live_waiting_voip_locked(const xiaotai_cloud_service_voip_signal *sig)
+{
+    for (unsigned i = 0; i < g_sess.waiting_count; ++i) {
+        if (memcmp(&sig->ref, &g_sess.waiting[i].voip.ref, sizeof sig->ref)) continue;
+        if (sig->kind >= XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED) cancel_waiting_slot_locked(i);
+        return true;
+    }
+    return false;
 }
 
 void live_sess_cancel_waiting_locked(void)
@@ -537,9 +563,7 @@ static void link_lost_owner(void *ctx)
     live_lock_acquire();
     const uint64_t gen = live_snap_locked()->call.generation;
     bool end = !g_live.net_connected && live_snap_locked()->call.state == XIAOTAI_UI_CALL_RINGING;
-#if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     if (end) live_sess_drop_online_rings_locked();
-#endif
     if (end && live_snap_locked()->call_is_wechat) {
         /* No request can reach the platform now, and this one is void after the next login. */
         g_sess.incoming = (live_sess_voip_rejection_t){0};
