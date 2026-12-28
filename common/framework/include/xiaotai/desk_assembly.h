@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* Boot-assembly contract of the desktop samples, next to
- * xiaotai/live_assembly.h for the live products. L1 app/desk_console starts
+/* Boot-assembly contract of the desktop samples. L1 app/desk_console starts
  * the desk business (call, AI chat, intercom, desk and signalling bridge over
  * the loopback transport, no network) without including an L2 header. L2
  * core/bridge defines the function.
