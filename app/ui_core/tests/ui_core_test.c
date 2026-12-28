@@ -77,11 +77,14 @@ static int dummy_match(const xiaotai_ui_surface_t *desc)
         ? 80 : 0;
 }
 
+static const xiaotai_ui_host_t *s_dummy_host;
+
 static xiaotai_err_t dummy_start(const xiaotai_ui_host_t *host, void **state)
 {
     static dummy_theme_state_t s;
     memset(&s, 0, sizeof(s));
     s.host = host;
+    s_dummy_host = host;
     *state = &s;
     return XIAOTAI_OK;
 }
@@ -388,10 +391,180 @@ static void test_engine_layers_nav_power_and_gesture(void)
     printf("PASS: engine layers, nav, power, and shared key_gesture\n");
 }
 
+static atomic_uint s_call_answer_hits;
+static atomic_uint s_call_reject_hits;
+static atomic_uint s_notice_cancel_hits;
+static atomic_uint s_danger_back_hits;
+
+static void handle_count_intent(const xiaotai_args_t *args, void *ctx)
+{
+    (void)args;
+    atomic_fetch_add((atomic_uint *)ctx, 1U);
+}
+
+typedef struct {
+    xiaotai_view_layer_t layer;
+    xiaotai_ui_element_t element;
+    uint16_t index;
+} tap_host_arg_t;
+
+static void tap_host_cb(void *arg)
+{
+    const tap_host_arg_t *t = arg;
+    assert(s_dummy_host != NULL);
+    xiaotai_ui_host_input(s_dummy_host, t->layer, t->element, t->index, XIAOTAI_UI_INPUT_PRESS, 0, NULL);
+    xiaotai_ui_host_input(s_dummy_host, t->layer, t->element, t->index, XIAOTAI_UI_INPUT_TAP, 0, NULL);
+    xiaotai_ui_host_input(s_dummy_host, t->layer, t->element, t->index, XIAOTAI_UI_INPUT_RELEASE, 0, NULL);
+}
+
+static xiaotai_err_t backdrop_app_init(void)
+{
+    assert(xiaotai_ui_theme_register(&s_dummy_theme) == XIAOTAI_OK);
+    assert(xiaotai_intent_handle("call.answer", handle_count_intent, &s_call_answer_hits) == XIAOTAI_OK);
+    assert(xiaotai_intent_handle("call.reject", handle_count_intent, &s_call_reject_hits) == XIAOTAI_OK);
+    assert(xiaotai_intent_handle("notice.cancel", handle_count_intent, &s_notice_cancel_hits) == XIAOTAI_OK);
+    assert(xiaotai_intent_handle("danger.back", handle_count_intent, &s_danger_back_hits) == XIAOTAI_OK);
+    return XIAOTAI_OK;
+}
+
+static void test_overlay_backdrop_safety(void)
+{
+    fake_surface_t surf = {0};
+    s_dummy_host = NULL;
+    atomic_store(&s_call_answer_hits, 0U);
+    atomic_store(&s_call_reject_hits, 0U);
+    atomic_store(&s_notice_cancel_hits, 0U);
+    atomic_store(&s_danger_back_hits, 0U);
+    assert(xiaotai_signal_init(&s_sync) == XIAOTAI_OK);
+
+    xiaotai_ui_reset();
+    const xiaotai_ui_surface_t desc = make_mono_surface(&surf);
+    assert(xiaotai_ui_surface_register(&desc, NULL, NULL) == XIAOTAI_OK);
+
+    static const xiaotai_module_t ui_mod = {
+        .name = "ui", .init = xiaotai_engine_ui_init, .start = xiaotai_engine_ui_start
+    };
+    static const xiaotai_application_t app = {.name = "backdrop_app", .init = backdrop_app_init};
+    static const xiaotai_module_t *const mods[] = {&ui_mod};
+    static const xiaotai_application_t *const apps[] = {&app};
+    assert(xiaotai_framework_start(&(xiaotai_framework_config_t){
+        .modules = mods, .module_count = 1, .applications = apps, .application_count = 1
+    }) == XIAOTAI_OK);
+
+    const xiaotai_view_t base = {.kind = XIAOTAI_VIEW_HOME, .id = "home", .title = "小钛"};
+    run_on_owner(show_view_cb, (void *)&base);
+    wait_for_presents(&surf, 1U);
+
+    /* 1. Incoming CALL overlay: backdrop tap must NOT reject, explicit actions & UI_BACK work. */
+    static const xiaotai_view_action_t call_acts[] = {
+        {.label = "接听", .role = XIAOTAI_ROLE_PRIMARY, .style = XIAOTAI_STYLE_POSITIVE, .intent = "call.answer"},
+        {.label = "拒接", .role = XIAOTAI_ROLE_BACK, .style = XIAOTAI_STYLE_DESTRUCTIVE, .intent = "call.reject"},
+    };
+    const xiaotai_view_t call_ov = {
+        .kind = XIAOTAI_VIEW_CALL, .layer = XIAOTAI_LAYER_OVERLAY, .id = "call.incoming",
+        .title = "视频来电", .actions = call_acts, .action_count = 2,
+    };
+    run_on_owner(show_view_cb, (void *)&call_ov);
+    wait_for_presents(&surf, 2U);
+
+    tap_host_arg_t tap = {.layer = XIAOTAI_LAYER_OVERLAY, .element = XIAOTAI_UI_ELEMENT_OTHER, .index = 0};
+    run_on_owner(tap_host_cb, &tap);
+    xiaotai_delay_ms(40U);
+    assert(atomic_load(&s_call_reject_hits) == 0U);
+    assert(atomic_load(&s_call_answer_hits) == 0U);
+
+    /* Explicit answer & reject buttons still work. */
+    tap = (tap_host_arg_t){.layer = XIAOTAI_LAYER_OVERLAY, .element = XIAOTAI_UI_ELEMENT_ACTION, .index = 0};
+    run_on_owner(tap_host_cb, &tap);
+    for (unsigned i = 0; i < 100U && atomic_load(&s_call_answer_hits) == 0U; ++i) xiaotai_delay_ms(5U);
+    assert(atomic_load(&s_call_answer_hits) == 1U);
+    assert(atomic_load(&s_call_reject_hits) == 0U);
+
+    tap = (tap_host_arg_t){.layer = XIAOTAI_LAYER_OVERLAY, .element = XIAOTAI_UI_ELEMENT_ACTION, .index = 1};
+    run_on_owner(tap_host_cb, &tap);
+    for (unsigned i = 0; i < 100U && atomic_load(&s_call_reject_hits) == 0U; ++i) xiaotai_delay_ms(5U);
+    assert(atomic_load(&s_call_reject_hits) == 1U);
+
+    /* Physical UI_CONFIRM answers; UI_NEXT/PREVIOUS do not mis-fire; UI_BACK still rejects. */
+    run_on_owner(post_intent_cb, (void *)XIAOTAI_INTENT_UI_CONFIRM);
+    for (unsigned i = 0; i < 100U && atomic_load(&s_call_answer_hits) < 2U; ++i) xiaotai_delay_ms(5U);
+    assert(atomic_load(&s_call_answer_hits) == 2U);
+    assert(atomic_load(&s_call_reject_hits) == 1U);
+
+    run_on_owner(post_intent_cb, (void *)XIAOTAI_INTENT_UI_NEXT);
+    run_on_owner(post_intent_cb, (void *)XIAOTAI_INTENT_UI_PREVIOUS);
+    xiaotai_delay_ms(40U);
+    assert(atomic_load(&s_call_answer_hits) == 2U);
+    assert(atomic_load(&s_call_reject_hits) == 1U);
+
+    run_on_owner(post_intent_cb, (void *)XIAOTAI_INTENT_UI_BACK);
+    for (unsigned i = 0; i < 100U && atomic_load(&s_call_reject_hits) < 2U; ++i) xiaotai_delay_ms(5U);
+    assert(atomic_load(&s_call_reject_hits) == 2U);
+
+    /* 1b. CALL overlay with a non-DESTRUCTIVE BACK action: backdrop tap still must NOT fire
+     * (independently exercises the XIAOTAI_VIEW_CALL guard in dismiss_overlay_backdrop). */
+    static const xiaotai_view_action_t call_non_destructive[] = {
+        {.label = "接听", .role = XIAOTAI_ROLE_PRIMARY, .style = XIAOTAI_STYLE_POSITIVE, .intent = "call.answer"},
+        {.label = "拒接", .role = XIAOTAI_ROLE_BACK, .intent = "call.reject"},
+    };
+    const xiaotai_view_t call_ov_plain = {
+        .kind = XIAOTAI_VIEW_CALL, .layer = XIAOTAI_LAYER_OVERLAY, .id = "call.incoming.plain",
+        .title = "语音来电", .actions = call_non_destructive, .action_count = 2,
+    };
+    const unsigned before_call_plain = atomic_load(&surf.presents);
+    run_on_owner(show_view_cb, (void *)&call_ov_plain);
+    wait_for_presents(&surf, before_call_plain + 1U);
+
+    tap = (tap_host_arg_t){.layer = XIAOTAI_LAYER_OVERLAY, .element = XIAOTAI_UI_ELEMENT_OTHER, .index = 0};
+    run_on_owner(tap_host_cb, &tap);
+    xiaotai_delay_ms(40U);
+    assert(atomic_load(&s_call_reject_hits) == 2U);
+
+    /* 2. Non-call NOTICE overlay with DESTRUCTIVE BACK action: backdrop tap must NOT trigger it. */
+    static const xiaotai_view_action_t danger_acts[] = {
+        {.label = "销毁", .role = XIAOTAI_ROLE_BACK, .style = XIAOTAI_STYLE_DESTRUCTIVE, .intent = "danger.back"},
+    };
+    const xiaotai_view_t danger_ov = {
+        .kind = XIAOTAI_VIEW_NOTICE, .layer = XIAOTAI_LAYER_OVERLAY, .id = "danger.ov",
+        .title = "危险", .actions = danger_acts, .action_count = 1,
+    };
+    const unsigned before_danger = atomic_load(&surf.presents);
+    run_on_owner(show_view_cb, (void *)&danger_ov);
+    wait_for_presents(&surf, before_danger + 1U);
+
+    tap = (tap_host_arg_t){.layer = XIAOTAI_LAYER_OVERLAY, .element = XIAOTAI_UI_ELEMENT_OTHER, .index = 0};
+    run_on_owner(tap_host_cb, &tap);
+    xiaotai_delay_ms(40U);
+    assert(atomic_load(&s_danger_back_hits) == 0U);
+
+    /* 3. Normal NOTICE overlay with non-destructive BACK action: backdrop tap still dismisses. */
+    static const xiaotai_view_action_t notice_acts[] = {
+        {.label = "取消", .role = XIAOTAI_ROLE_BACK, .intent = "notice.cancel"},
+    };
+    const xiaotai_view_t notice_ov = {
+        .kind = XIAOTAI_VIEW_NOTICE, .layer = XIAOTAI_LAYER_OVERLAY, .id = "notice.ov",
+        .title = "提示", .actions = notice_acts, .action_count = 1,
+    };
+    const unsigned before_notice = atomic_load(&surf.presents);
+    run_on_owner(show_view_cb, (void *)&notice_ov);
+    wait_for_presents(&surf, before_notice + 1U);
+
+    tap = (tap_host_arg_t){.layer = XIAOTAI_LAYER_OVERLAY, .element = XIAOTAI_UI_ELEMENT_OTHER, .index = 0};
+    run_on_owner(tap_host_cb, &tap);
+    for (unsigned i = 0; i < 100U && atomic_load(&s_notice_cancel_hits) == 0U; ++i) xiaotai_delay_ms(5U);
+    assert(atomic_load(&s_notice_cancel_hits) == 1U);
+
+    xiaotai_ui_reset();
+    xiaotai_framework_reset();
+    xiaotai_signal_deinit(&s_sync);
+    printf("PASS: overlay backdrop safety\n");
+}
+
 int main(void)
 {
     test_surface_validation();
     test_default_task_priorities();
     test_engine_layers_nav_power_and_gesture();
+    test_overlay_backdrop_safety();
     return 0;
 }

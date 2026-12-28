@@ -322,6 +322,21 @@ static void role_action(ui_display_t *display, const xiaotai_view_t *view, uint8
     }
 }
 
+/* Tapping the dimmed backdrop dismisses ordinary dialogs, but must never fire
+ * call rejection/hangup or any other destructive BACK action by accident. */
+static void dismiss_overlay_backdrop(ui_display_t *display, const xiaotai_view_t *view)
+{
+    if (view->kind == XIAOTAI_VIEW_CALL) return;
+    for (size_t n = 0; n < view->action_count; ++n) {
+        const xiaotai_view_action_t *action = &view->actions[n];
+        if (action->role != XIAOTAI_ROLE_BACK) continue;
+        if (action->style == XIAOTAI_STYLE_DESTRUCTIVE) return;
+        if (available(action->state)) (void)send(display, action->intent, action->value, NULL);
+        else ui_input_ignored(display);
+        return;
+    }
+}
+
 static size_t digit_count(const xiaotai_view_field_t *field)
 {
     return field->max > 0 && (uint32_t)field->max <= XIAOTAI_VIEW_DIGITS_MAX ? (size_t)field->max : 0U;
@@ -681,7 +696,7 @@ void xiaotai_ui_host_input(const xiaotai_ui_host_t *host, xiaotai_view_layer_t l
             return;
         case XIAOTAI_UI_ELEMENT_OTHER:
             if (layer == XIAOTAI_LAYER_OVERLAY && input == XIAOTAI_UI_INPUT_TAP)
-                role_action(display, view, XIAOTAI_ROLE_BACK);
+                dismiss_overlay_backdrop(display, view);
             return;
         default: break;
     }
