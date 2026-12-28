@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* The colour theme kit: the one implementation of the generic view kinds for
- * RGB565 displays drawn with LVGL, shared by every colour theme. Pages are
+ * colour displays drawn with LVGL. On RGB565 displays pages are
  * laid out on a logical 320x240 canvas; the kit scales positions and sizes to
  * the display it was started on (horizontally by width / 320, vertically by
  * height / 240; 1:1 on a 320x240 display). Fonts, alignment offsets and
@@ -9,6 +9,12 @@
  * takes as many pixels as the vertical factor gives it and is drawn in them:
  * 240x124 of a 320x240 display, 320x165 of 480x320, 600x310 of 1024x600.
  * Custom templates get their container in display pixels, unscaled.
+ *
+ * The square extension follows theme_lcd480.h for layout and admission.
+ * Render directly to XRGB8888. LVGL expands RGB565 image assets and the
+ * software face canvas during composition. Keep RGB565-only direct
+ * painters off this path. The presenter receives native B,G,R,X strips
+ * and never converts or swaps their bytes.
  *
  * A theme built on the kit is a registration (name, match, stack) whose
  * callbacks forward to the functions below, plus a variant that says what it
@@ -76,8 +82,10 @@ typedef struct {
      * background under this full-display container (lv_obj_t *), behind
      * both video and controls. Its children are deleted with the page. */
     void (*page_built)(void *self, const xiaotai_ui_host_t *host, void *background, const xiaotai_ui_layer_t *layer);
-    /* Optional. Create a display-sized image (lv_obj_t *) under the
-     * persistent root. The kit registers it hidden before showing pages,
+    /* Optional. Create the video image (lv_obj_t *) under the
+     * persistent root. Use the full display on RGB565 and the inset
+     * video area on square XRGB8888. Preserve that position on reparent.
+     * The kit registers it hidden before showing pages,
      * then places it behind controls only for views showing video. A
      * supplied callback returning NULL fails theme startup. */
     void *(*video_region)(void *self, const xiaotai_ui_host_t *host, void *root);
@@ -94,9 +102,12 @@ typedef struct {
  * UI system calls those (xiaotai/ui_theme.h: start, render, tick, sleep,
  * controls and stop on the UI task). `variant` is kept by pointer for the
  * life of the state (NULL: no additions).
- * XIAOTAI_ERR_NOT_SUPPORTED: the display is not RGB565 or is smaller than the
- * logical canvas; XIAOTAI_ERR_NO_MEM: the theme or its video image could
- * not be created. On failure the caller retains any variant resources. */
+ * XIAOTAI_ERR_INVALID_ARG: NULL host or state. XIAOTAI_ERR_NOT_SUPPORTED:
+ * missing display/root, SLOW_REFRESH, smaller than the logical canvas or
+ * unsupported format (RGB565 today, also eligible XRGB8888 squares with
+ * the square extension). XIAOTAI_ERR_NO_MEM: theme or video image allocation
+ * failed. Propagate video registration errors. On failure clear *state
+ * when supplied. The caller retains any variant resources. */
 xiaotai_err_t xiaotai_theme_lcd_start(const xiaotai_ui_host_t *host, const xiaotai_theme_lcd_variant_t *variant,
                                       void **state);
 void xiaotai_theme_lcd_render(void *state, const xiaotai_ui_scene_t *scene);
