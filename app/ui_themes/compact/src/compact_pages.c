@@ -58,7 +58,14 @@ uint32_t cp_shape(const xiaotai_view_t *v, uint8_t layer)
     MIX(v->flags & (XIAOTAI_VIEW_GRID | XIAOTAI_VIEW_CONVERSATION | XIAOTAI_VIEW_CALENDAR | XIAOTAI_VIEW_QR |
                     XIAOTAI_VIEW_PERCENT));
     MIX(v->action_count);
-    for (size_t i = 0; i < v->action_count; ++i) MIX(spot(v, &v->actions[i], layer));
+    for (size_t i = 0; i < v->action_count; ++i) {
+        const int where = spot(v, &v->actions[i], layer);
+        MIX(where);
+        if (v->kind == XIAOTAI_VIEW_CALL && where == SPOT_ROUND)
+            MIX(v->actions[i].style == XIAOTAI_STYLE_POSITIVE);
+        else if (where == SPOT_FOOTER)
+            MIX(v->actions[i].role == XIAOTAI_ROLE_PRIMARY);
+    }
     MIX(v->item_count);
     MIX(v->field_count);
     for (size_t i = 0; i < v->field_count; ++i) MIX(v->fields[i].kind);
@@ -250,21 +257,33 @@ static void bottom_row(cp_layer_t *l, const xiaotai_view_t *v, bool talk)
     /* Two icons go to the corners, one to the right; worded buttons spread out. */
     lv_obj_set_flex_align(l->footer, rounds ? LV_FLEX_ALIGN_SPACE_EVENLY : corners == 1 ? LV_FLEX_ALIGN_END :
                           LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
-    for (size_t i = 0; i < v->action_count && i < XIAOTAI_VIEW_ACTIONS_MAX; ++i) {
-        const int where = spot(v, &v->actions[i], l->index);
-        if (where == SPOT_CORNER) {
-            lv_obj_t *b = cp_button(&l->action[i], l, l->footer, (uint16_t)i, true);
-            lv_obj_set_size(b, cp_px(s, 68), cp_px(s, 68));
-        } else if (where == SPOT_ROUND) {
-            (void)cp_round(&l->action[i], l, l->footer, (uint16_t)i, cp_px(s, talk ? 72 : 68));
-            if (!l->figure) continue;
-            /* Over her dress the word under the circle needs a ground of its own. */
-            lv_obj_t *word = l->action[i].label;
-            lv_obj_set_style_bg_color(word, lv_color_hex(CP_BLACK), 0);
-            lv_obj_set_style_bg_opa(word, LV_OPA_70, 0);
-            lv_obj_set_style_radius(word, cp_px(s, 10), 0);
-            lv_obj_set_style_pad_hor(word, cp_px(s, 8), 0);
-            lv_obj_set_style_pad_ver(word, cp_px(s, 2), 0);
+    bool incoming_call = false;
+    if (v->kind == XIAOTAI_VIEW_CALL) {
+        for (size_t i = 0; i < v->action_count && i < XIAOTAI_VIEW_ACTIONS_MAX; ++i)
+            incoming_call |= spot(v, &v->actions[i], l->index) == SPOT_ROUND &&
+                             v->actions[i].style == XIAOTAI_STYLE_POSITIVE;
+    }
+    /* Incoming calls put reject on the left and accept on the right, matching overlays. */
+    for (int pass = 0; pass < (incoming_call ? 2 : 1); ++pass) {
+        for (size_t i = 0; i < v->action_count && i < XIAOTAI_VIEW_ACTIONS_MAX; ++i) {
+            const int where = spot(v, &v->actions[i], l->index);
+            if (incoming_call && where == SPOT_ROUND &&
+                (v->actions[i].style == XIAOTAI_STYLE_POSITIVE) != (pass == 1)) continue;
+            if (where == SPOT_CORNER) {
+                if (pass > 0) continue;
+                lv_obj_t *b = cp_button(&l->action[i], l, l->footer, (uint16_t)i, true);
+                lv_obj_set_size(b, cp_px(s, 68), cp_px(s, 68));
+            } else if (where == SPOT_ROUND) {
+                (void)cp_round(&l->action[i], l, l->footer, (uint16_t)i, cp_px(s, talk ? 72 : 68));
+                if (!l->figure) continue;
+                /* Over her dress the word under the circle needs a ground of its own. */
+                lv_obj_t *word = l->action[i].label;
+                lv_obj_set_style_bg_color(word, lv_color_hex(CP_BLACK), 0);
+                lv_obj_set_style_bg_opa(word, LV_OPA_70, 0);
+                lv_obj_set_style_radius(word, cp_px(s, 10), 0);
+                lv_obj_set_style_pad_hor(word, cp_px(s, 8), 0);
+                lv_obj_set_style_pad_ver(word, cp_px(s, 2), 0);
+            }
         }
     }
 }

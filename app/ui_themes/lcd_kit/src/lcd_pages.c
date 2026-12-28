@@ -282,6 +282,24 @@ static void dialog_order(const xiaotai_view_t *v, layout_t *a)
     }
 }
 
+/* Incoming calls place reject (destructive / back) on the left and accept on
+ * the right in both full-screen and overlay modes; active calls keep hangup at
+ * the end of the control row. */
+static void call_order(const xiaotai_view_t *v, layout_t *a)
+{
+    bool has_positive = false;
+    for (int i = 0; i < a->count; ++i)
+        has_positive |= v->actions[a->other[i]].style == XIAOTAI_STYLE_POSITIVE;
+    if (!has_positive) return;
+    for (int i = 1; i < a->count; ++i) {
+        const int moved = a->other[i];
+        const xiaotai_view_action_t *act = &v->actions[moved];
+        if (act->role != XIAOTAI_ROLE_BACK && act->style != XIAOTAI_STYLE_DESTRUCTIVE) continue;
+        for (int j = i; j > 0; --j) a->other[j] = a->other[j - 1];
+        a->other[0] = moved;
+    }
+}
+
 static void classify(const lcd_pages_t *p, const xiaotai_view_t *v, layout_t *a)
 {
     *a = (layout_t){.back = -1, .refresh = -1, .checked = -1};
@@ -306,7 +324,8 @@ static void classify(const lcd_pages_t *p, const xiaotai_view_t *v, layout_t *a)
             a->other[a->count++] = (int)i;
         }
     }
-    if (p->overlay) dialog_order(v, a);
+    if (p->kind == XIAOTAI_VIEW_CALL) call_order(v, a);
+    else if (p->overlay) dialog_order(v, a);
 }
 
 /* Buttons side by side; a row holds fewer when their labels would not fit. */
@@ -955,6 +974,16 @@ static void progress(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, const layo
 static void fit_dialog(lcd_pages_t *p, const xiaotai_view_t *v, const layout_t *a)
 {
     if (!p->overlay) return;
+    /* A code to scan or an incoming call dialog uses the full dialog height so
+     * its badge, peer name, state and round action buttons never overlap. */
+    const bool full_dialog = p->kind == XIAOTAI_VIEW_CALL ||
+                             (p->kind == XIAOTAI_VIEW_CODE && (picture_find(v->image) ||
+                              ((v->flags & XIAOTAI_VIEW_QR) && text_some(v->text))));
+    if (full_dialog) {
+        p->h = DIALOG_MAX;
+        lcd_place(p->layer->content, box(p, (PAGE_W - DIALOG_W) / 2, (PAGE_H - p->h) / 2, DIALOG_W, p->h));
+        return;
+    }
     lcd_state_t *s = p->owner;
     const int32_t width = box(p, 0, 0, DIALOG_W - 2 * MARGIN, 0).width;
     int32_t content = 0;
@@ -977,10 +1006,7 @@ static void fit_dialog(lcd_pages_t *p, const xiaotai_view_t *v, const layout_t *
     const int columns = a->count && a->checked < 0 ? per_row(p, v, a, DIALOG_W - 2 * MARGIN) : 1;
     const int rows = a->count && a->checked < 0 ? (a->count + columns - 1) / columns : 0;
     const int wanted = HEADER_H + logical + 4 + (rows ? rows * (FOOT_H + FOOT_GAP) : 0) + FOOT_BOTTOM;
-    /* A code to scan is as large as a dialog can show it. */
-    const bool scan = p->kind == XIAOTAI_VIEW_CODE && (picture_find(v->image) ||
-                      ((v->flags & XIAOTAI_VIEW_QR) && text_some(v->text)));
-    p->h = scan ? DIALOG_MAX : min(DIALOG_MAX, max(DIALOG_MIN, wanted));
+    p->h = min(DIALOG_MAX, max(DIALOG_MIN, wanted));
     lcd_place(p->layer->content, box(p, (PAGE_W - DIALOG_W) / 2, (PAGE_H - p->h) / 2, DIALOG_W, p->h));
 }
 

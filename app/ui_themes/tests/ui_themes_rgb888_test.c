@@ -34,8 +34,9 @@ typedef struct {
     xiaotai_ui_surface_pixel_format_t pixel_format;
     xiaotai_mutex_t lock;
     uint8_t *rgb888; /* packed width * height * 3 */
-    atomic_bool check_settings, watch_ring;
-    atomic_uint settings_seen, ringing_frames;
+    atomic_bool check_settings, check_incoming_call, watch_ring;
+    atomic_uint settings_seen, incoming_call_checked, ringing_frames;
+    atomic_int incoming_card_height;
     atomic_uint presents;
     atomic_uint out_of_bounds;
     atomic_uint total_pixels;
@@ -95,6 +96,99 @@ static unsigned check_settings_buttons(lv_obj_t *obj)
     return seen;
 }
 
+typedef struct {
+    bool found;
+    lv_area_t box;
+    lv_obj_t *parent;
+} widget_rect_t;
+
+static bool areas_overlap(const lv_area_t *a, const lv_area_t *b)
+{
+    return a->x1 <= b->x2 && a->x2 >= b->x1 && a->y1 <= b->y2 && a->y2 >= b->y1;
+}
+
+static bool area_inside(const lv_area_t *inner, const lv_area_t *outer)
+{
+    return inner->x1 >= outer->x1 && inner->x2 <= outer->x2 &&
+           inner->y1 >= outer->y1 && inner->y2 <= outer->y2;
+}
+
+typedef struct {
+    widget_rect_t title, subtitle, status, avatar, reject_btn, accept_btn;
+} incoming_call_rects_t;
+
+static void collect_incoming_call_rects(lv_obj_t *obj, incoming_call_rects_t *out)
+{
+    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return;
+    if (lv_obj_check_type(obj, &lv_label_class)) {
+        const char *text = lv_label_get_text(obj);
+        lv_area_t area;
+        lv_obj_get_coords(obj, &area);
+        if (!strcmp(text, "视频通话")) {
+            out->title = (widget_rect_t){true, area, lv_obj_get_parent(obj)};
+        } else if (!strcmp(text, "妈妈")) {
+            out->subtitle = (widget_rect_t){true, area, lv_obj_get_parent(obj)};
+        } else if (!strcmp(text, "接听后对方可见画面")) {
+            out->status = (widget_rect_t){true, area, lv_obj_get_parent(obj)};
+        } else if (!strcmp(text, "妈")) {
+            lv_obj_t *badge = lv_obj_get_parent(obj);
+            lv_area_t barea;
+            lv_obj_get_coords(badge, &barea);
+            out->avatar = (widget_rect_t){true, barea, lv_obj_get_parent(badge)};
+        } else if (!strcmp(text, "拒接")) {
+            lv_obj_t *btn = lv_obj_get_parent(obj);
+            lv_area_t barea;
+            lv_obj_get_coords(btn, &barea);
+            out->reject_btn = (widget_rect_t){true, barea, lv_obj_get_parent(btn)};
+        } else if (!strcmp(text, "接听")) {
+            lv_obj_t *btn = lv_obj_get_parent(obj);
+            lv_area_t barea;
+            lv_obj_get_coords(btn, &barea);
+            out->accept_btn = (widget_rect_t){true, barea, lv_obj_get_parent(btn)};
+        }
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); ++i)
+        collect_incoming_call_rects(lv_obj_get_child(obj, i), out);
+}
+
+static bool check_incoming_call_geometry(capture_surface_t *s, lv_obj_t *root)
+{
+    incoming_call_rects_t r = {0};
+    collect_incoming_call_rects(root, &r);
+    if (!r.title.found || !r.subtitle.found || !r.status.found || !r.reject_btn.found || !r.accept_btn.found)
+        return false;
+    lv_obj_t *container = r.title.parent;
+    assert(container != NULL);
+    assert(r.subtitle.parent == container && r.status.parent == container);
+    assert(r.reject_btn.parent == container && r.accept_btn.parent == container);
+    lv_area_t card;
+    lv_obj_get_coords(container, &card);
+    const int32_t card_h = lv_area_get_height(&card);
+    atomic_store(&s->incoming_card_height, (int)card_h);
+
+    /* Every widget must remain strictly inside the card/page bounds. */
+    assert(area_inside(&r.title.box, &card));
+    assert(area_inside(&r.subtitle.box, &card));
+    assert(area_inside(&r.status.box, &card));
+    assert(area_inside(&r.reject_btn.box, &card));
+    assert(area_inside(&r.accept_btn.box, &card));
+    assert(r.avatar.found);
+    assert(r.avatar.parent == container);
+    assert(area_inside(&r.avatar.box, &card));
+
+    /* Zero overlap between title, avatar, subtitle, status, and action buttons. */
+    const lv_area_t parts[] = {r.title.box, r.subtitle.box, r.status.box, r.reject_btn.box, r.accept_btn.box};
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+        for (size_t j = i + 1; j < sizeof(parts) / sizeof(parts[0]); ++j) {
+            assert(!areas_overlap(&parts[i], &parts[j]));
+        }
+        assert(!areas_overlap(&r.avatar.box, &parts[i]));
+    }
+    /* Reject on the left, Accept on the right. */
+    assert(r.reject_btn.box.x2 < r.accept_btn.box.x1);
+    return true;
+}
+
 /* Model a panel whose render + transfer takes longer than a pulse period.
  * Count actual dirty frames, not strips or idle refresh requests. */
 static void slow_frame(lv_event_t *event)
@@ -119,6 +213,8 @@ static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
         lv_display_add_event_cb(lv_display_get_default(), slow_frame, LV_EVENT_RENDER_START, s);
     if (atomic_load(&s->check_settings))
         atomic_store(&s->settings_seen, check_settings_buttons(lv_screen_active()));
+    if (atomic_load(&s->check_incoming_call) && check_incoming_call_geometry(s, lv_screen_active()))
+        atomic_fetch_add(&s->incoming_call_checked, 1U);
 
     (void)xiaotai_mutex_lock(&s->lock, XIAOTAI_WAIT_FOREVER);
     if (s->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565) {
@@ -414,43 +510,152 @@ static void verify_resolution(uint16_t width, uint16_t height,
     assert(info.frames >= 8U && info.present_errors == 0U);
     assert(atomic_load(&surf.out_of_bounds) == 0U);
 
-    if (width == 320 && height == 240) {
+    if (lvgl_theme) {
+        /* Active 4-button call keeps hangup on the right of mic. */
+        show_and_settle(&surf, &views[5], true);
+        xiaotai_ui_control_t active_ctls[16];
+        size_t active_count = 0;
+        assert(xiaotai_ui_controls(0, active_ctls, 16, &active_count, 5000U) == XIAOTAI_OK);
+        int32_t mic_x = -1, hangup_x = -1;
+        for (size_t i = 0; i < active_count && i < 16; ++i) {
+            if (!strcmp(active_ctls[i].intent, "call.mute")) mic_x = active_ctls[i].x;
+            if (!strcmp(active_ctls[i].intent, "call.hangup")) hangup_x = active_ctls[i].x;
+        }
+        assert(mic_x >= 0 && hangup_x > mic_x);
+
+        /* Incoming call full-screen and overlay: reject left, accept right, zero overlap. */
         const xiaotai_view_action_t incoming[] = {
             {.label = "接听", .icon = XIAOTAI_ICON_ACCEPT, .role = XIAOTAI_ROLE_PRIMARY,
              .style = XIAOTAI_STYLE_POSITIVE, .intent = "call.answer"},
             {.label = "拒接", .icon = XIAOTAI_ICON_HANGUP, .role = XIAOTAI_ROLE_BACK,
              .style = XIAOTAI_STYLE_DESTRUCTIVE, .intent = "call.reject"},
         };
+        const xiaotai_view_action_t talking_two[] = {
+            {.label = "麦克风已开", .icon = XIAOTAI_ICON_MIC, .role = XIAOTAI_ROLE_AUX,
+             .intent = "call.mute"},
+            {.label = "挂断", .icon = XIAOTAI_ICON_HANGUP, .role = XIAOTAI_ROLE_BACK,
+             .style = XIAOTAI_STYLE_DESTRUCTIVE, .intent = "call.hangup"},
+        };
+        const xiaotai_view_action_t dialing_one[] = {
+            {.label = "挂断", .icon = XIAOTAI_ICON_HANGUP, .role = XIAOTAI_ROLE_BACK,
+             .style = XIAOTAI_STYLE_DESTRUCTIVE, .intent = "call.hangup"},
+        };
+        const xiaotai_view_t ring_full = {
+            .kind = XIAOTAI_VIEW_CALL, .layer = XIAOTAI_LAYER_PAGE, .id = "call.active",
+            .title = "视频通话", .subtitle = "妈妈", .text = "接听后对方可见画面", .status = "视频来电",
+            .actions = incoming, .action_count = 2,
+        };
+        const xiaotai_view_t talk_two = {
+            .kind = XIAOTAI_VIEW_CALL, .layer = XIAOTAI_LAYER_PAGE, .id = "call.active",
+            .title = "语音通话", .subtitle = "妈妈", .text = "语音通话", .status = "通话中",
+            .timer_mode = XIAOTAI_TIMER_ELAPSED, .timer_s = 12,
+            .actions = talking_two, .action_count = 2,
+        };
+        const xiaotai_view_t dial_view = {
+            .kind = XIAOTAI_VIEW_CALL, .layer = XIAOTAI_LAYER_PAGE, .id = "call.active",
+            .title = "语音通话", .subtitle = "妈妈", .text = "语音通话", .status = "正在呼叫…",
+            .actions = dialing_one, .action_count = 1,
+        };
+        const bool is_lcd_kit = (width == 320 && height == 240) ||
+                                (width == 480 && height == 320) ||
+                                (width == 800 && height == 480);
+        if (is_lcd_kit) {
+            atomic_store(&surf.incoming_call_checked, 0U);
+            atomic_store(&surf.incoming_card_height, 0);
+            atomic_store(&surf.check_incoming_call, true);
+        }
+        show_and_settle(&surf, &ring_full, true);
+        if (is_lcd_kit) {
+            atomic_store(&surf.check_incoming_call, false);
+            assert(atomic_load(&surf.incoming_call_checked) > 0U);
+        }
+        xiaotai_ui_control_t full_ctls[16];
+        size_t full_count = 0;
+        assert(xiaotai_ui_controls(0, full_ctls, 16, &full_count, 5000U) == XIAOTAI_OK);
+        int32_t full_reject_x = -1, full_accept_x = -1;
+        for (size_t i = 0; i < full_count && i < 16; ++i) {
+            if (!strcmp(full_ctls[i].intent, "call.reject")) full_reject_x = full_ctls[i].x;
+            if (!strcmp(full_ctls[i].intent, "call.answer")) full_accept_x = full_ctls[i].x;
+        }
+        assert(full_reject_x >= 0 && full_accept_x >= 0 && full_reject_x < full_accept_x);
+
+        /* Same-id full-screen 2-button RINGING -> 2-button TALKING -> 2-button RINGING:
+         * themes that reuse layers by shape must rebuild when button ordering flips. */
+        show_and_settle(&surf, &talk_two, true);
+        full_count = 0;
+        assert(xiaotai_ui_controls(0, full_ctls, 16, &full_count, 5000U) == XIAOTAI_OK);
+        int32_t talk_mic_x = -1, talk_hangup_x = -1;
+        for (size_t i = 0; i < full_count && i < 16; ++i) {
+            if (!strcmp(full_ctls[i].intent, "call.mute")) talk_mic_x = full_ctls[i].x;
+            if (!strcmp(full_ctls[i].intent, "call.hangup")) talk_hangup_x = full_ctls[i].x;
+        }
+        assert(talk_mic_x >= 0 && talk_hangup_x > talk_mic_x);
+
+        show_and_settle(&surf, &ring_full, true);
+        full_count = 0;
+        assert(xiaotai_ui_controls(0, full_ctls, 16, &full_count, 5000U) == XIAOTAI_OK);
+        full_reject_x = -1;
+        full_accept_x = -1;
+        for (size_t i = 0; i < full_count && i < 16; ++i) {
+            if (!strcmp(full_ctls[i].intent, "call.reject")) full_reject_x = full_ctls[i].x;
+            if (!strcmp(full_ctls[i].intent, "call.answer")) full_accept_x = full_ctls[i].x;
+        }
+        assert(full_reject_x >= 0 && full_accept_x >= 0 && full_reject_x < full_accept_x);
+
+        /* Single-button DIALING keeps hangup horizontally centered. */
+        show_and_settle(&surf, &dial_view, true);
+        full_count = 0;
+        assert(xiaotai_ui_controls(0, full_ctls, 16, &full_count, 5000U) == XIAOTAI_OK);
+        int32_t dial_mid = -1;
+        for (size_t i = 0; i < full_count && i < 16; ++i) {
+            if (!strcmp(full_ctls[i].intent, "call.hangup"))
+                dial_mid = full_ctls[i].x + (int32_t)full_ctls[i].width / 2;
+        }
+        assert(dial_mid >= (int32_t)width / 2 - 4 && dial_mid <= (int32_t)width / 2 + 4);
+
         const xiaotai_view_t ring = {
             .kind = XIAOTAI_VIEW_CALL, .layer = XIAOTAI_LAYER_OVERLAY, .id = "call.incoming",
-            .title = "语音通话", .subtitle = "妈妈", .status = "语音来电", .emotion = "ringing",
-            .actions = incoming, .action_count = 2,
+            .title = "视频通话", .subtitle = "妈妈", .text = "接听后对方可见画面", .status = "视频来电",
+            .emotion = "ringing", .actions = incoming, .action_count = 2,
         };
         xiaotai_view_t talk = views[1];
         talk.id = "ai.talk";
-        atomic_store(&surf.watch_ring, true);
+        if (width == 320 && height == 240) atomic_store(&surf.watch_ring, true);
         show_and_settle(&surf, &talk, true);
+        if (is_lcd_kit) {
+            atomic_store(&surf.incoming_call_checked, 0U);
+            atomic_store(&surf.incoming_card_height, 0);
+            atomic_store(&surf.check_incoming_call, true);
+        }
         show_and_settle(&surf, &ring, true);
+        if (is_lcd_kit) {
+            atomic_store(&surf.check_incoming_call, false);
+            assert(atomic_load(&surf.incoming_call_checked) > 0U);
+            const int min_card_h = width == 320 ? 220 : width == 480 ? 290 : 440;
+            assert(atomic_load(&surf.incoming_card_height) >= min_card_h);
+        }
         assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
         assert(!strcmp(info.page, talk.id) && !strcmp(info.overlay, ring.id));
-        const uint32_t shown = info.shown;
-        const unsigned start = atomic_load(&surf.ringing_frames);
-        assert(start > 0);
-        xiaotai_delay_ms(560);
-        const unsigned frames = atomic_load(&surf.ringing_frames) - start;
-        printf("ringing: dirty frames in 560 ms = %u\n", frames);
-        assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
-        assert(info.shown == shown && !strcmp(info.overlay, ring.id));
-        assert(frames <= 2); /* settle and at most one elapsed-time update */
+        if (width == 320 && height == 240) {
+            const uint32_t shown = info.shown;
+            const unsigned start = atomic_load(&surf.ringing_frames);
+            assert(start > 0);
+            xiaotai_delay_ms(560);
+            const unsigned frames = atomic_load(&surf.ringing_frames) - start;
+            printf("ringing: dirty frames in 560 ms = %u\n", frames);
+            assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
+            assert(info.shown == shown && !strcmp(info.overlay, ring.id));
+            assert(frames <= 2); /* settle and at most one elapsed-time update */
+        }
         xiaotai_ui_control_t controls[16];
         size_t count = 0;
         assert(xiaotai_ui_controls(0, controls, 16, &count, 5000U) == XIAOTAI_OK);
-        bool answer = false, reject = false;
+        int32_t ov_reject_x = -1, ov_accept_x = -1;
         for (size_t i = 0; i < count && i < 16; ++i) {
-            answer |= !strcmp(controls[i].intent, "call.answer");
-            reject |= !strcmp(controls[i].intent, "call.reject");
+            if (!strcmp(controls[i].intent, "call.answer")) ov_accept_x = controls[i].x;
+            if (!strcmp(controls[i].intent, "call.reject")) ov_reject_x = controls[i].x;
         }
-        assert(answer && reject);
+        assert(ov_reject_x >= 0 && ov_accept_x >= 0 && ov_reject_x < ov_accept_x);
     }
     xiaotai_ui_reset();
     xiaotai_framework_reset();
@@ -577,6 +782,7 @@ int main(void)
     xiaotai_ui_set_tz_offset_min(480);
 
     verify_resolution(320, 240, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD320_NAME, true);
+    verify_resolution(480, 320, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD480_NAME, true);
     verify_resolution(800, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD480_NAME, true);
     verify_resolution(368, 448, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(360, 360, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);

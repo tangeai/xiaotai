@@ -320,12 +320,16 @@ static void expressions(void)
     tap(control("companion.face.preview", 1));
     expect("face.preview");
     assert(!strcmp(page()->emotion, "happy") && posts == before);
+    control_t back = control("companion.nav.back", 0);
     control_t apply = control("companion.face.apply", 1);
     snap.call.state = XIAOTAI_UI_CALL_RINGING;
     snap.call.generation = 22;
     refresh();
     expect("call.incoming");
-    tap(apply);
+    /* Tapping underlying face.preview controls away from the full-height
+     * incoming-call buttons must neither bleed through nor dismiss the call. */
+    tap((control_t){.x = back.x + 2, .y = back.y + back.height / 2});
+    tap((control_t){.x = apply.x + apply.width - 2, .y = apply.y + apply.height / 2});
     expect("call.incoming");
     assert(posts == before);
     snap.call.state = XIAOTAI_UI_CALL_IDLE;
@@ -430,10 +434,23 @@ static void calls(void)
     refresh();
     expect("call.incoming");
     assert(ui_display_at(0)->scene.overlay.present);
+    assert(ui_display_at(0)->scene.overlay.view.actions[1].role == XIAOTAI_ROLE_BACK);
     tap((control_t){.x = 1, .y = 1});
+    tap((control_t){.x = width - 1, .y = height - 1});
     expect("call.incoming");
     assert(posts == before);
     control_t answer = control("companion.call.answer", 0);
+    control_t reject = control("companion.call.reject", 1);
+    assert(reject.x + reject.width <= answer.x);
+    /* Hybrid touch+key boards still accept physical UI_BACK / UI_CONFIRM on incoming overlay. */
+    assert(!xiaotai_intent_post(XIAOTAI_INTENT_UI_BACK, NULL));
+    fence(false);
+    step();
+    sent(before++, XIAOTAI_UI_REJECT, 71);
+    assert(!xiaotai_intent_post(XIAOTAI_INTENT_UI_CONFIRM, NULL));
+    fence(false);
+    step();
+    sent(before++, XIAOTAI_UI_ANSWER, 71);
     touch(answer, true);
     snap.call.state = XIAOTAI_UI_CALL_IDLE;
     refresh();
@@ -733,6 +750,13 @@ static void reject_by_back(void)
     fence(false);
     step();
     sent(before, XIAOTAI_UI_REJECT, 81);
+    snap.call = (xiaotai_ui_call_t){.state = XIAOTAI_UI_CALL_RINGING, .generation = 82};
+    refresh();
+    expect("call.incoming");
+    assert(!xiaotai_intent_post(XIAOTAI_INTENT_UI_CONFIRM, NULL));
+    fence(false);
+    step();
+    sent(before + 1, XIAOTAI_UI_ANSWER, 82);
 }
 
 static void run(uint16_t w, uint16_t h, bool has_touch)
