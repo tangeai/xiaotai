@@ -22,7 +22,8 @@ SDK_UNITS = (
     *(f"apps/watch/log_config/lib_{name}_config"
       for name in ("system", "driver", "update", "btctrler", "btstack")),
 )
-PORT_UNITS = ("byle/log", "byle/time", "byle/mem", "byle/task", "byle/sync", "byle/ble_rx", "common/log_gate")
+PORT_UNITS = ("byle/log", "byle/time", "byle/mem", "byle/task", "byle/sync", "byle/ble_rx",
+              "byle/uart_tx", "common/log_gate")
 
 
 def require(ok, message):
@@ -198,7 +199,8 @@ def inspect_elf(tools, out):
                             # LTO inlines time and log setup. First sample, then pass the
                             # callback to the timer before creating either worker.
                             ("app_main", ("sample_time", "sample_time", "usr_timer_add",
-                                          "reap", "output_task", "byle_ble_rx_check", "byle_log_write")),
+                                          "reap", "output_task", "byle_ble_rx_check",
+                                          "byle_uart_tx_check", "byle_log_write")),
                             ("sample_time", ("xiaotai_time_us",))):
         _, label, rest = asm.partition("\n" + caller + ":\n")
         body = rest.split("\n\n", 1)[0]
@@ -206,8 +208,13 @@ def inspect_elf(tools, out):
         require(label and caller in values and tuple(n for n in refs if n in targets) == targets,
                 f"Unexpected startup path at {caller}")
     # A retained function pointer also produces a reference. Require direct
-    # calls to the receiver in the final LTO image, including both fragments.
-    for caller, expected in (("app_main", ("byle_ble_rx_check",)),
+    # calls to both diagnostics and their queue operations in the LTO image.
+    for caller, expected in (("app_main", ("byle_ble_rx_check", "byle_uart_tx_check")),
+                             ("byle_uart_tx_check", ("cbuf_init", "tx_check_frames")),
+                             ("tx_check_frames", ("cbuf_write",) * 4 +
+                              ("byle_tx_read", "byle_tx_finish", "byle_tx_read",
+                               "byle_tx_read", "byle_tx_finish")),
+                             ("byle_tx_read", ("cbuf_get_data_len", "cbuf_read")),
                              ("byle_ble_rx_check", ("byle_ble_rx_feed", "byle_ble_rx_feed",
                                                     "byle_ble_rx_take", "byle_ble_rx_take"))):
         _, label, rest = asm.partition("\n" + caller + ":\n")

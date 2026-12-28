@@ -8,3 +8,6 @@ bool byle_time_init(void);
 
 /* Offline A040 receiver check only. Does not publish a BLE capability. */
 bool byle_ble_rx_check(void);
+
+/* Offline queue exercise only. Never opens a UART. */
+bool byle_uart_tx_check(void);
