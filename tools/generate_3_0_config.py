@@ -12,12 +12,12 @@ P1–P7 规则查兼容，再生成构建输入：
 ESP-IDF 工程把它设成 PROJECT_VER，主机样例直接用头文件里的宏。
 
 生成结果只取决于两份清单和 port/include/xiaotai/needs.h，换行一律 LF、不写时间和本机路径，
-所以 Windows 和 Linux 上生成的字节相同。生成文件提交进仓库；--check 只比对不写，用来拦手改
-和清单改了忘记重新生成。两种模式都核对固件工程的 main 组件：它要的 3.0 组件必须都在生成的
+所以 Windows 和 Linux 上生成的字节相同。--all --check 比对已提交的生成文件，并在内存中为
+共享工程的每块登记板生成默认产品配置。两种模式都核对固件工程的 main 组件：它要的 3.0 组件必须都在生成的
 组件表里（可选的 TiRTC 后端除外），板子给不起的层 main 不能去要。
 
   python tools/generate_3_0_config.py --board B [--variant NAME] --product P --out DIR [--check]
-  python tools/generate_3_0_config.py --all [--check]    # 仓库里登记的全部目标
+  python tools/generate_3_0_config.py --all [--check]    # 只在检查时包含共享工程
 
 只用 Python 标准库，Windows PowerShell 和 Linux/WSL 都能直接跑。"""
 from __future__ import annotations
@@ -49,7 +49,7 @@ VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9
 BUILD_DEV = 0
 BUILD_RELEASE = 1000
 
-# 仓库里由生成器管的目标：(板清单, 产品清单, 生成目录)。
+# 只列入提交生成文件的目标：(板清单, 产品清单, 生成目录)。共享工程按登记表发现。
 COMPANION = board_registry.COMPANION
 LEGACY_TARGETS = (
     *((board, COMPANION, project + "/generated") for board, project in board_registry.LEGACY_PROJECTS.items()),
@@ -701,6 +701,16 @@ def run(root: Path, board: Path, product: Path, out: Path, check: bool, *, tirtc
     return drift
 
 
+def check_shared(root: Path, board: Path, product: Path) -> list[str]:
+    """共享工程没有可供比对的固定生成目录，逐板验证生成结果，不写入工程。"""
+    files = render(root, board, product)
+    drift = main_component_drift(root, board)
+    for name in (HEADER_NAME, CMAKE_NAME, "xiaotai_board_gen.c"):
+        if not files.get(name):
+            drift.append(f"{name}: 共享工程缺少生成内容")
+    return drift
+
+
 def utf8_output() -> None:
     """Redirected Windows streams can use a code page narrower than valid paths."""
     for stream in (sys.stdout, sys.stderr):
@@ -714,24 +724,38 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--variant", help="选择板卡变体，省略时使用默认变体")
     parser.add_argument("--product", type=Path)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--all", action="store_true", help="处理仓库里登记的全部目标")
-    parser.add_argument("--check", action="store_true", help="只比对已提交的生成文件，不写")
+    parser.add_argument("--all", action="store_true", help="处理已提交的生成目标，检查时还包含共享工程板")
+    parser.add_argument("--check", action="store_true", help="只检查，不写文件")
     parser.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     root = args.root.resolve()
     if args.all:
         if args.variant is not None:
             parser.error("--variant 只能用于单板生成")
-        jobs = [(root / b, root / p, root / o) for b, p, o in TARGETS]
+        jobs = [(Path(b).parent.name, root / b, root / p, root / o) for b, p, o in TARGETS]
+        if args.check:
+            try:
+                boards = board_registry.load_boards(root)
+            except board_registry.ManifestError as exc:
+                print(f"FAIL 板卡登记表: {exc}")
+                return 1
+            # The registry admits only shared projects and the native owners already in TARGETS.
+            jobs.extend((b.id, b.manifest_path, root / COMPANION, None) for b in boards
+                        if b.data["schema_version"] == 2 and b.project_dir not in board_registry.LEGACY_PROJECTS.values())
     elif args.board and args.product and args.out:
-        jobs = [(args.board, args.product, args.out)]
+        jobs = [(args.board.parent.name, args.board, args.product, args.out)]
     else:
         parser.error("要么给 --board --product --out，要么给 --all")
     failed = 0
-    for board, product, out in jobs:
-        label = f"{board.parent.name} + {product.parent.name}"
+    for name, board, product, out in jobs:
+        label = f"{name} + {product.parent.name}"
         try:
-            drift = run(root, board, product, out, args.check, variant=args.variant)
+            if out is None:
+                drift = check_shared(root, board, product)
+                status = "共享工程配置生成检查通过"
+            else:
+                drift = run(root, board, product, out, args.check, variant=args.variant)
+                status = "生成文件与清单一致" if args.check else "已生成"
         except ConfigError as exc:
             print(f"FAIL {label}: {exc}")
             failed += 1
@@ -740,7 +764,7 @@ def main(argv: list[str]) -> int:
             print(f"FAIL {label}:\n  " + "\n  ".join(drift))
             failed += 1
         else:
-            print(f"OK   {label}: {'生成文件与清单一致' if args.check else '已生成'}")
+            print(f"OK   {label}: {status}")
     print(f"{'PASS' if not failed else 'FAIL'}：{len(jobs) - failed}/{len(jobs)} 个目标")
     return 1 if failed else 0
 

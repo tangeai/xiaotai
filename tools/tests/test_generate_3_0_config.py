@@ -1762,11 +1762,81 @@ class WiringTests(unittest.TestCase):
             self.assertIn(text, code)
 
 
+class DeclarativeBoardTests(unittest.TestCase):
+    """AC-01: exercise the real entry points without writing to the checkout."""
+
+    def test_one_manifest_registers_and_stages_a_new_s3(self):
+        from firmware import external_project
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "repo"
+            for name in ("tools/build.py", "tools/build_3_0.py", "tools/generate_3_0_config.py",
+                         gen.VERSION_FILE, gen.NEEDS_HEADER, gen.COMPANION, "product/interaction/profiles.json"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO / name, root / name)
+            for name in ("tools/firmware", "boards/schema", "firmware/esp-idf/app",
+                         "firmware/esp-idf/common/chips/esp32s3", *(Path(o).parent for _, _, o in gen.TARGETS)):
+                shutil.copytree(REPO / name, root / name, ignore=shutil.ignore_patterns("__pycache__", "build"))
+
+            def cli(script, *args, expected=0):
+                result = subprocess.run([sys.executable, "-B", "tools/" + script, *args], cwd=root,
+                                        env=dict(os.environ, XIAOTAI_BUILD_PROFILE="dev"),
+                                        capture_output=True, encoding="utf-8")
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                return result.stdout
+
+            def snapshot():
+                return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+            before = snapshot()
+            board = external_project.scaffold("touch")
+            board.update(id="acme-panel", vendor="Acme", model="Panel", status="bring-up")
+            board["capabilities"].append("aec")
+            manifest = Path("boards/acme/panel/board.json")
+            (root / manifest).parent.mkdir(parents=True)
+            (root / manifest).write_text(json.dumps(board), encoding="utf-8")
+            self.assertIn(board["id"], cli("build.py", "--list-boards"))
+            self.assertIn("validated 1 board manifests", cli("build.py", "--validate"))
+            if find_spec("jsonschema"):
+                self.assertEqual(json.loads(cli("build.py", "--validate-only", "--json")), [])
+            command = cli("build.py", "--board", board["id"], "--dry-run", "--tirtc-dir=")
+            self.assertIn("tools/build_3_0.py", command)
+            self.assertIn(str(root / manifest), command)
+            out = root.parent / "out"
+            pair = ["--board", manifest, "--product", gen.COMPANION]
+            cli("build_3_0.py", *pair, "--generate-only", "--tirtc-dir=", "--out", out)
+            generated = out / "project/generated"
+            cli("generate_3_0_config.py", *pair, "--out", generated, "--check")
+            self.assertIn('set(XIAOTAI_BOARD_DIR "boards/acme/panel")', (generated / gen.CMAKE_NAME).read_text())
+            self.assertIn('.model = "acme-panel"', (generated / "xiaotai_board_gen.c").read_text())
+            self.assertIn("xiaotai_esp_app_start(", (out / "project/main/main.c").read_text())
+            self.assertIn(board["id"], cli("generate_3_0_config.py", "--all", "--check"))
+            cli("generate_3_0_config.py", "--all")
+            self.assertEqual(snapshot(), {**before, manifest: json.dumps(board).encode()})
+
+            over_budget = dict(board, resources=dict(board["resources"], ram_bytes=1024))
+            (root / manifest).write_text(json.dumps(over_budget), encoding="utf-8")
+            log = cli("generate_3_0_config.py", "--all", "--check", expected=1)
+            self.assertIn(board["id"], log)
+            self.assertIn("OVER_BUDGET", log)
+
+            board["project_dir"] = "firmware/esp-idf/unregistered"
+            (root / manifest).write_text(json.dumps(board), encoding="utf-8")
+            log = cli("generate_3_0_config.py", "--all", "--check", expected=1)
+            self.assertIn(manifest.as_posix(), log.replace("\\", "/"))
+            self.assertIn("project_dir", log)
+
+
 class RepositoryTargets(unittest.TestCase):
     def test_committed_outputs_match_manifests(self):
         code, out = quiet_main(["--all", "--check"])
         self.assertEqual(code, 0, out)
-        self.assertIn(f"PASS：{len(gen.TARGETS)}/{len(gen.TARGETS)}", out)
+        shared = [b for b in gen.board_registry.load_boards(REPO)
+                  if b.project_dir == f"firmware/{b.data['platform']}/app"]
+        for board in shared:
+            self.assertIn(f"OK   {board.id} + companion", out)
+        total = len(gen.TARGETS) + len(shared)
+        self.assertIn(f"PASS：{total}/{total}", out)
 
     def test_registered_boards_stage_the_whole_application(self):
         """登记板必须生成完整应用工程，不能悄悄换成只有首页的样例，也不能丢掉本板的分区表。"""
@@ -1774,11 +1844,9 @@ class RepositoryTargets(unittest.TestCase):
         boards = [(REPO / board, REPO / product, (REPO / generated).parent) for board, product, generated in gen.TARGETS]
         # Boards on the shared project commit no generated files; their partition table is the chip's
         # unless the board declares its own.
-        boards.extend((board, P4_PRODUCT, build.IDF / build.PROFILES[target]) for target, board in (
-            ("esp32c3", C3_BOARD),
-            ("esp32c6", REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"),
-            ("esp32s31", MOSAICO_BOARD),
-            ("esp32p4", P4_BOARD), ("esp32s3", SZPI_BOARD)))
+        boards.extend((b.manifest_path, REPO / gen.COMPANION, build.IDF / build.PROFILES[b.data["target"]])
+                      for b in gen.board_registry.load_boards(REPO)
+                      if b.project_dir == gen.board_registry.GENERIC_APP and "display" in b.data["capabilities"])
         for board, product, source in boards:
             data = gen.read_json(board)
             if data["platform"] != "esp-idf":
@@ -1789,9 +1857,12 @@ class RepositoryTargets(unittest.TestCase):
                 main = (project / "main/main.c").read_text(encoding="utf-8")
                 self.assertIn("xiaotai_esp_app_start(", main)
                 self.assertNotIn("xiaotai_home_start(", main)
-                layout = data.get("wiring", {}).get("s3", {}).get("partition_layout")
-                expected = (build.product_build.S3_PARTITIONS[layout].encode("ascii") if layout
-                            else (source / "partitions.csv").read_bytes())
+                expected = (source / "partitions.csv").read_bytes()
+                for section, tables in (("s3", build.product_build.S3_PARTITIONS),
+                                        ("p4", build.product_build.P4_PARTITIONS)):
+                    layout = data.get("wiring", {}).get(section, {}).get("partition_layout")
+                    if layout:
+                        expected = tables[layout].encode("ascii")
                 self.assertEqual((project / "partitions.csv").read_bytes(), expected)
         self.assertEqual(staged, set(build.PROFILES))
 
@@ -1853,17 +1924,18 @@ class RepositoryTargets(unittest.TestCase):
 
     def test_only_a_written_profile_model_replaces_the_cloud_model(self):
         """云端型号默认是板 ID。板表写了 profile_model 才换成它，沿用 2.x 已上报的名字。"""
-        written = {}
-        for path in sorted((REPO / "boards").glob("*/*/board.json")):
-            board = gen.read_json(path)
-            if board.get("schema_version") != 2 or "wiring" not in board:
+        deployed = {"lckfb-szpi-esp32s3": "lckfb-esp32s3", "m5stack-cores3-lite": "m5stack-esp32s3-cores3-lite",
+                    "espressif-esp-mosaico-v3": "ESP-MOSAICO"}
+        for board in gen.board_registry.load_boards(REPO):
+            if board.data["schema_version"] != 2:
                 continue
-            cmake = gen.render(REPO, path, P4_PRODUCT)[gen.CMAKE_NAME].decode("utf-8")
-            for value in re.findall(r"^set\(XIAOTAI_PROFILE_MODEL (.*)\)$", cmake, re.M):
-                written[board["id"]] = value
-        self.assertEqual(written, {"lckfb-szpi-esp32s3": '"lckfb-esp32s3"',
-                                   "m5stack-cores3-lite": '"m5stack-esp32s3-cores3-lite"',
-                                   "espressif-esp-mosaico-v3": '"ESP-MOSAICO"'})
+            model = board.data.get("profile_model")
+            if board.id in deployed:
+                self.assertEqual(model, deployed.pop(board.id))
+            cmake = gen.render(REPO, board.manifest_path, REPO / gen.COMPANION)[gen.CMAKE_NAME].decode("utf-8")
+            values = re.findall(r"^set\(XIAOTAI_PROFILE_MODEL (.*)\)$", cmake, re.M)
+            self.assertEqual(values, [gen.cmake_string(model)] if model else [], board.id)
+        self.assertFalse(deployed)
 
     def test_profile_model_the_device_cannot_report_whole_is_rejected(self):
         path = REPO / "boards/lckfb/szpi-esp32s3/board.json"
@@ -2027,7 +2099,8 @@ class RepositoryTargets(unittest.TestCase):
     def test_esp_idf_profiles_declare_sntp_max_servers_at_least_two(self):
         """每份 3.0 ESP-IDF 芯片配置的 sdkconfig.defaults 均需声明 CONFIG_LWIP_SNTP_MAX_SERVERS>=2，
         与 live_start 传入 2 个 NTP 服务器匹配，避免 port/esp-idf/clock.c 拒绝启动 SNTP。"""
-        self.assertEqual(set(build.PROFILES), {"esp32c3", "esp32c6", "esp32p4", "esp32s3", "esp32s31"})
+        profiles = {path.parent.name for path in (build.IDF / "common/chips").glob("*/sdkconfig.defaults")}
+        self.assertEqual(set(build.PROFILES), profiles)
         for target, profile in sorted(build.PROFILES.items()):
             defaults = build.IDF / profile / "sdkconfig.defaults"
             with self.subTest(target=target, profile=profile):
