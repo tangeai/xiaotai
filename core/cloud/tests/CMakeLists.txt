@@ -156,3 +156,9 @@ add_test(NAME cloud_clock_bounds COMMAND "${CMAKE_COMMAND}"
     "-DINCLUDES=$<TARGET_PROPERTY:xiaotai_live_start,INCLUDE_DIRECTORIES>"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/clock_bounds.cmake")
 set_tests_properties(cloud_clock_bounds PROPERTIES LABELS cloud TIMEOUT 30)
+
+xiaotai_host_test(cloud_station_service SOURCES station_service_test.c ../assembly/live_station.c
+    INCLUDE ../assembly INCLUDE_ONLY xiaotai_live_start)
+target_compile_definitions(cloud_station_service PRIVATE XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
+xiaotai_host_test(cloud_process_lifecycle SOURCES process_lifecycle_test.c ../assembly/live_process.c
+    INCLUDE ../assembly ../../desk/companion INCLUDE_ONLY xiaotai_live_start)

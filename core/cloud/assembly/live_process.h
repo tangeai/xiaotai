@@ -16,4 +16,3 @@ typedef struct {
 } xt_process_t;
 
 int xt_live_process(const xt_process_t *hooks);
-xiaotai_err_t xt_live_install_surface(void);
