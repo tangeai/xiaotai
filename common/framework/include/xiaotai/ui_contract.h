@@ -361,6 +361,39 @@ typedef struct {
 xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out);
 xiaotai_err_t xiaotai_ui_contact(uint64_t generation, uint16_t index, xiaotai_ui_contact_t *out);
 
+/* Optional local detail selection. Only link these readers with a provider.
+ * ② assigns a nonzero opaque ID unique to a contact in its binding and
+ * channel. It survives renames, reordering and book replacement. Never
+ * reassign it to another contact or embed phone numbers, external IDs or
+ * credentials. An all-zero ID is invalid. Compare only within that binding and
+ * channel. Discard on unbind or authorization loss. Never log, persist,
+ * export or use as a dialing or authorization token. */
+enum { XIAOTAI_UI_CONTACT_DEVICE = 0, XIAOTAI_UI_CONTACT_WECHAT = 1 };
+typedef struct {
+    uint8_t opaque[16];
+} xiaotai_ui_contact_id_t;
+
+/* [any task] Nonblocking read-only copies, no I/O or retained pointers.
+ * Both use snapshot.contacts_generation and zero-based per-channel indexes.
+ * XIAOTAI_OK means contact_id copied the selected row's ID or find_contact
+ * returned its current index in the same channel. Reread details from
+ * that snapshot using contacts_generation for devices and
+ * wechat_contacts_revision for WeChat. Never fall back to a name or old index.
+ *
+ * XIAOTAI_ERR_INVALID_ARG for null pointers, zero generation, unknown or mismatched channel,
+ * out-of-range input index in the current book or an all-zero ID.
+ * XIAOTAI_ERR_BUSY on contention, XIAOTAI_ERR_INVALID_STATE for a stale
+ * generation, incomplete book or expired binding. While still bound, keep
+ * the detail open on either error and retry from a fresh snapshot next tick.
+ * Only find_contact may return XIAOTAI_ERR_NOT_FOUND, solely for confirmed
+ * absence in the current complete book for that binding and channel. Only
+ * then dismiss the detail with “联系人已移除，请重新选择”.
+ * Errors leave outputs untouched. */
+xiaotai_err_t xiaotai_ui_contact_id(uint64_t generation, uint8_t channel, uint16_t index,
+                                   xiaotai_ui_contact_id_t *out);
+xiaotai_err_t xiaotai_ui_find_contact(uint64_t generation, uint8_t channel,
+                                     const xiaotai_ui_contact_id_t *id, uint16_t *out_index);
+
 /* Independent main firmware snapshot for enabled dual-slot display products.
  * The hot snapshot leaves OTA action bits clear. */
 #define XIAOTAI_UI_OTA_SNAPSHOT_VERSION 1U

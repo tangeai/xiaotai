@@ -165,6 +165,17 @@ CHECK(XIAOTAI_UI_SETUP_SAVING == 4 && XIAOTAI_UI_SETUP_SAVE_FAILED == 5 &&
 CHECK(sizeof(((xiaotai_ui_snapshot_t *)0)->call.generation) == 8, "call generation");
 CHECK(sizeof(((xiaotai_ui_snapshot_t *)0)->binding.code) == 17, "display code");
 CHECK(sizeof(((xiaotai_ui_contact_t *)0)->name) == 65, "contact name");
+CHECK(XIAOTAI_UI_CONTACT_DEVICE == 0 && XIAOTAI_UI_CONTACT_WECHAT == 1, "contact channels");
+CHECK(sizeof(xiaotai_ui_contact_id_t) == 16 && ALIGNOF(xiaotai_ui_contact_id_t) == 1 &&
+      offsetof(xiaotai_ui_contact_id_t, opaque) == 0 &&
+      sizeof(((xiaotai_ui_contact_id_t *)0)->opaque) == 16, "opaque contact ID without padding");
+CHECK(sizeof(xiaotai_ui_contact_t) == 68 && offsetof(xiaotai_ui_contact_t, name) == 2 &&
+      offsetof(xiaotai_ui_contact_t, video_dir) == 67 &&
+      offsetof(xiaotai_ui_wechat_contact_t, name) == 4 &&
+      offsetof(xiaotai_ui_snapshot_t, wechat_contacts_revision) == (ALIGNOF(uint64_t) == 8U ? 528U : 520U),
+      "stable IDs do not extend contact rows or move the WeChat revision");
+CHECK(sizeof(&xiaotai_ui_contact_id) > 0, "contact ID reader");
+CHECK(sizeof(&xiaotai_ui_find_contact) > 0, "contact ID lookup");
 CHECK(sizeof(&xiaotai_ui_post) > 0, "local post");
 CHECK(sizeof(&xiaotai_ui_post_external) > 0, "external post");
 CHECK(sizeof(&xiaotai_ui_snapshot) > 0, "snapshot");
@@ -257,6 +268,8 @@ xiaotai_err_t xiaotai_ui_post_external(const xiaotai_ui_request_t *);
 xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *);
 xiaotai_err_t xiaotai_ui_ota_snapshot(xiaotai_ui_ota_snapshot_t *);
 xiaotai_err_t xiaotai_ui_contact(uint64_t, uint16_t, xiaotai_ui_contact_t *);
+xiaotai_err_t xiaotai_ui_contact_id(uint64_t, uint8_t, uint16_t, xiaotai_ui_contact_id_t *);
+xiaotai_err_t xiaotai_ui_find_contact(uint64_t, uint8_t, const xiaotai_ui_contact_id_t *, uint16_t *);
 xiaotai_err_t xiaotai_ui_find_device(uint64_t, const xiaotai_ui_device_id_t *, uint16_t *);
 xiaotai_err_t xiaotai_ui_room_password_local(uint64_t, xiaotai_ui_room_password_t *);
 xiaotai_err_t xiaotai_ui_settings_view(uint64_t, xiaotai_ui_settings_view_t *);
