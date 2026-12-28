@@ -56,7 +56,7 @@ static void publish_info(const companion_ui_state_t *st)
         .settings_rev = st->settings_rev,
         .network_rev = st->network_rev,
         .diag_rev = st->diag_rev,
-        .wechat_contacts_rev = st->wechat_contacts_rev,
+        .wechat_contacts_rev = st->contacts.revision,
         .recent_calls_rev = st->recent_calls_rev,
         .settings_fetches = st->settings_fetches,
         .network_fetches = st->network_fetches,
@@ -125,8 +125,7 @@ void companion_ensure_diag_cache(companion_ui_state_t *st)
 
 /* Owner-only static staging buffers to avoid torn caches on mid-fetch BUSY/INVALID_STATE
  * and avoid large stack frames under strict embedded stack budgets. */
-static xiaotai_ui_wechat_contact_t s_wx_stage[COMPANION_MAX_CONTACTS];
-static xiaotai_ui_contact_t s_dev_stage[COMPANION_MAX_CONTACTS];
+static companion_contacts_t s_contacts_stage;
 static xiaotai_ui_recent_call_t s_recent_stage[COMPANION_MAX_RECENT];
 static xiaotai_ui_room_member_t s_member_stage[COMPANION_MAX_ROOM_MEMBERS];
 
@@ -141,66 +140,65 @@ static void invalidate_dial_inputs(companion_ui_state_t *st)
     st->dial_serial = next_ticket(st->dial_serial, COMP_DIAL_SERIAL_MAX);
 }
 
-void companion_ensure_contacts_cache(companion_ui_state_t *st)
+static bool read_contact(const xiaotai_ui_snapshot_t *snap, bool wechat, uint16_t index,
+                         companion_contact_t *row)
 {
-    const uint64_t wx_rev = COMP_HAS_WECHAT ? st->snap.wechat_contacts_revision : 0;
-    if (wx_rev == 0U) {
-        st->wechat_cache_count = 0U;
-        st->wechat_contacts_rev = 0U;
-        st->wechat_book_gen = 0U;
-    } else if (wx_rev != st->wechat_contacts_rev || st->wechat_book_gen != st->snap.contacts_generation) {
-        uint16_t n = 0U;
-        const uint16_t lim = st->snap.wechat_count < COMPANION_MAX_CONTACTS
-                                 ? st->snap.wechat_count
-                                 : (uint16_t)COMPANION_MAX_CONTACTS;
-        bool ok = true;
-        for (uint16_t i = 0U; i < lim; ++i) {
-            xiaotai_ui_wechat_contact_t item = {0};
-            const xiaotai_err_t e = xiaotai_ui_wechat_contact(wx_rev, i, &item);
-            if (e == XIAOTAI_ERR_NOT_FOUND) break;
-            if (e != XIAOTAI_OK) {
-                ok = false;
-                break;
-            }
-            s_wx_stage[n++] = item;
-        }
-        if (ok) {
-            invalidate_dial_inputs(st);
-            if (n > 0U) memcpy(st->wechat_cache, s_wx_stage, (size_t)n * sizeof(st->wechat_cache[0]));
-            st->wechat_cache_count = n;
-            st->wechat_contacts_rev = wx_rev;
-            st->wechat_book_gen = st->snap.contacts_generation;
-            ++st->wechat_contacts_fetches;
-        }
+    if (!snap->contacts_generation) return false;
+    row->index = index;
+    row->wechat = wechat;
+    if (wechat) {
+        xiaotai_ui_wechat_contact_t item = {0};
+        if (!COMP_HAS_WECHAT || !snap->wechat_contacts_revision || index >= snap->wechat_count ||
+            xiaotai_ui_wechat_contact(snap->wechat_contacts_revision, index, &item)) return false;
+        companion_copy(row->name, sizeof row->name, item.name);
+        row->dir = item.reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX];
+        row->presence = COMP_PRESENCE_UNKNOWN;
+    } else {
+        xiaotai_ui_contact_t item = {0};
+        if (index >= snap->device_count || xiaotai_ui_contact(snap->contacts_generation, index, &item)) return false;
+        companion_copy(row->name, sizeof row->name, item.name);
+        row->dir = item.video_dir;
+        row->presence = companion_device_presence(&item);
     }
+    return true;
+}
 
-    const uint64_t book_gen = st->snap.contacts_generation;
-    if (book_gen == 0U) {
-        st->device_cache_count = 0U;
-        st->device_book_gen = 0U;
-    } else if (book_gen != st->device_book_gen) {
-        uint16_t n = 0U;
-        const uint16_t lim = st->snap.device_count < COMPANION_MAX_CONTACTS
-                                 ? st->snap.device_count
-                                 : (uint16_t)COMPANION_MAX_CONTACTS;
-        bool ok = true;
-        for (uint16_t i = 0U; i < lim; ++i) {
-            xiaotai_ui_contact_t item = {0};
-            const xiaotai_err_t e = xiaotai_ui_contact(book_gen, i, &item);
-            if (e == XIAOTAI_ERR_NOT_FOUND) break;
-            if (e != XIAOTAI_OK) {
-                ok = false;
-                break;
-            }
-            s_dev_stage[n++] = item;
-        }
-        if (ok) {
-            invalidate_dial_inputs(st);
-            if (n > 0U) memcpy(st->device_cache, s_dev_stage, (size_t)n * sizeof(st->device_cache[0]));
-            st->device_cache_count = n;
-            st->device_book_gen = book_gen;
-        }
+static bool current_contacts(const companion_ui_state_t *st)
+{
+    return st->contacts.generation == st->snap.contacts_generation &&
+           st->contacts.revision == (COMP_HAS_WECHAT ? st->snap.wechat_contacts_revision : 0U);
+}
+
+bool companion_ensure_contacts_cache(companion_ui_state_t *st, uint32_t offset)
+{
+    const xiaotai_ui_snapshot_t *snap = &st->snap;
+    const uint32_t wx = COMP_HAS_WECHAT ? snap->wechat_count : 0U;
+    const uint32_t total = wx + snap->device_count;
+    if (offset >= total)
+        offset = total ? (total - 1U) / COMPANION_CONTACT_PAGE_SIZE * COMPANION_CONTACT_PAGE_SIZE : 0U;
+    if (current_contacts(st) && st->contacts.offset == offset && st->contacts.total == total) return true;
+
+    /* Publish a complete page or keep the previous one, including its tickets. */
+    companion_contacts_t *next = &s_contacts_stage;
+    next->generation = snap->contacts_generation;
+    next->revision = COMP_HAS_WECHAT ? snap->wechat_contacts_revision : 0U;
+    next->offset = offset;
+    next->total = total;
+    next->count = 0;
+    for (uint32_t pos = offset; pos < total && next->count < COMPANION_CONTACT_PAGE_SIZE; ++pos) {
+        const uint16_t index = (uint16_t)(pos < wx ? pos : pos - wx);
+        if (!read_contact(snap, pos < wx, index, &next->rows[next->count])) return false;
+        ++next->count;
     }
+    if (offset < wx) ++st->wechat_contacts_fetches;
+    /* Keep an unchanged detail ticket across a subview-only refresh. A change
+     * in the offered video direction requires a fresh confirmation. */
+    if (st->overlay != COMP_OVERLAY_CONTACT || st->contacts.generation != next->generation ||
+        st->contacts.offset != offset || st->detail_row >= next->count ||
+        st->contacts.rows[st->detail_row].dir != next->rows[st->detail_row].dir)
+        invalidate_dial_inputs(st);
+    st->contacts = *next;
+    return true;
 }
 
 void companion_ensure_recent_cache(companion_ui_state_t *st)
@@ -355,6 +353,49 @@ static void update_room_context(companion_ui_state_t *st)
 }
 #endif
 
+static bool wechat_guide(const companion_ui_state_t *st)
+{
+    return st->overlay == COMP_OVERLAY_WECHAT_OPEN || st->overlay == COMP_OVERLAY_WECHAT_GUIDE ||
+           st->overlay == COMP_OVERLAY_WECHAT_WAITING;
+}
+
+static void open_wechat_guide(companion_ui_state_t *st)
+{
+    if (!wechat_guide(st)) st->overlay = COMP_OVERLAY_WECHAT_OPEN;
+}
+
+static void update_contact_overlays(companion_ui_state_t *st, bool room_active, bool view_active)
+{
+    const xiaotai_ui_snapshot_t *snap = &st->snap;
+    const bool session_active = snap->call.state != XIAOTAI_UI_CALL_IDLE ||
+                                snap->ai.state != XIAOTAI_UI_SESSION_IDLE || room_active || view_active ||
+                                snap->provisioning != XIAOTAI_UI_SETUP_OFF || snap->binding.state != XIAOTAI_UI_BOUND;
+    if (wechat_guide(st) && session_active) {
+        st->overlay = COMP_OVERLAY_NONE;
+    } else if (st->overlay == COMP_OVERLAY_WECHAT_WAITING && snap->wechat_count &&
+               snap->contacts_generation && snap->wechat_contacts_revision) {
+        st->overlay = COMP_OVERLAY_NONE;
+        companion_dismiss_overlay(st);
+        st->user_page = XIAOTAI_COMPANION_PAGE_CONTACTS;
+        /* The newly authorized contacts start on the first page. */
+        st->contacts.generation = 0;
+        st->contacts.offset = 0;
+        xiaotai_view_toast("微信授权成功", 2000U);
+    }
+    /* The public readers identify a dial target only within one book. */
+    if (st->overlay == COMP_OVERLAY_CONTACT && snap->contacts_generation != st->detail_book) {
+        st->overlay = COMP_OVERLAY_NONE;
+        xiaotai_view_toast("联系人已更新，请重新选择", 2000U);
+    }
+    /* Never project the previous peer's choices over another foreground session. */
+    if (st->overlay == COMP_OVERLAY_CONTACT &&
+        (session_active ||
+         (st->user_page != XIAOTAI_COMPANION_PAGE_HOME && st->user_page != XIAOTAI_COMPANION_PAGE_AUTO &&
+          st->user_page != XIAOTAI_COMPANION_PAGE_CONTACTS))) {
+        st->overlay = COMP_OVERLAY_NONE;
+    }
+}
+
 static void project_current_state(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
@@ -368,20 +409,7 @@ static void project_current_state(companion_ui_state_t *st)
         st->projected_call_gen = snap->call.generation;
     }
 
-    if (st->overlay == COMP_OVERLAY_CONTACT &&
-        (snap->contacts_generation != st->detail_book || snap->wechat_contacts_revision != st->detail_revision)) {
-        st->overlay = COMP_OVERLAY_NONE;
-        xiaotai_view_toast("联系人已更新，请重新选择", 2000U);
-    }
-    /* Never project the previous peer's choices over another foreground session. */
-    if (st->overlay == COMP_OVERLAY_CONTACT &&
-        (snap->provisioning != XIAOTAI_UI_SETUP_OFF || snap->binding.state != XIAOTAI_UI_BOUND ||
-         snap->call.state != XIAOTAI_UI_CALL_IDLE || snap->ai.state != XIAOTAI_UI_SESSION_IDLE ||
-         room_active || view_active ||
-         (st->user_page != XIAOTAI_COMPANION_PAGE_HOME && st->user_page != XIAOTAI_COMPANION_PAGE_AUTO &&
-          st->user_page != XIAOTAI_COMPANION_PAGE_CONTACTS))) {
-        st->overlay = COMP_OVERLAY_NONE;
-    }
+    update_contact_overlays(st, room_active, view_active);
 
     /* Priority 1: Provisioning. */
     if (snap->provisioning != XIAOTAI_UI_SETUP_OFF) {
@@ -450,7 +478,6 @@ static void project_current_state(companion_ui_state_t *st)
             companion_project_contacts(st);
             break;
         case XIAOTAI_COMPANION_PAGE_RECENT_CALLS:
-            companion_ensure_contacts_cache(st);
             companion_project_recent_calls(st);
             break;
 #if COMP_HAS_ROOM
@@ -532,31 +559,25 @@ static uint16_t dial_index(const companion_ui_state_t *st, int32_t value)
     return (uint16_t)((uint32_t)value % COMP_DIAL_ROWS);
 }
 
-static bool contact_direction(const companion_ui_state_t *st, bool wechat, uint16_t i, uint8_t *dir)
-{
-    const uint64_t book = st->snap.contacts_generation;
-    if (!book) return false;
-    if (wechat) {
-        if (st->wechat_book_gen != book || st->wechat_contacts_rev != st->snap.wechat_contacts_revision ||
-            i >= st->wechat_cache_count) return false;
-        *dir = st->wechat_cache[i].reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX];
-    } else {
-        if (st->device_book_gen != book || i >= st->device_cache_count) return false;
-        *dir = st->device_cache[i].video_dir;
-    }
-    return true;
-}
-
-static void open_detail(companion_ui_state_t *st, bool wechat, uint16_t i)
+static void open_detail(companion_ui_state_t *st, bool wechat, uint16_t row)
 {
     if (st->overlay != COMP_OVERLAY_NONE || st->snap.call.state != XIAOTAI_UI_CALL_IDLE ||
-        !contact_direction(st, wechat, i, &st->detail_dir)) return;
+        !current_contacts(st) || row >= st->contacts.count || st->contacts.rows[row].wechat != wechat) return;
     invalidate_dial_inputs(st);
-    st->detail_wechat = wechat;
-    st->detail_index = i;
+    st->detail_row = row;
     st->detail_book = st->snap.contacts_generation;
-    st->detail_revision = st->snap.wechat_contacts_revision;
     st->overlay = COMP_OVERLAY_CONTACT;
+}
+
+static void turn_contacts_page(companion_ui_state_t *st, bool forward, int32_t value)
+{
+    const companion_contacts_t *page = &st->contacts;
+    if (st->active_page != XIAOTAI_COMPANION_PAGE_CONTACTS || st->overlay != COMP_OVERLAY_NONE ||
+        !current_contacts(st) || dial_index(st, value) != 0U) return;
+    if (forward ? page->offset + page->count >= page->total : !page->offset) return;
+    const uint32_t offset = forward ? page->offset + COMPANION_CONTACT_PAGE_SIZE
+                                    : page->offset - COMPANION_CONTACT_PAGE_SIZE;
+    if (!companion_ensure_contacts_cache(st, offset)) xiaotai_view_toast("联系人暂不可用，请重试", 2000U);
 }
 
 static void open_phone(companion_ui_state_t *st)
@@ -568,51 +589,46 @@ static void open_phone(companion_ui_state_t *st)
         return;
     }
     if (!count) {
-        st->overlay = COMP_OVERLAY_WECHAT_GUIDE;
+        open_wechat_guide(st);
     } else if (count > 1) {
         st->user_page = XIAOTAI_COMPANION_PAGE_CONTACTS;
     } else {
-        companion_ensure_contacts_cache(st);
-        open_detail(st, wechat != 0, 0);
+        if (companion_ensure_contacts_cache(st, 0)) open_detail(st, wechat != 0, 0);
         if (st->overlay == COMP_OVERLAY_NONE) xiaotai_view_toast("联系人暂不可用，请重试", 2000U);
     }
 }
 
-static bool dial_peer(companion_ui_state_t *st, bool wechat, uint16_t i, bool video)
+static bool dial_peer(companion_ui_state_t *st, const companion_contact_t *row, bool video)
 {
-    uint8_t dir;
-    if (!contact_direction(st, wechat, i, &dir)) return false;
-    const companion_presence_t presence = wechat ? COMP_PRESENCE_UNKNOWN : companion_device_presence(&st->device_cache[i]);
-    const uint8_t action = companion_dial_action(st->snap.actions, wechat, presence, video, dir);
-    return action && companion_post_action(action, st->snap.contacts_generation, i, 0, NULL) == XIAOTAI_OK;
+    const uint8_t action = companion_dial_action(st->snap.actions, row->wechat, row->presence, video, row->dir);
+    return action && companion_post_action(action, st->snap.contacts_generation, row->index, 0, NULL) == XIAOTAI_OK;
 }
 
 static void dial_detail(companion_ui_state_t *st, int32_t value, bool video)
 {
-    const xiaotai_ui_snapshot_t *snap = &st->snap;
-    if (st->overlay != COMP_OVERLAY_CONTACT || snap->call.state != XIAOTAI_UI_CALL_IDLE ||
-        dial_index(st, value) != st->detail_index || snap->contacts_generation != st->detail_book ||
-        snap->wechat_contacts_revision != st->detail_revision) return;
-    if (dial_peer(st, st->detail_wechat, st->detail_index, video)) st->overlay = COMP_OVERLAY_NONE;
+    if (st->overlay != COMP_OVERLAY_CONTACT || st->snap.call.state != XIAOTAI_UI_CALL_IDLE ||
+        dial_index(st, value) != st->detail_row || st->snap.contacts_generation != st->detail_book ||
+        !current_contacts(st) || st->detail_row >= st->contacts.count) return;
+    if (dial_peer(st, &st->contacts.rows[st->detail_row], video)) st->overlay = COMP_OVERLAY_NONE;
     else xiaotai_view_toast("暂不可呼叫", 2000U);
 }
 
+/* Shortcuts and recent calls refer to global indices, independent of the page. */
 static bool quick_call(companion_ui_state_t *st)
 {
     if (!st->snap.wechat_count) {
-        st->overlay = COMP_OVERLAY_WECHAT_GUIDE;
+        open_wechat_guide(st);
         return true;
     }
-    companion_ensure_contacts_cache(st);
-    uint8_t dir;
-    if (!contact_direction(st, true, 0, &dir)) return false;
-    const bool video = companion_dial_action(st->snap.actions, true, COMP_PRESENCE_UNKNOWN, true, dir) != 0;
-    return dial_peer(st, true, 0, video);
+    companion_contact_t *row = &s_contacts_stage.rows[0];
+    if (!read_contact(&st->snap, true, 0, row)) return false;
+    const bool video = companion_dial_action(st->snap.actions, true, row->presence, true, row->dir) != 0;
+    return dial_peer(st, row, video);
 }
 
 static bool handle_navigation(companion_ui_state_t *st, const char *n)
 {
-    const bool leaving_form = st->user_page == XIAOTAI_COMPANION_PAGE_ROOM_INVITE;
+    const xiaotai_companion_ui_page_t previous = st->user_page;
     if (!strcmp(n, COMP_INTENT_ABOUT) || !strcmp(n, COMP_INTENT_FACES)) {
         if (st->active_page != XIAOTAI_COMPANION_PAGE_MENU) return true;
         st->menu = !strcmp(n, COMP_INTENT_ABOUT) ? MENU_ABOUT : MENU_FACES;
@@ -650,7 +666,10 @@ static bool handle_navigation(companion_ui_state_t *st, const char *n)
     } else {
         return false;
     }
-    if (leaving_form && st->user_page != XIAOTAI_COMPANION_PAGE_ROOM_INVITE) clear_invite_buffers(st);
+    if (previous != st->user_page) {
+        if (previous == XIAOTAI_COMPANION_PAGE_ROOM_INVITE) clear_invite_buffers(st);
+        if (wechat_guide(st)) st->overlay = COMP_OVERLAY_NONE;
+    }
     return true;
 }
 
@@ -966,7 +985,7 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
             st->user_page = XIAOTAI_COMPANION_PAGE_HOME;
         }
     } else if (strcmp(n, COMP_INTENT_CALL_WECHAT_GUIDE) == 0) {
-        st->overlay = COMP_OVERLAY_WECHAT_GUIDE;
+        open_wechat_guide(st);
     } else if (strcmp(n, COMP_INTENT_CALL_QUICK) == 0) {
         if (st->active_page == XIAOTAI_COMPANION_PAGE_HOME && st->overlay == COMP_OVERLAY_NONE &&
             snap->call.state == XIAOTAI_UI_CALL_IDLE && a->value > 0 && (uint32_t)a->value == st->quick_ticket &&
@@ -983,12 +1002,15 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
             ridx < st->recent_cache_count && st->recent_cache[ridx].contact_index_valid &&
             st->recent_book_gen != 0U) {
             const xiaotai_ui_recent_call_t *rc = &st->recent_cache[ridx];
+            companion_contact_t *row = &s_contacts_stage.rows[0];
             if (st->recent_book_gen != snap->contacts_generation ||
-                !dial_peer(st, rc->is_wechat, rc->contact_index, rc->video))
+                !read_contact(snap, rc->is_wechat, rc->contact_index, row) || !dial_peer(st, row, rc->video))
                 xiaotai_view_toast("暂不可呼叫", 2000U);
         }
+    } else if (!strcmp(n, COMP_INTENT_CONTACTS_NEXT) || !strcmp(n, COMP_INTENT_CONTACTS_PREV)) {
+        turn_contacts_page(st, !strcmp(n, COMP_INTENT_CONTACTS_NEXT), a->value);
     } else if (strcmp(n, COMP_INTENT_CONTACTS_REFRESH) == 0) {
-        invalidate_dial_inputs(st);
+        if (st->overlay != COMP_OVERLAY_CONTACT) invalidate_dial_inputs(st);
         (void)companion_post_action(XIAOTAI_UI_CONTACTS_REFRESH, 0U, 0U, 0U, NULL);
         xiaotai_view_toast("正在刷新联系人…", 0U);
 #if COMP_HAS_LIVE_VIEW
@@ -1079,7 +1101,7 @@ static const char *const k_intents[] = {
 #endif
     COMP_INTENT_CALL_ANSWER, COMP_INTENT_CALL_REJECT, COMP_INTENT_CALL_HANGUP,
     COMP_INTENT_CALL_MIC_TOGGLE, COMP_INTENT_CALL_CAM_TOGGLE, COMP_INTENT_CALL_ROTATE,
-    COMP_INTENT_CONTACTS_REFRESH,
+    COMP_INTENT_CONTACTS_REFRESH, COMP_INTENT_CONTACTS_PREV, COMP_INTENT_CONTACTS_NEXT,
 #if COMP_HAS_ROOM
     COMP_INTENT_ROOM_CREATE_OPEN, COMP_INTENT_ROOM_CREATE_PROT, COMP_INTENT_ROOM_JOIN_ASSIGNED,
     COMP_INTENT_ROOM_INVITE_CODE, COMP_INTENT_ROOM_INVITE_PASS, COMP_INTENT_ROOM_INVITE_SUBMIT,
@@ -1149,6 +1171,7 @@ static void companion_app_foreground(bool foreground)
     if (foreground) {
         (void)xiaotai_companion_ui_sync();
     } else {
+        if (wechat_guide(&s_state)) s_state.overlay = COMP_OVERLAY_NONE;
         if (s_state.ptt_generation) (void)release_ptt(&s_state);
         xiaotai_key_gesture_cancel_room_hold(&s_state.key_state);
         clear_invite_buffers(&s_state);
@@ -1250,7 +1273,7 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
      * button instead opens the appropriate contact picker (#759). */
     if (COMP_HAS_WECHAT && ctx == XIAOTAI_KEY_CTX_IDLE && ev->key == XIAOTAI_KEY_ID_CALL && short_press) {
         const bool handled = quick_call(st);
-        if (st->overlay == COMP_OVERLAY_WECHAT_GUIDE) project_current_state(st);
+        if (wechat_guide(st)) project_current_state(st);
         return handled;
     }
     for (size_t i = 0; i < sizeof key_routes / sizeof key_routes[0]; ++i) {

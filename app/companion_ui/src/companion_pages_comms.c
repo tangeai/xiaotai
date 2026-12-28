@@ -7,11 +7,18 @@
 
 void companion_project_detail(companion_ui_state_t *st)
 {
-    const bool wechat = st->detail_wechat;
-    const uint16_t i = st->detail_index;
-    const char *name = wechat ? st->wechat_cache[i].name : st->device_cache[i].name;
-    const companion_presence_t presence = wechat ? COMP_PRESENCE_UNKNOWN : companion_device_presence(&st->device_cache[i]);
-    const int32_t ticket = companion_dial_value(st->dial_serial, i);
+    const companion_contacts_t *page = &st->contacts;
+    if (st->active_page != XIAOTAI_COMPANION_PAGE_CONTACTS)
+        (void)companion_ensure_contacts_cache(st, page->offset);
+    if (st->detail_row >= page->count) {
+        st->overlay = COMP_OVERLAY_NONE;
+        companion_dismiss_overlay(st);
+        return;
+    }
+    const companion_contact_t *row = &page->rows[st->detail_row];
+    const bool wechat = row->wechat;
+    const companion_presence_t presence = row->presence;
+    const int32_t ticket = companion_dial_value(st->dial_serial, st->detail_row);
     static xiaotai_view_item_t items[2];
     static const xiaotai_view_action_t back = {
         .label = "返回", .icon = XIAOTAI_ICON_BACK, .intent = COMP_INTENT_OVERLAY_DISMISS, .role = XIAOTAI_ROLE_BACK,
@@ -21,15 +28,16 @@ void companion_project_detail(companion_ui_state_t *st)
         items[count++] = (xiaotai_view_item_t){
             .label = "语音通话", .intent = COMP_INTENT_DETAIL_AUDIO, .value = ticket,
         };
-    if (companion_dial_action(st->snap.actions, wechat, presence, true, st->detail_dir))
+    if (companion_dial_action(st->snap.actions, wechat, presence, true, row->dir))
         items[count++] = (xiaotai_view_item_t){
-            .label = companion_mode_label(st->detail_dir, true), .intent = COMP_INTENT_DETAIL_VIDEO, .value = ticket,
+            .label = companion_mode_label(row->dir, true), .intent = COMP_INTENT_DETAIL_VIDEO, .value = ticket,
         };
     if (!count)
         items[count++] = (xiaotai_view_item_t){.label = "暂不可呼叫", .state = XIAOTAI_STATE_DISABLED};
     const xiaotai_view_t view = {
         .kind = XIAOTAI_VIEW_LIST, .layer = XIAOTAI_LAYER_OVERLAY, .display = st->cfg.display,
-        .id = "contact.detail", .title = name[0] ? name : "联系人", .status = presence == COMP_PRESENCE_OFFLINE ? "离线" : NULL,
+        .id = "contact.detail", .title = row->name[0] ? row->name : "联系人",
+        .status = presence == COMP_PRESENCE_OFFLINE ? "离线" : NULL,
         .items = items, .item_count = count, .actions = &back, .action_count = 1U,
     };
     companion_show_overlay(st, &view);
@@ -37,83 +45,59 @@ void companion_project_detail(companion_ui_state_t *st)
 
 void companion_project_contacts(companion_ui_state_t *st)
 {
-    companion_ensure_contacts_cache(st);
-    const xiaotai_ui_snapshot_t *snap = &st->snap;
-    static xiaotai_view_item_t items[XIAOTAI_VIEW_ITEMS_MAX];
-    static xiaotai_view_action_t actions[4];
-    static char device_details[COMPANION_MAX_CONTACTS][24];
-    memset(items, 0, sizeof items);
-    memset(actions, 0, sizeof actions);
-
-    size_t count = 0U;
-    if (COMP_HAS_WECHAT && st->wechat_cache_count == 0U && snap->wechat_count == 0U) {
+    const companion_contacts_t *page = &st->contacts;
+    const bool ready = companion_ensure_contacts_cache(st, page->offset);
+    static xiaotai_view_item_t items[COMPANION_CONTACT_PAGE_SIZE + 3U];
+    _Static_assert(sizeof items / sizeof items[0] <= XIAOTAI_VIEW_ITEMS_MAX, "contact rows and navigation");
+    static const xiaotai_view_action_t actions[] = {
+        {.label = "最近通话", .icon = XIAOTAI_ICON_CLOCK, .intent = COMP_INTENT_NAV_RECENT},
+        {.label = "刷新", .icon = XIAOTAI_ICON_REFRESH, .intent = COMP_INTENT_CONTACTS_REFRESH},
+        {.label = "返回", .icon = XIAOTAI_ICON_BACK, .intent = COMP_INTENT_NAV_BACK, .role = XIAOTAI_ROLE_BACK},
+    };
+    size_t count = 0;
+    if (COMP_HAS_WECHAT && !st->snap.wechat_count && !page->offset) {
         items[count++] = (xiaotai_view_item_t){
-            .label = "微信联系人(未授权)",
-            .detail = "点击查看绑定引导",
-            .intent = COMP_INTENT_CALL_WECHAT_GUIDE,
-            .icon = XIAOTAI_ICON_PHONE,
+            .label = "微信联系人(未授权)", .detail = "点击查看绑定引导",
+            .intent = COMP_INTENT_CALL_WECHAT_GUIDE, .icon = XIAOTAI_ICON_PHONE,
         };
-    } else if (COMP_HAS_WECHAT) {
-        for (uint16_t i = 0U; i < st->wechat_cache_count && count < XIAOTAI_VIEW_ITEMS_MAX; ++i) {
-            const xiaotai_ui_wechat_contact_t *wc = &st->wechat_cache[i];
-            items[count++] = (xiaotai_view_item_t){
-                .label = wc->name[0] ? wc->name : "微信联系人",
-                .detail = "微信",
-                .intent = COMP_INTENT_CALL_WECHAT,
-                .value = companion_dial_value(st->dial_serial, i),
-                .icon = XIAOTAI_ICON_PHONE,
-            };
-        }
     }
-
-    for (uint16_t i = 0U; i < st->device_cache_count && count < XIAOTAI_VIEW_ITEMS_MAX; ++i) {
-        const xiaotai_ui_contact_t *dc = &st->device_cache[i];
-        const companion_presence_t presence = companion_device_presence(dc);
-        const char *st_text = presence == COMP_PRESENCE_UNKNOWN ? "设备" :
-                              presence == COMP_PRESENCE_ONLINE ? "设备在线" : "设备离线";
-        companion_copy(device_details[i], sizeof device_details[i], st_text);
+    for (uint16_t i = 0; ready && i < page->count; ++i) {
+        const companion_contact_t *row = &page->rows[i];
+        const bool offline = row->presence == COMP_PRESENCE_OFFLINE;
         items[count++] = (xiaotai_view_item_t){
-            .label = dc->name[0] ? dc->name : "设备联系人",
-            .detail = device_details[i],
-            .intent = COMP_INTENT_CALL_DEVICE,
+            .label = row->name[0] ? row->name : row->wechat ? "微信联系人" : "设备联系人",
+            .detail = row->wechat ? "微信" : offline ? "设备离线" :
+                      row->presence == COMP_PRESENCE_ONLINE ? "设备在线" : "设备",
+            .intent = row->wechat ? COMP_INTENT_CALL_WECHAT : COMP_INTENT_CALL_DEVICE,
             .value = companion_dial_value(st->dial_serial, i),
-            .icon = XIAOTAI_ICON_CONTACTS,
-            .state = presence == COMP_PRESENCE_OFFLINE ? (uint8_t)XIAOTAI_STATE_DISABLED : 0U,
+            .icon = row->wechat ? XIAOTAI_ICON_PHONE : XIAOTAI_ICON_CONTACTS,
+            .state = offline ? XIAOTAI_STATE_DISABLED : 0U,
         };
     }
+    if (!ready || !count)
+        items[count++] = (xiaotai_view_item_t){.label = ready ? "暂无联系人" : "联系人加载中…"};
 
-    if (count == 0U) {
-        items[count++] = (xiaotai_view_item_t){.label = "暂无联系人"};
+    /* A new page identity resets the theme scroller as well as keyboard focus. */
+    char id[24];
+    if (page->offset) snprintf(id, sizeof id, "contacts.%lu", (unsigned long)page->offset);
+    char status[24] = {0};
+    if (ready && page->total > COMPANION_CONTACT_PAGE_SIZE) {
+        snprintf(status, sizeof status, "%lu/%lu", (unsigned long)(page->offset / COMPANION_CONTACT_PAGE_SIZE + 1U),
+                 (unsigned long)((page->total - 1U) / COMPANION_CONTACT_PAGE_SIZE + 1U));
+        /* Focusable rows work with both pointer input and NEXT / CONFIRM. */
+        const int32_t ticket = companion_dial_value(st->dial_serial, 0);
+        if (page->offset)
+            items[count++] = (xiaotai_view_item_t){.label = "上一页", .intent = COMP_INTENT_CONTACTS_PREV,
+                                                   .icon = XIAOTAI_ICON_PREVIOUS, .value = ticket};
+        if (page->offset + page->count < page->total)
+            items[count++] = (xiaotai_view_item_t){.label = "下一页", .intent = COMP_INTENT_CONTACTS_NEXT,
+                                                   .icon = XIAOTAI_ICON_NEXT, .value = ticket};
     }
-
-    size_t n_act = 0U;
-    actions[n_act++] = (xiaotai_view_action_t){
-        .label = "最近通话",
-        .icon = XIAOTAI_ICON_CLOCK,
-        .intent = COMP_INTENT_NAV_RECENT,
-    };
-    actions[n_act++] = (xiaotai_view_action_t){
-        .label = "刷新",
-        .icon = XIAOTAI_ICON_REFRESH,
-        .intent = COMP_INTENT_CONTACTS_REFRESH,
-    };
-    actions[n_act++] = (xiaotai_view_action_t){
-        .label = "返回",
-        .icon = XIAOTAI_ICON_BACK,
-        .intent = COMP_INTENT_NAV_BACK,
-        .role = (uint8_t)XIAOTAI_ROLE_BACK,
-    };
-
-    xiaotai_view_t view = {
-        .kind = XIAOTAI_VIEW_LIST,
-        .id = "contacts",
-        .title = "联系人通话",
-        .items = items,
-        .item_count = count,
-        .actions = actions,
-        .action_count = n_act,
-        .layer = (uint8_t)XIAOTAI_LAYER_PAGE,
-        .display = st->cfg.display,
+    const xiaotai_view_t view = {
+        .kind = XIAOTAI_VIEW_LIST, .id = page->offset ? id : "contacts", .title = "联系人通话",
+        .status = status[0] ? status : NULL,
+        .items = items, .item_count = count, .actions = actions, .action_count = sizeof actions / sizeof actions[0],
+        .layer = XIAOTAI_LAYER_PAGE, .display = st->cfg.display,
     };
     companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_CALL);
 }

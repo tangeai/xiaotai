@@ -457,7 +457,12 @@ void companion_project_confirm_overlay(companion_ui_state_t *st)
         companion_project_detail(st);
         return;
 
+    case COMP_OVERLAY_WECHAT_OPEN:
     case COMP_OVERLAY_WECHAT_GUIDE:
+    case COMP_OVERLAY_WECHAT_WAITING:
+        /* Arm only on first display, using the fresh snapshot, not the opening intent. */
+        if (st->overlay == COMP_OVERLAY_WECHAT_OPEN)
+            st->overlay = st->snap.wechat_count ? COMP_OVERLAY_WECHAT_GUIDE : COMP_OVERLAY_WECHAT_WAITING;
         view.kind = XIAOTAI_VIEW_CODE;
         view.id = "guide.wechat";
         view.title = "微信通话授权";
