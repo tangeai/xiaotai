@@ -73,7 +73,7 @@ typedef enum {
 } lua_ui_chime_result_t;
 
 /* The seven standard keys, in the order of XIAOTAI_LIVE_KEY_CAP_* in
- * live_assembly.h. KEY_BIT(k) is that very bit, so a host passes the board's
+ * live_types.h. KEY_BIT(k) is that very bit, so a host passes the board's
  * declared_keys on unchanged. */
 typedef enum { LUA_UI_KEY_MAIN, LUA_UI_KEY_VOL_UP, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_PTT, LUA_UI_KEY_CALL, LUA_UI_KEY_AUX1, LUA_UI_KEY_AUX2, LUA_UI_KEYS } lua_ui_key_t;
 #define LUA_UI_KEYS_TOLD (1U << 0)

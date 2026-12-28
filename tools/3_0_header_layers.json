@@ -73,7 +73,6 @@
     "xiaotai/json.h": "common",
     "xiaotai/json_view.h": "common",
     "xiaotai/key_gesture.h": "app",
-    "xiaotai/live_assembly.h": "common",
     "xiaotai/live_business.h": "core",
     "xiaotai/live_provider.h": "core",
     "xiaotai/live_types.h": "common",
