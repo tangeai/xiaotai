@@ -18,26 +18,25 @@ extern "C" {
  * XIAOTAI_ERR_INVALID_STATE on repeat install or after framework startup. */
 xiaotai_err_t xiaotai_live_ui_install(const xiaotai_live_display_t *display);
 
-/* [glue] L1 app/status_panel production UI application descriptor provider.
- * Wraps live_screen binding and poll/render stepping, filling *out by value
- * before xiaotai_framework_start(). Returns XIAOTAI_ERR_INVALID_ARG on NULL
- * out; errors leave *out untouched. */
+/* [glue] app/status_panel polls input and renders only the T1 monochrome
+ * fallback. Colour, touch and dual-eye pages belong to app/companion_ui
+ * and its themes. Fills *out by value before xiaotai_framework_start().
+ * NULL out returns XIAOTAI_ERR_INVALID_ARG. Errors leave *out untouched. */
 xiaotai_err_t xiaotai_live_ui_app(xiaotai_application_t *out);
 
-/* [glue] Install or clear the borrowed live video frame source consumed by L1
- * UI renderers (app/status_panel and app/companion_ui / app/ui_core) before
- * xiaotai_framework_start(). Copies *source by value without retaining the
- * caller pointer.
+/* [glue] Before xiaotai_framework_start(), install or clear a borrowed
+ * video source. Copy *source by value without retaining its address.
+ * app/status_panel stores, exposes and clears shared display/input and
+ * video bindings without acquiring or rendering frames. Shared app/ui_core
+ * and the colour themes handle video playback.
  *
- * Optional for products without live video display: when never called, L1 runs
- * with no video source. Passing NULL, or a cleared source where both acquire
- * and release are NULL, unbinds any previously installed source and restores
- * the default no-source state. Returns XIAOTAI_ERR_INVALID_ARG when only one
- * of acquire/release is non-NULL (leaving the installed source unchanged), and
- * XIAOTAI_ERR_INVALID_STATE while the framework is active. */
+ * Optional. Passing NULL or a source with both acquire and release NULL
+ * restores the default of no video source. If only one callback is set,
+ * return XIAOTAI_ERR_INVALID_ARG and leave the installed source unchanged.
+ * Returns XIAOTAI_ERR_INVALID_STATE while the framework is active. */
 xiaotai_err_t xiaotai_live_video_ui_install(const xiaotai_live_video_source_t *source);
 
-/* [glue/renderer] Nonblocking snapshots of the panel bindings. True for an
+/* [glue/renderer] Nonblocking snapshots of the shared bindings. True for an
  * installed display/input value (even headless), or a nonempty video source,
  * respectively. On true copy the table by value if out is non-NULL. NULL
  * only tests presence. False leaves *out untouched. No callback or transfer
@@ -89,14 +88,14 @@ bool xiaotai_live_video_ui_installed(xiaotai_live_video_source_t *out);
  * installing task, also on partial startup failure. It stops and joins
  * rendering, returns outstanding frames and clears the companion canvas,
  * callbacks and contexts without releasing provider resources or changing
- * panel bindings. While active it does nothing and must be retried. Safe
+ * shared bindings. While active it does nothing and must be retried. Safe
  * to repeat before rebind. Discard the old cleanup before a new bind. */
 xiaotai_err_t xiaotai_live_ui_companion_bind(
     const xiaotai_ui_surface_accel_t *accel, void *accel_ctx, xiaotai_live_ui_provider_t *out);
 
 /* [glue] On the installing task, after quiescing callers, framework shutdown
  * and any companion cleanup or surface uninstall. Also after partial startup
- * failure. Clear the panel's input/display and video copies and rendering
+ * failure. Clear shared display/input and video bindings and fallback view
  * state. No provider callbacks, device close or loan release. Safe to repeat
  * before reinstall. Never race install, rendering or other teardown. */
 void xiaotai_live_ui_reset(void);
