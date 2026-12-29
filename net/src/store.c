@@ -201,7 +201,7 @@ xiaotai_err_t net_store_load(xiaotai_net_credentials_t *credentials)
     return load_from(space(), plain(), false, credentials, NULL);
 }
 
-xiaotai_err_t net_store_save(const xiaotai_net_credentials_t *credentials)
+xiaotai_err_t net_store_save(const xiaotai_net_credentials_t *credentials, bool confirm)
 {
     const bool raw = plain();
     if (!valid(credentials, raw)) return XIAOTAI_ERR_INVALID_ARG;
@@ -214,7 +214,17 @@ xiaotai_err_t net_store_save(const xiaotai_net_credentials_t *credentials)
         {.kind = XIAOTAI_KV_OP_ERASE, .key = boot_key()},
         {.kind = XIAOTAI_KV_OP_ERASE, .key = suppress_import_key()},
     };
-    const xiaotai_err_t result = xiaotai_kv_commit(space(), ops, 3, XIAOTAI_KV_WAIT_MAX_MS);
+    xiaotai_err_t result = xiaotai_kv_commit(space(), ops, 3, XIAOTAI_KV_WAIT_MAX_MS);
+    if (result == XIAOTAI_OK && confirm) {
+        /* Verify the exact blob written, without legacy fallback or normalization.
+         * An inconclusive read is not permission to erase the committed record. */
+        credentials_record_t readback;
+        size_t size = ops[0].size;
+        result = xiaotai_kv_get_blob_strict(space(), ops[0].key, &readback, &size, XIAOTAI_KV_WAIT_MAX_MS);
+        if (result == XIAOTAI_OK && (size != ops[0].size || memcmp(&readback, ops[0].data, size)))
+            result = XIAOTAI_ERR_INVALID_RESPONSE;
+        net_store_wipe(&readback, sizeof(readback));
+    }
     net_store_wipe(&record, sizeof(record));
     net_saved_credentials_update(result == XIAOTAI_OK);
     return result;
@@ -299,7 +309,7 @@ static xiaotai_err_t change_credentials(net_call_t *call)
             provision.state != XIAOTAI_NET_PROVISION_STORE_FAILED) {
             result = net_gate_config_begin();
             if (result == XIAOTAI_OK) {
-                result = forget ? net_store_forget() : net_store_save(&credentials);
+                result = forget ? net_store_forget() : net_store_save(&credentials, false);
                 if (result == XIAOTAI_OK) {
                     copy_canonical(&net_state->credentials, &credentials);
                     net_state->has_credentials = !forget;

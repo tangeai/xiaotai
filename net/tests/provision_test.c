@@ -104,7 +104,9 @@ static xiaotai_err_t dns_stop(void) { assert(status().methods == 0); return oper
 static xiaotai_err_t server_stop(void) { assert(status().methods == 0); return operation('s'); }
 static xiaotai_err_t ble_start(void *ctx, const xiaotai_net_provision_status_t *snapshot)
 {
-    assert(!ctx && snapshot->reason && !strcmp(snapshot->ap_ssid, "Fixture-AB12"));
+    assert(!ctx && snapshot->reason);
+    if (wifi.desc.provisioning == XIAOTAI_PROVISION_BLE) assert(!snapshot->ap_ssid[0] && !snapshot->url[0]);
+    else assert(!strcmp(snapshot->ap_ssid, "Fixture-AB12"));
     return operation('B');
 }
 static xiaotai_err_t ble_stop(void *ctx) { assert(!ctx && status().methods == 0); return operation('b'); }
@@ -244,6 +246,115 @@ static void assert_unselected(void)
 {
     assert(!xiaotai_net_has_saved_credentials() && !xiaotai_net_generation());
     assert(!status().restart_required && !atomic_load(&restarts));
+}
+
+/* Exercise the worker and the real host store. Only alter the result of
+ * reading back this test's credential write, never the boot-time lookup. */
+static enum { BLE_OK, BLE_WRITE_ERROR, BLE_READ_ERROR, BLE_SHORT, BLE_MISMATCH } ble_fault;
+static atomic_uint ble_commits, ble_reads;
+
+static bool ble_blob(const char *ns, const char *key)
+{
+    return wifi.desc.provisioning == XIAOTAI_PROVISION_BLE && !strcmp(ns, space) &&
+           (!strcmp(key, "wifi") || !strcmp(key, "credentials"));
+}
+
+xiaotai_err_t __real_xiaotai_kv_commit(const char *, const xiaotai_kv_op_t *, size_t, uint32_t);
+xiaotai_err_t __wrap_xiaotai_kv_commit(const char *, const xiaotai_kv_op_t *, size_t, uint32_t);
+xiaotai_err_t __wrap_xiaotai_kv_commit(const char *ns, const xiaotai_kv_op_t *ops, size_t n, uint32_t ms)
+{
+    if (n && ops[0].kind == XIAOTAI_KV_OP_SET && ble_blob(ns, ops[0].key)) {
+        assert(net_on_worker());
+        atomic_fetch_add(&ble_commits, 1);
+        if (ble_fault == BLE_WRITE_ERROR) return XIAOTAI_FAIL;
+    }
+    return __real_xiaotai_kv_commit(ns, ops, n, ms);
+}
+
+xiaotai_err_t __real_xiaotai_kv_get_blob_strict(const char *, const char *, void *, size_t *, uint32_t);
+xiaotai_err_t __wrap_xiaotai_kv_get_blob_strict(const char *, const char *, void *, size_t *, uint32_t);
+xiaotai_err_t __wrap_xiaotai_kv_get_blob_strict(const char *ns, const char *key, void *data, size_t *size, uint32_t ms)
+{
+    const xiaotai_err_t err = __real_xiaotai_kv_get_blob_strict(ns, key, data, size, ms);
+    if (atomic_load(&ble_commits) && net_on_worker() && ble_blob(ns, key)) {
+        assert(err == XIAOTAI_OK && data && (*size == 98 || *size == 99));
+        assert(status().state == XIAOTAI_NET_PROVISION_STORING && !xiaotai_net_has_saved_credentials());
+        atomic_fetch_add(&ble_reads, 1);
+        if (ble_fault == BLE_READ_ERROR) return XIAOTAI_ERR_TIMEOUT;
+        if (ble_fault == BLE_SHORT) --*size;
+        /* Valid SSID and lengths, but a different password. */
+        if (ble_fault == BLE_MISMATCH) ((uint8_t *)data)[*size - sizeof(fresh.password)] ^= 1;
+    }
+    return err;
+}
+
+static void ble_store(const char *which)
+{
+    xiaotai_net_config_t cfg = config(false, false, true);
+    wifi.desc.provisioning = XIAOTAI_PROVISION_BLE;
+    if (!strcmp(which, "plain")) cfg.layout = XIAOTAI_NET_STORE_PLAIN;
+    else if (!strcmp(which, "commit")) ble_fault = BLE_WRITE_ERROR;
+    else if (!strcmp(which, "timeout")) ble_fault = BLE_READ_ERROR;
+    else if (!strcmp(which, "short")) ble_fault = BLE_SHORT;
+    else if (!strcmp(which, "mismatch")) ble_fault = BLE_MISMATCH;
+    else assert(!strcmp(which, "record"));
+
+    boot_with(&cfg, false);
+    assert(!strcmp(operations, "B") && status().methods == XIAOTAI_PROVISION_BLE);
+    assert(submit(&fresh, XIAOTAI_PROVISION_BLE) == XIAOTAI_OK);
+    advance(1);
+    const uint32_t previous = join(&fresh, 1);
+    up(previous, old.ssid);
+    lost(previous, XIAOTAI_NET_LOSS_REQUESTED);
+    assert(status().state == XIAOTAI_NET_PROVISION_REJECTED && !atomic_load(&ble_commits));
+
+    assert(submit(&fresh, XIAOTAI_PROVISION_BLE) == XIAOTAI_OK);
+    advance(1);
+    const uint32_t token = join(&fresh, 2);
+    assert(token != previous);
+    up(previous, fresh.ssid);
+    emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = token, .ipv4 = 42});
+    assert(status().state == XIAOTAI_NET_PROVISION_VERIFYING && !atomic_load(&ble_commits));
+    up(token, fresh.ssid);
+    if (ble_fault == BLE_OK) {
+        assert(status().state == XIAOTAI_NET_PROVISION_DONE && xiaotai_net_has_saved_credentials());
+        assert(!memcmp(&net_state->link.attempt_credentials, &fresh, sizeof(fresh)));
+        assert_stored(cfg.layout == XIAOTAI_NET_STORE_PLAIN, &fresh);
+    } else {
+        assert(status().state == XIAOTAI_NET_PROVISION_REJECTED);
+        assert(status().error == (ble_fault == BLE_WRITE_ERROR ? XIAOTAI_FAIL :
+                                  ble_fault == BLE_READ_ERROR ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_ERR_INVALID_RESPONSE));
+        assert(!status().ssid[0] && !net_provision_submission_pending() && !net_provision_submission_unsaved());
+        assert(xiaotai_net_provision_store_retry() == XIAOTAI_ERR_INVALID_STATE);
+        assert_unselected();
+        const xiaotai_net_credentials_t blank = {0};
+        assert(!memcmp(&net_state->provision_candidate, &blank, sizeof(blank)));
+        assert(!memcmp(&net_state->link.candidate, &blank, sizeof(blank)));
+        assert(!memcmp(&net_state->link.attempt_credentials, &blank, sizeof(blank)));
+        assert(!memcmp(&net_state->credentials, &blank, sizeof(blank)));
+        lost(token, XIAOTAI_NET_LOSS_REQUESTED);
+        up(token, fresh.ssid);
+        advance(3000);
+        assert_unselected();
+    }
+    assert(atomic_load(&ble_commits) == 1 && atomic_load(&ble_reads) == (ble_fault != BLE_WRITE_ERROR));
+    assert(!calls(XIAOTAI_NET_HOST_AP_START, NULL) && calls(XIAOTAI_NET_HOST_JOIN, NULL) == 2);
+    stop();
+}
+
+static void ble_unverified(void)
+{
+    xiaotai_net_config_t cfg = config(false, false, true);
+    cfg.unverified_methods = XIAOTAI_PROVISION_BLE;
+    wifi.desc.provisioning = XIAOTAI_PROVISION_BLE;
+    ble_fault = BLE_WRITE_ERROR;
+    boot_with(&cfg, false);
+    assert(submit(&fresh, XIAOTAI_PROVISION_BLE) == XIAOTAI_OK);
+    advance(1);
+    assert(status().state == XIAOTAI_NET_PROVISION_STORE_FAILED && net_provision_submission_unsaved());
+    assert(atomic_load(&ble_commits) == 1 && !atomic_load(&ble_reads));
+    assert(!calls(XIAOTAI_NET_HOST_JOIN, NULL) && !calls(XIAOTAI_NET_HOST_AP_START, NULL));
+    stop();
 }
 
 static void xmini_wrong_ssid(const uint8_t *actual, size_t size)
@@ -1073,6 +1184,8 @@ int main(int argc, char **argv)
     const int64_t outstanding = xiaotai_mem_host_outstanding();
     assert(argc <= 2);
     if (argc == 1) lifecycle();
+    else if (!strcmp(argv[1], "ble_unverified")) ble_unverified();
+    else if (!strncmp(argv[1], "ble_", 4)) ble_store(argv[1] + 4);
     else if (!strcmp(argv[1], "combinations")) combinations();
     else if (!strcmp(argv[1], "legacy")) legacy();
     else if (!strcmp(argv[1], "recovery")) recovery();

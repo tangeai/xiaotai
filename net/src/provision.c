@@ -24,7 +24,7 @@ static const net_provision_portal_io_t builtin_portal = {
 static atomic_bool s_frozen, s_pending;
 static uint32_t s_opened;
 static bool s_ap, s_server, s_dns;
-static bool s_unverified;
+static enum { SUBMIT_VERIFY, SUBMIT_VERIFY_BLE, SUBMIT_UNVERIFIED } s_mode;
 static unsigned s_retries;
 /* The accepted submission could not be stored; the wait before the next try. */
 static atomic_bool s_unsaved;
@@ -265,6 +265,7 @@ static void drop_candidate(void)
     net_deadline_clear(NET_DEADLINE_VERIFY);
     net_deadline_clear(NET_DEADLINE_PROVISION);
     net_store_wipe(&net_state->provision_candidate, sizeof(net_state->provision_candidate));
+    s_mode = SUBMIT_VERIFY;
     s_store_wait_us = 0;
     atomic_store(&s_unsaved, false);
     atomic_store(&s_pending, false);
@@ -289,19 +290,25 @@ static void verify_timeout(void) { reject(XIAOTAI_ERR_TIMEOUT); }
 static void store_candidate(void)
 {
     const xiaotai_net_credentials_t *candidate = &net_state->provision_candidate;
-    const xiaotai_err_t err = net_store_save(candidate);
+    const xiaotai_err_t err = net_store_save(candidate, s_mode == SUBMIT_VERIFY_BLE);
     if (err != XIAOTAI_OK) {
         xiaotai_net_diag_t *diag = net_diag_edit();
         if (diag->store_failures != UINT32_MAX) ++diag->store_failures;
         net_diag_done();
+        /* A verified BLE request has one final result. Do not retain its
+         * candidate for a background write after reporting rejection. */
+        if (s_mode == SUBMIT_VERIFY_BLE) {
+            reject(err);
+            return;
+        }
         atomic_store(&s_unsaved, true);
         phase(XIAOTAI_NET_PROVISION_STORE_FAILED, err);
         return;
     }
-    const bool restart = net_state->provisioning_boot || s_unverified || !net_state->config.keep_running;
+    const bool restart = net_state->provisioning_boot || s_mode == SUBMIT_UNVERIFIED || !net_state->config.keep_running;
     bool promised = false;
     if (restart) {
-        if (!s_unverified) net_history_remember(candidate);
+        if (s_mode != SUBMIT_UNVERIFIED) net_history_remember(candidate);
         promised = net_restart_prepare();
     } else {
         net_state->credentials = *candidate;
@@ -422,7 +429,8 @@ static xiaotai_err_t submit(net_call_t *call)
         if (diag->submissions != UINT32_MAX) ++diag->submissions;
         net_diag_done();
         net_state->provision_candidate = request.credentials;
-        s_unverified = unverified;
+        s_mode = unverified ? SUBMIT_UNVERIFIED :
+                 request.method == XIAOTAI_PROVISION_BLE ? SUBMIT_VERIFY_BLE : SUBMIT_VERIFY;
         s_retries = 0;
         receipt.verify = !unverified;
         receipt.restart = net_state->provisioning_boot || unverified || !net_state->config.keep_running;
@@ -579,7 +587,8 @@ static void reset(void)
     memset(s_methods, 0, sizeof(s_methods));
     s_portal = NULL;
     s_opened = 0;
-    s_ap = s_server = s_dns = s_unverified = false;
+    s_ap = s_server = s_dns = false;
+    s_mode = SUBMIT_VERIFY;
     s_retries = 0;
     s_store_wait_us = 0;
     atomic_store(&s_frozen, false);

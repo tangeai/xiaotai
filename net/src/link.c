@@ -465,7 +465,9 @@ static void attempt_due(void)
     link->token = net_token_next();
     link->started_us = xiaotai_time_us();
     link->joined = false;
-    if (creds) link->attempt_credentials = *creds;
+    /* Verification already owns candidate. Keep no second copy waiting
+     * for the driver's LOST if the submission is rejected. */
+    if (creds && !link->verifying) link->attempt_credentials = *creds;
     xiaotai_net_status_t *s = net_status_edit();
     const bool changed = s->state != XIAOTAI_NET_CONNECTING;
     s->state = XIAOTAI_NET_CONNECTING;
@@ -647,6 +649,7 @@ void net_link_try_end(bool keep)
     const xiaotai_net_driver_event_t address = link->verified_address;
     const bool ready = link->token && link->drain == NET_DRAIN_NONE && (address.ipv4 || address.ipv6_valid);
     if (keep && ready) {
+        link->attempt_credentials = link->candidate;
         net_state->credentials = link->candidate;
         net_state->has_credentials = true;
         forget_verification();

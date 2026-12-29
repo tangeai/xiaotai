@@ -497,8 +497,9 @@ bool net_backoff_give_up(const xiaotai_net_retry_policy_t *policy, uint32_t fail
  * read error. Applies the layout's read rule. */
 xiaotai_err_t net_store_load(xiaotai_net_credentials_t *credentials);
 /* [worker] Credentials and the cleared "provision at next boot" mark in one
- * storage job. */
-xiaotai_err_t net_store_save(const xiaotai_net_credentials_t *credentials);
+ * storage job. With confirm, strictly read back the same blob before
+ * publishing saved credentials. */
+xiaotai_err_t net_store_save(const xiaotai_net_credentials_t *credentials, bool confirm);
 /* [worker] Record layout: the whole namespace; plain layout: the entry. */
 xiaotai_err_t net_store_forget(void);
 /* [worker, init] "Provision at next boot". */
