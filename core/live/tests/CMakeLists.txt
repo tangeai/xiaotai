@@ -62,7 +62,10 @@ if(XIAOTAI_HOST_SANITIZE)
     target_link_libraries(policy_desk PUBLIC ${policy_links})
     xiaotai_host_test(live_policy_calls SOURCES ${live_business_sources}
         INCLUDE ../src LINK policy_desk xiaotai_hal TIMEOUT 40)
-    target_link_options(live_policy_calls PRIVATE ${live_business_wraps} LINKER:--wrap=live_watch_passive_mask_owner)
+    target_link_options(live_policy_calls PRIVATE ${live_business_wraps}
+        LINKER:--wrap=live_watch_passive_mask_owner LINKER:--wrap=xiaotai_time_us)
+    add_test(NAME live_policy_ai_ring COMMAND live_policy_calls ai_ring)
+    set_tests_properties(live_policy_ai_ring PROPERTIES LABELS live TIMEOUT 30)
     add_test(NAME live_policy_standby_ai COMMAND live_policy_calls standby_ai)
     add_test(NAME live_policy_standby_room COMMAND live_policy_calls standby_room)
     add_test(NAME live_policy_standby_manual COMMAND live_policy_calls standby_manual)
