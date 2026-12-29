@@ -20,6 +20,7 @@ typedef struct {
 } live_watch_status_t;
 
 bool live_watch_owned_locked(void);
+uint32_t live_watch_passive_mask_owner(void);
 bool live_watch_defer_locked(uint64_t passive, bool incoming);
 void live_watch_lease_owner(const xiaotai_lease_event_t *ev);
 void live_watch_worker(void);

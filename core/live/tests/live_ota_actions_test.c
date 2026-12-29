@@ -2,7 +2,10 @@
 #include "live_internal.h"
 #include "live_ota.h"
 #include "live_state.h"
+#include "xiaotai/needs.h"
+#include "xiaotai/live_provider.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/framework_config.h"
 #include "xiaotai/port/os.h"
 
 #undef NDEBUG
@@ -132,8 +135,23 @@ static xiaotai_err_t never_stage(xiaotai_ota_txn_t *t) { (void)t; assert(0); }
 static xiaotai_err_t never_verify(xiaotai_ota_txn_t *t, uint32_t ms) { (void)ms; return never_stage(t); }
 static const xiaotai_ota_writer_t writer = {query, begin, write_block, never_verify, never_stage, discard};
 
+#ifdef TEST_PRODUCT_POLICY
+#include "policy/observe_fixture.h"
+static uint32_t needs;
+static xiaotai_err_t no_preference(const char *key, int32_t fallback, int32_t *out)
+{
+    (void)key;
+    (void)fallback;
+    (void)out;
+    return XIAOTAI_ERR_NOT_FOUND;
+}
+#endif
+
 static xiaotai_err_t init(void)
 {
+#ifdef TEST_PRODUCT_POLICY
+    assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_LEASE_CHANGED, observe_return, NULL));
+#endif
     return xiaotai_live_register(&(xiaotai_live_config_t){
         .version = XIAOTAI_LIVE_CONFIG_VERSION, .size = sizeof(xiaotai_live_config_t),
         .ring_timeout_ms = 100, .answer_timeout_ms = 100
@@ -144,6 +162,9 @@ static void start(void)
 {
     assert(xiaotai_live_set_online(true, 1) == XIAOTAI_OK);
     assert(xiaotai_live_set_binding(&(xiaotai_ui_binding_t){.state = XIAOTAI_UI_BOUND}) == XIAOTAI_OK);
+#ifdef TEST_PRODUCT_POLICY
+    assert(!live_restore_settings(needs, no_preference));
+#endif
     live_ota_start(session, &writer, &observer, &local);
 }
 
@@ -325,8 +346,152 @@ static void stop_blocked_query(const xiaotai_framework_config_t *fw)
     xiaotai_live_reset();
 }
 
-int main(void)
+#ifdef TEST_PRODUCT_POLICY
+#include "xiaotai_selected_policy.h"
+const xiaotai_product_policy_t *test_product;
+
+static void unexpected_timer(void *ctx)
 {
+    (void)ctx;
+    assert(0);
+}
+
+static void check_timer_slots(void *ctx)
+{
+    (void)ctx;
+    uint32_t ids[XIAOTAI_FRAMEWORK_MAX_TIMERS];
+    for (unsigned i = 0; i < XIAOTAI_FRAMEWORK_MAX_TIMERS; ++i)
+        assert(!xiaotai_timer_start(10000, unexpected_timer, NULL, &ids[i]));
+    for (unsigned i = 0; i < XIAOTAI_FRAMEWORK_MAX_TIMERS; ++i) xiaotai_timer_cancel(ids[i]);
+    xiaotai_signal_give(&paused);
+}
+
+static xiaotai_lease_key_t unrelated;
+
+static xiaotai_video_mode_t camera(void) { return XIAOTAI_VIDEO_H264; }
+
+static xiaotai_err_t listen_rtc(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_rtc_mode mode,
+                                uint64_t gen)
+{
+    assert(cs == session && gen);
+    if (mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN) xiaotai_signal_give(&paused);
+    return XIAOTAI_OK;
+}
+
+static void hold_other(void *ctx)
+{
+    (void)ctx;
+    xiaotai_lease_request_t request = {.name = "other", .resources = XIAOTAI_RESOURCE_SCREEN,
+        .generation = 101, .deadline_us = xiaotai_time_us() + 1000000};
+    assert(!xiaotai_lease_request(&request, &unrelated));
+    xiaotai_signal_give(&paused);
+}
+
+static void release_other(void *ctx)
+{
+    (void)ctx;
+    assert(!xiaotai_lease_confirm_return(unrelated, XIAOTAI_RESOURCE_SCREEN));
+    xiaotai_signal_give(&paused);
+}
+
+static void test_idle_schedule(const xiaotai_framework_config_t *fw, bool stop)
+{
+    static const xiaotai_product_policy_t automatic = {.ota.headless_policy = XIAOTAI_OTA_HEADLESS_AUTO_IDLE};
+    test_product = &automatic;
+    answer = XIAOTAI_CLOUD_OTA_AVAILABLE;
+    hold_download = true;
+    assert(!xiaotai_framework_start(fw));
+    (void)wait_stage(XIAOTAI_UI_OTA_IDLE);
+    if (stop) {
+        live_ota_stop();
+        assert(!xiaotai_run(check_timer_slots, NULL) && xiaotai_signal_take(&paused, 2000));
+        xiaotai_delay_ms(300);
+        assert(!queries);
+    } else {
+        xiaotai_live_set_media(&(xiaotai_live_media_ops_t){.get_preferred_video_mode = camera});
+        xiaotai_live_set_cloud(session, &(xiaotai_live_cloud_ops_t){.rtc_start = listen_rtc});
+        assert(xiaotai_signal_take(&paused, 2000));
+        live_lock_acquire();
+        assert(g_live.view.role == VIEW_STANDBY && g_live.fg_lease.active);
+        g_live.view.role = VIEW_CONTROL_CONNECTED;
+        live_lock_release();
+        xiaotai_delay_ms(350);
+        assert(!queries);
+        assert(!xiaotai_run(observe_start, &paused) && xiaotai_signal_take(&paused, 2000));
+        assert(!xiaotai_run(hold_other, NULL) && xiaotai_signal_take(&paused, 2000));
+        live_lock_acquire();
+        g_live.view.role = VIEW_STANDBY;
+        live_lock_release();
+        xiaotai_delay_ms(350);
+        assert(!queries);
+        live_lock_acquire();
+        live_view_set_ai_state_locked(XIAOTAI_UI_SESSION_ACTIVE);
+        live_lock_release();
+        assert(!xiaotai_run(release_other, NULL) && xiaotai_signal_take(&paused, 2000));
+        xiaotai_delay_ms(350);
+        assert(!queries);
+        live_lock_acquire();
+        live_view_set_ai_state_locked(XIAOTAI_UI_SESSION_IDLE);
+        live_lock_release();
+        xiaotai_ui_ota_snapshot_t v = wait_stage(XIAOTAI_UI_OTA_DOWNLOADING);
+        for (unsigned n = 0; n < 1000 && writes != 2; ++n) xiaotai_delay_ms(1);
+        assert(queries == 1 && downloads == 1 && writes == 2 && xiaotai_lease_idle() && observe_returned);
+        submit(v, XIAOTAI_UI_OTA_CANCEL);
+        for (unsigned n = 0; n < 1000 && !cancel_seen; ++n) xiaotai_delay_ms(1);
+        assert(cancel_seen);
+        hold_download = false;
+        (void)wait_stage(XIAOTAI_UI_OTA_CANCELLED);
+        live_ota_stop();
+    }
+    xiaotai_framework_reset();
+    xiaotai_live_reset();
+}
+
+static void test_headless_policy(const xiaotai_framework_config_t *fw)
+{
+    static const xiaotai_product_policy_t profiles[] = {
+        {.ota.headless_policy = XIAOTAI_OTA_HEADLESS_CLOUD_CONFIRMED},
+        {.ota.headless_policy = XIAOTAI_OTA_HEADLESS_MANUAL_ONLY},
+        {.ota.headless_policy = XIAOTAI_OTA_HEADLESS_AUTO_IDLE},
+    };
+    answer = XIAOTAI_CLOUD_OTA_AVAILABLE;
+    for (unsigned i = 0; i < 5; ++i) {
+        observed_at = 0;
+        downloads = writes = aborts = 0;
+        cancel_seen = false;
+        needs = i == 2 ? XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH :
+                i == 3 ? XIAOTAI_NEED_DISPLAY : 0;
+        test_product = &profiles[i < 2 ? i : 2];
+        hold_download = true;
+        assert(!xiaotai_framework_start(fw));
+        if (i < 3) {
+            submit(wait_stage(XIAOTAI_UI_OTA_IDLE), XIAOTAI_UI_OTA_CHECK);
+            xiaotai_ui_ota_snapshot_t v = wait_stage(XIAOTAI_UI_OTA_AVAILABLE);
+            xiaotai_ui_request_t install = req(XIAOTAI_UI_OTA_CONFIRM_INSTALL, v.generation);
+            assert(xiaotai_ui_post_external(&install) == XIAOTAI_ERR_NOT_ALLOWED);
+            xiaotai_delay_ms(350);
+            assert(wait_stage(v.stage).generation == v.generation && !downloads);
+        } else {
+            xiaotai_ui_ota_snapshot_t v = wait_stage(XIAOTAI_UI_OTA_DOWNLOADING);
+            for (unsigned n = 0; n < 1000 && writes != 2; ++n) xiaotai_delay_ms(1);
+            assert(downloads == 1 && writes == 2);
+            submit(v, XIAOTAI_UI_OTA_CANCEL);
+            for (unsigned n = 0; n < 1000 && !cancel_seen; ++n) xiaotai_delay_ms(1);
+            assert(cancel_seen);
+            hold_download = false;
+            (void)wait_stage(XIAOTAI_UI_OTA_CANCELLED);
+        }
+        live_ota_stop();
+        xiaotai_framework_reset();
+        xiaotai_live_reset();
+    }
+}
+#endif
+
+int main(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
     xiaotai_ui_ota_snapshot_t prefix = {.version = 99, .size = 0, .generation = 88};
     assert(xiaotai_ui_ota_snapshot(NULL) == XIAOTAI_ERR_INVALID_ARG);
     assert(xiaotai_ui_ota_snapshot(&prefix) == XIAOTAI_ERR_NOT_SUPPORTED);
@@ -347,6 +512,13 @@ int main(void)
     static const xiaotai_module_t module = {.name = "ota", .init = init, .start = start};
     static const xiaotai_module_t *const modules[] = {&module};
     const xiaotai_framework_config_t fw = {.modules = modules, .module_count = 1};
+#ifdef TEST_PRODUCT_POLICY
+    if (argc == 2) test_idle_schedule(&fw, !strcmp(argv[1], "stop"));
+    else test_headless_policy(&fw);
+    xiaotai_signal_deinit(&wake);
+    xiaotai_signal_deinit(&paused);
+    return 0;
+#endif
     assert(!xiaotai_framework_start(&fw));
     xiaotai_ui_ota_snapshot_t v = wait_stage(XIAOTAI_UI_OTA_IDLE);
     assert(xiaotai_ui_post(&r) == XIAOTAI_ERR_INVALID_STATE);

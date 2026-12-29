@@ -71,7 +71,7 @@ bool live_call_wait_for_answer_locked(const xiaotai_cloud_service_call_signal *d
                  .video = video, .video_dir = live_video_direction(pair)},
         .up = pair.up, .down = pair.down,
         .deadline = xiaotai_time_us() + (int64_t)ms * 1000,
-        .wechat = wx != NULL,
+        .wechat = wx != NULL, .online = g_live.online_gen,
     };
     if (xiaotai_timer_start(ms, live_call_on_ring_timeout, (void *)(uintptr_t)gen, &item.timer)) return false;
     if (wx) {
@@ -96,7 +96,8 @@ static void show_ring_locked(const live_waiting_call_t *item)
     live_view_set_call_is_wechat_locked(item->wechat);
     g_live.call.ring_deadline_us = item->deadline;
     g_live.call.ring_timer_id = item->timer;
-    g_live.call.online = item->wechat ? item->voip.ref.opaque[0] : 0U;
+    cancel_auto_locked();
+    g_live.call.online = item->online;
     g_live.call.voip_ref = item->voip.ref;
     g_sess.incoming = item->voip;
     memcpy(g_live.call_room, item->room, sizeof g_live.call_room);
@@ -113,7 +114,8 @@ static void select_ring_locked(unsigned slot)
     live_waiting_call_t first = {
         .up = g_live.call.video_mode, .down = g_live.call.down,
         .call = live_snap_locked()->call, .deadline = g_live.call.ring_deadline_us,
-        .timer = g_live.call.ring_timer_id, .voip = g_sess.incoming, .wechat = live_snap_locked()->call_is_wechat,
+        .timer = g_live.call.ring_timer_id, .online = g_live.call.online,
+        .voip = g_sess.incoming, .wechat = live_snap_locked()->call_is_wechat,
     };
     memcpy(first.room, g_live.call_room, sizeof first.room);
     memcpy(first.peer, g_live.call.peer_id, sizeof first.peer);

@@ -4,6 +4,7 @@
  * It rotates revoked sessions. Join it before teardown. Keep startup separate from
  * the bare-metal core/cloud/src probe and the desk business library. */
 #include "live_start.h"
+#include "cloud_policy.h"
 #include "../../live/feature_defaults.h"
 #include "../station/live_station.h"
 #if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
@@ -784,14 +785,45 @@ xiaotai_err_t xiaotai_cloud_live_prepare(const xiaotai_cloud_live_input_t *input
         .name = "identity",
         .init = xiaotai_engine_identity_init,
     };
-    static const xiaotai_priority_t k_live_priorities[] = {
-        {"call", 10}, {"ai", 5}, {"room", 4}, {"view", 3}, {NULL, 0},
+    /* The framework borrows this table until reset. Prepare runs only
+     * while stopped. A partial explicit ranking leaves omitted domains tied. */
+    static xiaotai_priority_t priorities[] = {
+        {"call", 0}, {"ai", 0}, {"room", 0}, {"view", 0}, {NULL, 0}, {NULL, 0}, {NULL, 0},
     };
+    const xiaotai_arbitration_policy_t *arb = &g_xiaotai_product_policy.arbitration;
+    static const uint8_t presets[][XIAOTAI_ARB_DOMAIN_COUNT] = {
+        [XIAOTAI_ARB_POLICY_PHONE] = {0, 0, 10, 3, 4, 5},
+        [XIAOTAI_ARB_POLICY_DOORBELL] = {6, 5, 4, 3, 2, 1},
+        [XIAOTAI_ARB_POLICY_CARE] = {5, 6, 4, 1, 3, 2},
+    };
+    const uint8_t *rank = arb->priority_rank;
+    size_t i = 0;
+    while (i < XIAOTAI_ARB_DOMAIN_COUNT && !rank[i]) ++i;
+    if (i == XIAOTAI_ARB_DOMAIN_COUNT)
+        rank = presets[(unsigned)arb->policy < XIAOTAI_ARB_POLICY_CUSTOM ? arb->policy : XIAOTAI_ARB_POLICY_PHONE];
+    const bool extended = rank != presets[XIAOTAI_ARB_POLICY_PHONE];
+    uint8_t adjusted[XIAOTAI_ARB_DOMAIN_COUNT];
+    if (extended) {
+        /* Reserve 1 for background observation. Count lower ranks instead
+         * of adding to the raw byte so ties and UINT8_MAX remain valid. */
+        for (size_t domain = 0; domain < XIAOTAI_ARB_DOMAIN_COUNT; ++domain) {
+            adjusted[domain] = 2;
+            for (size_t other = 0; other < XIAOTAI_ARB_DOMAIN_COUNT; ++other)
+                if (rank[other] < rank[domain]) ++adjusted[domain];
+        }
+        rank = adjusted;
+    }
+    priorities[0].priority = rank[XIAOTAI_ARB_DOMAIN_CALL];
+    priorities[1].priority = rank[XIAOTAI_ARB_DOMAIN_AI_TALK];
+    priorities[2].priority = rank[XIAOTAI_ARB_DOMAIN_ROOM];
+    priorities[3].priority = rank[XIAOTAI_ARB_DOMAIN_LIVE_VIEW];
+    priorities[4] = (xiaotai_priority_t){extended ? "alarm" : NULL, rank[XIAOTAI_ARB_DOMAIN_ALARM]};
+    priorities[5] = (xiaotai_priority_t){extended ? "emergency" : NULL, rank[XIAOTAI_ARB_DOMAIN_EMERGENCY]};
     *live = (xiaotai_module_t){
         .name = "live",
         .init = live_module_init,
         .start = live_module_start,
-        .activities = k_live_priorities,
+        .activities = priorities,
     };
     attempt = PREPARED;
     return XIAOTAI_OK;

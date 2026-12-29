@@ -1,20 +1,36 @@
 // SPDX-License-Identifier: MIT
 /* VoIP and device call signalling. */
+#include "live_policy.h"
 #include "call_internal.h"
 
 #include <string.h>
 
 /* ------------------------------------------- VoIP & device dial / signals */
 
+bool live_call_signal_enabled(const xiaotai_cloud_service_call_signal *signal)
+{
+    if (signal->kind != XIAOTAI_CLOUD_SERVICE_CALL_INCOMING) return true;
+    if (!signal->video) return XIAOTAI_FEATURE_CALL;
+    return XIAOTAI_FEATURE_VIDEO_CALL || (XIAOTAI_FEATURE_CALL && live_audio_fallback());
+}
+
 #if CORE_ANY_CALL
+static bool accept_audio_locked(void)
+{
+    if (!live_audio_fallback() || (!live_snap_locked()->call_is_wechat && !XIAOTAI_FEATURE_CALL)) return false;
+    live_agree_video_locked((live_call_video_t){0});
+    live_view_set_call_video_locked(0);
+    return true;
+}
+
 static bool match_answer_locked(bool video, uint8_t dir, xiaotai_cloud_service_peer_video peer)
 {
     if (!live_snap_locked()->call.video) return true;
-    if (!video) return false;
+    if (!video) return accept_audio_locked();
     live_call_video_t pair = live_match_video_locked(peer, dir);
     if (pair.up != g_live.call.video_mode) pair.up = 0;
     if (pair.down != g_live.call.down) pair.down = 0;
-    if (!live_video_direction(pair)) return false;
+    if (!live_video_direction(pair)) return accept_audio_locked();
     live_agree_video_locked(pair);
     return true;
 }
@@ -78,6 +94,7 @@ static void voip_incoming_locked(const xiaotai_cloud_service_voip_signal *sig)
     live_publish_locked();
     live_lock_release();
     live_ring_start_owner();
+    live_auto_answer_owner(incoming);
 }
 
 static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
@@ -177,7 +194,8 @@ void live_voip_signal(const xiaotai_cloud_service_voip_signal *sig)
 {
 #if XIAOTAI_FEATURE_WECHAT
     if (!sig) return;
-    if (!XIAOTAI_FEATURE_VIDEO_CALL && sig->video && sig->kind == XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING) return;
+    if (!XIAOTAI_FEATURE_VIDEO_CALL && sig->video && sig->kind == XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING &&
+        !live_audio_fallback()) return;
     if (!live_sess_enter_operation()) return;
     voip_owner(sig);
     live_sess_leave_operation();
@@ -264,6 +282,7 @@ static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
     g_live.call.rtc_gen = 0U;
     g_live.call.contact_index_valid = false;
     g_live.call.contact_index = 0U;
+    g_live.call.online = sig->online_generation;
     live_view_ring_locked(gen, sig->video, false);
     live_agree_video_locked(pair);
     live_copy_utf8(g_live.call_room, sizeof g_live.call_room, sig->room_id);
@@ -272,6 +291,7 @@ static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
     live_publish_locked();
     live_lock_release();
     live_ring_start_owner();
+    live_auto_answer_owner(gen);
 }
 
 static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_signal *sig)
@@ -346,10 +366,12 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
         bool match = live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE &&
                      g_live.room.active.id[0] != '\0' &&
                      strcmp(g_live.room.active.id, sig->room_id) == 0;
-        bool recorded = false;
+        bool recorded = g_live.call.resume_online == sig->online_generation &&
+                        sig->room_id[0] && !strcmp(sig->room_id, g_live.call.resume_room.id);
+        if (recorded) live_clear_resume_locked();
         if (!match && sig->room_id[0] != '\0') {
             bool teardown_now = false;
-            recorded = live_sess_record_room_closed_if_inflight_locked(sig->room_id, &teardown_now);
+            recorded = live_sess_record_room_closed_if_inflight_locked(sig->room_id, &teardown_now) || recorded;
             if (recorded && teardown_now) match = true;
         }
         live_lock_release();

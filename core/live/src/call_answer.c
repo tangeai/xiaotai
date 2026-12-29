@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Answer deadline, resource handover and access requests. */
+#include "live_policy.h"
 #include "call_internal.h"
 
 #include <string.h>
@@ -443,6 +444,13 @@ static bool answer_busy_lease_returning_owner(live_lease_t *slot)
     }
     return returning;
 }
+
+static bool awaiting_answer_lease_locked(uint64_t gen)
+{
+    return gen && !g_live.ai.io_stopping && !live_sess_system_busy_locked() &&
+           g_live.call.handover_gen == gen && live_snap_locked()->call.generation == gen &&
+           live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING && !g_live.call.lease.active;
+}
 #endif
 
 void live_call_request_answer_lease_owner(uint64_t gen)
@@ -456,18 +464,10 @@ void live_call_request_answer_lease_owner(uint64_t gen)
     int64_t ans_deadline = 0;
 
     live_lock_acquire();
-    still_answering = !g_live.ai.io_stopping &&
-                      !live_sess_system_busy_locked() &&
-                      g_live.call.handover_gen != 0U &&
-                      g_live.call.handover_gen == gen &&
-                      live_snap_locked()->call.generation == gen &&
-                      live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING &&
-                      !g_live.call.lease.active;
+    still_answering = awaiting_answer_lease_locked(gen);
     if (still_answering) {
         ans_deadline = g_live.call.answer_deadline_us;
         ans_expired = ans_deadline <= 0 || live_sess_deadline_expired(ans_deadline);
-        down = g_live.call.down;
-        mode = g_live.call.video_mode;
         prev_draining = g_live.draining_rtc_gen;
         g_live.call.lease_retry = false;
     }
@@ -504,6 +504,20 @@ void live_call_request_answer_lease_owner(uint64_t gen)
         }
     }
 
+    /* RTC_IDLE may have synchronously returned the listener's LINK.
+     * Revalidate both the attempt and the remaining holders after drain. */
+    live_lock_acquire();
+    if (!awaiting_answer_lease_locked(gen)) {
+        live_lock_release();
+        return;
+    }
+    down = g_live.call.down;
+    mode = g_live.call.video_mode;
+    const bool preempt = g_live.call.auto_generation != gen ||
+        g_xiaotai_product_policy.call_policy.busy_policy == XIAOTAI_BUSY_PREEMPT_BY_PRIORITY ||
+        (!xiaotai_lease_idle() && live_sess_background_only_locked());
+    live_lock_release();
+
     const int64_t now = xiaotai_time_us();
     const int64_t cap_dl = now + LIVE_LEASE_HANDOFF_TIMEOUT_US;
     const int64_t req_dl = ans_deadline < cap_dl ? ans_deadline : cap_dl;
@@ -514,7 +528,7 @@ void live_call_request_answer_lease_owner(uint64_t gen)
         .name = "call",
         .generation = gen,
         .resources = mask,
-        .may_preempt = true,
+        .may_preempt = preempt,
         .deadline_us = req_dl,
     };
     xiaotai_lease_key_t key = {0};

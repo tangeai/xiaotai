@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "live_policy.h"
 #include "live_session_internal.h"
 #include "call_video.h"
 
@@ -10,8 +11,8 @@
 #include "xiaotai/port/log.h"
 
 #if XIAOTAI_FEATURE_AI_TALK
-static void send_ai_tool_error_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *msg,
-                                     int32_t error_code, const char *status, const char *message)
+static void send_ai_tool_reply_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *msg,
+                                     bool ok, int32_t error_code, const char *status, const char *message)
 {
     if (!msg || !msg->u.method.reply_required) return;
     xiaotai_cloud_service_session *cs = NULL;
@@ -37,9 +38,15 @@ static void send_ai_tool_error_owner(uint64_t biz_gen, uint64_t rtc_gen, const x
         .cs = cs,
         .cops = cops,
     };
-    if (xiaotai_cloud_ai_tool_reply(msg, false, error_code, status, message, XIAOTAI_CLOUD_AI_CHANNEL_AUTO,
+    if (xiaotai_cloud_ai_tool_reply(msg, ok, error_code, status, message, XIAOTAI_CLOUD_AI_CHANNEL_AUTO,
                                     NULL, NULL, &op.packet) != XIAOTAI_OK) return;
     (void)live_sess_enqueue_ai_io(&op);
+}
+
+static void send_ai_tool_error_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *msg,
+                                     int32_t error_code, const char *status, const char *message)
+{
+    send_ai_tool_reply_owner(biz_gen, rtc_gen, msg, false, error_code, status, message);
 }
 
 #if XIAOTAI_FEATURE_ROOM
@@ -231,30 +238,65 @@ static bool voice_has_prefix(const char *name, const char *lowercase_prefix)
     return true;
 }
 
-/* Product policy applies before parameter errors or dispatch. Check every
- * selector so a permitted primary cannot hide a denied secondary action.
- * Permission alone does not install a handler for a custom action. */
-static bool voice_tool_allowed(const xiaotai_cloud_ai_method *msg)
+/* Prefix matching protects against ambiguous aliases. Only complete names
+ * can authorize a state transition, even with an explicit allow bit. */
+static uint32_t voice_intent(const char *name, bool exact)
 {
-    static const char *const forbidden_prefixes[] = {
-        "hangup",         "hang_up",            "end_call",          "call_hangup",
-        "stop_call",      "disconnect_call",    "terminate_call",    "close_call",
-        "voip_hangup",    "wechat_hangup",      "device_hangup",
-        "leave_room",     "exit_room",          "room_leave",        "room_exit",
-        "quit_room",      "leave_intercom",     "exit_intercom",
-        "create_room",    "room_create",        "room_ptt",          "start_ptt",
-        "provisioning",   "start_provisioning", "reprovision",
-        "factory_reset",  "reset_device",
+    static const struct {
+        uint32_t intent;
+        const char *names[12];
+    } groups[] = {
+        {XIAOTAI_VOICE_INTENT_CALL_HANGUP, {"hangup", "hang_up", "end_call", "call_hangup",
+            "stop_call", "disconnect_call", "terminate_call", "close_call", "voip_hangup",
+            "wechat_hangup", "device_hangup"}},
+        {XIAOTAI_VOICE_INTENT_ROOM_LEAVE, {"leave_room", "exit_room", "room_leave", "room_exit",
+            "quit_room", "leave_intercom", "exit_intercom"}},
+        {XIAOTAI_VOICE_INTENT_ROOM_CREATE, {"create_room", "room_create"}},
+        {XIAOTAI_VOICE_INTENT_ROOM_PTT, {"room_ptt", "start_ptt", "ptt"}},
+        {XIAOTAI_VOICE_INTENT_PROVISIONING, {"provisioning", "start_provisioning", "reprovision"}},
+        {XIAOTAI_VOICE_INTENT_FACTORY_RESET, {"factory_reset", "reset_device"}},
+        {XIAOTAI_VOICE_INTENT_CALL_ANSWER, {"call_answer", "answer_call"}},
+        {XIAOTAI_VOICE_INTENT_CALL_REJECT, {"call_reject", "reject_call"}},
+        {XIAOTAI_VOICE_INTENT_CALL_CONTACT, {"call_contact", "call_device", "device_call", "call_wechat",
+            "wechat_call", "voip_call", "call_voip_contact", "start_voip_call", "start_device_call",
+            "call_intent", "ai_call_intent"}},
+        {XIAOTAI_VOICE_INTENT_ROOM_JOIN, {"join_room", "room_join", "enter_room", "join_intercom"}},
+        {XIAOTAI_VOICE_INTENT_VOLUME, {"volume", "set_volume"}},
+        {XIAOTAI_VOICE_INTENT_AI_TALK, {"ai_talk", "ai_start", "ai_stop"}},
     };
-    if (msg->tool_kind == XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN) return false;
-    for (size_t i = 0; i < msg->action_count; ++i) {
-        const char *name = msg->actions[i];
-        if (voice_has_prefix(name, "ptt") && !name[3]) return false;
-        for (size_t j = 0; j < sizeof forbidden_prefixes / sizeof forbidden_prefixes[0]; ++j) {
-            if (voice_has_prefix(name, forbidden_prefixes[j])) return false;
+    for (size_t i = 0; i < sizeof groups / sizeof *groups; ++i) {
+        for (size_t j = 0; groups[i].names[j]; ++j) {
+            const char *alias = groups[i].names[j];
+            if (voice_has_prefix(name, alias) && (!exact || !name[strlen(alias)])) return groups[i].intent;
         }
     }
-    return true;
+    if (voice_has_prefix(name, "call") && !name[4]) return XIAOTAI_VOICE_INTENT_CALL_CONTACT;
+    return 0;
+}
+
+static bool voice_tool_allowed(const xiaotai_cloud_ai_method *msg)
+{
+    const xiaotai_voice_policy_t *p = &g_xiaotai_product_policy.interaction.voice;
+    if (p->enabled_mode == XIAOTAI_POLICY_DISABLED || msg->tool_kind == XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN)
+        return false;
+    uint32_t intents = 0;
+    if (msg->tool_kind == XIAOTAI_CLOUD_AI_TOOL_CALL_CONTACT) intents |= XIAOTAI_VOICE_INTENT_CALL_CONTACT;
+    if (msg->tool_kind == XIAOTAI_CLOUD_AI_TOOL_JOIN_ROOM) intents |= XIAOTAI_VOICE_INTENT_ROOM_JOIN;
+    for (size_t i = 0; i < msg->action_count; ++i) intents |= voice_intent(msg->actions[i], false);
+    const uint32_t safe = XIAOTAI_VOICE_INTENT_CALL_CONTACT | XIAOTAI_VOICE_INTENT_ROOM_JOIN |
+                          XIAOTAI_VOICE_INTENT_VOLUME | XIAOTAI_VOICE_INTENT_AI_TALK;
+    return !(intents & p->forbidden_intents_mask) && !(intents & ~(safe | p->allowed_intents_mask));
+}
+
+static bool forward_skill(const xiaotai_cloud_ai_method *msg)
+{
+    if (!g_xiaotai_product_policy.interaction.voice.custom_skills_passthrough ||
+        msg->action_count != 1 || voice_intent(msg->actions[0], false)) return false;
+    xiaotai_args_t args = {0};
+    const size_t size = strlen(msg->actions[0]);
+    if (!size || size >= sizeof args.text) return false;
+    memcpy(args.text, msg->actions[0], size + 1);
+    return !xiaotai_event_emit("product.custom_skill", &args, msg->raw_params_json, msg->raw_params_size);
 }
 
 static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *request)
@@ -276,6 +318,11 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
         send_ai_tool_error_owner(biz_gen, rtc_gen, request, -32602, "invalid_params", "语音指令参数无效");
         return;
     case XIAOTAI_CLOUD_AI_TOOL_ACTION:
+        if (forward_skill(msg)) {
+            send_ai_tool_reply_owner(biz_gen, rtc_gen, request, true, 0, "queued", "已提交");
+            return;
+        }
+        /* fall through */
     case XIAOTAI_CLOUD_AI_TOOL_UNKNOWN:
         send_ai_tool_error_owner(biz_gen, rtc_gen, request, -32601, "unsupported", "不支持的设备动作");
         return;
@@ -450,6 +497,20 @@ static void handle_caption_locked(const xiaotai_cloud_ai_caption *msg)
     live_publish_locked();
 }
 
+static void handle_call_voice_owner(uint64_t gen, const xiaotai_cloud_ai_message *message)
+{
+#if CORE_ANY_CALL
+    const xiaotai_cloud_ai_method *method = &message->u.method;
+    if (message->kind == XIAOTAI_CLOUD_AI_METHOD && method->tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION &&
+        method->action_count == 1 && voice_tool_allowed(method) &&
+        voice_intent(method->actions[0], true) == XIAOTAI_VOICE_INTENT_CALL_HANGUP)
+        live_sess_call_hangup_action_owner(gen);
+#else
+    (void)gen;
+    (void)message;
+#endif
+}
+
 void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev)
 {
     if (!live_sess_enter_operation()) return;
@@ -460,19 +521,23 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
     char req_id[XIAOTAI_CLOUD_AI_REQUEST_ID_MAX] = {0};
 
     live_lock_acquire();
-    if (live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_IDLE ||
+    const bool talking = live_snap_locked()->call.state == XIAOTAI_UI_CALL_TALKING &&
+                         g_live.call.rtc_gen && g_live.call.rtc_gen == ev->generation;
+    if (talking) {
+        biz_gen = live_snap_locked()->call.generation;
+        handshake_acked = true;
+    } else if (live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_IDLE ||
         g_live.fg_rtc_gen == 0U ||
         g_live.fg_rtc_gen != ev->generation) {
         live_lock_release();
         live_diag_count_stale();
         live_sess_leave_operation();
         return;
-    }
-    biz_gen = live_snap_locked()->ai.generation;
-    handshake_sent = g_live.ai.phase != AI_CONNECTING;
-    handshake_acked = ai_handshake_complete(g_live.ai.phase);
-    if (!handshake_acked) {
-        memcpy(req_id, g_live.ai.request_id, sizeof req_id);
+    } else {
+        biz_gen = live_snap_locked()->ai.generation;
+        handshake_sent = g_live.ai.phase != AI_CONNECTING;
+        handshake_acked = ai_handshake_complete(g_live.ai.phase);
+        if (!handshake_acked) memcpy(req_id, g_live.ai.request_id, sizeof req_id);
     }
     live_lock_release();
 
@@ -486,6 +551,10 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
     (void)xiaotai_cloud_ai_read((const char *)ev->data, size, handshake_acked ? NULL : req_id,
                                 LIVE_AI_AUDIO_MODE, &scratch, &s_wire_msg, handshake_acked ? NULL : &turn);
 
+    if (talking) {
+        handle_call_voice_owner(biz_gen, &s_wire_msg);
+        goto cleanup;
+    }
     switch (s_wire_msg.kind) {
     case XIAOTAI_CLOUD_AI_ACCEPTED: {
         if (!handshake_sent || handshake_acked) break;
@@ -586,6 +655,7 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
     default:
         break;
     }
+cleanup:
     if (!handshake_acked) xiaotai_live_wipe(&turn, sizeof turn);
     xiaotai_live_wipe(&s_wire_msg, sizeof s_wire_msg);
     xiaotai_live_wipe(&scratch, sizeof scratch);

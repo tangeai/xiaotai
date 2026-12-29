@@ -74,6 +74,21 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external
     LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_media_request_key
     LINKER:--wrap=xiaotai_cloud_service_session_create)
+xiaotai_host_test(cloud_policy SOURCES live_start_test.c ${live_sources}
+    INCLUDE policy ../assembly ../src LINK live_start_fixture xiaotai_cloud xiaotai_desk
+    xiaotai_identity xiaotai_media xiaotai_framework xiaotai_at INCLUDE_ONLY xiaotai_hal TIMEOUT 40)
+target_compile_definitions(cloud_policy PRIVATE TEST_PRODUCT_POLICY=1 TEST_CLOCK_CONFIG=1
+    LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1 ${core_feature_definitions})
+target_link_options(cloud_policy PRIVATE "$<TARGET_PROPERTY:cloud_live_start,LINK_OPTIONS>"
+    LINKER:--wrap=xiaotai_clock_init LINKER:--wrap=xiaotai_clock_sync)
+if(TEST cloud_policy)
+    add_test(NAME cloud_policy_clock COMMAND cloud_policy p0_4)
+    add_test(NAME cloud_policy_voice COMMAND cloud_policy bind_voice)
+    add_test(NAME cloud_policy_confirm COMMAND cloud_policy optin_bind)
+    add_test(NAME cloud_policy_priority COMMAND cloud_policy priority)
+    set_tests_properties(cloud_policy_priority cloud_policy_confirm cloud_policy_clock cloud_policy_voice PROPERTIES LABELS cloud TIMEOUT 40)
+endif()
+
 # Exercise product selection at the composition root without changing the default live entry.
 xiaotai_host_test(assembly_companion_lifecycle SOURCES live_start_test.c "${live_entry}"
     LINK xiaotai_live_start live_start_fixture INCLUDE_ONLY xiaotai_hal INCLUDE ../src)

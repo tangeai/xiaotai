@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+xiaotai_host_test(ui_key_policy SOURCES key_policy_test.c ../src/key_gesture.c
+    INCLUDE policy ../include INCLUDE_ONLY xiaotai_framework xiaotai_port)
 xiaotai_host_test(ui_core SOURCES ui_core_test.c LINK xiaotai_ui_core)
 target_link_options(ui_core PRIVATE LINKER:--wrap=xiaotai_task_create)
 if(APPLE)

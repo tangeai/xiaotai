@@ -819,8 +819,23 @@ static void on_test_lease_idle(const xiaotai_event_t *event, void *ctx)
     (void)ctx;
 }
 
+#ifdef TEST_PRODUCT_POLICY
+#include "policy/observe_fixture.h"
+static atomic_uint skills;
+static void on_skill(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    assert(!strcmp(event->args.text, "read_message") && event->size && event->data);
+    ++skills;
+}
+#endif
+
 static xiaotai_err_t attach_view(void)
 {
+#ifdef TEST_PRODUCT_POLICY
+    assert(!xiaotai_event_subscribe("product.custom_skill", on_skill, NULL));
+    assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_LEASE_CHANGED, observe_return, NULL));
+#endif
     const xiaotai_err_t err = xiaotai_event_subscribe(XIAOTAI_EVENT_LEASE_CHANGED, on_test_lease_changed, NULL);
     if (err != XIAOTAI_OK) return err;
     return xiaotai_event_subscribe(XIAOTAI_EVENT_LEASE_IDLE, on_test_lease_idle, NULL);
@@ -943,6 +958,10 @@ static xiaotai_err_t boot_live_module_init(void)
     return xiaotai_live_register(&s_boot_cfg);
 }
 
+#ifdef TEST_PRODUCT_POLICY
+static const xiaotai_priority_t *policy_priorities;
+#endif
+
 static void boot_with_pump(uint32_t ring_ms, uint32_t answer_ms, const xiaotai_live_pump_t *pump)
 {
     s_boot_cfg = (xiaotai_live_config_t){
@@ -983,7 +1002,12 @@ static void boot_with_pump(uint32_t ring_ms, uint32_t answer_ms, const xiaotai_l
     static const xiaotai_module_t observer = {.name = "lease_observer", .init = attach_view};
     static const xiaotai_module_t *const modules[] = {&live_mod, &observer};
     const xiaotai_framework_config_t fw = {
-        .priorities = k_priorities, .modules = modules, .module_count = 2U,
+#ifdef TEST_PRODUCT_POLICY
+        .priorities = policy_priorities ? policy_priorities : k_priorities,
+#else
+        .priorities = k_priorities,
+#endif
+        .modules = modules, .module_count = 2U,
     };
     assert(xiaotai_framework_start(&fw) == XIAOTAI_OK);
 
@@ -3196,7 +3220,8 @@ xiaotai_err_t __wrap_xiaotai_lease_request(const xiaotai_lease_request_t *req, x
                 if (out) *out = (xiaotai_lease_key_t){0};
                 return XIAOTAI_ERR_BUSY;
             }
-        } else if (!strcmp(req->name, "view")) {
+        } else if (!strcmp(req->name, "standby") ||
+                   (!strcmp(req->name, "view") && req->resources != XIAOTAI_RESOURCE_LINK)) {
             view_resources = req->resources;
         }
     }
@@ -10623,6 +10648,9 @@ static void test_device_call_video_profiles(void)
 }
 
 #include "remote_unbind_test.inc"
+#ifdef TEST_PRODUCT_POLICY
+#include "product_policy_test.inc"
+#endif
 
 int main(int argc, char **argv)
 {
@@ -10636,6 +10664,19 @@ int main(int argc, char **argv)
 #endif
     if (only && !strcmp(only, "busy")) test_progress_init();
     assert(xiaotai_signal_init(&s_settled) == XIAOTAI_OK);
+#ifdef TEST_PRODUCT_POLICY
+    if (!only) only = "policy_calls";
+    if (!strcmp(only, "policy_calls")) test_policy_calls();
+    if (!strcmp(only, "policy_room")) test_policy_room(RESUME_READY);
+    if (!strcmp(only, "resume_abort")) {
+        test_policy_room(RESUME_UNBOUND);
+        test_policy_room(RESUME_NO_CONNECT);
+    }
+    if (!strcmp(only, "standby")) test_policy_standby();
+    if (!strncmp(only, "standby_", 8)) test_standby_entry(only + 8);
+    if (!strcmp(only, "view_priority")) test_view_priority();
+    if (!strcmp(only, "policy_voice")) test_policy_voice();
+#endif
     if (only && !strcmp(only, "remote_unbind")) test_remote_unbind();
     if (only && !strcmp(only, "unbind_device")) test_unbind_during_dial(false);
     if (only && !strcmp(only, "unbind_wechat")) test_unbind_during_dial(true);

@@ -26,11 +26,20 @@ set(ui_core_lvgl_sources
         src/lvgl/ui_lvgl_input.c
         src/lvgl/ui_lvgl_port.c)
 
+function(ui_key_policy target directory)
+    if(EXISTS "${directory}/xiaotai_product_policy_gen.h")
+        configure_file("${directory}/xiaotai_product_policy_gen.h"
+            "${CMAKE_CURRENT_BINARY_DIR}/policy/xiaotai_selected_policy.h" COPYONLY)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/policy" "${directory}")
+    endif()
+endfunction()
+
 if(XIAOTAI_TERMINAL)
     target_compile_definitions(xt_lvgl PUBLIC LV_CONF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/host/lv_conf.h")
     set(terminal_sources ${ui_core_sources} ${ui_core_lvgl_sources})
     list(TRANSFORM terminal_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
     xt_module(xt_ui_core ${terminal_sources})
+    ui_key_policy(xt_ui_core "${XT_GENERATED}")
     target_include_directories(xt_ui_core PUBLIC include PRIVATE src)
     target_link_libraries(xt_ui_core PUBLIC xt_ui_base)
     return()
@@ -46,6 +55,10 @@ if(ESP_PLATFORM)
                            PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src"
                            REQUIRES xiaotai_port xiaotai_framework xiaotai_eventlog xiaotai_at)
     idf_component_optional_requires(PRIVATE lvgl lvgl__lvgl)
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+        idf_build_get_property(policy_project PROJECT_DIR)
+        ui_key_policy(${COMPONENT_LIB} "${policy_project}/generated")
+    endif()
     if(CONFIG_XIAOTAI_UI_LVGL)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE XIAOTAI_UI_HOST_PREVIEW=0)
     endif()

@@ -249,6 +249,7 @@ int main(void)
     tick();
     assert(active && status.gen && status.gen < state.fg_rtc_gen);
     assert(mask == (XIAOTAI_RESOURCE_CAMERA | XIAOTAI_RESOURCE_AUDIO_IN));
+    assert(live_watch_passive_mask_owner() == mask);
     xiaotai_lease_event_t stale = {.key = current, .change = XIAOTAI_LEASE_RETURN_REQUESTED};
     ++stale.key.generation;
     live_watch_lease_owner(&stale);
@@ -267,10 +268,12 @@ int main(void)
     assert(!web && !active && closed == 1 && !returned);
     tick();
     assert(web && returned == 1 && !queued);
+    assert(!live_watch_passive_mask_owner());
     web = false;
     tick();
     assert(queued);
     cancel = true;
+    assert(!live_watch_passive_mask_owner());
     live_watch_lease_owner(&(xiaotai_lease_event_t){.key = current, .change = XIAOTAI_LEASE_RETURN_REQUESTED});
     complete();
     deny = true;

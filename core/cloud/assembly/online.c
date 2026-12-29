@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "online_runtime.h"
 #include "clock_defaults.h"
+#include "online_runtime.h"
 
 cloud_link_t cloud_link;
 
@@ -61,15 +61,11 @@ static bool ensure_clock_synced(void)
         (void)cloud_business.clock_ready(true, xiaotai_clock_unix_ms());
         return true;
     }
-    static const char *const k_time_servers[] = {XIAOTAI_LIVE_NTP_PRIMARY, XIAOTAI_LIVE_NTP_SECONDARY};
-    static const xiaotai_clock_config_t k_clock_cfg = {
-        .servers = k_time_servers,
-        .server_count = sizeof(k_time_servers) / sizeof(k_time_servers[0]),
-        .timezone = XIAOTAI_LIVE_TIMEZONE,
-        .probe = false,
-    };
+    char zone[XIAOTAI_CLOCK_NAME_MAX];
+    const xiaotai_clock_config_t cfg = clock_defaults(zone);
+    if (!cfg.server_count) return false;
     /* A platform or an earlier login attempt may already own the clock. */
-    const xiaotai_err_t init = xiaotai_clock_init(&k_clock_cfg);
+    const xiaotai_err_t init = xiaotai_clock_init(&cfg);
     if (init != XIAOTAI_OK && init != XIAOTAI_ERR_INVALID_STATE) {
         XIAOTAI_LOGE(TAG, "cloud online stage=clock_init failed: err=%d", (int)init);
         return false;

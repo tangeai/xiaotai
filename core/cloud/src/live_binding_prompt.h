@@ -2,6 +2,7 @@
 #pragma once
 /* Production assembly adapter. The binding controller itself can also be
  * built without a media pipeline. */
+#include "cloud_policy.h"
 #include "xiaotai/media_control.h"
 #include "xiaotai/port/log.h"
 
@@ -24,9 +25,13 @@ static void bind_voice_stop(uint64_t generation)
 
 static bool bind_voice_start(uint64_t generation, bool headless)
 {
+    const xiaotai_binding_policy_t *policy = &g_xiaotai_product_policy.binding;
+    unsigned minimum = policy->has_headless_min_volume_pct ? policy->headless_min_volume_pct :
+                       XIAOTAI_DEFAULT_HEADLESS_MIN_VOLUME_PCT;
+    if (minimum > 100) minimum = 100;
     const xiaotai_media_prompt_options_t opts = {
         .repeat_count = 3, .gap_ms = 700,
-        .min_volume_pct = headless ? 35 : 0,
+        .min_volume_pct = headless ? (uint8_t)minimum : 0,
     };
     const xiaotai_media_status_t rc = xiaotai_media_prompt_start(generation, BIND_VOICE_ASSET, &opts);
     if (!rc) return true;
