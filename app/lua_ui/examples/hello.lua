@@ -59,7 +59,7 @@ return {
         local function rebuild(now)
           body:clear(); local function say(t) body:add(ui.text{ t, color="#7c2d12", text_align="center", w="92%" }) end
           if now == "waiting" then
-            say("打开 https://xiaotai.chat\n首次使用先注册，已有账号直接登录\n选择「添加设备」，输入下方验证码")
+            say("在手机上打开设备绑定页面\n首次使用先注册，已有账号直接登录\n选择「添加设备」，输入下方验证码")
             body:add(ui.text{ ui.bind("binding.code"), font={ num=d(48), bold=true }, color="#7c2d12", letter_gap=d(4) })
           elseif now == "pending_confirm" then
             say("手机上已经提交，是你在绑定吗？"); body:add(ui.box{ flex="row", gap=d(16), pill("是我，绑定", "bind_confirm"), pill("不是我", "bind_cancel", false, "#991b1b") })

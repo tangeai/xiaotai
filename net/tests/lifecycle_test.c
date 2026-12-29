@@ -378,7 +378,7 @@ static int test_configure(void)
     CHECK(defaults.history_capacity == 5);
     CHECK(defaults.provisioning == XIAOTAI_NET_PROVISIONING_CONCURRENT);
     CHECK(!defaults.store_unverified && !defaults.keep_running && !defaults.accept_weak_security);
-    CHECK(strcmp(defaults.ap_prefix, "XiaoTai-") == 0);
+    CHECK(strcmp(defaults.ap_prefix, "Device-") == 0);
     CHECK(defaults.retry.fast_retries == 0 && defaults.retry.jitter_percent == 0);
     CHECK(!defaults.retry.grow_from_previous_base && !defaults.retry.join_immediately_on_radio_start);
     CHECK(defaults.retry.first_ms == 1000 && defaults.retry.max_ms == 30000 &&
