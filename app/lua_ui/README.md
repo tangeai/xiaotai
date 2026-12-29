@@ -67,22 +67,25 @@ LVGL 的 `LV_USE_ASSERT_MALLOC` 打开时，LVGL 自己的堆耗尽会停在断�
 
 ## 没有外部内存的板
 
-组件的 `CMakeLists.txt` 在没有外部内存的目标上直接停止配置。本模块未接入产品，也未登记到共享工程或主机测试入口。
+组件的 `CMakeLists.txt` 在没有外部内存的目标上直接停止配置。主机测试可单独开启，产品按需接入。
 
 ## 验证
 
-以下命令需要后续构建登记，并在共享主机配置中启用 `LV_USE_FLOAT=1`、`LV_GRADIENT_MAX_STOPS=4` 和 Montserrat 20、28 字号。登记前不应把测试入口未匹配到用例视为通过。
+指定 LVGL 9.5.0 并开启可选的 Lua 主机测试。该配置会为 LVGL 启用浮点、四个渐变色标和所需字体。
 
 ```bash
-XIAOTAI_HOST_LVGL9=/path/to/lvgl-9.5.0 python3 tools/run_3_0_host_tests.py --jobs 2 -R lua_ui
+cmake -S tests/host -B .local/lua -DXIAOTAI_HOST_LVGL9=/path/to/lvgl-9.5.0 -DXIAOTAI_HOST_LUA_UI=ON -DXIAOTAI_HOST_SANITIZE=ON
+cmake --build .local/lua --target lua_ui lua_ui_hw_control lua_hw_control_replay
+ctest --test-dir .local/lua -R '^(lua_ui$|lua_ui_hw_|lua_hw_control_replay|lua_ui_needs_external_ram)' --output-on-failure
 ```
 
 | 测试 | 看什么 |
 |---|---|
 | `lua_ui` | 沙箱、预算、绑定、动作、松手、滑进滑出、热切换、滚动框、像素画逐像素核对；`examples/` 四套样板走遍全部场景，再各注入语法错、运行错、指令超限、一帧太久、内存超限，核对退回和回收 |
+| `lua_ui_hw_control`、`lua_hw_control_replay` | 控制事件字段、脚本回执与默认确认、脚本异常、代次、无视频连接和队列满 |
 | `lua_ui_turn` | 分拍：每拍封顶、不露半成品、排队次序、半路来电、半路卸载、死循环照停 |
 | `lua_ui_needs_external_ram` | 没有外部内存的目标要在配置阶段停下 |
 
 毫秒上限在主机上用假时钟核对逻辑，板上真实耗时要另外实测。
 
-LVGL 和它的配置都用 `xiaotai_ui_core` 那一份（`app/ui_core/host/lv_conf.h`）。不给 `XIAOTAI_HOST_LVGL9` 时配置阶段会打印 `SKIPPED xiaotai_lua_ui`，不会冒充通过。
+LVGL 和它的配置都用 `xiaotai_ui_core` 那一份（`app/ui_core/host/lv_conf.h`）。显式开启 Lua 测试却未提供有效的 LVGL 目录时，配置阶段会报错。

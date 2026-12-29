@@ -154,7 +154,7 @@ struct lua_ui {
     lu_node_t *owner;
     lu_res_t *res;
     uint32_t next_id, walking;
-    int app_ref, ui_ref, nodes_ref, now_ref, old_ref;
+    int app_ref, hw_ref, ui_ref, nodes_ref, now_ref, old_ref;
     lv_timer_t *saver, *poser; /* poser: one pass over moved rigs per frame */
     lu_save_t saves[LU_SAVES];
     char id[24], name[48], file[32];

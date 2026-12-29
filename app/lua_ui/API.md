@@ -201,6 +201,31 @@ if not ui.full then ... end                                   -- 屏只放得下
 
 `key()` 里建的定时器、`ui.watch`、时间线，算在当时正显示的那一页头上，换页就清。在 `key()` 里先换页再建，就算新的那一页。没用 `ui.pages`，或者并排放了两组 `ui.pages`（分不清是哪一组），就一直留到脚本卸载，回调里碰节点前先看它还在不在。页里还套着 `ui.pages` 时，只看最外面那一层。
 
+### 远程硬件控制
+
+在脚本返回的表中加上可选的 `hw_control(ui, cmd)`。宿主启用控制通道后，每次回调收到一张新表。无需摄像头、音视频订阅或 AI 对话。产品自行决定如何响应各槽位。
+
+```lua
+hw_control = function(ui, cmd)
+  if cmd.action == "hold_stop" then
+    return {active=false, ok=true, message="已收到停止请求"}
+  end
+  -- 其他命令沿用默认确认
+end,
+```
+
+| 字段 | 含义 |
+|---|---|
+| `control` | 槽位名，取 `dpad_up`、`dpad_right`、`dpad_down`、`dpad_left`、`center` 或 `k1` 至 `k7` |
+| `field`、`value` | 配置的字段名和本次动作值，均为字符串 |
+| `action` | `click`、`hold_start`、`hold_ping` 或 `hold_stop` |
+| `req_id` | 请求标识字符串 |
+| `seq`、`ts`、`generation` | 序号、客户端 Unix 毫秒时间、连接代次。以整数传递，超出 Lua 整数上限时用十进制字符串保留原值 |
+
+要自定义回执，返回一张表，必须有布尔值 `active`（是否高亮）和 `ok`（是否成功）。可选的 `message` 是最多 160 个 Unicode 标量的 UTF-8 字符串，空串省略。宿主按原命令关联回执，修改 `cmd` 不会改变关联。返回回执无需手势，`ui.post` 仍需本地手势。
+
+未注册、未返回、返回类型错误、多出字段、提示超长或含非法编码和零字节时，默认回执 `ok=true` 只确认收到。长按开始或续发时默认高亮。脚本出错或超过预算时也会默认确认，并按既有规则停用出错脚本。过期或已断开的连接不再发送。
+
 ## 动画
 
 ```lua
@@ -344,3 +369,19 @@ ui_switch_rescue(sw);                                               /* 长按主
 内置 C 界面要会画来电、通话、联网和绑定：它既是出错时的退路，也是脚本没画这些时的接管页（见上文）。
 
 切换只换页面，不碰通话和会话。`ui_switch_report()` 给出上次退回的原因、次数和耗时。宿主函数表 `lua_ui_host_t` 提供字体、图片、存数字、日志、内存分配、计时和片段播放器，见 `include/xiaotai/lua_ui.h`。
+
+### 接入远程控制
+
+宿主按需编入 `assembly/lua_hw_control.c`。每个会话用一份全零初始化的 `lua_hw_control_t`，桥接队列有四个位置。各步骤由各自的单一调用者执行。
+
+1. 会话所有者用 `xiaotai_cloud_service_set_hw_ctrl_handler(session, lua_hw_control_offer, &bridge)` 注册。没有订阅者或队列已满时直接交给云服务默认确认。
+
+2. 在 LVGL 任务挂载脚本后调用 `lua_hw_control_bind(&bridge, lua_ui_has_hw_control(ui) ? lua_ui_hw_control : NULL, ui)`。每轮调用 `lua_hw_control_tick(&bridge, generation)`，传入当前已连接的代次，断开时传零。一次最多处理一条，暂停或忙时默认确认。
+
+3. 在工作线程调用 `lua_hw_control_take(&bridge, &ack)`。仅成功时调用一次 `xiaotai_cloud_service_send_hw_ctrl_ack(session, &ack)`。云服务发送前复核代次，超时后不要重发。
+
+4. 主动卸载、切换或销毁切换器前，在 LVGL 任务调用 `lua_hw_control_bind(&bridge, NULL, NULL)`，继续处理已排队的命令。关停时先注销会话处理器，再排空队列、停止两端调用，最后释放会话与桥接对象。
+
+搭配 `ui_switch_t` 时，每轮先调用 `ui_switch_tick(sw)`，再读取 `ui_switch_lua(sw)`，最后才调用 `lua_hw_control_tick()`。脚本故障或 `ui_switch_rescue(sw)` 触发回退时，切换器可能已经释放旧脚本。若当前脚本已变更或变为空，立即调用 `lua_hw_control_bind(&bridge, NULL, NULL)` 解绑，不能再访问旧脚本。若有新脚本，按第 2 步绑定。
+
+接管页只会暂停脚本，`lua_ui_has_hw_control(ui)` 仍能查到订阅。暂停期间命令默认确认，恢复后沿用原绑定。脚本未变更时无需重复绑定，否则已排队的命令会按旧绑定处理。

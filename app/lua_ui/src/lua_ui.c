@@ -370,18 +370,25 @@ static int start(lua_State *L)
     if (lua_load(L, read_source, src, chunk, "t") != LUA_OK) { const char *m = lua_tostring(L, -1); fault(ui, LUA_UI_BAD_SOURCE, m ? m : "语法错误"); return lua_error(L); }
     lua_call(L, 0, 1);
     if (!lua_istable(L, -1)) lu_fail(L, LUA_UI_BAD_MANIFEST, "脚本最后要 return { ... }");
-    static const char *const known[] = {"api", "id", "name", "uses", "mount", "update", "key"};
+    static const char *const known[] = {"api", "id", "name", "uses", "mount", "update", "key", "hw_control"};
     for (lua_pushnil(L); lua_next(L, -2); lua_pop(L, 1)) {
         const char *k = lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : "?"; bool ok = false;
-        for (unsigned i = 0; i < 7; ++i) ok |= !strcmp(k, known[i]);
+        for (unsigned i = 0; i < sizeof known / sizeof *known; ++i) ok |= !strcmp(k, known[i]);
         if (!ok) lu_fail(L, LUA_UI_BAD_MANIFEST, "不认识的字段 \"%s\"", k);
     }
     if (lua_getfield(L, -1, "api") != LUA_TNUMBER || lua_tointeger(L, -1) != LUA_UI_API) lu_fail(L, LUA_UI_BAD_MANIFEST, "api 要写 %d", LUA_UI_API);
     lua_pop(L, 1); copy_id(L, "id", ui->id, sizeof ui->id, true); copy_id(L, "name", ui->name, sizeof ui->name, false);
     if (lua_getfield(L, -1, "uses") == LUA_TTABLE) { names(L, lua_gettop(L), "states", lu_state_find, &ui->use_states, "状态"); names(L, lua_gettop(L), "actions", lu_action_find, &ui->use_actions, "动作"); }
     else if (!lua_isnil(L, -1)) lu_fail(L, LUA_UI_BAD_MANIFEST, "uses 要写成 { states={...}, actions={...} }");
-    lua_pop(L, 1); static const char *const fn[] = {"mount", "update", "key"};
-    for (int i = 0; i < 3; ++i) { const int t = lua_getfield(L, -1, fn[i]); if (t != LUA_TFUNCTION && (i == 0 || t != LUA_TNIL)) lu_fail(L, LUA_UI_BAD_MANIFEST, "%s 要是一个函数", fn[i]); lua_pop(L, 1); }
+    lua_pop(L, 1);
+    static const char *const fn[] = {"mount", "update", "key", "hw_control"};
+    for (size_t i = 0; i < sizeof fn / sizeof *fn; ++i) {
+        const int t = lua_getfield(L, -1, fn[i]);
+        if (t != LUA_TFUNCTION && (i == 0 || t != LUA_TNIL)) lu_fail(L, LUA_UI_BAD_MANIFEST, "%s 要是一个函数", fn[i]);
+        lua_pop(L, 1);
+    }
+    lua_getfield(L, -1, "hw_control");
+    ui->hw_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     if (lua_getfield(L, -1, "key") == LUA_TFUNCTION) {
         int line; const char *now, *was = lu_old_key(src->source, src->all, &line, &now);
         if (was) lu_fail(L, LUA_UI_BAD_MANIFEST, "%s:%d: 按键名 \"%s\" 已经改成 \"%s\"，旧名收不到按键；这里不是按键名的话，换个别的词", ui->file, line, was, now);
@@ -481,6 +488,113 @@ void lua_ui_update(lua_ui_t *ui, const xiaotai_ui_snapshot_t *now)
     ui->due = false; if (ui->has_now && ui->has_old && ui->now.revision == now->revision && !lu_seconds_changed(ui, now)) return;
     refresh(ui, now, ui->ticker ? read_clock(ui) : ui->clock_now);
 }
+/* A remote event never grants a local gesture. All VM allocation, the call
+ * and the conversion of its result run inside the same protected budget. */
+typedef struct {
+    const xiaotai_hw_ctrl_cmd_t *cmd;
+    xiaotai_hw_ctrl_ack_t *reply;
+    bool accepted;
+} hw_call_t;
+
+static void hw_number(lua_State *L, const char *key, uint64_t value)
+{
+    if (value <= LUA_MAXINTEGER) lua_pushinteger(L, (lua_Integer)value);
+    else {
+        char digits[21];
+        snprintf(digits, sizeof digits, "%llu", (unsigned long long)value);
+        lua_pushstring(L, digits);
+    }
+    lua_setfield(L, -2, key);
+}
+
+static bool hw_reply(lua_State *L, xiaotai_hw_ctrl_ack_t *out)
+{
+    if (!lua_istable(L, -1)) return false;
+    bool has_active = false, has_ok = false;
+    for (lua_pushnil(L); lua_next(L, -2); lua_pop(L, 1)) {
+        if (lua_type(L, -2) != LUA_TSTRING) return false;
+        size_t n;
+        const char *key = lua_tolstring(L, -2, &n);
+        if (n == 6 && !memcmp(key, "active", 6) && lua_isboolean(L, -1)) {
+            out->active = lua_toboolean(L, -1);
+            has_active = true;
+        } else if (n == 2 && !memcmp(key, "ok", 2) && lua_isboolean(L, -1)) {
+            out->ok = lua_toboolean(L, -1);
+            has_ok = true;
+        } else if (n == 7 && !memcmp(key, "message", 7) && lua_type(L, -1) == LUA_TSTRING) {
+            const char *s = lua_tolstring(L, -1, &n);
+            if (n >= sizeof out->message || memchr(s, 0, n) || text_ends(s, n) != n) return false;
+            unsigned count = 0;
+            for (size_t i = 0; i < n; ++i)
+                if (((unsigned char)s[i] & 0xc0) != 0x80 && ++count > XIAOTAI_HW_CTRL_MESSAGE_CHARS_MAX) return false;
+            memcpy(out->message, s, n + 1);
+        } else return false;
+    }
+    return has_active && has_ok;
+}
+
+static const char *action_name(xiaotai_hw_ctrl_action_t action)
+{
+    switch (action) {
+    case XIAOTAI_HW_CTRL_ACTION_CLICK: return "click";
+    case XIAOTAI_HW_CTRL_ACTION_HOLD_START: return "hold_start";
+    case XIAOTAI_HW_CTRL_ACTION_HOLD_PING: return "hold_ping";
+    case XIAOTAI_HW_CTRL_ACTION_HOLD_STOP: return "hold_stop";
+    default: return NULL;
+    }
+}
+
+static int hw_control(lua_State *L)
+{
+    lua_ui_t *ui = lu_get(L);
+    hw_call_t *call = lua_touserdata(L, 1);
+    const xiaotai_hw_ctrl_cmd_t *c = call->cmd;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, ui->hw_ref);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, ui->ui_ref);
+    lua_createtable(L, 0, 8);
+    lua_pushstring(L, c->control); lua_setfield(L, -2, "control");
+    lua_pushstring(L, c->field); lua_setfield(L, -2, "field");
+    lua_pushstring(L, action_name(c->action)); lua_setfield(L, -2, "action");
+    lua_pushstring(L, c->value); lua_setfield(L, -2, "value");
+    lua_pushstring(L, c->req_id); lua_setfield(L, -2, "req_id");
+    hw_number(L, "seq", c->seq);
+    hw_number(L, "ts", c->ts_ms);
+    hw_number(L, "generation", c->generation);
+    lua_call(L, 2, 1);
+    call->accepted = hw_reply(L, call->reply);
+    check(L);
+    return 0;
+}
+
+bool lua_ui_has_hw_control(const lua_ui_t *ui)
+{
+    return ui && ui->mounted && ui->holder && !ui->closing && !ui->fault &&
+           !stopped(ui) && ui->hw_ref != LUA_REFNIL;
+}
+
+bool lua_ui_hw_control(void *ctx, const xiaotai_hw_ctrl_cmd_t *cmd, xiaotai_hw_ctrl_ack_t *reply)
+{
+    lua_ui_t *ui = ctx;
+    if (!reply) return false;
+    memset(reply, 0, sizeof *reply);
+    if (!lua_ui_has_hw_control(ui) || ui->paused || ui->depth || lu_later(ui) || !cmd || !cmd->generation ||
+        !action_name(cmd->action) || !memchr(cmd->control, 0, sizeof cmd->control) ||
+        !memchr(cmd->field, 0, sizeof cmd->field) || !memchr(cmd->value, 0, sizeof cmd->value) ||
+        !memchr(cmd->req_id, 0, sizeof cmd->req_id)) return false;
+
+    hw_call_t call = {.cmd = cmd, .reply = reply};
+    const bool ran = lu_protect(ui, hw_control, &call, false, ui->host.steps_max, LUA_UI_CALLBACK_US);
+    lu_sweep(ui);
+    if (ran && call.accepted) {
+        reply->generation = cmd->generation;
+        memcpy(reply->control, cmd->control, sizeof reply->control);
+        memcpy(reply->req_id, cmd->req_id, sizeof reply->req_id);
+        return true;
+    }
+    memset(reply, 0, sizeof *reply);
+    return false;
+}
+
 static int key(lua_State *L)
 {
     lua_ui_t *ui = lu_get(L); lua_rawgeti(L, LUA_REGISTRYINDEX, ui->app_ref); if (lua_getfield(L, -1, "key") == LUA_TNIL) return 0;
