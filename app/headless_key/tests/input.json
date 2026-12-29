@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "id": "test-headless",
+  "vendor": "Test",
+  "model": "Voice",
+  "platform": "host",
+  "target": "linux",
+  "project_dir": "app/headless_key/tests",
+  "tier": "T1",
+  "capabilities": ["audio", "buttons"],
+  "peripherals": {
+    "microphone": {"presence": "required"},
+    "speaker": {"presence": "required"},
+    "buttons": {"presence": "required", "count": 1}
+  },
+  "variants": [{"name": "default", "default": true}]
+}

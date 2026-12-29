@@ -1,0 +1,42 @@
+{
+  "schema_version": 3,
+  "id": "voice-companion",
+  "applications": ["headless_key"],
+  "home": "headless_key",
+  "required_features": ["ai_talk", "call", "wechat"],
+  "optional_features": [],
+  "call_policy": {
+    "answer_mode": "manual",
+    "busy_policy": "busy_reject",
+    "video_mismatch": "reject",
+    "ring_timeout_s": 45
+  },
+  "arbitration": {"policy": "phone"},
+  "interaction": {
+    "profile": "headless-key",
+    "layout": "none",
+    "display_content": "none",
+    "key_timings": {"long_ms": 700, "double_window_ms": 320},
+    "key_bindings": {
+      "idle.main.short": "ai_start",
+      "idle.main.double": null,
+      "ai.main.short": "ai_stop",
+      "ai.main.double": null,
+      "ringing.main.short": "call_answer",
+      "ringing.main.double": "call_reject",
+      "in_call.main.short": "call_hangup",
+      "in_call.main.double": null
+    },
+    "rescue_key": {"enabled": false, "combo_enabled": false},
+    "voice": {
+      "enabled": true,
+      "force_wake_headless": true,
+      "allowed_intents": ["ai_talk"],
+      "forbidden_intents": ["call_contact", "call_answer", "call_reject", "call_hangup",
+                            "room_join", "room_leave", "room_create", "room_ptt", "provisioning", "factory_reset"],
+      "custom_skills_passthrough": false
+    }
+  },
+  "branding": {"discovery_url": "http://ep-open.tangeopen.com/services"},
+  "plugins": []
+}
