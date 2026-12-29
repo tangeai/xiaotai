@@ -776,8 +776,10 @@ static void publish_video_locked(media_session_t *s, const xiaotai_media_frame_t
 
 enum {
     MEDIA_MJPEG_DUPLEX_INTERVAL_US = 125000, /* 8 fps: duplex video or paired YUV420 downscale */
+    MEDIA_MJPEG_VIEW_HZ = 12,
+    MEDIA_MJPEG_LATE_US = 8000,             /* Rebase after excessive wakeup or camera delay. */
 #if defined(XIAOTAI_MJPEG_VIEW_FPS) && XIAOTAI_MJPEG_VIEW_FPS == 12
-    MEDIA_MJPEG_LIVE_INTERVAL_US = 83333,
+    MEDIA_MJPEG_LIVE_INTERVAL_US = 1000000 / MEDIA_MJPEG_VIEW_HZ,
 #else
     MEDIA_MJPEG_LIVE_INTERVAL_US = MEDIA_MJPEG_DUPLEX_INTERVAL_US,
 #endif
@@ -795,11 +797,24 @@ static int64_t mjpeg_pace_us(const media_session_t *s)
     return s->policy == XIAOTAI_PLAYBACK_DEFAULT ? MEDIA_MJPEG_LIVE_INTERVAL_US : MEDIA_MJPEG_DUPLEX_INTERVAL_US;
 }
 
-static int64_t mjpeg_next_deadline_us(int64_t start_us, int64_t pace_us)
+static int64_t mjpeg_next_deadline_us(int64_t start_us, int64_t pace_us, int64_t previous, unsigned *fraction)
 {
     if (!pace_us) return 0;
     const int64_t target = start_us + pace_us;
     const int64_t floor_us = xiaotai_time_us() + MEDIA_MJPEG_MIN_GAP_US;
+    if (pace_us == MEDIA_MJPEG_DUPLEX_INTERVAL_US) return floor_us > target ? floor_us : target;
+
+    /* Carry the 12 fps phase across millisecond wakeup rounding. A late
+     * borrow or slow encode starts a new phase instead of repaying debt. */
+    if (!previous || start_us - previous > MEDIA_MJPEG_LATE_US) {
+        previous = start_us;
+        *fraction = 0;
+    }
+    *fraction += 1000000 % MEDIA_MJPEG_VIEW_HZ;
+    const int64_t next = previous + pace_us + *fraction / MEDIA_MJPEG_VIEW_HZ;
+    *fraction %= MEDIA_MJPEG_VIEW_HZ;
+    if (next >= floor_us) return next;
+    *fraction = 0;
     return floor_us > target ? floor_us : target;
 }
 
@@ -810,6 +825,7 @@ static void stream(media_session_t *s, capture_run_t *run)
     const bool h264_throttle = s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
     const bool native_h264 = !s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
     int64_t next_us = 0;
+    unsigned fraction = 0;
     bool has_last_h264_us = false;
     int64_t last_h264_us = 0;
     bool wait_keyframe = false;
@@ -914,7 +930,7 @@ static void stream(media_session_t *s, capture_run_t *run)
             start = xiaotai_time_us();
             err = s->ops->encode(s->encoder, &raw, force, &packet);
             duration = elapsed(start);
-            next_us = mjpeg_next_deadline_us(start, pace_us);
+            next_us = mjpeg_next_deadline_us(start, pace_us, next_us, &fraction);
             loan = !err;
         } else {
             packet.timestamp_ms = (uint32_t)(stamp_us / 1000);
