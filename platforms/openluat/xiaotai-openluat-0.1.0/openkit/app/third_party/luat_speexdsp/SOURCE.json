@@ -1,0 +1,72 @@
+{
+  "url": "https://github.com/openLuat/LuatOS",
+  "commit": "8811210ea599d911f4c98acc323578830b17869e",
+  "subdir": "components/speexdsp",
+  "files": {
+    "include/speex/speexdsp_config_types.h": {
+      "upstream_sha256": "202b448f87de739d364492f209a62e67d24d8ba4e4c71f412543f683296d83c2",
+      "source_sha256": "202b448f87de739d364492f209a62e67d24d8ba4e4c71f412543f683296d83c2"
+    },
+    "include/speex/speexdsp_types.h": {
+      "upstream_sha256": "4f97187c057fd8493c787f2526752859cf57007d50fef8d2e03c9b79b2fed490",
+      "source_sha256": "4f97187c057fd8493c787f2526752859cf57007d50fef8d2e03c9b79b2fed490"
+    },
+    "include/speex/speex_echo.h": {
+      "upstream_sha256": "ab18db97564a241c9e06d723351c2155bf04a23ac30e0c27a3d86dcc04de3426",
+      "source_sha256": "ab18db97564a241c9e06d723351c2155bf04a23ac30e0c27a3d86dcc04de3426"
+    },
+    "libspeexdsp/mdf.c": {
+      "upstream_sha256": "e5d0094c8f2cc04d26ff226a5cb79ad0dd2a0361b419d07211490ca5f551a2eb",
+      "source_sha256": "68672a420908d5833e9c675fee36ea3de68b6bd2cf34a176a032d3358f655500"
+    },
+    "libspeexdsp/fftwrap.c": {
+      "upstream_sha256": "a59ec583e5660207da9cf3c1ddd6a7ff1ed91382eb40df2a4e77d5cddfe14c52",
+      "source_sha256": "f78080292793c9eb4fb05972c9fecb812254b96c993b4c679d026a4146285419"
+    },
+    "libspeexdsp/kiss_fft.c": {
+      "upstream_sha256": "cf0da304f5067c71cf85df711af74252802805714dfda736be93be391e7c4c1c",
+      "source_sha256": "cf0da304f5067c71cf85df711af74252802805714dfda736be93be391e7c4c1c"
+    },
+    "libspeexdsp/kiss_fftr.c": {
+      "upstream_sha256": "13b7ec32c17b927e0978195ce9eeb09e9791b236fcee94b807fd0086d14cb25e",
+      "source_sha256": "13b7ec32c17b927e0978195ce9eeb09e9791b236fcee94b807fd0086d14cb25e"
+    },
+    "libspeexdsp/fftwrap.h": {
+      "upstream_sha256": "fd289dcc47b9ddb2b33039c1990c4644bb279c9413ede6e74fdb2742c3888ee5",
+      "source_sha256": "fd289dcc47b9ddb2b33039c1990c4644bb279c9413ede6e74fdb2742c3888ee5"
+    },
+    "libspeexdsp/kiss_fft.h": {
+      "upstream_sha256": "61c31ff4a2002186086c8b7efa14cc28af733741175056abad95d985c2ecf3ae",
+      "source_sha256": "61c31ff4a2002186086c8b7efa14cc28af733741175056abad95d985c2ecf3ae"
+    },
+    "libspeexdsp/kiss_fftr.h": {
+      "upstream_sha256": "2f6ef60fa5900508d8aa0d303a27cae6c1f17a6620a4e174d51f0ff8adc18bf2",
+      "source_sha256": "2f6ef60fa5900508d8aa0d303a27cae6c1f17a6620a4e174d51f0ff8adc18bf2"
+    },
+    "libspeexdsp/_kiss_fft_guts.h": {
+      "upstream_sha256": "a375fe2c2006fa18605a9e75431a537101caf4084b614d33240068bb1f475c86",
+      "source_sha256": "a375fe2c2006fa18605a9e75431a537101caf4084b614d33240068bb1f475c86"
+    },
+    "libspeexdsp/arch.h": {
+      "upstream_sha256": "102f6a14a95f8ae0bcfc69270f3a9e3fbba08b63bba688ca524f71e3faa48c23",
+      "source_sha256": "102f6a14a95f8ae0bcfc69270f3a9e3fbba08b63bba688ca524f71e3faa48c23"
+    },
+    "libspeexdsp/fixed_generic.h": {
+      "upstream_sha256": "18e7c5e6bc4b137fc3aefc05d75d18cd4d50a2841fd8224cefed1e1340170b05",
+      "source_sha256": "18e7c5e6bc4b137fc3aefc05d75d18cd4d50a2841fd8224cefed1e1340170b05"
+    },
+    "libspeexdsp/math_approx.h": {
+      "upstream_sha256": "a024693b0d29dc4e904021a1b442908c1fa726b18f5d31b0935e38646f2701ff",
+      "source_sha256": "a024693b0d29dc4e904021a1b442908c1fa726b18f5d31b0935e38646f2701ff"
+    },
+    "libspeexdsp/os_support.h": {
+      "upstream_sha256": "5ab9c979e8ac1f72c7441d24e39e7840828dd9356aac49a31eabeddb808bf1d3",
+      "source_sha256": "5ab9c979e8ac1f72c7441d24e39e7840828dd9356aac49a31eabeddb808bf1d3"
+    },
+    "libspeexdsp/pseudofloat.h": {
+      "upstream_sha256": "0bd544dbed0096e02da2fd800d673bafb19bd97f56e268b98402ad641726daae",
+      "source_sha256": "0bd544dbed0096e02da2fd800d673bafb19bd97f56e268b98402ad641726daae"
+    }
+  },
+  "changes": "Only allocation failure checks at construction. Port allocator and integration are separate."
+}

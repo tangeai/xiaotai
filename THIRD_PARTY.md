@@ -102,3 +102,7 @@ Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。
 | 设备参考实现 | [tirtc-server-example 的 C 设备示例](https://github.com/tangeai/tirtc-server-example/tree/546c6d7e5045af1840859fc9bdf385166ab2fe53/thing-connect/device-sim/device-sim-c) | [MIT](port/linux/rv1106/third_party/device-core-MIT.txt) 和[上游声明](port/linux/rv1106/third_party/device-core-NOTICES.md) |
 | 大屏伴侣表情 | [界面源文件、版本与 SHA-256](app/companion_ui/large/third_party/xiaotai-face-source.json) | [界面与字体来源](app/companion_ui/large/third_party/ui-notices.md)，表情代码使用[界面目录的 MIT 许可](https://github.com/tangeai/xiaotai-lierda/blob/a860a2857d405b297843c77ec6acda5a6c9049c1/examples/NT26FxDx_OpenKit/tirtc_pro/ui/LICENSE) |
 | 幸狐 Pico Ultra W 参考系统 | [幸狐 SDK](https://github.com/LuckfoxTECH/luckfox-pico/tree/824b817f889c2cbff1d48fcdb18ab494a68f69d1) | [构建配置与本地镜像校验值](port/linux/rv1106/third_party/firmware-baseline.json)，镜像和厂商库由开发者按原厂条款自行获取 |
+
+## 合宙 Air780EHV 独立工程
+
+[合宙版](platforms/openluat/README.md) 采用 [小钛 HM Pro v1.0.3](platforms/openluat/xiaotai-openluat-0.1.0/openkit/hm-reference.json) 的应用与界面，原有 MIT、Apache-2.0 等许可和资源来源见 [HM 许可说明](platforms/openluat/xiaotai-openluat-0.1.0/openkit/hm/THIRD_PARTY_NOTICES.md)。回声消除沿用 [OpenLuat SpeexDSP 的固定版本及改动记录](platforms/openluat/xiaotai-openluat-0.1.0/openkit/app/third_party/luat_speexdsp/SOURCE.json)，保留 [版权和许可声明](platforms/openluat/xiaotai-openluat-0.1.0/openkit/app/third_party/luat_speexdsp/NOTICES.txt)。TiRTC EC71x、合宙 SDK、编译工具链和烧录程序二进制均由工程外部提供。

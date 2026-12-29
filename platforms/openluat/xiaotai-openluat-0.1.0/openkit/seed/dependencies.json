@@ -1,0 +1,30 @@
+{
+  "csdk.zip": {
+    "url": "https://codeload.github.com/ghosthgy/luatos-soc-2024/zip/41e631277fb5743a56a81d0a6d0c6f25344d481e",
+    "sha256": "3edbb084eee6382e1c397a0b53022f8a06ca89b2e71d925d2fac06f2c22690cf"
+  },
+  "luatos.zip": {
+    "url": "https://codeload.github.com/openLuat/LuatOS/zip/c833e8490c0680c3e9f9d78d0d4cb0d1b447dad2",
+    "sha256": "2decf024905eecfff8c322227b5eddfbb2bd4d9e66a6a072b40ffbc62e204ab8"
+  },
+  "xmake-v3.0.6.win64.zip": {
+    "url": "https://github.com/xmake-io/xmake/releases/download/v3.0.6/xmake-v3.0.6.win64.zip",
+    "sha256": "49c737a19f4660ca8820591bc697d5ab8c38e3d6f50c5f5f5e2e0605841f127d"
+  },
+  "csdk_review_prebuild.7z": {
+    "url": "https://xmake.vue2.cn/xmake/libs/prebuild/baaa6847776baaa4248eb4567bf0671f75d18e69.7z",
+    "sha256": "901c146fd069e60a98eeed03311cc60c3e7e95f1e0aa70b379387f0bdd8a4790"
+  },
+  "csdk_review_ec718hm.7z": {
+    "url": "https://xmake.vue2.cn/xmake/libs/ec718hm/e014aede03ba3d76bf32cb1fb372096f1889cda2.7z",
+    "sha256": "6d7a525eb265f7f692e02fbf4c42d0fee9a023fe2ba8884fc44737aa436c95b0"
+  },
+  "tirtc__eigencomm-ec71x__gcc-arm-none-eabi-10-2020-q4-major__v2.6.3__mini.tgz": {
+    "url": "https://repo-sdk.tange-ai.com/repository/tirtc-sdks/releases/eigencomm-ec71x/tirtc__eigencomm-ec71x__gcc-arm-none-eabi-10-2020-q4-major__v2.6.3__mini/tirtc__eigencomm-ec71x__gcc-arm-none-eabi-10-2020-q4-major__v2.6.3__mini.tgz",
+    "sha256": "b1193a6a984f9e2fd085a93a4504fb174d78ab56017507dddd31851535b15bb9"
+  },
+  "gcc-arm-none-eabi-10-2020-q4-major-win32.zip": {
+    "url": "https://developer.arm.com/-/media/Files/downloads/gnu-rm/10-2020q4/gcc-arm-none-eabi-10-2020-q4-major-win32.zip",
+    "sha256": "90057b8737b888c53ca5aee332f1f73c401d6d3873124d2c2906df4347ebef9e"
+  }
+}

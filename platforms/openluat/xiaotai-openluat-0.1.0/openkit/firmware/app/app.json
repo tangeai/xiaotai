@@ -1,0 +1,29 @@
+{
+  "bss": 1945152,
+  "crc": "9d9a95b1",
+  "data": 5500,
+  "diagnostic_bytes": 4096,
+  "diagnostic_offset": 1605632,
+  "entry": "0xb50041",
+  "image_bytes": 1609728,
+  "imports_crc": "0xd4efc6c4",
+  "library_sha256": "ed0d973d83825bca3c2185f59552be69b54407b298a4c83ca8e8ed68c44df9fa",
+  "light_invert": false,
+  "light_test": false,
+  "lua_vm_symbols": 0,
+  "payload_bytes": 1601640,
+  "platform_objects": 0,
+  "ram_used": 1950656,
+  "runtime": "379e541704b686480da5cd038f5b94a629ef9d2f667345b3bade2ed663369639",
+  "sdk": "v2.6.3 mini",
+  "sha256": "57e32a1f9f9bf0a0904f0241f199e705469e6a9571874ec75f38487e17a13001",
+  "symbols": {
+    "TiRtcGetVersion": "0xb52230",
+    "TiRtcInit": "0xb522c4",
+    "TiRtcStart": "0xb52ed0",
+    "TiRtcStop": "0xb52808",
+    "TiRtcUninit": "0xb52620",
+    "xt_entry": "0xb50040"
+  },
+  "version": "0.1.0"
+}

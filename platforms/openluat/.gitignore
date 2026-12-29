@@ -1,0 +1,16 @@
+# Local inputs and test outputs
+/Air780Exx_V1.4_TiRTC/
+/xiaotai-openluat-deps/
+/xiaotai-openluat-0.7.0/
+/analysis/
+/release/
+/out/
+**/__pycache__/
+*.exe
+*.elf
+*.bin
+*.binpkg
+*.soc
+!/firmware/*.soc
+*.tgz
+*.zip

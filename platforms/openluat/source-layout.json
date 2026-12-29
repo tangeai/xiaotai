@@ -1,0 +1,136 @@
+{
+  "source_manifest": "05f3500a3a77868213c02768bb158078d467ac016d414b60cf20f848a9c7db4a",
+  "checkout": {
+    "openkit/app/third_party/luat_speexdsp/libspeexdsp/kiss_fft.c": {
+      "final_blank": "\n"
+    },
+    "openkit/app/third_party/luat_speexdsp/libspeexdsp/os_support.h": {
+      "final_blank": "\n"
+    },
+    "openkit/board/camera.c": {
+      "final_blank": "\n"
+    },
+    "openkit/hm/ai/README.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/AI%E5%91%BC%E5%8F%AB%E5%BE%AE%E4%BF%A1%E4%B8%8E%E8%AE%BE%E5%A4%87%E9%85%8D%E7%BD%AE%E8%AF%A6%E8%A7%A3.md)": "](../docs/AI呼叫微信与设备配置详解.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E5%BD%93%E5%89%8D%E8%AE%BE%E5%A4%87%E6%93%8D%E4%BD%9C.md#ai)": "](../docs/当前设备操作.md#ai)"
+      }
+    },
+    "openkit/hm/contacts/README.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/AI%E5%91%BC%E5%8F%AB%E5%BE%AE%E4%BF%A1%E4%B8%8E%E8%AE%BE%E5%A4%87%E9%85%8D%E7%BD%AE%E8%AF%A6%E8%A7%A3.md)": "](../docs/AI呼叫微信与设备配置详解.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E5%BD%93%E5%89%8D%E8%AE%BE%E5%A4%87%E6%93%8D%E4%BD%9C.md#calls)": "](../docs/当前设备操作.md#calls)"
+      }
+    },
+    "openkit/hm/media/README.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/boards/f9d_d/README.md)": "](../boards/f9d_d/README.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/boards/f9d_d/audio.mk)": "](../boards/f9d_d/audio.mk)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718PM-Lite/src/media/opus_codec.c)": "](../../TiRTC-EC718PM-Lite/src/media/opus_codec.c)"
+      }
+    },
+    "openkit/hm/platform/README.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E4%BB%A3%E7%A0%81%E4%B8%8E%E6%B5%81%E7%A8%8B%E8%AF%A6%E8%A7%A3.md)": "](../docs/代码与流程详解.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/boards/f9d_d/config.mk)": "](../boards/f9d_d/config.mk)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E6%9E%84%E5%BB%BA%E4%B8%8E%E5%9B%BA%E4%BB%B6.md)": "](../docs/构建与固件.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E5%BD%93%E5%89%8D%E8%AE%BE%E5%A4%87%E6%93%8D%E4%BD%9C.md#binding)": "](../docs/当前设备操作.md#binding)"
+      }
+    },
+    "openkit/hm/platform/SOURCE_PROVENANCE.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/boards/f9d_d/abi.mk)": "](../boards/f9d_d/abi.mk)"
+      }
+    },
+    "openkit/hm/preferences/README.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E5%BD%93%E5%89%8D%E8%AE%BE%E5%A4%87%E6%93%8D%E4%BD%9C.md#settings)": "](../docs/当前设备操作.md#settings)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/firmware/hm-pro/README.md#flash)": "](../../firmware/hm-pro/README.md#flash)"
+      }
+    },
+    "openkit/hm/README.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/firmware/hm-pro/README.md)": "](../firmware/hm-pro/README.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/tree/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/firmware/hm-pro)": "](../firmware/hm-pro/)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E5%BD%93%E5%89%8D%E8%AE%BE%E5%A4%87%E6%93%8D%E4%BD%9C.md#binding)": "](docs/当前设备操作.md#binding)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E5%BD%93%E5%89%8D%E8%AE%BE%E5%A4%87%E6%93%8D%E4%BD%9C.md#ai)": "](docs/当前设备操作.md#ai)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E5%BD%93%E5%89%8D%E8%AE%BE%E5%A4%87%E6%93%8D%E4%BD%9C.md#recorder)": "](docs/当前设备操作.md#recorder)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/AI%E5%91%BC%E5%8F%AB%E5%BE%AE%E4%BF%A1%E4%B8%8E%E8%AE%BE%E5%A4%87%E9%85%8D%E7%BD%AE%E8%AF%A6%E8%A7%A3.md)": "](docs/AI呼叫微信与设备配置详解.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E5%BD%93%E5%89%8D%E8%AE%BE%E5%A4%87%E6%93%8D%E4%BD%9C.md#calls)": "](docs/当前设备操作.md#calls)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E5%BD%93%E5%89%8D%E8%AE%BE%E5%A4%87%E6%93%8D%E4%BD%9C.md#live)": "](docs/当前设备操作.md#live)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E5%BD%93%E5%89%8D%E8%AE%BE%E5%A4%87%E6%93%8D%E4%BD%9C.md#group)": "](docs/当前设备操作.md#group)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E5%BD%93%E5%89%8D%E8%AE%BE%E5%A4%87%E6%93%8D%E4%BD%9C.md#settings)": "](docs/当前设备操作.md#settings)",
+        "](https://github.com/tangeai/xiaotai-lierda/raw/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/assets/videos/ai-talk.mp4?raw=true)": "](docs/assets/videos/ai-talk.mp4?raw=true)",
+        "](https://github.com/tangeai/xiaotai-lierda/raw/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/assets/videos/wechat-call.mp4?raw=true)": "](docs/assets/videos/wechat-call.mp4?raw=true)",
+        "](https://github.com/tangeai/xiaotai-lierda/raw/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/assets/videos/device-call.mp4?raw=true)": "](docs/assets/videos/device-call.mp4?raw=true)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/boards/f9d_d/README.md)": "](boards/f9d_d/README.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/firmware/hm-pro/README.md#flash)": "](../firmware/hm-pro/README.md#flash)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/firmware/hm-pro/README.md#download)": "](../firmware/hm-pro/README.md#download)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E6%9E%84%E5%BB%BA%E4%B8%8E%E5%9B%BA%E4%BB%B6.md)": "](docs/构建与固件.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E5%BD%93%E5%89%8D%E8%AE%BE%E5%A4%87%E6%93%8D%E4%BD%9C.md)": "](docs/当前设备操作.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E4%BB%A3%E7%A0%81%E4%B8%8E%E6%B5%81%E7%A8%8B%E8%AF%A6%E8%A7%A3.md)": "](docs/代码与流程详解.md)"
+      }
+    },
+    "openkit/hm/resource_store/installer_blob.c": {
+      "resources": true
+    },
+    "openkit/hm/resource_store/README.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E6%9E%84%E5%BB%BA%E4%B8%8E%E5%9B%BA%E4%BB%B6.md)": "](../docs/构建与固件.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718PM-Pro/resource_store/README.md)": "](../../TiRTC-EC718PM-Pro/resource_store/README.md)"
+      }
+    },
+    "openkit/hm/runtime/README.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/runtime/runtime.mk)": "](runtime.mk)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/boards/f9d_d/ABI.md)": "](../boards/f9d_d/ABI.md)"
+      }
+    },
+    "openkit/hm/runtime/SOURCE_PROVENANCE.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/sdk/README.md)": "](../sdk/README.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E6%9E%84%E5%BB%BA%E4%B8%8E%E5%9B%BA%E4%BB%B6.md)": "](../docs/构建与固件.md)"
+      }
+    },
+    "openkit/hm/status/README.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E4%BB%A3%E7%A0%81%E4%B8%8E%E6%B5%81%E7%A8%8B%E8%AF%A6%E8%A7%A3.md)": "](../docs/代码与流程详解.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E6%9E%84%E5%BB%BA%E4%B8%8E%E5%9B%BA%E4%BB%B6.md)": "](../docs/构建与固件.md)"
+      }
+    },
+    "openkit/hm/THIRD_PARTY_NOTICES.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/tree/aff8e2bd5b144cdeac9b48026d52a76959e431ab/LICENSE)": "](../../../LICENSE)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/sdk/README.md)": "](sdk/README.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/storage/littlefs/LICENSE.md)": "](storage/littlefs/LICENSE.md)",
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/sdk/UPSTREAM_THIRD_PARTY_NOTICES.md)": "](sdk/UPSTREAM_THIRD_PARTY_NOTICES.md)"
+      }
+    },
+    "openkit/hm/ui/assets/ui_face_background.c": {
+      "resources": true
+    },
+    "openkit/hm/ui/font/tirtc_font_14.c": {
+      "resources": true
+    },
+    "openkit/hm/ui/tools/font-sources/SOURCE.md": {
+      "links": {
+        "](https://github.com/tangeai/xiaotai-lierda/blob/aff8e2bd5b144cdeac9b48026d52a76959e431ab/examples/NT26FxDx_OpenKit/TiRTC-EC718HM-Pro/docs/%E6%9E%84%E5%BB%BA%E4%B8%8E%E5%9B%BA%E4%BB%B6.md)": "](../../../docs/构建与固件.md)"
+      }
+    },
+    "openkit/seed/boards/air780ehv_v14/camera.c": {
+      "final_blank": "\r\n"
+    },
+    "openkit/tests/arm_echo.py": {
+      "final_blank": "\n"
+    },
+    "openkit/tests/duplex_chain.py": {
+      "final_blank": "\n"
+    },
+    "openkit/tests/duplex_levels.py": {
+      "final_blank": "\n"
+    },
+    "openkit/tests/duplex_signals.py": {
+      "final_blank": "\n"
+    }
+  }
+}

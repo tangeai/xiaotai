@@ -1,0 +1,21 @@
+-- Only the hardware runtime is built inside the disposable CSDK tree.
+project_dir = os.scriptdir()
+project_name = "airbase"
+csdk_root = "../../"
+includes(csdk_root.."csdk.lua")
+description_common()
+target(project_name, function()
+    set_kind("static")
+    set_targetdir("$(buildir)/"..project_name.."/")
+    description_csdk()
+    add_includedirs("./inc",luatos_root.."/components/lcd",luatos_root.."/components/u8g2",{public=true})
+    add_files("./src/*.c",{public=true})
+    add_files(luatos_root.."/components/lcd/luat_lcd.c")
+    add_files(luatos_root.."/components/lcd/luat_lcd_st7796.c")
+    add_files(luatos_root.."/components/multimedia/luat_audio_es8311.c")
+    add_files(csdk_root.."/project/example_camera/src/gc0310.c")
+    add_files(csdk_root.."/project/example_camera/src/gc032a.c")
+    add_files(csdk_root.."/project/example_camera/src/bf30a2.c")
+    add_linkgroups("mm_common","mm_jpeg","mm_videoutil",{whole=true,public=true})
+    set_warnings("all")
+end)

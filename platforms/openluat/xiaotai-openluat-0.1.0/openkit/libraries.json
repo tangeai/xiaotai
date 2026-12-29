@@ -1,0 +1,12 @@
+{
+  "archive": "openkit-libraries.zip",
+  "sha256": "c1e3b6a0d99b6dcf54eeefbd31b9bacd2b4712d01a519b08075742573dc1c7fb",
+  "source": {
+    "hm": "https://github.com/tangeai/xiaotai-lierda",
+    "revision": "aff8e2bd5b144cdeac9b48026d52a76959e431ab",
+    "tag": "v1.0.3",
+    "lvgl": "8.3.10",
+    "opus": "1.4",
+    "json": "LuatOS cJSON port with libc allocator"
+  }
+}

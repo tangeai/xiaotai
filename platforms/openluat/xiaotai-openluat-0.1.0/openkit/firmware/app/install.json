@@ -1,0 +1,18 @@
+{
+  "app": "57e32a1f9f9bf0a0904f0241f199e705469e6a9571874ec75f38487e17a13001",
+  "app_physical": [
+    "0x350000",
+    "0x4d9000"
+  ],
+  "base_package": "379e541704b686480da5cd038f5b94a629ef9d2f667345b3bade2ed663369639",
+  "install_binpkg": "b897fe8eeac732303f211ba67b34198f4aa5ded831bb38f75131ce488a158b24",
+  "install_soc": "9ed10d0788c5585de3e2193b55c6c56e3784ce26ed3ffec492eb43180993ea80",
+  "protected_from": "0x4ee000",
+  "segments": {
+    "AP": "7456e610cf6e2a07a19527a0a0bc48e126c5bb64a5070a9d14e123a33a1a77a7",
+    "APP": "57e32a1f9f9bf0a0904f0241f199e705469e6a9571874ec75f38487e17a13001",
+    "BL": "250287277f6e74089ecb8714b1586d1cf7e6c36d1c38b149fc6c0f7349f48951",
+    "CP": "6b22cdfeb4de626c4c17a8107b22c5ad4a39153f1cc28cbdfd9d738d43360ad0"
+  },
+  "version": "0.1.0"
+}

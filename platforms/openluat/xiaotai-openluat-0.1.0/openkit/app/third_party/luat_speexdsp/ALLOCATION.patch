@@ -1,0 +1,108 @@
+--- a/libspeexdsp/mdf.c
++++ b/libspeexdsp/mdf.c
+@@ -405,6 +405,7 @@
+ {
+    int i,N,M, C, K;
+    SpeexEchoState *st = (SpeexEchoState *)speex_alloc(sizeof(SpeexEchoState));
++   if (!st) return NULL;
+ 
+    st->K = nb_speakers;
+    st->C = nb_mic;
+@@ -439,33 +440,56 @@
+    st->leak_estimate = 0;
+ 
+    st->fft_table = spx_fft_init(N);
++   if (!st->fft_table) return NULL;
+ 
+    st->e = (spx_word16_t*)speex_alloc(C*N*sizeof(spx_word16_t));
++   if (!st->e) return NULL;
+    st->x = (spx_word16_t*)speex_alloc(K*N*sizeof(spx_word16_t));
++   if (!st->x) return NULL;
+    st->input = (spx_word16_t*)speex_alloc(C*st->frame_size*sizeof(spx_word16_t));
++   if (!st->input) return NULL;
+    st->y = (spx_word16_t*)speex_alloc(C*N*sizeof(spx_word16_t));
++   if (!st->y) return NULL;
+    st->last_y = (spx_word16_t*)speex_alloc(C*N*sizeof(spx_word16_t));
++   if (!st->last_y) return NULL;
+    st->Yf = (spx_word32_t*)speex_alloc((st->frame_size+1)*sizeof(spx_word32_t));
++   if (!st->Yf) return NULL;
+    st->Rf = (spx_word32_t*)speex_alloc((st->frame_size+1)*sizeof(spx_word32_t));
++   if (!st->Rf) return NULL;
+    st->Xf = (spx_word32_t*)speex_alloc((st->frame_size+1)*sizeof(spx_word32_t));
++   if (!st->Xf) return NULL;
+    st->Yh = (spx_word32_t*)speex_alloc((st->frame_size+1)*sizeof(spx_word32_t));
++   if (!st->Yh) return NULL;
+    st->Eh = (spx_word32_t*)speex_alloc((st->frame_size+1)*sizeof(spx_word32_t));
++   if (!st->Eh) return NULL;
+ 
+    st->X = (spx_word16_t*)speex_alloc(K*(M+1)*N*sizeof(spx_word16_t));
++   if (!st->X) return NULL;
+    st->Y = (spx_word16_t*)speex_alloc(C*N*sizeof(spx_word16_t));
++   if (!st->Y) return NULL;
+    st->E = (spx_word16_t*)speex_alloc(C*N*sizeof(spx_word16_t));
++   if (!st->E) return NULL;
+    st->W = (spx_word32_t*)speex_alloc(C*K*M*N*sizeof(spx_word32_t));
++   if (!st->W) return NULL;
+ #ifdef TWO_PATH
+    st->foreground = (spx_word16_t*)speex_alloc(M*N*C*K*sizeof(spx_word16_t));
++   if (!st->foreground) return NULL;
+ #endif
+    st->PHI = (spx_word32_t*)speex_alloc(N*sizeof(spx_word32_t));
++   if (!st->PHI) return NULL;
+    st->power = (spx_word32_t*)speex_alloc((frame_size+1)*sizeof(spx_word32_t));
++   if (!st->power) return NULL;
+    st->power_1 = (spx_float_t*)speex_alloc((frame_size+1)*sizeof(spx_float_t));
++   if (!st->power_1) return NULL;
+    st->window = (spx_word16_t*)speex_alloc(N*sizeof(spx_word16_t));
++   if (!st->window) return NULL;
+    st->prop = (spx_word16_t*)speex_alloc(M*sizeof(spx_word16_t));
++   if (!st->prop) return NULL;
+    st->wtmp = (spx_word16_t*)speex_alloc(N*sizeof(spx_word16_t));
++   if (!st->wtmp) return NULL;
+ #ifdef FIXED_POINT
+    st->wtmp2 = (spx_word16_t*)speex_alloc(N*sizeof(spx_word16_t));
++   if (!st->wtmp2) return NULL;
+    for (i=0;i<N>>1;i++)
+    {
+       st->window[i] = (16383-SHL16(spx_cos(DIV32_16(MULT16_16(25736,i<<1),N)),1));
+@@ -497,8 +521,11 @@
+    }
+ 
+    st->memX = (spx_word16_t*)speex_alloc(K*sizeof(spx_word16_t));
++   if (!st->memX) return NULL;
+    st->memD = (spx_word16_t*)speex_alloc(C*sizeof(spx_word16_t));
++   if (!st->memD) return NULL;
+    st->memE = (spx_word16_t*)speex_alloc(C*sizeof(spx_word16_t));
++   if (!st->memE) return NULL;
+    st->preemph = QCONST16(.9,15);
+    if (st->sampling_rate<12000)
+       st->notch_radius = QCONST16(.9, 15);
+@@ -508,6 +535,7 @@
+       st->notch_radius = QCONST16(.992, 15);
+ 
+    st->notch_mem = (spx_mem_t*)speex_alloc(2*C*sizeof(spx_mem_t));
++   if (!st->notch_mem) return NULL;
+    st->adapted = 0;
+    st->Pey = st->Pyy = FLOAT_ONE;
+ 
+@@ -517,6 +545,7 @@
+ #endif
+ 
+    st->play_buf = (spx_int16_t*)speex_alloc(K*(PLAYBACK_DELAY+1)*st->frame_size*sizeof(spx_int16_t));
++   if (!st->play_buf) return NULL;
+    st->play_buf_pos = PLAYBACK_DELAY*st->frame_size;
+    st->play_buf_started = 0;
+ 
+--- a/libspeexdsp/fftwrap.c
++++ b/libspeexdsp/fftwrap.c
+@@ -305,8 +305,10 @@
+ {
+    struct kiss_config *table;
+    table = (struct kiss_config*)speex_alloc(sizeof(struct kiss_config));
++   if (!table) return NULL;
+    table->forward = kiss_fftr_alloc(size,0,NULL,NULL);
+    table->backward = kiss_fftr_alloc(size,1,NULL,NULL);
++   if (!table->forward || !table->backward) return NULL;
+    table->N = size;
+    return table;
+ }

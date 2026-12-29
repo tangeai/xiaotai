@@ -1,0 +1,67 @@
+{
+  "abi_crc": "0xd4efc6c4",
+  "ap_bytes": 2879488,
+  "app_end": "0x4ee000",
+  "app_start": "0x350000",
+  "base_package": "379e541704b686480da5cd038f5b94a629ef9d2f667345b3bade2ed663369639",
+  "binary_import_count": 139,
+  "elf_sha256": "93f14354f88b6d19955a9673df17380978f0749979935f95bb2567662786b092",
+  "lua_vm_symbols": 0,
+  "mode": "oc",
+  "rtc_symbols": 0,
+  "segments": {
+    "AP": {
+      "end": "0x350000",
+      "sha256": "7456e610cf6e2a07a19527a0a0bc48e126c5bb64a5070a9d14e123a33a1a77a7",
+      "start": "0x91000"
+    },
+    "BL": {
+      "end": "0x20000",
+      "sha256": "250287277f6e74089ecb8714b1586d1cf7e6c36d1c38b149fc6c0f7349f48951",
+      "start": "0x3000"
+    },
+    "CP": {
+      "end": "0x91000",
+      "sha256": "6b22cdfeb4de626c4c17a8107b22c5ad4a39153f1cc28cbdfd9d738d43360ad0",
+      "start": "0x2d000"
+    }
+  },
+  "size": [
+    "1583644",
+    "7276",
+    "2821036"
+  ],
+  "snapshot": "41e631277fb5743a56a81d0a6d0c6f25344d481e",
+  "soc": "8ffea7d9ca016d46c104104bf17d863aade21bfa6f5f461f100e131f7e1b1eba",
+  "symbols": {
+    "xt_app_ram": [
+      205520896,
+      2097152
+    ],
+    "xt_audio": [
+      9288132,
+      52
+    ],
+    "xt_cam": [
+      9288460,
+      24
+    ],
+    "xt_imports": [
+      9289292,
+      560
+    ],
+    "xt_launch": [
+      10387392,
+      282
+    ],
+    "xt_screen_write": [
+      10387964,
+      354
+    ],
+    "xt_services": [
+      9289008,
+      52
+    ]
+  },
+  "target": "ec718hm"
+}

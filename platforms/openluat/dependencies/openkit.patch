@@ -1,0 +1,479 @@
+--- a/lvgl/lvgl.h
++++ b/lvgl/lvgl.h
+@@ -67,18 +67,30 @@
+  * EXTRAS
+  *----------------*/
+ #include "src/extra/lv_extra.h"
+-
+ /*********************
+  *      DEFINES
+  *********************/
+ 
+-/**********************
+- *      TYPEDEFS
+- **********************/
++typedef void (*Liot_lvgl_user_disp_init)(void);
++typedef void (*Liot_lvgl_user_disp_flush)(int16_t x1, int16_t y1, int16_t x2, int16_t y2, uint8_t * color);
++typedef void (*Liot_lvgl_user_key_init)(void);
++typedef void (*Liot_lvgl_user_key_get)(uint32_t * key);
++typedef void (*Liot_lvgl_user_touchpad_init)(void);
++typedef void (*Liot_lvgl_user_touchpad_get)(int16_t *x, int16_t *y);
++typedef bool (*Liot_lvgl_user_touchpad_ispress)(void);
++typedef void (*Liot_lvgl_user_touchpad_scan)(void);
+ 
+ /**********************
+  * GLOBAL PROTOTYPES
+  **********************/
++
++extern Liot_lvgl_user_disp_init g_user_disp_init;
++extern Liot_lvgl_user_disp_flush g_user_disp_flush;
++extern Liot_lvgl_user_key_init g_user_key_init;
++extern Liot_lvgl_user_key_get g_user_key_get;
++extern Liot_lvgl_user_touchpad_init g_user_touchpad_init;
++extern Liot_lvgl_user_touchpad_get g_user_touchpad_get;
++extern Liot_lvgl_user_touchpad_ispress g_user_touchpad_ispress;
+ 
+ /**********************
+  *      MACROS
+--- a/opus/celt/_kiss_fft_guts.h
++++ b/opus/celt/_kiss_fft_guts.h
+@@ -45,7 +45,7 @@
+    C_ADDTO( res , a)    : res += a
+  * */
+ #ifdef FIXED_POINT
+-#include "arch.h"
++#include "../celt/arch.h"
+ 
+ 
+ #define SAMP_MAX 2147483647
+--- a/opus/celt/arm/armcpu.c
++++ b/opus/celt/arm/armcpu.c
+@@ -37,7 +37,7 @@
+ #include "cpu_support.h"
+ #include "os_support.h"
+ #include "opus_types.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ 
+ #define OPUS_CPU_ARM_V4_FLAG    (1<<OPUS_ARCH_ARM_V4)
+ #define OPUS_CPU_ARM_EDSP_FLAG  (1<<OPUS_ARCH_ARM_EDSP)
+--- a/opus/celt/bands.h
++++ b/opus/celt/bands.h
+@@ -30,7 +30,7 @@
+ #ifndef BANDS_H
+ #define BANDS_H
+ 
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "modes.h"
+ #include "entenc.h"
+ #include "entdec.h"
+--- a/opus/celt/celt.h
++++ b/opus/celt/celt.h
+@@ -40,7 +40,7 @@
+ #include "opus_custom.h"
+ #include "entenc.h"
+ #include "entdec.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+--- a/opus/celt/celt_lpc.h
++++ b/opus/celt/celt_lpc.h
+@@ -28,7 +28,7 @@
+ #ifndef PLC_H
+ #define PLC_H
+ 
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "cpu_support.h"
+ 
+ #if defined(OPUS_X86_MAY_HAVE_SSE4_1)
+--- a/opus/celt/cwrs.c
++++ b/opus/celt/cwrs.c
+@@ -34,7 +34,7 @@
+ #include "os_support.h"
+ #include "cwrs.h"
+ #include "mathops.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ 
+ #ifdef CUSTOM_MODES
+ 
+--- a/opus/celt/cwrs.h
++++ b/opus/celt/cwrs.h
+@@ -30,7 +30,7 @@
+ #ifndef CWRS_H
+ #define CWRS_H
+ 
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "stack_alloc.h"
+ #include "entenc.h"
+ #include "entdec.h"
+--- a/opus/celt/ecintrin.h
++++ b/opus/celt/ecintrin.h
+@@ -29,7 +29,7 @@
+ #include "opus_types.h"
+ #include <math.h>
+ #include <limits.h>
+-#include "arch.h"
++#include "../celt/arch.h"
+ #if !defined(_ecintrin_H)
+ # define _ecintrin_H (1)
+ 
+--- a/opus/celt/entcode.c
++++ b/opus/celt/entcode.c
+@@ -30,7 +30,7 @@
+ #endif
+ 
+ #include "entcode.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ 
+ #if !defined(EC_CLZ)
+ /*This is a fallback for systems where we don't know how to access
+--- a/opus/celt/entdec.c
++++ b/opus/celt/entdec.c
+@@ -31,7 +31,7 @@
+ 
+ #include <stddef.h>
+ #include "os_support.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "entdec.h"
+ #include "mfrngcod.h"
+ 
+--- a/opus/celt/entenc.c
++++ b/opus/celt/entenc.c
+@@ -29,7 +29,7 @@
+ # include "config.h"
+ #endif
+ #include "os_support.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "entenc.h"
+ #include "mfrngcod.h"
+ 
+--- a/opus/celt/float_cast.h
++++ b/opus/celt/float_cast.h
+@@ -30,7 +30,7 @@
+ #define FLOAT_CAST_H
+ 
+ 
+-#include "arch.h"
++#include "../celt/arch.h"
+ 
+ /*============================================================================
+ **      On Intel Pentium processors (especially PIII and probably P4), converting
+--- a/opus/celt/kiss_fft.c
++++ b/opus/celt/kiss_fft.c
+@@ -36,7 +36,7 @@
+ #endif
+ 
+ #include "_kiss_fft_guts.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "os_support.h"
+ #include "mathops.h"
+ #include "stack_alloc.h"
+--- a/opus/celt/kiss_fft.h
++++ b/opus/celt/kiss_fft.h
+@@ -31,7 +31,7 @@
+ 
+ #include <stdlib.h>
+ #include <math.h>
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "cpu_support.h"
+ 
+ #ifdef __cplusplus
+@@ -47,7 +47,7 @@
+ #endif
+ 
+ #ifdef FIXED_POINT
+-#include "arch.h"
++#include "../celt/arch.h"
+ 
+ #  define kiss_fft_scalar opus_int32
+ #  define kiss_twiddle_scalar opus_int16
+--- a/opus/celt/mathops.h
++++ b/opus/celt/mathops.h
+@@ -34,7 +34,7 @@
+ #ifndef MATHOPS_H
+ #define MATHOPS_H
+ 
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "entcode.h"
+ #include "os_support.h"
+ 
+--- a/opus/celt/mdct.h
++++ b/opus/celt/mdct.h
+@@ -44,7 +44,7 @@
+ 
+ #include "opus_defines.h"
+ #include "kiss_fft.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ 
+ typedef struct {
+    int n;
+--- a/opus/celt/mips/vq_mipsr1.h
++++ b/opus/celt/mips/vq_mipsr1.h
+@@ -34,7 +34,7 @@
+ #endif
+ 
+ #include "mathops.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ 
+ #define OVERRIDE_vq_exp_rotation1
+ static void exp_rotation1(celt_norm *X, int len, int stride, opus_val16 c, opus_val16 s)
+--- a/opus/celt/modes.h
++++ b/opus/celt/modes.h
+@@ -32,7 +32,7 @@
+ 
+ #include "opus_types.h"
+ #include "celt.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "mdct.h"
+ #include "entenc.h"
+ #include "entdec.h"
+--- a/opus/celt/opus_custom_demo.c
++++ b/opus/celt/opus_custom_demo.c
+@@ -31,7 +31,7 @@
+ #endif
+ 
+ #include "opus_custom.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <math.h>
+--- a/opus/celt/quant_bands.c
++++ b/opus/celt/quant_bands.c
+@@ -34,7 +34,7 @@
+ #include "laplace.h"
+ #include <math.h>
+ #include "os_support.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "mathops.h"
+ #include "stack_alloc.h"
+ #include "rate.h"
+--- a/opus/celt/quant_bands.h
++++ b/opus/celt/quant_bands.h
+@@ -29,7 +29,7 @@
+ #ifndef QUANT_BANDS
+ #define QUANT_BANDS
+ 
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "modes.h"
+ #include "entenc.h"
+ #include "entdec.h"
+--- a/opus/celt/rate.c
++++ b/opus/celt/rate.c
+@@ -33,7 +33,7 @@
+ #include <math.h>
+ #include "modes.h"
+ #include "cwrs.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "os_support.h"
+ 
+ #include "entcode.h"
+--- a/opus/celt/vq.c
++++ b/opus/celt/vq.c
+@@ -33,7 +33,7 @@
+ #include "mathops.h"
+ #include "cwrs.h"
+ #include "vq.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "os_support.h"
+ #include "bands.h"
+ #include "rate.h"
+--- a/opus/celt/x86/pitch_sse.c
++++ b/opus/celt/x86/pitch_sse.c
+@@ -38,7 +38,7 @@
+ #if defined(OPUS_X86_MAY_HAVE_SSE) && !defined(FIXED_POINT)
+ 
+ #include <xmmintrin.h>
+-#include "arch.h"
++#include "../celt/arch.h"
+ 
+ void xcorr_kernel_sse(const opus_val16 *x, const opus_val16 *y, opus_val32 sum[4], int len)
+ {
+--- a/opus/silk/dec_API.c
++++ b/opus/silk/dec_API.c
+@@ -28,7 +28,7 @@
+ #ifdef HAVE_CONFIG_H
+ #include "config.h"
+ #endif
+-#include "API.h"
++#include "../silk/API.h"
+ #include "main.h"
+ #include "stack_alloc.h"
+ #include "os_support.h"
+--- a/opus/silk/enc_API.c
++++ b/opus/silk/enc_API.c
+@@ -29,7 +29,7 @@
+ #include "config.h"
+ #endif
+ #include "define.h"
+-#include "API.h"
++#include "../silk/API.h"
+ #include "control.h"
+ #include "typedef.h"
+ #include "stack_alloc.h"
+--- a/opus/silk/fixed/autocorr_FIX.c
++++ b/opus/silk/fixed/autocorr_FIX.c
+@@ -44,5 +44,5 @@
+ {
+     opus_int   corrCount;
+     corrCount = silk_min_int( inputDataSize, correlationCount );
+-    *scale = _celt_autocorr(inputData, results, NULL, 0, corrCount-1, inputDataSize, arch);
++    *scale = _celt_autocorr((const opus_val16 *)inputData, (opus_val32 *)results, NULL, 0, corrCount-1, inputDataSize, arch);
+ }
+--- a/opus/silk/fixed/burg_modified_FIX.c
++++ b/opus/silk/fixed/burg_modified_FIX.c
+@@ -95,7 +95,7 @@
+             int i;
+             opus_int32 d;
+             x_ptr = x + s * subfr_length;
+-            celt_pitch_xcorr(x_ptr, x_ptr + 1, xcorr, subfr_length - D, D, arch );
++            celt_pitch_xcorr((const opus_val16 *)x_ptr, (const opus_val16 *)(x_ptr + 1), (opus_val32 *)xcorr, subfr_length - D, D, arch );
+             for( n = 1; n < D + 1; n++ ) {
+                for ( i = n + subfr_length - D, d = 0; i < subfr_length; i++ )
+                   d = MAC16_16( d, x_ptr[ i ], x_ptr[ i - n ] );
+--- a/opus/silk/fixed/pitch_analysis_core_FIX.c
++++ b/opus/silk/fixed/pitch_analysis_core_FIX.c
+@@ -197,7 +197,7 @@
+         celt_assert( basis_ptr >= frame_4kHz );
+         celt_assert( basis_ptr + SF_LENGTH_8KHZ <= frame_4kHz + frame_length_4kHz );
+ 
+-        celt_pitch_xcorr( target_ptr, target_ptr - MAX_LAG_4KHZ, xcorr32, SF_LENGTH_8KHZ, MAX_LAG_4KHZ - MIN_LAG_4KHZ + 1, arch );
++        celt_pitch_xcorr( (const opus_val16 *)target_ptr, (const opus_val16 *)(target_ptr - MAX_LAG_4KHZ), (opus_val32 *)xcorr32, SF_LENGTH_8KHZ, MAX_LAG_4KHZ - MIN_LAG_4KHZ + 1, arch );
+ 
+         /* Calculate first vector products before loop */
+         cross_corr = xcorr32[ MAX_LAG_4KHZ - MIN_LAG_4KHZ ];
+@@ -613,7 +613,7 @@
+         lag_low  = matrix_ptr( Lag_range_ptr, k, 0, 2 );
+         lag_high = matrix_ptr( Lag_range_ptr, k, 1, 2 );
+         celt_assert(lag_high-lag_low+1 <= SCRATCH_SIZE);
+-        celt_pitch_xcorr( target_ptr, target_ptr - start_lag - lag_high, xcorr32, sf_length, lag_high - lag_low + 1, arch );
++        celt_pitch_xcorr( (const opus_val16 *)target_ptr, (const opus_val16 *)(target_ptr - start_lag - lag_high), (opus_val32 *)xcorr32, sf_length, lag_high - lag_low + 1, arch );
+         for( j = lag_low; j <= lag_high; j++ ) {
+             silk_assert( lag_counter < SCRATCH_SIZE );
+             scratch_mem[ lag_counter ] = xcorr32[ lag_high - j ];
+--- a/opus/silk/macros.h
++++ b/opus/silk/macros.h
+@@ -34,7 +34,7 @@
+ 
+ #include "opus_types.h"
+ #include "opus_defines.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ 
+ /* This is an OPUS_INLINE header file for general platform. */
+ 
+--- a/opus/src/analysis.c
++++ b/opus/src/analysis.c
+@@ -39,7 +39,7 @@
+ #include "kiss_fft.h"
+ #include "celt.h"
+ #include "modes.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "quant_bands.h"
+ #include "analysis.h"
+ #include "mlp.h"
+--- a/opus/src/mapping_matrix.c
++++ b/opus/src/mapping_matrix.c
+@@ -29,7 +29,7 @@
+ #include "config.h"
+ #endif
+ 
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "float_cast.h"
+ #include "opus_private.h"
+ #include "opus_defines.h"
+--- a/opus/src/mlp.c
++++ b/opus/src/mlp.c
+@@ -32,7 +32,7 @@
+ #include <math.h>
+ #include "opus_types.h"
+ #include "opus_defines.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "tansig_table.h"
+ #include "mlp.h"
+ 
+--- a/opus/src/opus_decoder.c
++++ b/opus/src/opus_decoder.c
+@@ -42,7 +42,7 @@
+ #include "opus.h"
+ #include "entdec.h"
+ #include "modes.h"
+-#include "API.h"
++#include "../silk/API.h"
+ #include "stack_alloc.h"
+ #include "float_cast.h"
+ #include "opus_private.h"
+@@ -51,6 +51,7 @@
+ #include "define.h"
+ #include "mathops.h"
+ #include "cpu_support.h"
++#include "control.h"
+ 
+ struct OpusDecoder {
+    int          celt_dec_offset;
+--- a/opus/src/opus_encoder.c
++++ b/opus/src/opus_encoder.c
+@@ -33,11 +33,11 @@
+ #include "celt.h"
+ #include "entenc.h"
+ #include "modes.h"
+-#include "API.h"
++#include "../silk/API.h"
+ #include "stack_alloc.h"
+ #include "float_cast.h"
+ #include "opus.h"
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "pitch.h"
+ #include "opus_private.h"
+ #include "os_support.h"
+--- a/opus/src/opus_private.h
++++ b/opus/src/opus_private.h
+@@ -29,7 +29,7 @@
+ #ifndef OPUS_PRIVATE_H
+ #define OPUS_PRIVATE_H
+ 
+-#include "arch.h"
++#include "../celt/arch.h"
+ #include "opus.h"
+ #include "celt.h"
+ 
+--- a/json/cJSON.c
++++ b/json/cJSON.c
+@@ -175,10 +175,10 @@
+ //     return realloc(pointer, size);
+ // }
+ // #else
+-#include "luat_mem.h"
+-#define internal_malloc luat_heap_malloc
+-#define internal_free luat_heap_free
+-#define internal_realloc luat_heap_realloc
++#include <stdlib.h>
++#define internal_malloc malloc
++#define internal_free free
++#define internal_realloc realloc
+ // #endif
+ 
+ /* strlen of character literals resolved at compile time */

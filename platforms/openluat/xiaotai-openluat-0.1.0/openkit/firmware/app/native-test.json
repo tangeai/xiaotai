@@ -1,0 +1,79 @@
+{
+  "app": "57e32a1f9f9bf0a0904f0241f199e705469e6a9571874ec75f38487e17a13001",
+  "base": "379e541704b686480da5cd038f5b94a629ef9d2f667345b3bade2ed663369639",
+  "bss": 1945152,
+  "data": 5500,
+  "entry": "0xb50041",
+  "install": "9ed10d0788c5585de3e2193b55c6c56e3784ce26ed3ffec492eb43180993ea80",
+  "lcd_rgb565_le": "00f8e0071f00e0ffff071ff8ffff0000",
+  "rejected": [
+    {
+      "expected": -1101,
+      "offset": 0
+    },
+    {
+      "expected": -1102,
+      "offset": 16
+    },
+    {
+      "expected": -1103,
+      "offset": 8
+    },
+    {
+      "expected": -1103,
+      "offset": 20
+    },
+    {
+      "expected": -1103,
+      "offset": 44
+    },
+    {
+      "expected": -1103,
+      "offset": 48
+    },
+    {
+      "expected": -1104,
+      "offset": 12
+    },
+    {
+      "expected": -1104,
+      "offset": 24
+    },
+    {
+      "expected": -1104,
+      "offset": 28
+    },
+    {
+      "expected": -1104,
+      "offset": 32
+    },
+    {
+      "expected": -1104,
+      "offset": 36
+    },
+    {
+      "expected": -1104,
+      "offset": 40
+    },
+    {
+      "expected": -1105,
+      "offset": 120
+    }
+  ],
+  "services": "0x8dbd30",
+  "sha256_input_lengths": [
+    0,
+    3,
+    256,
+    55,
+    56,
+    64,
+    129
+  ],
+  "tested_imports": [
+    "app_strlen",
+    "app_memcpy"
+  ],
+  "tone_map": null,
+  "version": "v2.6.3"
+}
