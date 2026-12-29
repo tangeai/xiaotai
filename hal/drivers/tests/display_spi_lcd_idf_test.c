@@ -3,7 +3,7 @@
  * - active-low and active-high PWM polarity and logical duty in ppm;
  * - close/rollback close_at idle level without double inversion;
  * - direct fixed-level GPIO backlight mode (backlight_hz == 0);
- * - external CS hook ordering for cs_pin < 0 (before software reset, after hardware reset)
+ * - external CS hook ordering for cs_pin < 0 (including Mode 2 clock warmup)
  *   and rollback deselection before close;
  * - native CS (cs_pin >= 0) never invoking the external CS hook. */
 #include <assert.h>
@@ -59,6 +59,7 @@ static struct {
     int ext_cs_calls;
     bool ext_cs_selected;
     bool fail_panel_init;
+    unsigned panel_resets, fail_reset_at;
     bool fail_ext_cs;
     bool fail_touch, fail_remove, fail_io_del, fail_reset_high;
     unsigned adds, reads, removes, warnings;
@@ -230,6 +231,7 @@ static int lcd_control(xiaotai_spi_panel_t *p, uint32_t op, uint32_t value, uint
     if (op == XIAOTAI_SPI_PANEL_RESET) {
         assert(!value);
         record(EV_PANEL_RESET);
+        if (++s_hw.panel_resets == s_hw.fail_reset_at) return XIAOTAI_FAIL;
     } else {
         assert(op == XIAOTAI_SPI_PANEL_DISPLAY && value == 1);
         record(EV_PANEL_DISP_ON);
@@ -357,6 +359,7 @@ static void test_active_low_gpio_and_ext_cs_sequence(void)
     assert(i_gpio >= 0 && i_gpio < i_spi);
     assert(i_spi < i_io && i_io < i_panel && i_panel < i_reset);
     assert(i_reset < i_cs && i_cs < i_init && i_init < i_on);
+    assert(s_hw.panel_resets == 1 && !s_hw.waits);
 
     /* Active-low GPIO42: percent > 0 drives solid LOW (0), percent == 0 drives solid HIGH (1). */
     assert(disp->set_backlight(disp->self, 100u) == XIAOTAI_OK);
@@ -366,6 +369,43 @@ static void test_active_low_gpio_and_ext_cs_sequence(void)
     assert(disp->set_backlight(disp->self, 0u) == XIAOTAI_OK);
     assert(s_hw.gpio_level == 1u);
     assert(disp->set_backlight(disp->self, 101u) == XIAOTAI_ERR_INVALID_ARG);
+    free(disp->self);
+}
+
+static void test_st7789_external_cs_without_reset_pin(void)
+{
+    reset_hw();
+    xiaotai_display_spi_lcd_config_t cfg = base_config();
+    assert(cfg.cs_pin < 0 && cfg.reset_pin == -1 && cfg.spi_mode == 2);
+    const xiaotai_display_t *disp = NULL;
+    assert(xiaotai_display_st7789_create(&cfg, &disp) == XIAOTAI_OK);
+    s_hw.fail_reset_at = 1;
+    assert(disp->open(disp->self, NULL) == XIAOTAI_FAIL);
+    assert(!s_hw.ext_cs_calls && find_event(EV_PANEL_INIT) < 0 && find_event(EV_SPI_FREE) >= 0);
+
+    reset_hw();
+    s_hw.fail_reset_at = 2;
+    assert(disp->open(disp->self, NULL) == XIAOTAI_FAIL);
+    assert(!s_hw.waits && find_event(EV_PANEL_INIT) < 0);
+    assert(find_event(EV_EXT_CS_OFF) > find_event(EV_EXT_CS_ON) && !s_hw.ext_cs_selected);
+    assert(find_event(EV_SPI_FREE) > find_event(EV_EXT_CS_OFF));
+
+    reset_hw();
+    assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
+    const int sequence[] = {EV_PANEL_NEW, EV_PANEL_RESET, EV_EXT_CS_ON, EV_PANEL_RESET,
+                            EV_WAIT, EV_PANEL_INIT, EV_PANEL_DISP_ON};
+    const int start = find_event(EV_PANEL_NEW);
+    assert(start >= 0 && s_hw.count >= (size_t)start + sizeof(sequence) / sizeof(sequence[0]));
+    assert(memcmp(s_hw.events + start, sequence, sizeof(sequence)) == 0);
+    assert(s_hw.panel_resets == 2 && s_hw.waits == 1 && s_hw.ext_cs_calls == 1);
+    free(disp->self);
+
+    reset_hw();
+    cfg.spi_mode = 0;
+    assert(xiaotai_display_st7789_create(&cfg, &disp) == XIAOTAI_OK);
+    assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
+    assert(s_hw.ext_cs_calls == 1 && find_event(EV_EXT_CS_ON) < find_event(EV_PANEL_RESET));
+    assert(s_hw.panel_resets == 1 && !s_hw.waits && find_event(EV_PANEL_RESET) < find_event(EV_PANEL_INIT));
     free(disp->self);
 }
 
@@ -832,6 +872,7 @@ int main(void)
     test_active_high_pwm_and_native_cs();
     test_ili9342c();
     test_active_low_gpio_and_ext_cs_sequence();
+    test_st7789_external_cs_without_reset_pin();
     test_active_low_pwm_no_double_invert();
     test_ext_cs_failure_skips_panel_init();
     return 0;
