@@ -9,6 +9,12 @@ if(XIAOTAI_HOST_SANITIZE)
             set(compiler ${CMAKE_CXX_COMPILER} -x c++)
         endif()
         string(REPLACE "++" "pp" suffix "${std}")
+        add_test(NAME framework_net_fault_contract_${suffix}
+            COMMAND ${compiler} -std=${std} -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+                "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
+                "-I${XIAOTAI_ROOT}/port/host/include" "-I${XIAOTAI_ROOT}/hal/include" "-I${XIAOTAI_ROOT}/net/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/net_fault_contract_test.c")
+        set_tests_properties(framework_net_fault_contract_${suffix} PROPERTIES LABELS xiaotai_framework TIMEOUT 30)
         add_test(NAME framework_event_abi_${suffix}
             COMMAND ${compiler} -std=${std} -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
                 "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/include"
@@ -65,6 +71,8 @@ if(XIAOTAI_HOST_SANITIZE)
     set_tests_properties(framework_ui_surface_contract_c11 framework_ui_surface_contract_cpp17
                          PROPERTIES LABELS "xiaotai_framework" TIMEOUT 30)
 endif()
+xiaotai_host_test(framework_net_fault SOURCES net_fault_contract_test.c INCLUDE_ONLY xiaotai_framework
+                  INCLUDE "${XIAOTAI_ROOT}/hal/include" "${XIAOTAI_ROOT}/net/include")
 xiaotai_host_test(framework_product_policy SOURCES product_policy_contract_test.c INCLUDE ../include)
 xiaotai_host_test(framework_stack_measure STACK SOURCES stack_measure_test.c LINK xiaotai_framework)
 xiaotai_host_test(framework_command_completion SOURCES command_completion_test.c LINK xiaotai_framework)

@@ -140,6 +140,19 @@ typedef struct xiaotai_live_display {
 
 /* -------------------------------------------------------- network snapshot */
 
+/* Network bring-up fault while blocked, NONE otherwise (including ordinary
+ * link loss). Keep values aligned with xiaotai_net_fault_t in L4a. */
+typedef enum {
+    XIAOTAI_LIVE_NET_FAULT_NONE = 0,
+    XIAOTAI_LIVE_NET_FAULT_NO_LINK = 1,
+    XIAOTAI_LIVE_NET_FAULT_UNSUPPORTED = 2,
+    XIAOTAI_LIVE_NET_FAULT_BAD_IMAGE = 3,
+    XIAOTAI_LIVE_NET_FAULT_INTERRUPTED = 4,
+    XIAOTAI_LIVE_NET_FAULT_POWER_CYCLE = 5,
+    XIAOTAI_LIVE_NET_FAULT_START = 6,
+    XIAOTAI_LIVE_NET_FAULT_ERROR = 7,
+} xiaotai_live_net_fault_t;
+
 /* Read-only network state snapshot produced by L4a. Only L2 reads values and
  * projects them into the UI snapshot (xiaotai/ui_contract.h); disconnect
  * recovery and reconnect retries stay inside L4a.
@@ -156,6 +169,7 @@ typedef struct xiaotai_live_network {
     uint8_t provisioning;
     char setup_name[XIAOTAI_LIVE_SETUP_NAME_MAX];
     char setup_address[XIAOTAI_LIVE_SETUP_ADDRESS_MAX];
+    uint8_t net_fault; /* xiaotai_live_net_fault_t */
 } xiaotai_live_network_t;
 
 /* [any] Copy one consistent network state snapshot into *out without blocking.

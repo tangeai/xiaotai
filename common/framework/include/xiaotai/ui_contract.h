@@ -342,7 +342,8 @@ typedef struct {
     uint8_t wifi_signal_bars;          /* 0..3 bars, or XIAOTAI_UI_SIGNAL_DISCONNECTED */
     uint8_t time_synced;               /* 0/1: wall clock synchronized */
     uint8_t home_emotion_index;        /* 0..22: selected idle home expression index */
-    uint8_t reserved_v3[5];            /* must be zero */
+    uint8_t reserved_v3[4];            /* must be zero */
+    uint8_t net_fault;                 /* xiaotai_live_net_fault_t (live_types.h), 0 unless bring-up is blocked */
 } xiaotai_ui_snapshot_t;
 
 /* On entry to UNBOUND, dismiss all confirmations and reset secondary pages
