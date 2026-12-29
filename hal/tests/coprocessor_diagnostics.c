@@ -10,6 +10,7 @@
 static unsigned warnings;
 static char report[512];
 static xiaotai_err_t result;
+static uint8_t digest_byte = 0xab;
 
 bool xiaotai_log_enabled(uint8_t level, const char *tag)
 {
@@ -35,7 +36,7 @@ static xiaotai_err_t identify(xiaotai_coprocessor_identity_t *out)
     strcpy(out->version, "v1.4");
     strcpy(out->platform, "sdk6");
     strcpy(out->protocol, "2.13.1");
-    memset(out->elf_sha256, 0xab, sizeof(out->elf_sha256));
+    memset(out->elf_sha256, digest_byte, sizeof(out->elf_sha256));
     return XIAOTAI_OK;
 }
 
@@ -83,5 +84,10 @@ int main(void)
     assert(net->prepare(net->self, true, NULL, NULL) == XIAOTAI_OK);
     xiaotai_coprocessor_hosted_report(net, capture, NULL);
     puts(report);
+    digest_byte = 0;
+    assert(net->prepare(net->self, false, NULL, NULL) == XIAOTAI_OK);
+    xiaotai_coprocessor_hosted_report(net, capture, NULL);
+    assert(warnings == 3);
+    assert(strstr(report, "eh_cp_wifi_sta v1.4 (sdk sdk6, protocol 2.13.1, elf 0000000000000000)"));
     return 0;
 }

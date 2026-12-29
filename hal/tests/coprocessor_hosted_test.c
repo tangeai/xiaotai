@@ -38,7 +38,13 @@ int main(void)
     sample.read_error = XIAOTAI_ERR_INVALID_STATE;
     assert(net->coprocessor_info(net->self, true, &info) == XIAOTAI_ERR_NOT_FOUND);
     sample.read_error = XIAOTAI_OK;
-    assert(net->prepare(net->self, true, progress, NULL) == XIAOTAI_OK);
+    memset(sample.elf_sha256, 0, sizeof(sample.elf_sha256));
+    assert(net->prepare(net->self, false, progress, NULL) == XIAOTAI_OK);
+    assert(last == XIAOTAI_NETWORK_READY);
+    assert(net->coprocessor_info(net->self, false, &info) == XIAOTAI_OK);
+    assert(strspn(info.elf_sha256, "0") == 64 && info.elf_sha256[64] == '\0');
+    assert(net->coprocessor_info(net->self, true, &info) == XIAOTAI_OK);
+    assert(strspn(info.elf_sha256, "0") == 64 && info.elf_sha256[64] == '\0');
     sample.project[0] = 0;
     assert(net->prepare(net->self, true, progress, NULL) == XIAOTAI_ERR_NOT_FOUND);
     assert(last == XIAOTAI_NETWORK_UNSUPPORTED);
