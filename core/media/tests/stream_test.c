@@ -135,6 +135,9 @@ static int flush(void)
     ++flushes;
     return 0;
 }
+enum { RING_LENGTH = 2, GAP_LENGTH = 11200 };
+static atomic_uint ring_samples;
+static atomic_bool check_gap;
 static atomic_int sink_level, sink_peak;
 static int set_volume(int v)
 {
@@ -161,6 +164,17 @@ static int play(const int16_t *p, unsigned n, int gain, int ms)
         writing = true;
         for (int i = 0; i < 2000 && hold_write; ++i) xiaotai_delay_ms(1);
         assert(!hold_write);
+    }
+    if (check_gap) {
+        /* The 16 kHz test WAV has two samples. During a downlink gap the
+         * speaker receives those at half amplitude, then 700 ms of zeros. */
+        unsigned first = ring_samples;
+        for (unsigned i = 0; i < n; ++i) {
+            unsigned offset = (first + i) % (RING_LENGTH + GAP_LENGTH);
+            int expected = offset == 0 ? 6144 : offset == 1 ? 8192 : 0;
+            assert(p[i] == expected);
+        }
+        ring_samples = first + n;
     }
     int peak = 0;
     for (unsigned i = 0; i < n; ++i) {
@@ -514,6 +528,55 @@ static void camera_ownership(void)
     puts("stream: failed acquisition leaves the incumbent camera running");
 }
 
+static void active_gap(uint64_t g)
+{
+    const xiaotai_media_audio_pair_t fixed = {XIAOTAI_AUDIO_UP_ALAW_16K, XIAOTAI_AUDIO_DOWN_OPUS_16K};
+    const uint8_t dtx[] = {0xf8, 0xff, 0xfe};
+    xiaotai_media_frame_t frame = {.format = XIAOTAI_FRAME_OPUS_16K, .data = dtx, .size = sizeof dtx};
+    assert(!xiaotai_media_set_output(100, false));
+    assert(!xiaotai_media_prepare_audio_profile(g, &duplex, XIAOTAI_PLAYBACK_BURST, XIAOTAI_H264_LIVE, fixed));
+    assert(!xiaotai_media_start(g));
+
+    /* End before device acceptance must not drain the outstanding write. */
+    int before = writes;
+    writing = false;
+    hold_write = true;
+    assert(xiaotai_media_submit(g, &frame) == XIAOTAI_FRAME_OK);
+    assert(!progress(g, true));
+    for (int i = 0; i < 500 && !writing; ++i) xiaotai_delay_ms(2);
+    assert(writing && !progress(g, true));
+    frame.timestamp_ms = 20;
+    assert(xiaotai_media_submit(g, &frame) == XIAOTAI_FRAME_OK);
+    hold_write = false;
+    for (int i = 0; i < 500 && writes < before + 2; ++i) xiaotai_delay_ms(2);
+    assert(writes == before + 2);
+
+    const unsigned two_rings = 2 * RING_LENGTH + GAP_LENGTH;
+    ring_samples = 0;
+    check_gap = true;
+    assert(!xiaotai_media_mix_start(g, 2, 9, 700));
+    assert(!xiaotai_media_mix_cancel(g, 1));
+    assert(xiaotai_media_mix_cancel(g - 1, 2) == XIAOTAI_MEDIA_STATE);
+    for (int i = 0; i < 1500 && ring_samples < two_rings; ++i) xiaotai_delay_ms(2);
+    assert(ring_samples >= two_rings);
+    check_gap = false;
+
+    /* The late packet reopened the burst. Neither a stale end nor prompt
+     * completion seals it. A fresh end can drain while the ring repeats. */
+    bool drained = true;
+    uint64_t completed = 99;
+    assert(xiaotai_media_playback_progress(g - 1, true, &drained, &completed) == XIAOTAI_MEDIA_STATE);
+    assert(drained && completed == 99);
+    assert(!xiaotai_media_playback_progress(g, false, &drained, &completed) && !drained && completed == 2);
+    assert(!xiaotai_media_playback_progress(g, true, &drained, &completed) && drained && completed == 2);
+    assert(!xiaotai_media_mix_cancel(g, 2));
+    assert(xiaotai_media_mix_start(g, 2, 9, 700) == XIAOTAI_MEDIA_STATE);
+    assert(!xiaotai_media_playback_progress(g, false, &drained, &completed) && drained && completed == 2);
+    assert(!xiaotai_media_stop(g, 0));
+    assert(opens == closes);
+    puts("stream: active 700 ms ring gap, late packet, stale end and sealed drain passed");
+}
+
 static void prompt_audio(void)
 {
     uint8_t wav[48] = {'R', 'I', 'F', 'F', 40,  0,   0,   0,   'W',  'A',  'V', 'E', 'f', 'm',  't', ' ',
@@ -550,6 +613,7 @@ static void prompt_audio(void)
     for (int i = 0; i < 500 && writes == before; i++) xiaotai_delay_ms(2);
     assert(writes > before);
     assert(!xiaotai_media_prompt_cancel(1) && opens == closes);
+    active_gap(g - 1);
     /* A prompt may use the speaker but cannot enable input. */
     xiaotai_media_config_t output = {.decode_audio = true, .playback = true};
     int inputs = mic;
