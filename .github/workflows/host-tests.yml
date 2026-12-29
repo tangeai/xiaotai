@@ -73,10 +73,26 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: bash tools/check.sh "$SHARD"
 
+  product-matrix:
+    needs: scope
+    if: needs.scope.outputs.docs != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [companion, doorbell, elderly_care, remote_control]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Replay generated product under ASan and UBSan
+        run: python3 -B tools/tests/product_ci_matrix.py -v ProductMatrix.test_${{ matrix.case }}
+
   # Keep the required check stable and fail closed on skipped or cancelled work.
   test:
     if: always()
-    needs: [scope, checks]
+    needs: [scope, checks, product-matrix]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -84,7 +100,16 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           CHECKS_RESULT: ${{ needs.checks.result }}
-        run: test "$SCOPE_RESULT" = success && test "$CHECKS_RESULT" = success
+          DOCS_ONLY: ${{ needs.scope.outputs.docs }}
+          MATRIX_RESULT: ${{ needs.product-matrix.result }}
+        run: |
+          test "$SCOPE_RESULT" = success
+          test "$CHECKS_RESULT" = success
+          if [ "$DOCS_ONLY" = true ]; then
+            test "$MATRIX_RESULT" = skipped
+          else
+            test "$MATRIX_RESULT" = success
+          fi
 
   # 3.0 port/ and common/: host tests under the sanitizers, plus the Cortex-M33
   # bare-metal symbol audit. Separate from the full checks so neither job's
