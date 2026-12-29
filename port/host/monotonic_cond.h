@@ -8,6 +8,10 @@
 #include <pthread.h>
 #include <time.h>
 
+#ifndef XIAOTAI_HOST_COND_CLOCK
+#define XIAOTAI_HOST_COND_CLOCK CLOCK_MONOTONIC
+#endif
+
 /* Create the pair together so every failure leaves both uninitialized. */
 static inline int host_monitor_init(pthread_mutex_t *mutex, pthread_cond_t *cond)
 {
@@ -19,7 +23,7 @@ static inline int host_monitor_init(pthread_mutex_t *mutex, pthread_cond_t *cond
     pthread_condattr_t attr;
     rc = pthread_condattr_init(&attr);
     if (!rc) {
-        rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+        rc = pthread_condattr_setclock(&attr, XIAOTAI_HOST_COND_CLOCK);
         if (!rc) rc = pthread_cond_init(cond, &attr);
         pthread_condattr_destroy(&attr);
     }
