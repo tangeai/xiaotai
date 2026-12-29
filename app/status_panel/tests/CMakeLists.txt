@@ -6,10 +6,22 @@ xiaotai_host_test(key_gesture SOURCES key_gesture_test.c ../../ui_core/src/key_g
 
 list(TRANSFORM panel_live_sources PREPEND "../" OUTPUT_VARIABLE live_screen_sources)
 list(APPEND live_screen_sources ../../ui_core/src/key_gesture.c)
-xiaotai_host_test(live_screen SOURCES live_screen_test.c ${live_screen_sources}
-                  INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../include ../src ../../ui_core/include)
-target_compile_definitions(live_screen PRIVATE
-    XIAOTAI_BRANDING_POLICY_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/branding_fixture.h")
+# Keep literal test names visible to the layer discovery in pre_pr_check.py.
+set(live_screen_args SOURCES live_screen_test.c ${live_screen_sources}
+    INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../include ../src ../../ui_core/include)
+xiaotai_host_test(live_screen ${live_screen_args})
+xiaotai_host_test(live_screen_00 ${live_screen_args})
+xiaotai_host_test(live_screen_01 ${live_screen_args})
+xiaotai_host_test(live_screen_10 ${live_screen_args})
+foreach(target live_screen live_screen_00 live_screen_01 live_screen_10)
+    target_compile_definitions(${target} PRIVATE
+        XIAOTAI_BRANDING_POLICY_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/branding_fixture.h")
+endforeach()
+foreach(bits 00 01 10)
+    string(SUBSTRING "${bits}" 0 1 wechat)
+    string(SUBSTRING "${bits}" 1 1 room)
+    target_compile_definitions(live_screen_${bits} PRIVATE XIAOTAI_FEATURE_WECHAT=${wechat} XIAOTAI_FEATURE_ROOM=${room})
+endforeach()
 
 # Exercise the production panel and framework lifecycle without another copy of the renderer.
 xiaotai_host_test(app_live_video_display SOURCES live_video_display_test.c LINK xiaotai_status_panel INCLUDE ../src)

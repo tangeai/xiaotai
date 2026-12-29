@@ -1079,7 +1079,7 @@ static void test_gesture_short_double_long_and_debounce(void)
     poll_keys_at(NULL, 0U, &acted);
     assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_AI_START);
 
-    /* 3. Idle main double-click fires ROOM_JOIN_ASSIGNED (never AI_START or ROOM_JOIN). */
+    /* 3. Without a CALL key, an unsynced shortcut must not fall through to room join. */
     g_post_count = 0U;
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
     advance_ms(60U);
@@ -1088,11 +1088,10 @@ static void test_gesture_short_double_long_and_debounce(void)
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
     advance_ms(60U);
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_RELEASED, &acted);
-    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_JOIN_ASSIGNED &&
-           g_last_post.generation == 0U);
+    assert(!acted && g_post_count == 0U);
     advance_ms(400U);
     poll_keys_at(NULL, 0U, &acted);
-    assert(!acted && g_post_count == 1U);
+    assert(!acted && g_post_count == 0U);
 
     /* 4. Active AI: short -> AI_SUBMIT, double -> AI_STOP, 700ms long -> AI_STOP. */
     g_snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
@@ -2019,6 +2018,33 @@ static bool call_sent(uint8_t action, uint64_t generation)
     return g_last_post.action == action && g_last_post.generation == generation && !g_last_post.value;
 }
 
+static void test_idle_main_double_click(void)
+{
+    const uint32_t keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
+                          XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN;
+    for (unsigned has_call = 0; has_call < 2; ++has_call) {
+        xiaotai_live_screen_t screen;
+        call_install(&screen, W, H, keys | (has_call ? XIAOTAI_LIVE_KEY_CAP_CALL : 0U));
+        g_snap = (xiaotai_ui_snapshot_t){.resident = true, .online = true, .contacts_generation = 88U};
+        for (unsigned click = 0; click < 2; ++click) {
+            advance_ms(120U);
+            assert(!call_poll(NULL, (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED}));
+            advance_ms(60U);
+            call_poll(NULL, (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED});
+        }
+        if (!has_call && XIAOTAI_FEATURE_WECHAT) {
+            assert(g_post_count == 1U && call_sent(XIAOTAI_UI_WECHAT_AUDIO_DIAL, 88U));
+        } else if (XIAOTAI_FEATURE_ROOM) {
+            assert(g_post_count == 1U && call_sent(XIAOTAI_UI_ROOM_JOIN_ASSIGNED, 0U));
+        } else {
+            assert(g_post_count == 0U);
+        }
+        advance_ms(XIAOTAI_KEY_DOUBLE_WINDOW_MS);
+        assert(!call_poll(NULL, (xiaotai_live_input_t){0}));
+        xiaotai_live_ui_reset();
+    }
+}
+
 static void test_answered_call_hangs_up_by_key(void)
 {
     static const uint32_t keys[][2] = {{XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED},
@@ -2363,6 +2389,9 @@ static void test_title_width(void)
 
 int main(void)
 {
+    test_idle_main_double_click();
+    /* The remaining replays require the full product feature set. */
+    if (!XIAOTAI_FEATURE_WECHAT || !XIAOTAI_FEATURE_ROOM) return 0;
     test_branding();
     test_title_width();
     test_remote_binding_headless();
