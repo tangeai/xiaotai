@@ -3,19 +3,3 @@ config XIAOTAI_COMPANION_START
     bool
     default y
     select XIAOTAI_UI_LVGL
-
-config XIAOTAI_UI_LVGL
-    bool
-
-config XIAOTAI_UI_PRESENT_TASK
-    bool "Overlap UI rendering with an async display presentation task"
-    default n
-
-config XIAOTAI_UI_DRAW_GUARD
-    bool "Defer LVGL repaints under internal heap pressure"
-    depends on XIAOTAI_UI_LVGL
-    default n
-    help
-        For displays sharing a small internal heap with the rest of the
-        system. Keep invalidations pending until there is room for draw
-        scratch buffers. This is a preflight check, not a reservation.

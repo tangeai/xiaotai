@@ -377,8 +377,23 @@ static void landscape_replay(bool external, bool fail)
     ui_driver_step(display, ui_now_ms());
     heap = (xiaotai_mem_stats_t){0};
     assert(strips == 40 && display->flush_pixels == 320U * 240U);
+    assert(!ui_lvgl_busy(display));
     if (external && !fail) assert(display->flushes <= 8);
     else assert(display->flushes == 40);
+#if XIAOTAI_UI_DRAW_GUARD
+    if (!external) {
+        /* A port may report total and free bytes without a largest-block metric. */
+        heap = (xiaotai_mem_stats_t){.total = 65536, .free = 16383, .largest_block = 0};
+        strips = 0;
+        lv_obj_invalidate(panels[0].screen);
+        ui_driver_step(display, ui_now_ms());
+        assert(!strips && ui_lvgl_busy(display));
+        heap.free = 16384;
+        ui_driver_step(display, ui_now_ms());
+        assert(strips == 40 && !ui_lvgl_busy(display));
+        heap = (xiaotai_mem_stats_t){0};
+    }
+#endif
     strips = 0;
     busy = 1;
     lv_obj_invalidate(panels[0].screen);

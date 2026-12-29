@@ -3,5 +3,5 @@
 
 #include "xiaotai/config.h"
 
-/* Private to the LVGL renderer. Other backends have no draw scratch guard. */
+/* Renderer-private option from app/ui_core/Kconfig. Off by default. */
 #define XIAOTAI_UI_DRAW_GUARD XIAOTAI_CONFIG_BOOL(CONFIG_XIAOTAI_UI_DRAW_GUARD, 0)

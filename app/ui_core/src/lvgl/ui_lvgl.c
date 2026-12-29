@@ -575,16 +575,23 @@ bool ui_lvgl_defer_if_busy(ui_display_t *display, const lv_area_t *area, bool bu
     return backend->present_busy;
 }
 
+enum {
+    UI_DRAW_GUARD_MIN_FREE = 16U * 1024U,
+    UI_DRAW_GUARD_MIN_LARGEST = 4096U,
+};
+
 static bool draw_headroom(const lv_display_t *root)
 {
     if (!XIAOTAI_UI_DRAW_GUARD || !root->inv_p || xiaotai_mem_has_external()) return true;
 
     /* A radius-184 software mask alone needs a 2960-byte temporary block.
      * Leave room for the cache, glyphs and draw tasks too. A fragmented
-     * heap may have enough free bytes but no usable scratch block. */
-    xiaotai_mem_stats_t heap;
+     * heap may have enough free bytes but no usable scratch block.
+     * A zero largest_block means the port does not report this metric. */
+    xiaotai_mem_stats_t heap = {0};
     xiaotai_mem_stats(XIAOTAI_MEM_INTERNAL, &heap);
-    return !heap.total || (heap.free >= 16U * 1024U && heap.largest_block >= 4096U);
+    return !heap.total || (heap.free >= UI_DRAW_GUARD_MIN_FREE &&
+                           (!heap.largest_block || heap.largest_block >= UI_DRAW_GUARD_MIN_LARGEST));
 }
 
 void ui_lvgl_step(ui_display_t *display, uint32_t now)
