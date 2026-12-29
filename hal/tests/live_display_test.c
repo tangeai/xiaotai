@@ -234,11 +234,39 @@ static xiaotai_err_t stub_display_set_backlight(void *self, uint8_t percent)
 }
 #endif
 
+#if LIVE_DISPLAY_MODE == 0
+/* Step the first three sampler waits across a real live.present() call.
+ * Check requested delays, not the host scheduler's wall time. */
+static uint32_t sampler_wait_ms;
+static bool collide_with_sampler;
+bool __real_xiaotai_task_wait_notify(uint32_t timeout_ms);
+bool __wrap_xiaotai_task_wait_notify(uint32_t timeout_ms);
+bool __wrap_xiaotai_task_wait_notify(uint32_t timeout_ms)
+{
+    static unsigned step;
+    if (step >= 3U) return __real_xiaotai_task_wait_notify(timeout_ms);
+    ++step;
+    sampler_wait_ms = timeout_ms;
+    xiaotai_signal_give(&g.touch_entered);
+    assert(xiaotai_signal_take(&g.touch_release, 2000U));
+    return false;
+}
+#endif
+
 #if LIVE_DISPLAY_MODE != 8
 static xiaotai_err_t stub_display_present(void *self, const xiaotai_rect_t *area, const void *pixels)
 {
     (void)self;
     assert(!atomic_exchange_explicit(&g.in_display_op, true, memory_order_acq_rel));
+#if LIVE_DISPLAY_MODE == 0
+    if (collide_with_sampler) {
+        collide_with_sampler = false;
+        xiaotai_signal_give(&g.touch_release);
+        assert(xiaotai_signal_take(&g.touch_entered, 1000U));
+        assert(atomic_load(&g.touch_calls) == 1);
+        assert(sampler_wait_ms > 0U && sampler_wait_ms <= 5U);
+    }
+#endif
     ++g.present_calls;
     g.last_pixels_ptr = pixels;
     g.last_rect = *area;
@@ -1051,6 +1079,9 @@ static void run_headed_full(void)
         xiaotai_delay_ms(5U);
     } while (true);
     assert(in.keys == 0U && in.down && in.x == 123U && in.y == 210U);
+    assert(xiaotai_signal_take(&g.touch_entered, 1000U));
+    const uint32_t normal_wait_ms = sampler_wait_ms;
+    collide_with_sampler = true;
 
     /* present(): normal strip copy into private aligned DMA buffer, verbatim (no double swap), sync consumption. */
     const size_t n_pixels = 32U * 12U;
@@ -1067,6 +1098,18 @@ static void run_headed_full(void)
     /* Immediately poison and free caller buffer to verify synchronous consumption & no dangling pointer. */
     memset(caller_buf, 0xA5, n_pixels * sizeof(uint16_t));
     free(caller_buf);
+
+    assert(!collide_with_sampler);
+    assert(normal_wait_ms == 20U);
+    assert(out.poll(&in) == XIAOTAI_OK && in.down && in.x == 123U && in.y == 210U);
+    atomic_store(&g.touch_down, false);
+    xiaotai_signal_give(&g.touch_release);
+    assert(xiaotai_signal_take(&g.touch_entered, 1000U));
+    assert(atomic_load(&g.touch_calls) == 2 && sampler_wait_ms == normal_wait_ms);
+    assert(out.poll(&in) == XIAOTAI_OK && !in.down);
+    atomic_store(&g.touch_down, true);
+    xiaotai_signal_give(&g.touch_release);
+    wait_touch_samples(2);
 
     assert(g.present_calls == 11);
     assert(g.last_pixels_ptr != NULL && g.last_pixels_ptr != caller_buf);
