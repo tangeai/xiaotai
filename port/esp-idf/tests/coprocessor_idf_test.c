@@ -27,7 +27,7 @@ int main(void)
 #include "xiaotai/port/os.h"
 
 static int64_t now, fw_us, app_us;
-static bool tx, drop_during_read;
+static bool tx, drop_during_read, omit_digest;
 static int init_error;
 static esp_err_t fw_error, app_error;
 
@@ -48,7 +48,10 @@ esp_err_t eh_host_sys_get_cp_app_desc(esp_hosted_app_desc_t *app)
 {
     now += app_us;
     if (drop_during_read) tx = false;
-    *app = (esp_hosted_app_desc_t){"radio", "v2", "sdk6", {0xab}};
+    strcpy(app->project_name, "radio");
+    strcpy(app->version, "v2");
+    strcpy(app->idf_ver, "sdk6");
+    if (!omit_digest) app->app_elf_sha256[0] = 0xab;
     return app_error;
 }
 
@@ -86,6 +89,15 @@ int main(void)
     assert(!strcmp(out.project, "radio") && !strcmp(out.version, "v2"));
     assert(!strcmp(out.platform, "sdk6") && !strcmp(out.protocol, "3.0.7"));
     assert(out.elf_sha256[0] == 0xab);
+
+    /* Req_AppGetDesc may leave the entire digest unwritten. */
+    omit_digest = true;
+    memset(out.elf_sha256, 0x55, sizeof(out.elf_sha256));
+    assert(ops->identify(&out) == XIAOTAI_OK);
+    assert(!strcmp(out.project, "radio") && !strcmp(out.version, "v2"));
+    assert(!strcmp(out.protocol, "3.0.7"));
+    for (size_t i = 0; i < sizeof(out.elf_sha256); ++i) assert(out.elf_sha256[i] == 0);
+    omit_digest = false;
 
     memset(text, 0x55, sizeof(text));
     memset(out.elf_sha256, 0x55, sizeof(out.elf_sha256));

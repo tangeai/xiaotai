@@ -90,13 +90,24 @@ int main(void)
     struct { xiaotai_coprocessor_identity_t v1; uint32_t tail; } future = {out, 123};
     future.v1.struct_size = sizeof(future);
     assert(ops.identify(&future.v1) == XIAOTAI_OK && future.tail == 123);
+    char *required[] = {sample.project, sample.version, sample.protocol};
+    for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {
+        char first = required[i][0];
+        required[i][0] = 0;
+        assert(ops.identify(&out) == XIAOTAI_ERR_NOT_FOUND);
+        assert(!strcmp(out.project, "radio") && !strcmp(out.version, "v2"));
+        assert(!strcmp(out.protocol, "1.2.3") && out.elf_sha256[31] == 0xab);
+        required[i][0] = first;
+    }
     memset(sample.project, 'a', sizeof(sample.project));
     char wide[4][33];
     assert(actual->limit == sizeof(wide[0]));
     xiaotai_coprocessor_identity_t full = {sizeof(full), actual->limit, wide[0], wide[1], wide[2], wide[3], {0}};
     assert(ops.identify(&full) == XIAOTAI_OK && strlen(full.project) == sizeof(sample.project));
     memset(sample.elf_sha256, 0, sizeof(sample.elf_sha256));
-    assert(ops.identify(&out) == XIAOTAI_ERR_NOT_FOUND && out.elf_sha256[31] == 0xab);
+    assert(ops.identify(&full) == XIAOTAI_OK);
+    for (size_t i = 0; i < sizeof(full.elf_sha256); ++i) assert(full.elf_sha256[i] == 0);
+    assert(ops.identify(&out) == XIAOTAI_ERR_INVALID_SIZE && out.elf_sha256[31] == 0xab);
     sample.read_error = XIAOTAI_ERR_TIMEOUT;
     assert(ops.identify(&out) == XIAOTAI_ERR_TIMEOUT);
     sample.read_error = XIAOTAI_ERR_INVALID_STATE;

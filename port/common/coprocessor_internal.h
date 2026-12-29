@@ -21,8 +21,8 @@ static inline xiaotai_err_t identity_publish(xiaotai_coprocessor_identity_t *out
                                              const char *platform, const char *protocol,
                                              const uint8_t digest[32])
 {
-    static const uint8_t zero[32];
-    if (!*project || !*version || !*protocol || !memcmp(digest, zero, sizeof(zero)))
+    /* Some firmware leaves the diagnostic ELF digest all zero. */
+    if (!project || !version || !protocol || !*project || !*version || !*protocol)
         return XIAOTAI_ERR_NOT_FOUND;
     const char *src[] = {project, version, platform, protocol};
     char *dst[] = {out->project, out->version, out->platform, out->protocol};
