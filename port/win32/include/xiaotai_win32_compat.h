@@ -9,7 +9,7 @@
  *  - The host port allocates aligned blocks with posix_memalign and frees them
  *    with free(); the Windows runtime needs _aligned_free for those, so every
  *    allocation of these sources goes through the _aligned_* family.
- *  - winpthreads condition variables time out against CLOCK_REALTIME and ignore
+ *  - winpthreads condition variables time out against CLOCK_REALTIME and reject
  *    pthread_condattr_setclock(CLOCK_MONOTONIC). The host port computes its
  *    deadlines on the monotonic clock, so a wait would end at the wrong time.
  *    xiaotai_win32_cond_timedwait converts the monotonic deadline to a
@@ -85,3 +85,4 @@ static inline int xiaotai_win32_cond_timedwait(pthread_cond_t *cond, pthread_mut
     return pthread_cond_timedwait(cond, mutex, &real);
 }
 #define pthread_cond_timedwait xiaotai_win32_cond_timedwait
+#define XIAOTAI_HOST_COND_CLOCK CLOCK_REALTIME
