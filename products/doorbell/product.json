@@ -47,6 +47,7 @@
     "display_name": "智能门铃",
     "ap_ssid_prefix": "Doorbell-",
     "bind_base_url": "https://xiaotai.chat",
+    "discovery_url": "http://ep-open.tangeopen.com/services",
     "portal": {
       "title": "智能门铃 Wi-Fi 配网",
       "subtitle": "连接网络，让门铃上线",
