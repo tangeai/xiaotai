@@ -307,11 +307,12 @@ CHECK_FIELD_TYPE(xiaotai_live_display_t, swap_bytes, bool);
 CHECK_FIELD_TYPE(xiaotai_live_display_t, present, xiaotai_expected_present_fn);
 CHECK_FIELD_TYPE(xiaotai_live_display_t, poll, xiaotai_expected_poll_fn);
 CHECK_FIELD_TYPE(xiaotai_live_display_t, declared_keys, uint32_t);
+CHECK_FIELD_TYPE(xiaotai_live_display_t, no_touch, bool);
 #define LIVE_DISPLAY_ALIGN                                                                                 \
     (ALIGNOF(xiaotai_expected_present_fn) > ALIGNOF(uint32_t) ? ALIGNOF(xiaotai_expected_present_fn)       \
                                                               : ALIGNOF(uint32_t))
 #define LIVE_DISPLAY_RAW_SIZE                                                                              \
-    (8U + sizeof(xiaotai_expected_present_fn) + sizeof(xiaotai_expected_poll_fn) + sizeof(uint32_t))
+    (8U + sizeof(xiaotai_expected_present_fn) + sizeof(xiaotai_expected_poll_fn) + sizeof(uint32_t) + sizeof(bool))
 #define LIVE_DISPLAY_ALIGNED_SIZE                                                                          \
     (((LIVE_DISPLAY_RAW_SIZE + LIVE_DISPLAY_ALIGN - 1U) / LIVE_DISPLAY_ALIGN) * LIVE_DISPLAY_ALIGN)
 CHECK(offsetof(xiaotai_live_display_t, width) == 0 &&
@@ -322,6 +323,7 @@ CHECK(offsetof(xiaotai_live_display_t, width) == 0 &&
       offsetof(xiaotai_live_display_t, poll) == 8 + sizeof(xiaotai_expected_present_fn) &&
       offsetof(xiaotai_live_display_t, declared_keys) ==
           8 + sizeof(xiaotai_expected_present_fn) + sizeof(xiaotai_expected_poll_fn) &&
+      offsetof(xiaotai_live_display_t, no_touch) == LIVE_DISPLAY_RAW_SIZE - sizeof(bool) &&
       sizeof(xiaotai_live_display_t) == LIVE_DISPLAY_ALIGNED_SIZE &&
       ALIGNOF(xiaotai_live_display_t) == LIVE_DISPLAY_ALIGN, "display layout");
 
@@ -330,7 +332,7 @@ CHECK(offsetof(xiaotai_live_display_t, width) == 0 &&
 #ifdef __cplusplus
 constexpr xiaotai_live_display_t xiaotai_live_display_legacy_zero{};
 constexpr xiaotai_live_display_t xiaotai_live_display_explicit_keyless{
-    0U, 0U, 0U, false, nullptr, nullptr, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT,
+    0U, 0U, 0U, false, nullptr, nullptr, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT, true,
 };
 CHECK(xiaotai_live_display_legacy_zero.width == 0U &&
       xiaotai_live_display_legacy_zero.height == 0U &&
@@ -338,6 +340,7 @@ CHECK(xiaotai_live_display_legacy_zero.width == 0U &&
       !xiaotai_live_display_legacy_zero.swap_bytes &&
       xiaotai_live_display_legacy_zero.present == nullptr &&
       xiaotai_live_display_legacy_zero.poll == nullptr &&
+      !xiaotai_live_display_legacy_zero.no_touch &&
       xiaotai_live_display_legacy_zero.declared_keys == 0U &&
       (xiaotai_live_display_legacy_zero.declared_keys & XIAOTAI_LIVE_KEY_CAPS_EXPLICIT) == 0U,
       "legacy zero-init display fields");
@@ -347,6 +350,7 @@ CHECK(xiaotai_live_display_explicit_keyless.width == 0U &&
       !xiaotai_live_display_explicit_keyless.swap_bytes &&
       xiaotai_live_display_explicit_keyless.present == nullptr &&
       xiaotai_live_display_explicit_keyless.poll == nullptr &&
+      xiaotai_live_display_explicit_keyless.no_touch &&
       xiaotai_live_display_explicit_keyless.declared_keys == XIAOTAI_LIVE_KEY_CAPS_EXPLICIT &&
       (xiaotai_live_display_explicit_keyless.declared_keys & LIVE_KEY_CAP_KEYS_MASK) == 0U,
       "explicit keyless display fields");
@@ -383,7 +387,7 @@ bool xiaotai_live_assembly_contract_check_init(void)
 #ifdef __cplusplus
     const xiaotai_live_display_t legacy_zero{};
     const xiaotai_live_display_t explicit_keyless{
-        0U, 0U, 0U, false, nullptr, nullptr, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT,
+        0U, 0U, 0U, false, nullptr, nullptr, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT, true,
     };
     const xiaotai_live_video_frame_t video_frame_zero{};
     const xiaotai_live_video_source_t video_source_zero{};
@@ -392,6 +396,7 @@ bool xiaotai_live_assembly_contract_check_init(void)
     const xiaotai_live_display_t legacy_designated = {.width = 320U, .height = 240U};
     const xiaotai_live_display_t explicit_keyless = {
         .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT,
+        .no_touch = true,
     };
     const xiaotai_live_video_frame_t video_frame_zero = {0};
     const xiaotai_live_video_source_t video_source_zero = {0};
@@ -405,14 +410,14 @@ bool xiaotai_live_assembly_contract_check_init(void)
 #endif
     if (legacy_zero.width != 0U || legacy_zero.height != 0U || legacy_zero.strip_rows != 0U ||
         legacy_zero.swap_bytes || legacy_zero.present != NULL || legacy_zero.poll != NULL ||
-        legacy_zero.declared_keys != 0U ||
+        legacy_zero.declared_keys != 0U || legacy_zero.no_touch ||
         (legacy_zero.declared_keys & XIAOTAI_LIVE_KEY_CAPS_EXPLICIT) != 0U) {
         return false;
     }
     if (explicit_keyless.width != 0U || explicit_keyless.height != 0U ||
         explicit_keyless.strip_rows != 0U || explicit_keyless.swap_bytes ||
         explicit_keyless.present != NULL || explicit_keyless.poll != NULL ||
-        explicit_keyless.declared_keys != XIAOTAI_LIVE_KEY_CAPS_EXPLICIT ||
+        explicit_keyless.declared_keys != XIAOTAI_LIVE_KEY_CAPS_EXPLICIT || !explicit_keyless.no_touch ||
         (explicit_keyless.declared_keys & LIVE_KEY_CAP_KEYS_MASK) != 0U) {
         return false;
     }
