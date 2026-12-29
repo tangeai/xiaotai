@@ -175,6 +175,19 @@ if [ ! -x "$toolchain_bin/arm-none-eabi-gcc" ]; then
     exit 1
 fi
 
+# Wi-Fi init owns both lwIP interfaces. STA stop must not unregister one
+# that STA start will never add back. Accept an already patched checkout.
+sta_patch="$project_dir/tools/patches/bk-avdk-sta-netif.patch"
+if ! git -C "$sdk_dir" apply --reverse --check "$sta_patch" 2>/dev/null; then
+    git -C "$sdk_dir" apply "$sta_patch"
+fi
+
+# DMA can pause with complete frames after coalesced notifications.
+dma_patch="$project_dir/tools/patches/bk-avdk-mic-dma-drain.patch"
+if ! git -C "$sdk_dir" apply --reverse --check --ignore-whitespace "$dma_patch" 2>/dev/null; then
+    git -C "$sdk_dir" apply --ignore-whitespace "$dma_patch"
+fi
+
 if [ -d "$python_bin" ]; then
     export PATH="$python_bin:$toolchain_bin:$PATH"
 else

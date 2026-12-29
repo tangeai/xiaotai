@@ -157,6 +157,8 @@ static struct {
     uint8_t *stash;
     size_t stash_pos;
     size_t stash_len;
+    bool close_pending;
+    uint32_t reads, bytes;
     xiaotai_audio_stats_t stats;
 } s_audio_in;
 
@@ -302,10 +304,16 @@ static void aec_ref_interleave_inplace(int16_t *dst_interleaved, const int16_t *
 }
 
 static bool audio_out_is_open(void);
+static xiaotai_err_t audio_in_close(void *self);
 
 static xiaotai_err_t audio_in_open(void *self)
 {
     (void)self;
+    /* A timed-out close retains ownership, but not a readable stream. */
+    if (s_audio_in.close_pending) {
+        const xiaotai_err_t rc = audio_in_close(self);
+        if (rc != XIAOTAI_OK) return rc;
+    }
     if (s_audio_in.stream) return XIAOTAI_OK;
     const xiaotai_stream_ops_t *pcm =
         (const xiaotai_stream_ops_t *)query_ops(XIAOTAI_CHIP_PCM, sizeof(*pcm));
@@ -337,6 +345,7 @@ static xiaotai_err_t audio_in_open(void *self)
         aec_ref_clear_and_maybe_free(!audio_out_is_open());
         return err;
     }
+    s_audio_in.reads = s_audio_in.bytes = 0U;
     s_audio_in.pcm = pcm;
     s_audio_in.stream = stream;
     s_audio_in.stash = stash;
@@ -349,7 +358,7 @@ static xiaotai_err_t audio_in_read(void *self, void *data, size_t capacity, size
 {
     (void)self;
     if (!data || !size || capacity == 0U || (capacity & 3U) != 0U) return XIAOTAI_ERR_INVALID_ARG;
-    if (!s_audio_in.stream || !s_audio_in.pcm || !s_audio_in.stash) return XIAOTAI_ERR_INVALID_STATE;
+    if (s_audio_in.close_pending || !s_audio_in.stream || !s_audio_in.pcm || !s_audio_in.stash) return XIAOTAI_ERR_INVALID_STATE;
     *size = 0U;
 
     /* Assemble mono mic samples into the upper half of data, then interleave
@@ -420,6 +429,8 @@ static xiaotai_err_t audio_in_read(void *self, void *data, size_t capacity, size
 
     int16_t *dst_samples = (int16_t *)data;
     aec_ref_interleave_inplace(dst_samples, dst_samples + total_frames, total_frames);
+    ++s_audio_in.reads;
+    s_audio_in.bytes += (uint32_t)mic_bytes;
     *size = capacity;
     return XIAOTAI_OK;
 }
@@ -429,6 +440,9 @@ static xiaotai_err_t audio_in_close(void *self)
     (void)self;
     if (!s_audio_in.stream || !s_audio_in.pcm) return XIAOTAI_OK;
     const xiaotai_err_t err = s_audio_in.pcm->close(s_audio_in.stream, 1000U);
+    s_audio_in.close_pending = err != XIAOTAI_OK;
+    XIAOTAI_LOGI("bk_pcm", "capture close reads=%lu mic_bytes=%lu rc=%d",
+                 (unsigned long)s_audio_in.reads, (unsigned long)s_audio_in.bytes, (int)err);
     if (err == XIAOTAI_OK) {
         s_audio_in.stream = NULL;
         xiaotai_mem_free(s_audio_in.stash);
