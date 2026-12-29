@@ -12,7 +12,9 @@ if(_xt_have_lvgl9)
     xiaotai_host_test(lcd480_strips SOURCES lcd480_strips_test.c INCLUDE ../src LINK xiaotai_ui_core)
     xiaotai_host_test(lcd480_replay SOURCES lcd480_replay_test.c
                       INCLUDE ../src LINK xiaotai_theme_lcd480)
-    xiaotai_host_test(ui_lvgl_step SOURCES ui_lvgl_step_test.c LINK xiaotai_ui_core)
+    xiaotai_host_test(ui_lvgl_step SOURCES ui_lvgl_step_test.c ../src/lvgl/ui_lvgl.c LINK xiaotai_ui_core)
+    target_compile_definitions(ui_lvgl_step PRIVATE
+                               CONFIG_XIAOTAI_UI_DRAW_GUARD=1 XIAOTAI_UI_HOST_PREVIEW=1)
     target_include_directories(ui_lvgl_step PRIVATE "../src")
     xiaotai_host_test(ui_lvgl_step_async_present
                       SOURCES ui_lvgl_step_test.c ../src/lvgl/ui_lvgl_port.c
@@ -21,7 +23,8 @@ if(_xt_have_lvgl9)
     target_compile_definitions(ui_lvgl_step_async_present PRIVATE
                                CONFIG_XIAOTAI_UI_PRESENT_TASK=1 XIAOTAI_UI_HOST_PREVIEW=1)
     foreach(target ui_lvgl_step ui_lvgl_step_async_present)
-        target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_mem_has_external LINKER:--wrap=ui_alloc_aligned)
+        target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_mem_has_external
+                            LINKER:--wrap=xiaotai_mem_stats LINKER:--wrap=ui_alloc_aligned)
         if(APPLE)
             set_target_properties(${target} PROPERTIES LINKER_LANGUAGE C)
         endif()

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "ui_lvgl_private.h"
+#include "ui_draw_config.h"
 #include "ui_lvgl_draw.h"
 #include "ui_lvgl_input.h"
 #include "xiaotai/port/mem.h"
@@ -574,6 +575,18 @@ bool ui_lvgl_defer_if_busy(ui_display_t *display, const lv_area_t *area, bool bu
     return backend->present_busy;
 }
 
+static bool draw_headroom(const lv_display_t *root)
+{
+    if (!XIAOTAI_UI_DRAW_GUARD || !root->inv_p || xiaotai_mem_has_external()) return true;
+
+    /* A radius-184 software mask alone needs a 2960-byte temporary block.
+     * Leave room for the cache, glyphs and draw tasks too. A fragmented
+     * heap may have enough free bytes but no usable scratch block. */
+    xiaotai_mem_stats_t heap;
+    xiaotai_mem_stats(XIAOTAI_MEM_INTERNAL, &heap);
+    return !heap.total || (heap.free >= 16U * 1024U && heap.largest_block >= 4096U);
+}
+
 void ui_lvgl_step(ui_display_t *display, uint32_t now)
 {
     ui_lvgl_t *backend = display->lvgl;
@@ -600,7 +613,9 @@ void ui_lvgl_step(ui_display_t *display, uint32_t now)
         lv_display_set_default(backend->root);
     }
     display->lvgl_delay = lv_timer_get_time_until_next();
-    if (display->power.awake && !display->refresh_holder && ui_lvgl_port_ready(backend->root))
+    /* Leave dirty areas intact on deferral. ui_lvgl_busy schedules a retry. */
+    if (display->power.awake && !display->refresh_holder && ui_lvgl_port_ready(backend->root) &&
+        draw_headroom(backend->root))
         lv_display_refr_timer(lv_display_get_refr_timer(backend->root));
     /* What runs between steps (a direct painter, power, a capture) finds the panel idle,
      * and any async present task reports BUSY before deferred strips are re-invalidated. */
