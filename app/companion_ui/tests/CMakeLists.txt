@@ -160,7 +160,7 @@ if(TARGET lvgl::lvgl)
     set(replay_pages ${companion_ui_sources})
     list(TRANSFORM replay_pages PREPEND "../")
     xiaotai_host_test(lcd480_companion
-        SOURCES "${XIAOTAI_ROOT}/app/ui_core/tests/lcd480_companion_test.c" ${replay_pages}
+        SOURCES "${XIAOTAI_ROOT}/app/ui_core/tests/lcd480_companion_test.c" ../src/companion_start.c ${replay_pages}
         INCLUDE ../include LINK ${direct_page_links})
     target_compile_definitions(lcd480_companion PRIVATE
         xiaotai_ui_snapshot=replay_snapshot xiaotai_ui_post=replay_post

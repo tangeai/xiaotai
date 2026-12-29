@@ -5,8 +5,10 @@
 #include "xiaotai/companion_ui.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/live_types.h"
+#include "xiaotai/port/clock.h"
 #include "xiaotai/theme_lcd480.h"
 #include "xiaotai/ui_contract.h"
+#include "xiaotai/ui_live.h"
 #include "lvgl.h"
 
 #include <assert.h>
@@ -800,6 +802,55 @@ static void run(uint16_t w, uint16_t h, bool has_touch)
     xiaotai_companion_ui_uninstall();
 }
 
+/* Install the real product provider rather than forcing one theme. */
+static void touch_home(uint16_t w, uint16_t h, const char *theme)
+{
+    width = w;
+    height = h;
+    posts = 0;
+    snap = (xiaotai_ui_snapshot_t){.binding.state = XIAOTAI_UI_BOUND, .online = true,
+        .revision = 1, .actions = UINT64_MAX, .settings_revision = 1,
+        .wifi_signal_bars = 3, .volume_percent = 68};
+    const xiaotai_live_display_t panel = {.width = w, .height = h, .strip_rows = 4,
+        .present = present, .poll = poll_input};
+    assert(!xiaotai_live_ui_install(&panel));
+    xiaotai_live_ui_provider_t provider;
+    assert(!xiaotai_live_ui_companion_bind(NULL, NULL, &provider));
+    xiaotai_application_t app;
+    assert(!provider.options.ui_app(&app));
+    const xiaotai_application_t *apps[] = {&app};
+    const int64_t epoch = 1767270845000LL;
+    xiaotai_ui_set_tz_offset_min(480);
+    assert(!xiaotai_clock_set_unix_ms(epoch));
+    assert(!xiaotai_framework_start(&(xiaotai_framework_config_t){
+        .modules = provider.options.modules, .module_count = provider.options.module_count,
+        .applications = apps, .application_count = 1}));
+    refresh();
+    expect("home");
+    xiaotai_ui_info_t info;
+    assert(!xiaotai_ui_inspect(0, &info));
+    assert(!strcmp(info.theme, theme) && !info.theme_refused);
+    label("20:34");
+    const uint32_t bar = region(0, height / 5);
+    assert(!xiaotai_clock_set_unix_ms(epoch + 60000));
+    for (int i = 0; i < 30; ++i) step();
+    label("20:35");
+    assert(region(0, height / 5) != bar);
+    control("companion.ai.start", 0);
+    control("companion.call.quick", 1);
+    control("companion.nav.menu", 2);
+    const unsigned before = posts;
+    swipe(w * 3 / 4, h / 2, w / 4, h / 2);
+    expect("clock");
+    label("20:35");
+    swipe(w / 4, h / 2, w * 3 / 4, h / 2);
+    expect("home");
+    assert(posts == before);
+    xiaotai_framework_reset();
+    provider.cleanup();
+    xiaotai_live_ui_reset();
+}
+
 int main(void)
 {
     const xiaotai_ui_surface_t square = {.width = 720, .height = 720,
@@ -813,6 +864,10 @@ int main(void)
     run(800, 480, true);
     run(480, 320, true);
     run(480, 320, false);
+    static const char *const servers[] = {"clock.fixture.invalid"};
+    assert(!xiaotai_clock_init(&(xiaotai_clock_config_t){.servers = servers, .server_count = 1}));
+    touch_home(480, 320, "lcd480");
+    touch_home(368, 448, "lcd320");
     ui_driver_manual(false);
     ui_core_set_clock(NULL);
     xiaotai_signal_deinit(&done);

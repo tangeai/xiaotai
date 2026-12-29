@@ -110,6 +110,11 @@ void ui_lvgl_input_feed(ui_lvgl_input_t *in, const ui_contact_t *contact, uint32
         indev->pointer.scroll_throw_vect = (lv_point_t){0};
     }
     lv_indev_read(indev);
+    /* Event-mode LVGL resumes its read timer on press. Do not let the
+     * following timer pass reread this same point as zero motion and
+     * erase a swipe. A stationary hold still gets its next timed read. */
+    lv_timer_t *timer = lv_indev_get_read_timer(indev);
+    if (contact->down && timer) lv_timer_reset(timer);
     if (caught && indev->pointer.act_obj) {
         indev->pointer.pressed = 0;   /* no click at the end of this contact */
         lv_obj_remove_state(indev->pointer.act_obj, LV_STATE_PRESSED);

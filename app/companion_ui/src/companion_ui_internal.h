@@ -25,6 +25,12 @@
 #define COMPANION_CONTACT_PAGE_SIZE 6U
 #define COMPANION_MAX_RECENT 16U
 
+/* The upright touch layout with room for the shared LCD home and clock. */
+static inline bool companion_portrait_home(uint16_t width, uint16_t height)
+{
+    return width == 368U && height == 448U;
+}
+
 /* Nonnegative int32_t view values. Dial: 26-bit serial + 5-bit cache
  * index (local to the visible page). Call: 31-bit local serial, never a
  * truncated generation. Zero is inert, including missing intent args. */

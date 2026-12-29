@@ -30,11 +30,14 @@ static void cleanup(void)
 static xiaotai_err_t theme_init(void)
 {
 #if XIAOTAI_UI_LVGL
-    /* Keep the scaled landscape fallback. Compact scores 90 over its 60
-     * on overlapping upright surfaces, independent of registration order. */
+    /* Keep the common LCD home on this portrait profile without the large
+     * theme's full-frame background. Other upright panels keep compact. */
+    xiaotai_live_display_t panel;
+    const bool portrait = xiaotai_live_ui_installed(&panel) && panel.poll &&
+                          companion_portrait_home(panel.width, panel.height);
     xiaotai_err_t err = xiaotai_engine_theme_lcd320_init();
     if (err == XIAOTAI_OK) err = xiaotai_engine_theme_lcd480_init();
-    if (err == XIAOTAI_OK) err = xiaotai_engine_theme_compact_init();
+    if (err == XIAOTAI_OK && !portrait) err = xiaotai_engine_theme_compact_init();
     return err;
 #else
     return XIAOTAI_OK;
