@@ -20,6 +20,55 @@ import render_kconfig  # noqa: E402
 
 
 class BekenSharedBuildToolingTests(unittest.TestCase):
+    def test_port_firmware_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "components").mkdir()
+            (root / "driver").mkdir()
+            (root / "sdkconfig.h").touch()
+            (root / "components/log.h").touch()
+            (root / "components/system.h").write_text("static inline void bk_reboot(void) {}\n")
+            (root / "driver/trng.h").write_text("static inline int bk_rand(void) { return 0; }\n")
+            (root / "probe.c").write_text(
+                '#include <stdio.h>\n'
+                '#include "xiaotai/port/sys.h"\n'
+                '#ifdef XIAOTAI_FIRMWARE_VERSION\n#error version leaked to consumer\n#endif\n'
+                'void xiaotai_log_quiet_for_restart(void) {}\n'
+                'int main(void) {\n'
+                '    xiaotai_firmware_t info;\n'
+                '    xiaotai_firmware(&info);\n'
+                '    puts(info.version);\n'
+                '    return 0;\n'
+                '}\n'
+            )
+            # Register only the system source from the native Armino component.
+            (root / "CMakeLists.txt").write_text(
+                'cmake_minimum_required(VERSION 3.18)\n'
+                'project(version_probe C)\n'
+                'include(xiaotai_3_0.cmake)\n'
+                f'include("{APP_DIR}/xiaotai_components.cmake")\n'
+                f'xiaotai_beken_prepare_components("{REPO_DIR}" "${{CMAKE_SOURCE_DIR}}")\n'
+                'macro(armino_component_register)\n'
+                '    cmake_parse_arguments(PORT "" "" "SRCS;INCLUDE_DIRS;PRIV_INCLUDE_DIRS;PRIV_REQUIRES" ${ARGN})\n'
+                '    list(FILTER PORT_SRCS INCLUDE REGEX "/sys[.]c$")\n'
+                '    set(COMPONENT_LIB xiaotai_port)\n'
+                '    add_library(xiaotai_port STATIC ${PORT_SRCS})\n'
+                '    target_include_directories(xiaotai_port PUBLIC ${PORT_INCLUDE_DIRS} PRIVATE "${CMAKE_SOURCE_DIR}")\n'
+                'endmacro()\n'
+                'add_subdirectory("${XIAOTAI_BEKEN_COMPONENTS_ROOT}/xiaotai_port" port)\n'
+                'add_executable(probe probe.c)\n'
+                'target_link_libraries(probe PRIVATE xiaotai_port)\n'
+            )
+            for version in ("3.0.0-rc.3", "3.0.0-rc.3+build.5", None, ""):
+                with self.subTest(version=version):
+                    build = root / f"build-{version}"
+                    config = "" if version is None else f'set(XIAOTAI_FIRMWARE_VERSION "{version}")\n'
+                    (root / "xiaotai_3_0.cmake").write_text(config)
+                    subprocess.run(["cmake", "-S", root, "-B", build], check=True, stdout=subprocess.PIPE)
+                    subprocess.run(["cmake", "--build", build], check=True, stdout=subprocess.PIPE)
+                    actual = subprocess.check_output([build / "probe"], text=True)
+                    self.assertEqual(actual, (version or "3.0.0-dev") + "\n")
+
     def test_remote_control_has_one_definition_per_product_component(self) -> None:
         # Check before CMake deduplicates identical -D flags in compile_commands.json.
         for value, expected in ((None, []), ("0", ["0"]), ("OFF", ["0"]), ("ON", ["1"]), ("1", ["1"])):
