@@ -68,6 +68,7 @@
     "xiaotai/hal_tensor.h": "hal",
     "xiaotai/hal_video_decoder.h": "hal",
     "xiaotai/hal_video_encoder.h": "hal",
+    "xiaotai/hw_ctrl_types.h": "common",
     "xiaotai/identity.h": "core",
     "xiaotai/identity_provider.h": "core",
     "xiaotai/intercom.h": "core",
