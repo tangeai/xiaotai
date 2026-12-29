@@ -53,22 +53,36 @@ class ProductRegistryTest(unittest.TestCase):
         self.assertIn("schema_version", validate_product(manifest, "doorbell", REGISTRY)[0])
 
     def test_v2_preserves_interaction_and_normalizes_policy(self):
+        data = copy.deepcopy(PRODUCT)
+        del data["arbitration"]
+        self.assertEqual(validate_product(data, "doorbell", REGISTRY), [])
+        original = copy.deepcopy(data)
+        resolved = resolve_product(data, SCREEN_BOARD, REGISTRY)
+        self.assertEqual(data, original)
+        self.assertEqual(resolved["schema_version"], 2)
+        self.assertEqual(resolved["interaction"], dict(data["interaction"], layout="compact"))
+        self.assertEqual(resolved["call_policy"], dict(
+            answer_mode="manual", auto_answer_delay_s=0, camera_permit="manual_confirm",
+            video_mismatch="reject", busy_policy="busy_reject", resume_room_after_call=False,
+            ring_timeout_s=30))
+        self.assertEqual(resolved["binding"], dict(require_local_confirm=False, headless_min_volume_pct=35))
+        self.assertEqual(resolved["ota"]["headless_policy"], "cloud_confirmed")
+        self.assertEqual(resolved["arbitration"]["policy"], "phone")
+        brand = resolved["branding"]
+        self.assertEqual([brand[k] for k in ("display_name", "ap_ssid_prefix", "bind_base_url")], [None] * 3)
+        self.assertEqual(brand["portal"], dict(title=None, subtitle=None, footer=None))
+        self.assertEqual(brand["network_defaults"], dict(timezone_offset_min=0, dns_servers=[], ntp_servers=[]))
+
+    def test_reference_manifests(self):
         for name in ("companion", "doorbell"):
-            data = json.loads((REPO / f"products/{name}/product.json").read_text())
-            original = copy.deepcopy(data)
-            resolved = resolve_product(data, SCREEN_BOARD, REGISTRY)
-            self.assertEqual(data, original)
-            self.assertEqual(resolved["call_policy"], dict(
-                answer_mode="manual", auto_answer_delay_s=0, camera_permit="manual_confirm",
-                video_mismatch="reject", busy_policy="busy_reject", resume_room_after_call=False,
-                ring_timeout_s=30))
-            self.assertEqual(resolved["binding"], dict(require_local_confirm=False, headless_min_volume_pct=35))
-            self.assertEqual(resolved["ota"]["headless_policy"], "cloud_confirmed")
-            self.assertEqual(resolved["arbitration"]["policy"], "phone")
-            brand = resolved["branding"]
-            self.assertEqual([brand[k] for k in ("display_name", "ap_ssid_prefix", "bind_base_url")], [None] * 3)
-            self.assertEqual(brand["portal"], dict(title=None, subtitle=None, footer=None))
-            self.assertEqual(brand["network_defaults"], dict(timezone_offset_min=0, dns_servers=[], ntp_servers=[]))
+            with self.subTest(product=name):
+                data = json.loads((REPO / f"products/{name}/product.json").read_text(encoding="utf-8"))
+                self.assertIn(data["schema_version"], (2, 3))
+                self.assertEqual(validate_product(data, name, REGISTRY), [])
+                resolved = resolve_product(data, SCREEN_BOARD, REGISTRY)
+                self.assertEqual(resolved["home"], name)
+                self.assertIn(name, resolved["applications"])
+                self.assertIn("call", resolved["features"])
 
     def test_v3_validation(self):
         base = dict(PRODUCT, schema_version=3, interaction={}, arbitration={})

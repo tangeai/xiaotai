@@ -68,17 +68,20 @@ class FeaturePruning(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
-    def config(self, out, bits):
+    def config(self, out, expected_features):
         header = (out / "xiaotai_product_config.h").read_text(encoding="utf-8")
         cmake = (out / "xiaotai_3_0.cmake").read_text(encoding="utf-8")
         macros = dict(re.findall(r"^#define XIAOTAI_(\w+)[ \t]+(.+)$", header, re.M))
         variables = dict(re.findall(r"^set\(XIAOTAI_(\w+)\s+([^)]*)\)", cmake, re.M))
-        for name, bit in zip(FEATURES, bits):
+        for name in FEATURES:
+            bit = str(int(name in expected_features))
             for prefix in ("FEATURE_", "ENABLE_"):
                 key = prefix + name.upper()
                 self.assertEqual((macros[key], variables[key]), (bit, bit), key)
+        remote = str(int("remote_control" in expected_features))
+        self.assertEqual((macros["FEATURE_REMOTE_CONTROL"], variables["FEATURE_REMOTE_CONTROL"]), (remote, remote))
         listed = json.loads(macros["PRODUCT_FEATURES"])
-        self.assertCountEqual(listed.split(",") if listed else [], enabled_features(bits))
+        self.assertCountEqual(listed.split(",") if listed else [], expected_features)
         self.assertEqual(macros["PRODUCT_ID"], variables["PRODUCT_ID"])
         self.assertEqual(macros["UI_STACK"], variables["UI_STACK"])
         self.assertEqual(json.loads(variables["BOARD_ID"]), "lckfb-szpi-esp32s3")
@@ -90,7 +93,9 @@ class FeaturePruning(unittest.TestCase):
             name = product.parent.name
             out = self.root / name
             generate(out, product)
-            macros, variables, components[name] = self.config(out, "111111")
+            manifest = json.loads(product.read_text(encoding="utf-8"))
+            features = manifest["required_features"] + manifest["optional_features"]
+            macros, variables, components[name] = self.config(out, features)
             self.assertEqual(json.loads(macros["PRODUCT_HOME"]), name)
             self.assertEqual(json.loads(macros["PRODUCT_ID"]), name)
             self.assertEqual(json.loads(variables["UI_STACK"]), stack)
@@ -107,8 +112,9 @@ class FeaturePruning(unittest.TestCase):
         external.write_bytes(DOORBELL.read_bytes())
         out = self.root / "external"
         generate(out, external)
-        macros, variables, selected = self.config(out, "111111")
-        self.assertEqual(re.findall(r'"(\w+)"', macros["PRODUCT_APPS"]), ["doorbell", "companion"])
+        manifest = json.loads(external.read_text(encoding="utf-8"))
+        macros, variables, selected = self.config(out, manifest["required_features"] + manifest["optional_features"])
+        self.assertEqual(re.findall(r'"([^"]+)"', macros["PRODUCT_APPS"]), manifest["applications"])
         self.assertEqual(json.loads(variables["UI_STACK"]), "status")
         self.assertTrue((out / "xiaotai_home.c").exists())
         self.assertNotIn("xiaotai_esp_app", selected)
@@ -142,7 +148,7 @@ class FeaturePruning(unittest.TestCase):
         path.write_text(json.dumps(board), encoding="utf-8")
         out = self.root / "generated"
         generate(out, COMPANION, path)
-        _, variables, components = self.config(out, "111100")
+        _, variables, components = self.config(out, enabled_features("111100"))
         self.assertIn("xiaotai_call", components)
         self.assertNotIn("xiaotai_hal_camera", components)
         self.assertNotIn("CAMERA", variables["PRODUCT_NEEDS"].split())
@@ -282,7 +288,7 @@ class FeaturePruning(unittest.TestCase):
                 path.parent.mkdir()
                 path.write_text(json.dumps(product), encoding="utf-8")
                 generate(out, path)
-                _, variables, components = self.config(out, bits)
+                _, variables, components = self.config(out, enabled_features(bits))
                 expected = {"xiaotai_framework"}
                 for module, flags in (("call", "call wechat video_call"), ("contacts", "wechat"),
                                       ("ai_chat", "ai_talk"), ("intercom", "room")):

@@ -57,6 +57,13 @@ HOST_PRODUCT = {
 }
 
 
+def legacy_product(*, voice, ring):
+    return dict(schema_version=2, id="doorbell", home="doorbell", applications=["doorbell"],
+                required_features=["call"], optional_features=[],
+                interaction=dict(profile="touch-full", layout="compact", voice_control=voice),
+                arbitration=dict(policy="phone", ring_timeout_s=ring))
+
+
 class PolicyGenerationTest(unittest.TestCase):
     def test_generated_policy_checkout_keeps_lf(self):
         for _, _, directory in gen.TARGETS:
@@ -127,7 +134,7 @@ class PolicyGenerationTest(unittest.TestCase):
                 assert(n.dns_servers && n.dns_server_count == 0 && n.ntp_server_count == 1);
                 assert(!strcmp(n.ntp_servers[0], "time.example"));
             """),
-            (gen.read_json(P4_PRODUCT), """
+            (legacy_product(voice=True, ring=30), """
                 assert(c.answer_mode == XIAOTAI_ANSWER_MANUAL && c.camera_permit == XIAOTAI_CAMERA_PERMIT_MANUAL_CONFIRM);
                 assert(c.video_mismatch == XIAOTAI_VIDEO_MISMATCH_REJECT && c.busy_policy == XIAOTAI_BUSY_REJECT);
                 assert(!c.resume_room_after_call && c.ring_timeout_s == 30 && !c.auto_answer_delay_s);
@@ -547,12 +554,17 @@ class UiRoutingTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "host assembly tests require POSIX")
     def test_product_defaults_reach_compiled_sources(self):
         doorbell = REPO / "products/doorbell/product.json"
-        for path, voice, ring in ((P4_PRODUCT, True, 30), (doorbell, False, 60)):
-            with self.subTest(product=path), tempfile.TemporaryDirectory() as tmp:
-                product = gen.read_json(path)
-                if path == doorbell:
-                    product["interaction"]["voice_control"] = voice
-                    product["arbitration"]["ring_timeout_s"] = ring
+        # The linked cloud service tests also exercise AI and room requests.
+        legacy = legacy_product(voice=False, ring=60)
+        legacy["optional_features"] = ["wechat", "ai_talk", "room", "live_view", "video_call"]
+        modern = dict(legacy, schema_version=3, interaction=dict(voice=dict(enabled=True)),
+                      arbitration=dict(policy="doorbell"), call_policy=dict(ring_timeout_s=45))
+        for path, product, voice, ring in (
+            (P4_PRODUCT, gen.read_json(P4_PRODUCT), True, 30),
+            (doorbell, legacy, False, 60),
+            (doorbell, modern, True, 45),
+        ):
+            with self.subTest(product=path, version=product["schema_version"]), tempfile.TemporaryDirectory() as tmp:
                 with mock.patch.object(gen, "read_json", side_effect=[gen.read_json(SZPI_BOARD), product]):
                     files = gen.render(REPO, SZPI_BOARD, path)
                 config = Path(tmp) / gen.CMAKE_NAME
@@ -3655,7 +3667,11 @@ int main(void) {{
         if find_spec("jsonschema") is not None:
             self.assertEqual(dispatcher.contract_errors(REPO, manifest), [])
         board, product = gen.validate(REPO, manifest, P4_PRODUCT)
-        self.assertEqual(product["interaction"], {"profile": "touch-full", "layout": "compact", "voice_control": True})
+        interaction = product["interaction"]
+        self.assertEqual(interaction["profile"], "touch-full")
+        self.assertEqual(interaction["layout"], "compact")
+        self.assertIs(interaction["voice_control"], True)
+        self.assertEqual(product["interaction_policy"]["display_content"], "full")
         self.assertEqual(product["features"], ["ai_talk", "call", "wechat", "room"])
         out = self.work / "waveshare_c6_staged"
         target, project = stage(manifest, P4_PRODUCT, out, None)
