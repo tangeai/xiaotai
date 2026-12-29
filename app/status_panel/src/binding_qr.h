@@ -16,24 +16,17 @@ typedef struct {
 
 static size_t binding_url(char dst[BIND_QR_MAX_BYTES + 1U], const char *base, const char *code)
 {
-    static const char prefix[] = "https://xiaotai.chat/bind/";
     const size_t suffix = sizeof "/bind/" - 1U;
-    size_t n;
-    if (!base || !*base) {
-        n = sizeof prefix - 1U;
-        if (n > BIND_QR_MAX_BYTES - 6U) return 0;
-        memcpy(dst, prefix, n);
-    } else {
-        if (strncmp(base, "https://", 8) || !base[8] || base[8] == '/' || base[8] == ':') return 0;
-        n = strlen(base);
-        while (n && base[n - 1] == '/') --n;
-        if (n > BIND_QR_MAX_BYTES - suffix - 6U) return 0;
-        for (size_t i = 8; i < n; ++i)
-            if ((unsigned char)base[i] <= ' ' || base[i] == 127 || strchr("@?#\\", base[i])) return 0;
-        memcpy(dst, base, n);
-        memcpy(dst + n, "/bind/", suffix);
-        n += suffix;
-    }
+    if (!base || !*base) return 0;
+    if (strncmp(base, "https://", 8) || !base[8] || base[8] == '/' || base[8] == ':') return 0;
+    size_t n = strlen(base);
+    while (n && base[n - 1] == '/') --n;
+    if (n > BIND_QR_MAX_BYTES - suffix - 6U) return 0;
+    for (size_t i = 8; i < n; ++i)
+        if ((unsigned char)base[i] <= ' ' || base[i] == 127 || strchr("@?#\\", base[i])) return 0;
+    memcpy(dst, base, n);
+    memcpy(dst + n, "/bind/", suffix);
+    n += suffix;
     memcpy(dst + n, code, 6);
     dst[n + 6] = '\0';
     return n + 6;

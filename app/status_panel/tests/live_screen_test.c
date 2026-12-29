@@ -2212,8 +2212,15 @@ static xiaotai_err_t capture_binding(const xiaotai_live_screen_area_t *area, con
     return XIAOTAI_OK;
 }
 
+static const xiaotai_product_policy_t omitted;
+const xiaotai_product_policy_t *fixture_policy = &omitted;
+
+static const xiaotai_product_policy_t companion = {.branding = {
+    .display_name = "小钛", .ap_ssid_prefix = "XiaoTai-", .bind_base_url = "https://xiaotai.chat"}};
+
 static void test_remote_binding_screen(void)
 {
+    fixture_policy = &companion;
     for (uint16_t w = 61; w <= W; ++w) {
         xiaotai_live_screen_t screen;
         const xiaotai_live_screen_config_t cfg = {
@@ -2262,6 +2269,7 @@ static void test_remote_binding_screen(void)
         assert(!xiaotai_live_screen_draw_snapshot(&screen, &state, NULL));
         assert(!strcmp(lines[2].text, "189 S") && g_strip[w] == 1234);
     }
+    fixture_policy = &omitted;
 }
 
 static void test_remote_binding_headless(void)
@@ -2286,9 +2294,6 @@ static void test_remote_binding_headless(void)
     xiaotai_live_ui_reset();
 }
 
-static const xiaotai_product_policy_t omitted;
-const xiaotai_product_policy_t *fixture_policy = &omitted;
-
 static void test_branding(void)
 {
     /* Independent byte-mode, low ECC, mask 0 pixel references, with quiet zones. */
@@ -2305,7 +2310,8 @@ static void test_branding(void)
         {{.branding.bind_base_url = "https://care.example.org/"
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, 0, 0},
         {{.branding.bind_base_url = "http://d.test"}, 0, 0},
-        {{.branding.bind_base_url = ""}, 33, 0x5cd8c493},
+        {{.branding.bind_base_url = NULL}, 0, 0},
+        {{.branding.bind_base_url = ""}, 0, 0},
         {{.branding = {.display_name = "小钛", .bind_base_url = "https://xiaotai.chat"}}, 33, 0x5cd8c493},
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
@@ -2336,8 +2342,6 @@ static void test_branding(void)
 
 static void test_title_width(void)
 {
-    static const xiaotai_product_policy_t companion = {.branding = {
-        .display_name = "小钛", .ap_ssid_prefix = "XiaoTai-", .bind_base_url = "https://xiaotai.chat"}};
     for (uint16_t width = 61; width <= W; ++width) {
         const xiaotai_live_screen_config_t cfg = {
             .width = width, .height = H, .strip_rows = 1, .strip = g_strip, .present = capture_binding, .ctx = &width,

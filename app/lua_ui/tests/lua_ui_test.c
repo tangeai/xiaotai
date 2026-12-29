@@ -1040,6 +1040,11 @@ static void t_examples(void) /* 每套都走一遍全部场景，乱点乱按，
         OK(e == LUA_UI_OK); spin(s, 200); kit_stats_reset(); spin(s, 3000); if (strcmp(examples[i], "tour")) OK(kit_stats().refreshes > 0); /* 真的在画 */
         for (int k = 0; k < KIT_STATES; ++k) {
             kit_state((kit_state_t)k); spin(s, 400);
+            if (!strcmp(examples[i], "hello") && k == KIT_BINDING) {
+                OK(showing(root, "添加设备"));
+                OK(showing(root, "=048213"));
+                OK(!showing(root, "https://"));
+            }
             if (!strcmp(examples[i], "hello") && kit_snap()->ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
                 OK(!showing(root, "说完"));
                 OK(showing(root, "=结束"));

@@ -1,18 +1,6 @@
 [
   {
     "rule": "M-PROD-1",
-    "path": "app/lua_ui/examples/hello.lua",
-    "match": "say(\"打开 https://xiaotai.chat\\n首次使用先注册，已有账号直接登录\\n选择「添加设备」，输入下方验证码\")",
-    "issue": 1028
-  },
-  {
-    "rule": "M-PROD-1",
-    "path": "app/status_panel/src/binding_qr.h",
-    "match": "static const char prefix[] = \"https://xiaotai.chat/bind/\";",
-    "issue": 1028
-  },
-  {
-    "rule": "M-PROD-1",
     "path": "firmware/beken/app/main/main.c",
     "match": "#define XIAOTAI_DISCOVERY_URL \"http://ep-open.tangeopen.com/services\"",
     "issue": 1028
@@ -51,12 +39,6 @@
     "rule": "M-PROD-1",
     "path": "firmware/linux/app/main.c",
     "match": ".url = \"https://ep-open.tangeopen.com/services\",",
-    "issue": 1028
-  },
-  {
-    "rule": "M-PROD-1",
-    "path": "net/src/config.c",
-    "match": "#define DEFAULT_AP_PREFIX \"XiaoTai-\"",
     "issue": 1028
   },
   {

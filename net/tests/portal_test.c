@@ -778,13 +778,13 @@ int main(int argc, char **argv)
         static const xiaotai_product_policy_t limit = {.branding.ap_ssid_prefix = "1234567890123456"};
         static const xiaotai_product_policy_t non_ascii = {.branding.ap_ssid_prefix = "门铃"};
         network_case(&limit, "12345678901234560506", NULL);
-        network_case(&non_ascii, "XiaoTai-0506", NULL);
+        network_case(&non_ascii, "Device-0506", NULL);
         network_case(&custom, "Doorbell-0506", "9.9.9.9");
         network_case(&companion, "XiaoTai-0506", NULL);
-        network_case(&invalid, "XiaoTai-0506", NULL);
-        network_case(&bad, "XiaoTai-0506", NULL);
-        network_case(&empty, "XiaoTai-0506", NULL);
-        network_case(&omitted, "XiaoTai-0506", NULL);
+        network_case(&invalid, "Device-0506", NULL);
+        network_case(&bad, "Device-0506", NULL);
+        network_case(&empty, "Device-0506", NULL);
+        network_case(&omitted, "Device-0506", NULL);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "branding")) {

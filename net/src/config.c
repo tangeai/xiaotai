@@ -21,7 +21,7 @@ static const xiaotai_product_policy_t g_xiaotai_product_policy = {0};
 #endif
 
 #define DEFAULT_SPACE "wifi_cfg"
-#define DEFAULT_AP_PREFIX "XiaoTai-"
+#define DEFAULT_AP_PREFIX "Device-"
 #define DEFAULT_HISTORY 5U
 #define DEFAULT_FIRST_MS 1000U
 #define DEFAULT_MAX_MS 30000U
