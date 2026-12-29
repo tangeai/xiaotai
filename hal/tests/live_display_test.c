@@ -27,6 +27,7 @@
 #include "xiaotai/port/pwm.h"
 #endif
 
+#undef NDEBUG
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -991,6 +992,7 @@ static void run_headed_full(void)
                      XIAOTAI_NEED_TOUCH | XIAOTAI_NEED_KEY));
     assert(out.width == 320U && out.height == 240U && out.strip_rows == 24U && out.swap_bytes);
     assert(out.present != NULL && out.poll != NULL);
+    assert(!out.no_touch);
     assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN));
 
     /* Exact sequence: board init -> display open -> clear black (10 strips) -> backlight 100 -> key open -> 20 polls. */
@@ -1442,6 +1444,7 @@ static void run_bound_display(void)
     s_combined_touch_error = XIAOTAI_ERR_NOT_FOUND;
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
     assert(s_display.desc.touch && needs == (xiaotai_hal_needs() & ~XIAOTAI_NEED_TOUCH));
+    assert(out.no_touch);
     assert(g.present_calls == 10 && g.last_backlight == 100U && g.backlight_calls == 1);
     assert(out.present && out.poll && out.width == 320U && out.height == 240U);
     expect_present(&out);
@@ -1644,6 +1647,7 @@ static void run_standalone_touch(void)
     assert((needs & XIAOTAI_NEED_TOUCH) != 0U);
     assert((needs & XIAOTAI_NEED_DISPLAY) != 0U);
     assert(out.present != NULL && out.poll != NULL);
+    assert(!out.no_touch);
     assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN));
 
     /* Wait until background sampler is actively blocked inside touch->read(). */
@@ -1695,6 +1699,7 @@ static void run_standalone_touch(void)
     assert(count == 1U && !entry.task && entry.kind == XIAOTAI_MEM_DMA);
     assert(out.present && out.present(0U, 0U, 2U, 2U, pixels) == XIAOTAI_OK);
     g.next_key_raw = XIAOTAI_INPUT_RELEASED;
+    assert(out.no_touch && out.poll != NULL);
     assert(out.poll && out.poll(&in) == XIAOTAI_OK && in.keys == 0U && !in.down && !in.x && !in.y);
     g.next_key_raw = XIAOTAI_INPUT_PRESSED;
     assert(out.poll(&in) == XIAOTAI_OK && in.keys == XIAOTAI_LIVE_KEY_PRESSED && !in.down);
@@ -1775,6 +1780,7 @@ static void run_multi_key_no_touch(void)
     assert((needs & XIAOTAI_NEED_KEY) != 0U);
     assert((needs & XIAOTAI_NEED_TOUCH) == 0U);
     assert(out.width == 320U && out.height == 160U && out.present != NULL && out.poll != NULL);
+    assert(out.no_touch);
     assert(out.declared_keys == (XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
                                  XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN));
 

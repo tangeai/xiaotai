@@ -956,6 +956,7 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
     /* A standalone part owns touch even if its open failed and rolled back.
      * Only boards without that part may use the display's legacy reader. */
     const bool sample_touch = touch ? touch_opened : display && display->read_touch && (needs & XIAOTAI_NEED_TOUCH);
+    local_out.no_touch = !sample_touch;
     if (display || sample_touch || any_key) local_out.poll = live_display_poll;
 
     atomic_store_explicit(&s_display_busy, false, memory_order_release);

@@ -30,7 +30,7 @@ endfunction()
 
 function(_xt_write_product_component root name body)
     set(_policy_block "")
-    if(name MATCHES "^xiaotai_(desk|cloud|status_panel)$")
+    if(name MATCHES "^xiaotai_(desk|cloud|status_panel|ui_core|companion_ui)$")
         # _xt_write_component expands @...@ now. Resolve the target and its
         # private binary directory later, when Armino loads each wrapper.
         set(_policy_block [=[
@@ -39,7 +39,7 @@ function(_xt_write_product_component root name body)
     if(EXISTS "${policy_header}")
         configure_file("${policy_header}" "${policy_dir}/xiaotai_selected_policy.h" COPYONLY)
         target_include_directories(${COMPONENT_LIB} PRIVATE "${policy_dir}")
-        if("@name@" STREQUAL "xiaotai_status_panel")
+        if("@name@" MATCHES "^xiaotai_(status_panel|companion_ui)$")
             target_compile_definitions(${COMPONENT_LIB} PRIVATE
                 XIAOTAI_BRANDING_POLICY_HEADER="${policy_header}")
             target_include_directories(${COMPONENT_LIB} PRIVATE "@gen_dir@")
@@ -74,6 +74,59 @@ function(_xt_link_component root name target_dir)
         file(REMOVE "${dir}")
     endif()
     file(CREATE_LINK "${target_dir}" "${dir}" SYMBOLIC)
+endfunction()
+
+function(_xt_beken_ui)
+    _xt_write_component("${comp_root}" xiaotai_lvgl9
+        "include(\"${repo_root}/firmware/beken/app/lvgl/component.cmake\")")
+
+    # key_gesture.c is already owned by the fallback panel on this platform.
+    _xt_prefix(_srcs "${repo_root}/app/ui_core"
+        src/ui_core.c src/ui_store.c src/ui_registry.c src/ui_scene.c src/ui_input.c
+        src/ui_task.c src/ui_power.c src/ui_frame.c src/ui_diag.c src/ui_inject.c
+        src/ui_commands.c src/ui_touch.c src/ui_pointer.c src/ui_video.c src/ui_no_lvgl.c
+        src/lvgl/ui_lvgl.c src/lvgl/ui_lvgl_draw.c src/lvgl/ui_lvgl_input.c src/lvgl/ui_lvgl_port.c)
+    _xt_write_product_component("${comp_root}" xiaotai_ui_core
+        "armino_component_register(
+    SRCS ${_srcs}
+    INCLUDE_DIRS \"${repo_root}/app/ui_core/include\"
+    PRIV_INCLUDE_DIRS \"${repo_root}/app/ui_core/src\"
+    REQUIRES xiaotai_port xiaotai_framework xiaotai_eventlog xiaotai_at
+    PRIV_REQUIRES xiaotai_lvgl9
+)
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    target_compile_options(\${COMPONENT_LIB} PRIVATE -std=gnu11)
+    target_compile_definitions(\${COMPONENT_LIB} PRIVATE CONFIG_XIAOTAI_UI_LVGL=1 XIAOTAI_UI_HOST_PREVIEW=0)
+endif()")
+
+    set(_pages)
+    foreach(feature ROOM LIVE_VIEW)
+        if(XIAOTAI_FEATURE_${feature})
+            string(TOLOWER "${feature}" page)
+            list(APPEND _pages "src/companion_pages_${page}.c")
+        endif()
+    endforeach()
+    _xt_prefix(_srcs "${repo_root}/app/companion_ui"
+        src/companion_actions.c src/companion_contacts.c src/companion_ui.c
+        src/companion_live.c src/companion_video.c src/companion_pages_home.c
+        src/companion_pages_comms.c src/companion_pages_sys.c src/companion_start.c
+        ${_pages} "${repo_root}/app/ui_themes/dual_eye/dual_eye.c")
+    _xt_write_product_component("${comp_root}" xiaotai_companion_ui
+        "armino_component_register(
+    SRCS ${_srcs}
+    INCLUDE_DIRS \"${repo_root}/app/companion_ui/include\"
+    PRIV_INCLUDE_DIRS \"${repo_root}/app/companion_ui/src\"
+    REQUIRES xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel
+    PRIV_REQUIRES xiaotai_lvgl9
+)
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    target_compile_options(\${COMPONENT_LIB} PRIVATE -std=gnu11)
+    target_compile_definitions(\${COMPONENT_LIB} PRIVATE CONFIG_XIAOTAI_UI_LVGL=1
+        XIAOTAI_UI_THEME_DUAL_EYE=1 XIAOTAI_UI_THEME_LCD320=0
+        XIAOTAI_UI_THEME_LCD480=0 XIAOTAI_UI_THEME_COMPACT=0
+        COMP_HAS_ROOM=${XIAOTAI_FEATURE_ROOM} COMP_HAS_LIVE_VIEW=${XIAOTAI_FEATURE_LIVE_VIEW}
+        COMP_HAS_WECHAT=${XIAOTAI_FEATURE_WECHAT} COMP_HAS_VIDEO_CALL=${XIAOTAI_FEATURE_VIDEO_CALL})
+endif()")
 endfunction()
 
 function(xiaotai_beken_prepare_components repo_root gen_dir)
@@ -130,6 +183,22 @@ function(xiaotai_beken_prepare_components repo_root gen_dir)
         endif()
     endif()
     set(_cloud_defs)
+    set(_cloud_ui)
+    if(XIAOTAI_UI_STACK STREQUAL "lvgl")
+        if(EXISTS "${gen_dir}/xiaotai_sdk_managed.h" AND NOT dual_eyes_def)
+            message(FATAL_ERROR
+                "BK7258 lvgl currently supports only dual_eye. Keep single-panel boards on "
+                "the status renderer until the font size is reduced and a matching theme is enabled.")
+        endif()
+        list(APPEND _cloud_defs "XIAOTAI_LIVE_COMPANION=1")
+        set(_cloud_ui xiaotai_companion_ui)
+        _xt_beken_ui()
+    else()
+        # Armino discovers every wrapper in the directory, even after a route change.
+        foreach(component lvgl9 ui_core companion_ui)
+            file(REMOVE_RECURSE "${comp_root}/xiaotai_${component}")
+        endforeach()
+    endif()
     foreach(key XIAOTAI_LIVE_NTP_PRIMARY XIAOTAI_LIVE_NTP_SECONDARY)
         if(DEFINED ${key})
             string(LENGTH "${${key}}" _clock_length)
@@ -456,7 +525,7 @@ endif()")
     REQUIRES xiaotai_api xiaotai_contacts xiaotai_json xiaotai_port xiaotai_framework
              xiaotai_identity xiaotai_media xiaotai_desk
     PRIV_REQUIRES xiaotai_protocol xiaotai_hal xiaotai_net xiaotai_status_panel xiaotai_desk_console
-                  xiaotai_at
+                  xiaotai_at ${_cloud_ui}
 )
 ${_cloud_defs_block}")
 

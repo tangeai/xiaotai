@@ -15,7 +15,7 @@
     "hardware_ir": "docs/boards/mgkfb-bk7258/hardware-ir.json"
   },
   "peripherals": {
-    "display": {"presence": "required", "kind": "color-lcd", "part": "GC9D01", "width": 320, "height": 160, "color_bits": 16, "count": 2},
+    "display": {"presence": "required", "kind": "color-lcd", "part": "GC9D01", "width": 320, "height": 160, "color_bits": 16, "count": 2, "full_ui_capable": true},
     "touch": {"presence": "absent"},
     "camera": {"presence": "optional", "codec": "h264", "part": "GC2145"},
     "microphone": {"presence": "required", "channels": 1},

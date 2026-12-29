@@ -36,6 +36,9 @@ if(UNIX AND XIAOTAI_HOST_TESTS)
     add_test(NAME platform_features
         COMMAND "${Python3_EXECUTABLE}" "${XIAOTAI_ROOT}/firmware/esp-idf/app/tests/test_platform_features.py")
     set_tests_properties(platform_features PROPERTIES TIMEOUT 120 LABELS host)
+    add_test(NAME beken_ui_assembly
+        COMMAND "${Python3_EXECUTABLE}" "${XIAOTAI_ROOT}/firmware/beken/app/tests/test_ui_assembly.py")
+    set_tests_properties(beken_ui_assembly PROPERTIES TIMEOUT 120 LABELS host)
 endif()
 
 # Replay the same public contract with the real display and companion providers.
