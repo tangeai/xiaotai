@@ -35,7 +35,7 @@ target_link_options(preferences_pending PRIVATE LINKER:--wrap=xiaotai_delay_ms L
     LINKER:--wrap=xiaotai_kv_commit_async LINKER:--wrap=xiaotai_kv_flush)
 add_test(NAME preferences_fast_completion COMMAND preferences_pending fast_completion)
 set_tests_properties(preferences_fast_completion PROPERTIES LABELS xiaotai_identity TIMEOUT 10)
-foreach(case coalesce no_task owner_only flush listener setting_store maintenance_failure)
+foreach(case coalesce audio_window no_task owner_only flush listener setting_store maintenance_failure)
     add_test(NAME preferences_${case} COMMAND preferences_pending ${case})
     set_tests_properties(preferences_${case} PROPERTIES LABELS xiaotai_identity TIMEOUT 10)
 endforeach()
