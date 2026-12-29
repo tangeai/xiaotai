@@ -1,6 +1,26 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/product_policy.h"
 
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <assert.h>
+#include <string.h>
+
+static void check_discovery_url(const xiaotai_product_policy_t *zero)
+{
+    static const char *const urls[] = {
+        "https://cloud.example.org/services",
+        "http://local.example.org:8080/services",
+    };
+    assert(zero->branding.discovery_url == NULL);
+    for (size_t i = 0; i < sizeof(urls) / sizeof(urls[0]); ++i) {
+        xiaotai_product_policy_t policy = *zero;
+        policy.branding.discovery_url = urls[i];
+        assert(!strcmp(policy.branding.discovery_url, urls[i]));
+    }
+}
+
 #ifdef __cplusplus
 #include <type_traits>
 static_assert(std::is_standard_layout_v<xiaotai_product_policy_t>);
@@ -16,13 +36,14 @@ static_assert(defaults.interaction.voice.enabled_mode == XIAOTAI_POLICY_DEFAULT)
 static_assert(defaults.interaction.voice.force_wake_headless_mode == XIAOTAI_POLICY_DEFAULT);
 static_assert(defaults.interaction.voice.allowed_intents_mask == 0U);
 static_assert(defaults.ota.headless_policy == XIAOTAI_OTA_HEADLESS_CLOUD_CONFIRMED);
-#else
-#ifdef NDEBUG
-#undef NDEBUG
-#endif
-#include <assert.h>
-#include <string.h>
+static_assert(std::is_same_v<decltype(defaults.branding.discovery_url), const char *>);
+static_assert(defaults.branding.discovery_url == nullptr);
 
+int main()
+{
+    check_discovery_url(&defaults);
+}
+#else
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
 _Static_assert(XIAOTAI_PRODUCT_POLICY_VERSION == 1U, "version of this contract");
@@ -61,6 +82,7 @@ static void check_defaults(const xiaotai_product_policy_t *p)
     assert(XIAOTAI_DEFAULT_HEADLESS_MIN_VOLUME_PCT == 35U);
     assert(p->ota.headless_policy == XIAOTAI_OTA_HEADLESS_CLOUD_CONFIRMED);
     assert(!p->branding.display_name && !p->branding.ap_ssid_prefix && !p->branding.bind_base_url);
+    assert(p->branding.discovery_url == NULL);
     assert(!p->branding.portal.title && !p->branding.portal.subtitle && !p->branding.portal.footer);
     const xiaotai_network_defaults_t *net = &p->branding.network_defaults;
     assert(!net->has_timezone_offset && XIAOTAI_DEFAULT_TIMEZONE_OFFSET_MIN == 480);
@@ -184,6 +206,7 @@ int main(void)
 {
     xiaotai_product_policy_t zero = {0};
     check_defaults(&zero);
+    check_discovery_url(&zero);
     zero = care;
     memset(&zero, 0, sizeof(zero));
     check_defaults(&zero);
