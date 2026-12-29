@@ -426,19 +426,207 @@ static uint32_t start_exchange(unsigned n)
     return join(&fresh, n);
 }
 
-static void boot_exchange(bool plain)
+static void install_exchange(void)
 {
-    xiaotai_net_config_t cfg = config(false, false, true);
-    if (plain) cfg.layout = XIAOTAI_NET_STORE_PLAIN;
-    wifi.desc.provisioning = XIAOTAI_PROVISION_BLE;
     exchange.ops = &transport;
     exchange.handle = &radio;
     exchange.ctx = &radio;
     exchange.dhcp_bound = dhcp_bound;
     ble.ctx = &exchange;
+}
+
+static void boot_exchange(bool plain)
+{
+    xiaotai_net_config_t cfg = config(false, false, true);
+    if (plain) cfg.layout = XIAOTAI_NET_STORE_PLAIN;
+    wifi.desc.provisioning = XIAOTAI_PROVISION_BLE;
+    install_exchange();
     boot_with(&cfg, false);
     assert(status().methods == XIAOTAI_PROVISION_BLE && !calls(XIAOTAI_NET_HOST_AP_START, NULL));
     assert(net_ble_receive(&exchange) == XIAOTAI_ERR_INVALID_STATE);
+}
+
+/* Host-only module. Real credential storage survives resetting the worker. */
+static uint32_t watching;
+static xiaotai_net_driver_t module_driver;
+
+static xiaotai_err_t observe_module(uint32_t token, void *ctx)
+{
+    assert(net_on_worker() && token && !watching && ctx == &radio);
+    watching = token;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t start_module(void *self, const xiaotai_network_t *part,
+                                  const xiaotai_net_driver_start_t *start)
+{
+    static net_saved_recovery_t recovery = {
+        .window_ms = 10000, .boot_limit = 2, .observe = observe_module, .dhcp_bound = dhcp_bound, .ctx = &radio,
+    };
+    const xiaotai_net_driver_t *host = xiaotai_net_host_driver(XIAOTAI_NETWORK_WIFI);
+    xiaotai_err_t err = host->start(self, part, start);
+    if (err) return err;
+    net_saved_recovery_t incomplete = recovery;
+    incomplete.dhcp_bound = NULL;
+    assert(net_link_follow_module(&incomplete) == XIAOTAI_ERR_INVALID_ARG);
+    return net_link_follow_module(&recovery);
+}
+
+static void boot_module(bool saved)
+{
+    static const uint32_t steps[] = {10000};
+    xiaotai_net_config_t cfg = config(false, false, true);
+    cfg.retry.steps_ms = steps;
+    cfg.retry.step_count = 1;
+    wifi.desc.provisioning = XIAOTAI_PROVISION_BLE;
+    if (saved) {
+        boot_with(&cfg, false);
+        assert(xiaotai_net_set_credentials(&fresh) == XIAOTAI_OK);
+        assert_stored(false, &fresh);
+        stop();
+        atomic_store(&ble_commits, 0);
+    }
+    module_driver = *xiaotai_net_host_driver(XIAOTAI_NETWORK_WIFI);
+    module_driver.capabilities = XIAOTAI_NET_DRIVER_CREDENTIALS;
+    module_driver.ap_start = NULL;
+    module_driver.ap_stop = NULL;
+    module_driver.start = start_module;
+    assert(xiaotai_net_driver_register(&module_driver) == XIAOTAI_OK);
+    boot_with(&cfg, false);
+    assert(xiaotai_net_has_saved_credentials() == saved);
+    assert(!calls(XIAOTAI_NET_HOST_JOIN, NULL) && !status().methods);
+}
+
+static void module_stop(void)
+{
+    assert(!calls(XIAOTAI_NET_HOST_AP_START, NULL) && !atomic_load(&restarts));
+    assert(!radio.attempts && !atomic_load(&ble_commits));
+    stop();
+}
+
+static void module_cold(void)
+{
+    boot_module(true);
+    assert(watching);
+    advance(9999);
+    assert(!calls(XIAOTAI_NET_HOST_JOIN, NULL) && !calls(XIAOTAI_NET_HOST_LEAVE, NULL));
+    advance(1);
+    assert(calls(XIAOTAI_NET_HOST_LEAVE, NULL) == 1 && !calls(XIAOTAI_NET_HOST_JOIN, NULL));
+    lost(watching, XIAOTAI_NET_LOSS_REQUESTED);
+    const uint32_t first = join(&fresh, 1);
+    assert(first != watching);
+    lease_token = watching;
+    lease_ipv4 = 42;
+    up(watching, fresh.ssid);
+    assert(!xiaotai_net_generation());
+    lost(first, XIAOTAI_NET_LOSS_NOT_FOUND);
+    advance(9999);
+    assert(join(&fresh, 1) == first && !status().methods);
+    advance(1);
+    const uint32_t second = join(&fresh, 2);
+    assert(second != first);
+    lease_token = second;
+    emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_JOINED, .token = second, .ssid = "new"});
+    up(second, old.ssid); /* A contradictory association must invalidate the first. */
+    assert(!xiaotai_net_generation());
+    lost(second, XIAOTAI_NET_LOSS_REQUESTED);
+    advance(120000);
+    xiaotai_net_status_t s;
+    xiaotai_net_status(&s);
+    assert(s.state == XIAOTAI_NET_HELD && s.failing && !s.user_disconnected && !s.generation);
+    assert(status().methods == XIAOTAI_PROVISION_BLE && join(&fresh, 2) == second);
+    assert_stored(false, &fresh);
+    module_stop();
+}
+
+static void module_cancel(void)
+{
+    boot_module(true);
+    advance(9999);
+    assert(xiaotai_net_disconnect() == XIAOTAI_OK);
+    settle();
+    advance(1);
+    lost(watching, XIAOTAI_NET_LOSS_REQUESTED);
+    up(watching, fresh.ssid);
+    advance(120000);
+    assert(!xiaotai_net_generation() && !calls(XIAOTAI_NET_HOST_JOIN, NULL));
+    module_stop();
+}
+
+static void module_recover(void)
+{
+    boot_module(true);
+    lease_token = watching;
+    lease_ipv4 = 42;
+    const xiaotai_net_driver_event_t address = {
+        .kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = watching, .ipv4 = 42,
+    };
+    emit(address); /* Even a matching lease needs a matching association. */
+    assert(!xiaotai_net_generation());
+    lease_token = watching + 1;
+    up(watching, fresh.ssid);
+    advance(10000);
+    assert(!xiaotai_net_generation() && !calls(XIAOTAI_NET_HOST_JOIN, NULL));
+    lease_token = watching;
+    emit(address);
+    const uint32_t generation = xiaotai_net_generation();
+    assert(generation && !calls(XIAOTAI_NET_HOST_JOIN, NULL));
+    uint32_t token = watching;
+    for (unsigned i = 0; i < 7; ++i) {
+        lost(token, XIAOTAI_NET_LOSS_SIGNAL);
+        advance(9999);
+        assert(!xiaotai_net_generation() && calls(XIAOTAI_NET_HOST_JOIN, NULL) == i);
+        advance(1);
+        const uint32_t next = join(&fresh, i + 1);
+        assert(next != token && !status().methods);
+        token = next;
+    }
+    up(token, fresh.ssid); /* Lease from before the outage, same IPv4. */
+    assert(!xiaotai_net_generation());
+    lease_token = token;
+    emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = token, .ipv4 = 42});
+    assert(xiaotai_net_generation() && xiaotai_net_generation() != generation);
+    /* A current IPv6-only snapshot withdraws the last IPv4 lease. */
+    emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = token,
+                                      .ipv6_valid = true, .ipv6 = {0x20, 1}});
+    assert(!xiaotai_net_generation());
+    lost(token, XIAOTAI_NET_LOSS_REQUESTED);
+    assert(xiaotai_net_disconnect() == XIAOTAI_OK);
+    settle();
+    up(token, fresh.ssid);
+    advance(120000);
+    assert(!xiaotai_net_generation() && join(&fresh, 7) == token);
+    module_stop();
+}
+
+static void module_empty(void)
+{
+    install_exchange();
+    boot_module(false);
+    advance(9999);
+    assert(!status().methods);
+    advance(1);
+    assert(status().methods == XIAOTAI_PROVISION_BLE);
+    advance(60000);
+    assert(!watching && !calls(XIAOTAI_NET_HOST_JOIN, NULL));
+
+    const uint32_t first = start_exchange(1);
+    lease_token = first;
+    lease_ipv4 = 42;
+    up(first, fresh.ssid);
+    assert(xiaotai_net_generation() && net_ble_reply(&exchange) == XIAOTAI_OK);
+    assert(radio.last_id == 41 && radio.last_result == XIAOTAI_BLE_PROVISION_ACCEPTED);
+    lost(first, XIAOTAI_NET_LOSS_SIGNAL);
+    advance(10000);
+    lease_token = join(&fresh, 2);
+    assert(lease_token != first);
+    up(lease_token, fresh.ssid);
+    assert(xiaotai_net_generation() && net_ble_reply(&exchange) == XIAOTAI_ERR_INVALID_STATE);
+    assert(radio.receives == 1 && radio.attempts == 1 && radio.delivered == 1);
+    assert(atomic_load(&ble_commits) == 1 && atomic_load(&ble_reads) == 1);
+    assert(!calls(XIAOTAI_NET_HOST_AP_START, NULL) && !atomic_load(&restarts));
+    assert(exchange.ops->close(exchange.handle, 0) == XIAOTAI_OK);
+    stop();
 }
 
 static void ble_proof(void)
@@ -1384,6 +1572,10 @@ int main(int argc, char **argv)
     const int64_t outstanding = xiaotai_mem_host_outstanding();
     assert(argc <= 2);
     if (argc == 1) lifecycle();
+    else if (!strcmp(argv[1], "module_cold")) module_cold();
+    else if (!strcmp(argv[1], "module_cancel")) module_cancel();
+    else if (!strcmp(argv[1], "module_recover")) module_recover();
+    else if (!strcmp(argv[1], "module_empty")) module_empty();
     else if (!strcmp(argv[1], "ble_proof")) ble_proof();
     else if (!strcmp(argv[1], "ble_stale")) ble_stale();
     else if (!strcmp(argv[1], "ble_storage_reply")) ble_storage_reply();

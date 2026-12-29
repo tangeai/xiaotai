@@ -139,7 +139,8 @@ target_link_options(net_provision PRIVATE "LINKER:--wrap=xiaotai_time_us" "LINKE
                     "LINKER:--wrap=net_status_edit" "LINKER:--wrap=xiaotai_kv_commit"
                     "LINKER:--wrap=xiaotai_kv_get_blob_strict")
 if(TEST net_provision)
-    foreach(case ble_proof ble_stale ble_storage_reply ble_abort
+    foreach(case module_cold module_cancel module_recover module_empty
+                 ble_proof ble_stale ble_storage_reply ble_abort
                  ble_record ble_plain ble_commit ble_timeout ble_short ble_mismatch ble_unverified
                  combinations legacy recovery saved manual_disconnect store_order store_notice store_auto store_start_over
                  store_start_over_leave store_start_over_saved control_race xmini_credentials xmini_portal_storage)
