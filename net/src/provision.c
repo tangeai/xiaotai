@@ -2,6 +2,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include "ble_exchange.h"
 #include "captive_dns.h"
 #include "portal.h"
 #include "store.h"
@@ -26,6 +27,8 @@ static uint32_t s_opened;
 static bool s_ap, s_server, s_dns;
 static enum { SUBMIT_VERIFY, SUBMIT_VERIFY_BLE, SUBMIT_UNVERIFIED } s_mode;
 static unsigned s_retries;
+enum { BLE_IDLE, BLE_PENDING, BLE_ACCEPT, BLE_REJECT };
+static net_ble_exchange_t *s_exchange; /* Worker only, until terminal publication. */
 /* The accepted submission could not be stored; the wait before the next try. */
 static atomic_bool s_unsaved;
 static int64_t s_store_wait_us;
@@ -76,14 +79,20 @@ static void phase(xiaotai_net_provision_state_t state, xiaotai_err_t error) { se
 bool net_provision_submission_pending(void) { return atomic_load(&s_pending); }
 bool net_provision_submission_unsaved(void) { return atomic_load(&s_unsaved); }
 
+static unsigned method_slot(uint32_t bit)
+{
+    unsigned slot = 0;
+    while ((UINT32_C(1) << slot) != bit) ++slot;
+    return slot;
+}
+
 xiaotai_err_t xiaotai_net_provision_method_register(const xiaotai_net_provision_method_t *method)
 {
     if (!method || !one_bit(method->method) || !method->name || !*method->name ||
         !method->open || !method->close || (method->method & (XIAOTAI_PROVISION_SERIAL | XIAOTAI_PROVISION_PORTAL)))
         return XIAOTAI_ERR_INVALID_ARG;
     if (atomic_load(&s_frozen)) return XIAOTAI_ERR_INVALID_STATE;
-    unsigned slot = 0;
-    while ((UINT32_C(1) << slot) != method->method) ++slot;
+    const unsigned slot = method_slot(method->method);
     if (s_methods[slot]) return XIAOTAI_ERR_INVALID_ARG;
     s_methods[slot] = method;
     return XIAOTAI_OK;
@@ -272,6 +281,16 @@ static void drop_candidate(void)
     net_gate_config_end();
 }
 
+/* Hand off the originating ID and result, never the credentials. No
+ * transport call from the network worker's completion or close path. */
+static void finish_ble(unsigned result)
+{
+    if (!s_exchange) return;
+    net_ble_exchange_t *exchange = s_exchange;
+    s_exchange = NULL;
+    atomic_store_explicit(&exchange->state, result, memory_order_release);
+}
+
 static void reject(xiaotai_err_t err)
 {
     const bool exclusive = net_state->provisioning_boot;
@@ -283,6 +302,7 @@ static void reject(xiaotai_err_t err)
     phase(XIAOTAI_NET_PROVISION_REJECTED, err);
     if (exclusive) net_link_try_discard();
     else net_link_try_end(false);
+    finish_ble(BLE_REJECT);
 }
 
 static void verify_timeout(void) { reject(XIAOTAI_ERR_TIMEOUT); }
@@ -320,6 +340,7 @@ static void store_candidate(void)
     set_phase(XIAOTAI_NET_PROVISION_DONE, XIAOTAI_OK, promised);
     if (restart) net_link_try_discard();
     else net_link_try_end(true);
+    finish_ble(BLE_ACCEPT);
 }
 
 static void store_again(void)
@@ -376,7 +397,11 @@ static void try_candidate(void)
         verify_timeout();
         return;
     }
-    const net_link_observer_t observer = {.address = verified, .lost = verification_lost};
+    const net_link_observer_t observer = {
+        .address = verified, .lost = verification_lost,
+        .dhcp_bound = s_exchange ? s_exchange->dhcp_bound : NULL,
+        .ctx = s_exchange ? s_exchange->ctx : NULL,
+    };
     const xiaotai_err_t err = net_link_try(&net_state->provision_candidate, &observer);
     if (err != XIAOTAI_OK) reject(err == XIAOTAI_ERR_TIMEOUT ? err : XIAOTAI_FAIL);
 }
@@ -388,35 +413,30 @@ static bool can_submit(uint32_t method)
     return (s_opened & method) && (net_state->provision.methods & method);
 }
 
-static xiaotai_err_t submit(net_call_t *call)
+static xiaotai_err_t admit(xiaotai_net_submission_t *request, net_portal_submit_result_t *receipt)
 {
-    xiaotai_net_submission_t request;
-    memcpy(&request, call->data, sizeof(request));
-    net_store_wipe(call->data, call->size);
-    call->size = 0;
-    net_portal_submit_result_t receipt = {0};
     xiaotai_err_t err = XIAOTAI_OK;
     if (!net_state->driver_running || !net_state->link.radio_ready) err = XIAOTAI_ERR_INVALID_STATE;
     else if (!wifi()) err = XIAOTAI_ERR_NOT_SUPPORTED;
     else if (net_state->config.provisioning == XIAOTAI_NET_PROVISIONING_EXCLUSIVE && !net_state->provisioning_boot)
         err = XIAOTAI_ERR_INVALID_STATE;
     else if (net_provision_submission_pending() || net_state->provision.restart_required) {
-        receipt.reason = net_state->provision.restart_required ? NET_PORTAL_SUBMIT_RESTART : NET_PORTAL_SUBMIT_PENDING;
+        receipt->reason = net_state->provision.restart_required ? NET_PORTAL_SUBMIT_RESTART : NET_PORTAL_SUBMIT_PENDING;
         err = XIAOTAI_ERR_BUSY;
     }
-    else if (!can_submit(request.method)) err = XIAOTAI_ERR_INVALID_STATE;
-    const bool unverified = net_state->config.store_unverified || (net_state->config.unverified_methods & request.method);
+    else if (!can_submit(request->method)) err = XIAOTAI_ERR_INVALID_STATE;
+    const bool unverified = net_state->config.store_unverified || (net_state->config.unverified_methods & request->method);
     if (err == XIAOTAI_OK) err = net_gate_config_begin();
     const bool leased = err == XIAOTAI_OK;
     if (err == XIAOTAI_OK && !unverified && net_scan_running()) {
-        receipt.reason = NET_PORTAL_SUBMIT_SCAN;
+        receipt->reason = NET_PORTAL_SUBMIT_SCAN;
         err = XIAOTAI_ERR_BUSY;
     }
-    if (err == XIAOTAI_OK && request.use_saved) {
-        err = net_history_password(request.credentials.ssid, true, request.credentials.password);
+    if (err == XIAOTAI_OK && request->use_saved) {
+        err = net_history_password(request->credentials.ssid, true, request->credentials.password);
         if (err == XIAOTAI_ERR_NOT_FOUND)
-            err = net_history_password(request.credentials.ssid, false, request.credentials.password);
-        if (err == XIAOTAI_ERR_NOT_FOUND) receipt.reason = NET_PORTAL_SUBMIT_SAVED_MISS;
+            err = net_history_password(request->credentials.ssid, false, request->credentials.password);
+        if (err == XIAOTAI_ERR_NOT_FOUND) receipt->reason = NET_PORTAL_SUBMIT_SAVED_MISS;
     }
     if (err == XIAOTAI_OK) {
         xiaotai_net_status_t *link = net_status_edit();
@@ -428,18 +448,18 @@ static xiaotai_err_t submit(net_call_t *call)
         xiaotai_net_diag_t *diag = net_diag_edit();
         if (diag->submissions != UINT32_MAX) ++diag->submissions;
         net_diag_done();
-        net_state->provision_candidate = request.credentials;
+        net_state->provision_candidate = request->credentials;
         s_mode = unverified ? SUBMIT_UNVERIFIED :
-                 request.method == XIAOTAI_PROVISION_BLE ? SUBMIT_VERIFY_BLE : SUBMIT_VERIFY;
+                 request->method == XIAOTAI_PROVISION_BLE ? SUBMIT_VERIFY_BLE : SUBMIT_VERIFY;
         s_retries = 0;
-        receipt.verify = !unverified;
-        receipt.restart = net_state->provisioning_boot || unverified || !net_state->config.keep_running;
+        receipt->verify = !unverified;
+        receipt->restart = net_state->provisioning_boot || unverified || !net_state->config.keep_running;
         const int64_t now = xiaotai_time_us() + 1;
         xiaotai_net_provision_status_t *status = net_provision_edit();
         if (!status->methods) status->reason = XIAOTAI_NET_PROVISION_REASON_SUBMISSION;
         status->state = unverified ? XIAOTAI_NET_PROVISION_STORING : XIAOTAI_NET_PROVISION_VERIFYING;
         status->error = XIAOTAI_OK;
-        memcpy(status->ssid, request.credentials.ssid, sizeof(status->ssid));
+        memcpy(status->ssid, request->credentials.ssid, sizeof(status->ssid));
         net_provision_commit(true);
         if (!unverified)
             net_deadline_set(NET_DEADLINE_VERIFY, now + (int64_t)XIAOTAI_NET_VERIFY_TIMEOUT_MS * 1000, verify_timeout);
@@ -447,9 +467,86 @@ static xiaotai_err_t submit(net_call_t *call)
     } else if (leased) {
         net_gate_config_end();
     }
+    return err;
+}
+
+static xiaotai_err_t submit(net_call_t *call)
+{
+    xiaotai_net_submission_t request;
+    memcpy(&request, call->data, sizeof(request));
+    net_store_wipe(call->data, call->size);
+    call->size = 0;
+    net_portal_submit_result_t receipt = {0};
+    const xiaotai_err_t err = admit(&request, &receipt);
     net_store_wipe(&request, sizeof(request));
     memcpy(call->data, &receipt, sizeof(receipt));
     call->size = sizeof(receipt);
+    return err;
+}
+
+bool net_ble_pending(net_ble_exchange_t *exchange)
+{
+    return exchange && atomic_load_explicit(&exchange->state, memory_order_acquire) != BLE_IDLE;
+}
+
+xiaotai_err_t net_ble_reply(net_ble_exchange_t *exchange)
+{
+    if (!exchange) return XIAOTAI_ERR_INVALID_ARG;
+    if (net_on_worker()) return XIAOTAI_ERR_INVALID_STATE;
+    const unsigned state = atomic_load_explicit(&exchange->state, memory_order_acquire);
+    if (state == BLE_IDLE) return XIAOTAI_ERR_INVALID_STATE;
+    if (state == BLE_PENDING || exchange->sending) return XIAOTAI_ERR_BUSY;
+    const uint32_t result = state == BLE_ACCEPT ? XIAOTAI_BLE_PROVISION_ACCEPTED : XIAOTAI_BLE_PROVISION_REJECTED;
+    exchange->sending = true;
+    const xiaotai_err_t err = exchange->ops->reply(exchange->handle, exchange->request_id, result, 0);
+    exchange->sending = false;
+    if (err == XIAOTAI_OK || err == XIAOTAI_ERR_NOT_FOUND) {
+        exchange->request_id = 0;
+        atomic_store_explicit(&exchange->state, BLE_IDLE, memory_order_release);
+    }
+    return err;
+}
+
+static xiaotai_err_t admit_ble(const xiaotai_ble_request_t *frame)
+{
+    if (!frame->ssid_bytes || frame->ssid_bytes > sizeof(frame->ssid) ||
+        frame->password_bytes > sizeof(frame->password) ||
+        memchr(frame->ssid, 0, frame->ssid_bytes) || memchr(frame->password, 0, frame->password_bytes))
+        return XIAOTAI_ERR_INVALID_ARG;
+    xiaotai_net_submission_t request = {.method = XIAOTAI_PROVISION_BLE};
+    memcpy(request.credentials.ssid, frame->ssid, frame->ssid_bytes);
+    memcpy(request.credentials.password, frame->password, frame->password_bytes);
+    net_portal_submit_result_t receipt = {.reason = NET_PORTAL_SUBMIT_NONE};
+    const xiaotai_err_t err = net_credentials_valid_for(&request.credentials, request.method)
+                                 ? admit(&request, &receipt) : XIAOTAI_ERR_INVALID_ARG;
+    net_store_wipe(&request, sizeof(request));
+    return err;
+}
+
+xiaotai_err_t net_ble_receive(net_ble_exchange_t *exchange)
+{
+    if (!exchange || !exchange->ops || !exchange->ops->receive || !exchange->ops->reply ||
+        !exchange->handle || !exchange->dhcp_bound) return XIAOTAI_ERR_INVALID_ARG;
+    if (!net_on_worker() || !can_submit(XIAOTAI_PROVISION_BLE)) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_net_provision_method_t *method = s_methods[method_slot(XIAOTAI_PROVISION_BLE)];
+    if (!method || method->ctx != exchange) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_net_config_t *cfg = &net_state->config;
+    if (cfg->store_unverified || (cfg->unverified_methods & XIAOTAI_PROVISION_BLE) ||
+        net_state->provisioning_boot || !cfg->keep_running) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (net_ble_pending(exchange) || net_provision_submission_pending()) return XIAOTAI_ERR_BUSY;
+
+    xiaotai_ble_request_t frame = {.struct_size = sizeof(frame)};
+    xiaotai_err_t err = exchange->ops->receive(exchange->handle, &frame, 0);
+    if (err == XIAOTAI_OK && !frame.request_id) err = XIAOTAI_ERR_INVALID_RESPONSE;
+    const bool received = err == XIAOTAI_OK;
+    if (received) {
+        exchange->request_id = frame.request_id;
+        atomic_store_explicit(&exchange->state, BLE_PENDING, memory_order_release);
+        err = admit_ble(&frame);
+        if (err == XIAOTAI_OK) s_exchange = exchange;
+    }
+    net_store_wipe(&frame, sizeof(frame));
+    if (received && err != XIAOTAI_OK) atomic_store_explicit(&exchange->state, BLE_REJECT, memory_order_release);
     return err;
 }
 
@@ -600,6 +697,7 @@ static void worker_stop(void)
 {
     if (net_provision_submission_pending()) drop_candidate();
     (void)close_methods();
+    finish_ble(BLE_REJECT);
 }
 
 const net_unit_t net_provision_unit = {.name = "provision", .init = init, .bind = bind,

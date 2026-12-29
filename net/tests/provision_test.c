@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "internal.h"
+#include "ble_exchange.h"
 #include "wifi_policy.h"
 #include "xiaotai/at.h"
 #include "xiaotai/framework_config.h"
@@ -102,16 +103,24 @@ static xiaotai_err_t server_start(uint32_t ipv4)
 static xiaotai_err_t dns_start(uint32_t ipv4) { assert(ipv4 != 0); return operation('D'); }
 static xiaotai_err_t dns_stop(void) { assert(status().methods == 0); return operation('d'); }
 static xiaotai_err_t server_stop(void) { assert(status().methods == 0); return operation('s'); }
+static bool stopped_pending;
+static net_ble_exchange_t exchange;
+
 static xiaotai_err_t ble_start(void *ctx, const xiaotai_net_provision_status_t *snapshot)
 {
-    assert(!ctx && snapshot->reason);
+    assert((!ctx || ctx == &exchange) && snapshot->reason);
     if (wifi.desc.provisioning == XIAOTAI_PROVISION_BLE) assert(!snapshot->ap_ssid[0] && !snapshot->url[0]);
     else assert(!strcmp(snapshot->ap_ssid, "Fixture-AB12"));
     return operation('B');
 }
-static xiaotai_err_t ble_stop(void *ctx) { assert(!ctx && status().methods == 0); return operation('b'); }
+static xiaotai_err_t ble_stop(void *ctx)
+{
+    assert((!ctx || ctx == &exchange) && status().methods == 0);
+    if (ctx) stopped_pending = net_ble_pending(ctx);
+    return operation('b');
+}
 static const net_provision_portal_io_t portal = {server_start, server_stop, dns_start, dns_stop};
-static const xiaotai_net_provision_method_t ble = {
+static xiaotai_net_provision_method_t ble = {
     .method = XIAOTAI_PROVISION_BLE, .name = "test", .open = ble_start, .close = ble_stop,
 };
 
@@ -340,6 +349,197 @@ static void ble_store(const char *which)
     assert(atomic_load(&ble_commits) == 1 && atomic_load(&ble_reads) == (ble_fault != BLE_WRITE_ERROR));
     assert(!calls(XIAOTAI_NET_HOST_AP_START, NULL) && calls(XIAOTAI_NET_HOST_JOIN, NULL) == 2);
     stop();
+}
+
+/* Fake transport owner and independently issued lease evidence. The
+ * network engine sees an ordinary ADDRESS, not a DHCP-specific event. */
+struct xiaotai_ble_provision {
+    uint32_t route, last_id, last_result;
+    unsigned receives, attempts, delivered;
+    xiaotai_err_t error;
+    bool closed, malformed;
+};
+static struct xiaotai_ble_provision radio = {.route = 41};
+static uint32_t lease_token, lease_ipv4;
+
+static xiaotai_err_t receive_frame(xiaotai_ble_provision_t *h, xiaotai_ble_request_t *frame, uint32_t ms)
+{
+    assert(net_on_worker() && !ms && h == &radio && !h->closed && frame->struct_size == sizeof(*frame));
+    ++h->receives;
+    frame->request_id = h->route;
+    frame->ssid_bytes = strlen(fresh.ssid);
+    frame->password_bytes = strlen(fresh.password);
+    memcpy(frame->ssid, fresh.ssid, frame->ssid_bytes);
+    memcpy(frame->password, fresh.password, frame->password_bytes);
+    if (h->malformed) frame->ssid[0] = 0;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t reply_frame(xiaotai_ble_provision_t *h, uint32_t id, uint32_t result, uint32_t ms)
+{
+    assert(!net_on_worker() && !ms && h == &radio && !h->closed);
+    assert(net_ble_reply(&exchange) == XIAOTAI_ERR_BUSY);
+    ++h->attempts;
+    h->last_id = id;
+    h->last_result = result;
+    if (h->route != id) return XIAOTAI_ERR_NOT_FOUND;
+    if (h->error) return h->error;
+    ++h->delivered;
+    h->route = 0;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t close_radio(xiaotai_ble_provision_t *h, uint32_t ms)
+{
+    assert(!net_on_worker() && !ms && h == &radio && !net_ble_pending(&exchange));
+    h->closed = true;
+    return XIAOTAI_OK;
+}
+
+static bool dhcp_bound(uint32_t token, uint32_t ipv4, void *ctx)
+{
+    assert(net_on_worker() && ctx == &radio);
+    return token == lease_token && ipv4 == lease_ipv4;
+}
+
+static const xiaotai_ble_provision_ops_t transport = {
+    .receive = receive_frame, .reply = reply_frame, .close = close_radio,
+};
+
+static xiaotai_err_t take_request(net_call_t *call)
+{
+    (void)call;
+    return net_ble_receive(&exchange);
+}
+
+static xiaotai_err_t poll_ble(void)
+{
+    return net_call(take_request, 0, NULL, 0, NULL, 0, NULL, 2000);
+}
+
+static uint32_t start_exchange(unsigned n)
+{
+    assert(poll_ble() == XIAOTAI_OK && net_ble_pending(&exchange));
+    assert(net_ble_reply(&exchange) == XIAOTAI_ERR_BUSY && poll_ble() == XIAOTAI_ERR_BUSY);
+    advance(1);
+    assert(radio.receives == n);
+    return join(&fresh, n);
+}
+
+static void boot_exchange(bool plain)
+{
+    xiaotai_net_config_t cfg = config(false, false, true);
+    if (plain) cfg.layout = XIAOTAI_NET_STORE_PLAIN;
+    wifi.desc.provisioning = XIAOTAI_PROVISION_BLE;
+    exchange.ops = &transport;
+    exchange.handle = &radio;
+    exchange.ctx = &radio;
+    exchange.dhcp_bound = dhcp_bound;
+    ble.ctx = &exchange;
+    boot_with(&cfg, false);
+    assert(status().methods == XIAOTAI_PROVISION_BLE && !calls(XIAOTAI_NET_HOST_AP_START, NULL));
+    assert(net_ble_receive(&exchange) == XIAOTAI_ERR_INVALID_STATE);
+}
+
+static void ble_proof(void)
+{
+    boot_exchange(false);
+    const uint32_t token = start_exchange(1);
+    xiaotai_net_driver_event_t j = {.kind = XIAOTAI_NET_DRIVER_JOINED, .token = token};
+    memcpy(j.ssid, fresh.ssid, sizeof(fresh.ssid));
+    emit(j);
+    emit((xiaotai_net_driver_event_t){.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = token,
+                                      .ipv6_valid = true, .ipv6 = {0x20, 1}});
+    assert(status().state == XIAOTAI_NET_PROVISION_VERIFYING && !atomic_load(&ble_commits));
+    const xiaotai_net_driver_event_t address = {.kind = XIAOTAI_NET_DRIVER_ADDRESS, .token = token, .ipv4 = 42};
+    emit(address); /* IPv4 without lease evidence. */
+    lease_token = token + 1;
+    lease_ipv4 = 42;
+    emit(address);
+    lease_token = token;
+    lease_ipv4 = 43;
+    emit(address);
+    assert(!atomic_load(&ble_commits) && net_ble_reply(&exchange) == XIAOTAI_ERR_BUSY && !radio.attempts);
+    lease_ipv4 = 42;
+    emit(address);
+    assert(status().state == XIAOTAI_NET_PROVISION_DONE && !status().methods && stopped_pending);
+    assert(!radio.attempts && !radio.closed && poll_ble() == XIAOTAI_ERR_INVALID_STATE);
+    radio.error = XIAOTAI_ERR_TIMEOUT;
+    assert(net_ble_reply(&exchange) == XIAOTAI_ERR_TIMEOUT && net_ble_pending(&exchange));
+    assert(radio.last_id == 41 && radio.last_result == XIAOTAI_BLE_PROVISION_ACCEPTED && !radio.delivered);
+    radio.error = XIAOTAI_OK;
+    assert(net_ble_reply(&exchange) == XIAOTAI_OK && !net_ble_pending(&exchange));
+    assert(radio.last_id == 41 && radio.last_result == XIAOTAI_BLE_PROVISION_ACCEPTED && radio.delivered == 1);
+    assert(net_ble_reply(&exchange) == XIAOTAI_ERR_INVALID_STATE && radio.attempts == 2);
+    assert(radio.receives == 1 && calls(XIAOTAI_NET_HOST_JOIN, NULL) == 1);
+    assert(atomic_load(&ble_commits) == 1 && atomic_load(&ble_reads) == 1);
+    assert(exchange.ops->close(exchange.handle, 0) == XIAOTAI_OK);
+    stop();
+}
+
+static void ble_stale(void)
+{
+    boot_exchange(false);
+    lease_token = start_exchange(1);
+    lease_ipv4 = 42;
+    up(lease_token, old.ssid);
+    lost(lease_token, XIAOTAI_NET_LOSS_REQUESTED);
+    assert(status().state == XIAOTAI_NET_PROVISION_REJECTED && !atomic_load(&ble_commits));
+    radio.error = XIAOTAI_FAIL;
+    assert(net_ble_reply(&exchange) == XIAOTAI_FAIL && radio.last_id == 41);
+    assert(radio.last_result == XIAOTAI_BLE_PROVISION_REJECTED && poll_ble() == XIAOTAI_ERR_BUSY);
+    radio.route = 42; /* Disconnect, then a new peer on the same handle. */
+    radio.error = XIAOTAI_OK;
+    assert(net_ble_reply(&exchange) == XIAOTAI_ERR_NOT_FOUND && !net_ble_pending(&exchange));
+    assert(radio.last_id == 41 && !radio.delivered && radio.route == 42);
+    const uint32_t next = start_exchange(2);
+    assert(next != lease_token);
+    up(lease_token, fresh.ssid);
+    up(next, fresh.ssid); /* Old lease, same address. */
+    assert(status().state == XIAOTAI_NET_PROVISION_VERIFYING && !atomic_load(&ble_commits));
+    advance(XIAOTAI_NET_VERIFY_TIMEOUT_MS);
+    assert(net_ble_reply(&exchange) == XIAOTAI_OK && radio.last_id == 42);
+    assert(radio.last_result == XIAOTAI_BLE_PROVISION_REJECTED && radio.delivered == 1);
+    assert(!atomic_load(&ble_commits) && !net_provision_submission_pending());
+    stop();
+}
+
+static void ble_storage_reply(void)
+{
+    ble_fault = BLE_MISMATCH;
+    boot_exchange(true);
+    lease_token = start_exchange(1);
+    lease_ipv4 = 42;
+    up(lease_token, fresh.ssid);
+    assert(status().state == XIAOTAI_NET_PROVISION_REJECTED && !status().ssid[0]);
+    const xiaotai_net_credentials_t blank = {0};
+    assert(!memcmp(&net_state->provision_candidate, &blank, sizeof(blank)));
+    assert(!memcmp(&net_state->link.candidate, &blank, sizeof(blank)));
+    assert(net_ble_reply(&exchange) == XIAOTAI_OK && radio.last_id == 41);
+    assert(radio.last_result == XIAOTAI_BLE_PROVISION_REJECTED && radio.delivered == 1);
+    assert(atomic_load(&ble_commits) == 1 && atomic_load(&ble_reads) == 1);
+    assert_unselected();
+    stop();
+}
+
+static void ble_abort(void)
+{
+    boot_exchange(false);
+    radio.malformed = true;
+    assert(poll_ble() == XIAOTAI_ERR_INVALID_ARG && net_ble_pending(&exchange));
+    assert(net_ble_reply(&exchange) == XIAOTAI_OK && radio.last_id == 41);
+    assert(radio.last_result == XIAOTAI_BLE_PROVISION_REJECTED && !calls(XIAOTAI_NET_HOST_JOIN, NULL));
+
+    radio.malformed = false;
+    radio.route = 42;
+    assert(poll_ble() == XIAOTAI_OK);
+    advance(1);
+    assert(join(&fresh, 1) && net_ble_pending(&exchange));
+    stop(); /* Worker shutdown cannot wait for the transport owner. */
+    assert(stopped_pending && !atomic_load(&ble_commits));
+    assert(net_ble_reply(&exchange) == XIAOTAI_OK && radio.last_id == 42);
+    assert(radio.last_result == XIAOTAI_BLE_PROVISION_REJECTED && !net_ble_pending(&exchange));
+    assert(exchange.ops->close(exchange.handle, 0) == XIAOTAI_OK);
 }
 
 static void ble_unverified(void)
@@ -1184,6 +1384,10 @@ int main(int argc, char **argv)
     const int64_t outstanding = xiaotai_mem_host_outstanding();
     assert(argc <= 2);
     if (argc == 1) lifecycle();
+    else if (!strcmp(argv[1], "ble_proof")) ble_proof();
+    else if (!strcmp(argv[1], "ble_stale")) ble_stale();
+    else if (!strcmp(argv[1], "ble_storage_reply")) ble_storage_reply();
+    else if (!strcmp(argv[1], "ble_abort")) ble_abort();
     else if (!strcmp(argv[1], "ble_unverified")) ble_unverified();
     else if (!strncmp(argv[1], "ble_", 4)) ble_store(argv[1] + 4);
     else if (!strcmp(argv[1], "combinations")) combinations();
