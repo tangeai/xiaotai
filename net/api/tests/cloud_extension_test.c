@@ -1490,7 +1490,9 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         .stream_layout = {.up_width = 1280, .up_height = 960, .camera_rotation_deg = 270,
                           .has_video_layout = true, .has_mirror = true, .hor_mirror = false, .vert_mirror = false},
         .call_layout = {.up_width = 1280, .up_height = 960, .camera_rotation_deg = 270,
-                        .has_video_layout = true, .has_mirror = true, .hor_mirror = false, .vert_mirror = false},
+                        .has_video_layout = true, .has_mirror = true, .hor_mirror = false, .vert_mirror = false,
+                        .has_down_video_rotation = true,
+                        .video_res_mode = XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN},
         .voip_layout = {.up_width = 1280, .up_height = 960, .camera_rotation_deg = 180,
                         .has_video_layout = true, .down_video_rotation_deg = 0,
                         .has_down_video_rotation = true, .has_mirror = true,
@@ -1508,6 +1510,16 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     assert(strstr(voip_json, "\"down_video_rotation\":0") != NULL);
     assert(strstr(voip_json, "\"hor_mirror\":false,\"vert_mirror\":false") != NULL);
     assert(strstr(voip_json, "\"video_res_mode\":\"fit_screen\"") != NULL);
+    /* Both scenes receive MJPEG, but only voip accepts downlink layout fields. */
+    xiaotai_json_token_t tokens[128];
+    xiaotai_json_doc_t doc;
+    size_t count;
+    assert(!xiaotai_json_parse(http_profile, strlen(http_profile), tokens, 128, &count, &doc));
+    int call = xiaotai_json_find(&doc, 0, "profiles.call");
+    assert(xiaotai_json_equals(&doc, xiaotai_json_find(&doc, call, "up_video_mt[0]"), "mjpeg"));
+    assert(xiaotai_json_equals(&doc, xiaotai_json_find(&doc, call, "down_video_mt[0]"), "mjpeg"));
+    assert(xiaotai_json_get(&doc, call, "down_video_rotation") == -1);
+    assert(xiaotai_json_get(&doc, call, "video_res_mode") == -1);
     /* Rotation normalization (90/180/270 preserved, arbitrary angle -> 0) and fill_screen / mirror=true. */
     vp.voip_layout.down_video_rotation_deg = 90;
     vp.voip_layout.hor_mirror = true;

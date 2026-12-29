@@ -131,7 +131,8 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
 #endif
     if (replace && value.up_video > CODEC(NONE) && layout.has_video_layout && !video_layout(w, layout))
         return false;
-    if (replace && value.down_video > CODEC(NONE) && layout.has_down_video_rotation) {
+    bool voip_downlink = replace && voip && value.down_video > CODEC(NONE);
+    if (voip_downlink && layout.has_down_video_rotation) {
         unsigned down_rot = layout.down_video_rotation_deg;
         if (down_rot != 90U && down_rot != 180U && down_rot != 270U) down_rot = 0U;
         xiaotai_json_put_int(w, "down_video_rotation", down_rot);
@@ -140,8 +141,7 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
         xiaotai_json_put_bool(w, "hor_mirror", layout.hor_mirror);
         xiaotai_json_put_bool(w, "vert_mirror", layout.vert_mirror);
     }
-    if (replace && value.down_video > CODEC(NONE) &&
-        layout.video_res_mode != XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE) {
+    if (voip_downlink && layout.video_res_mode != XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE) {
         const char *mode_text = layout.video_res_mode == XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FILL_SCREEN
                                     ? "fill_screen"
                                     : "fit_screen";
