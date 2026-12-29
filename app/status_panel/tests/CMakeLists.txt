@@ -8,6 +8,8 @@ list(TRANSFORM panel_live_sources PREPEND "../" OUTPUT_VARIABLE live_screen_sour
 list(APPEND live_screen_sources ../../ui_core/src/key_gesture.c)
 xiaotai_host_test(live_screen SOURCES live_screen_test.c ${live_screen_sources}
                   INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../include ../src ../../ui_core/include)
+target_compile_definitions(live_screen PRIVATE
+    XIAOTAI_BRANDING_POLICY_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/branding_fixture.h")
 
 # Exercise the production panel and framework lifecycle without another copy of the renderer.
 xiaotai_host_test(app_live_video_display SOURCES live_video_display_test.c LINK xiaotai_status_panel INCLUDE ../src)

@@ -352,6 +352,9 @@ static void server(void)
     exchange_once(&ctx, "/api/wifi", HTTP_POST);
     origin = "";
     exchange_once(&ctx, "/api/wifi", HTTP_POST);
+    ctx = (request_case_t){"/api/branding", "POST", NULL, 405, true, false};
+    origin = NULL;
+    exchange_once(&ctx, "/api/branding", HTTP_POST);
     ctx = (request_case_t){"/generate_204", "GET", NULL, 303, true, false};
     origin = NULL;
     fail_chunk = 2;

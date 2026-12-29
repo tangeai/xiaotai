@@ -36,3 +36,16 @@ if(NOT standard STREQUAL "11")
 endif()
 file(GENERATE OUTPUT sources.txt CONTENT "$<TARGET_PROPERTY:companion,SOURCES>")
 file(GENERATE OUTPUT definitions.txt CONTENT "$<TARGET_GENEX_EVAL:companion,$<TARGET_PROPERTY:companion,COMPILE_DEFINITIONS>>")
+
+# The fixture may stage only the feature flags. Catch stale definitions even
+# when the compiler supports checking includes before opening them.
+get_target_property(policy_defs companion COMPILE_DEFINITIONS)
+list(FILTER policy_defs INCLUDE REGEX "^XIAOTAI_BRANDING_POLICY_HEADER=")
+set(policy_header "${CMAKE_BINARY_DIR}/generated/xiaotai_product_policy_gen.h")
+if(EXISTS "${policy_header}")
+    if(NOT policy_defs STREQUAL "XIAOTAI_BRANDING_POLICY_HEADER=\"${policy_header}\"")
+        message(FATAL_ERROR "Expected the staged product policy, got ${policy_defs}")
+    endif()
+elseif(policy_defs)
+    message(FATAL_ERROR "Unexpected policy definition without a staged header: ${policy_defs}")
+endif()

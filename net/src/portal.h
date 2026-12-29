@@ -31,5 +31,8 @@ xiaotai_err_t net_provision_submit_checked(const xiaotai_net_submission_t *submi
 
 /* A single JSON object, with string/bool values; input need not end in NUL. */
 bool net_portal_json_credentials(const uint8_t *body, size_t size, xiaotai_net_submission_t *result);
+/* Escape up to one SSID worth of input at a character boundary, without
+ * quotes. Returns the number of input bytes consumed. */
+size_t net_portal_json_fragment(const char *value, size_t count, char *text);
 /* A quoted UTF-8 display string and lossless lowercase byte encoding. */
 void net_portal_json_ssid(const char *ssid, char text[NET_PORTAL_TEXT_MAX], char hex[NET_PORTAL_HEX_MAX]);

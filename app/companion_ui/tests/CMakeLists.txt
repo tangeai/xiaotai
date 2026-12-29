@@ -117,6 +117,7 @@ xiaotai_host_test(companion_interaction
     INCLUDE ../src
     LINK ${companion_e2e_links})
 target_compile_definitions(companion_interaction PRIVATE
+    XIAOTAI_BRANDING_POLICY_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/branding_fixture.h"
     xiaotai_ui_snapshot=fixture_snapshot xiaotai_ui_post=fixture_post
     xiaotai_ui_ota_snapshot=fixture_ota xiaotai_ui_room_member=fixture_member
     xiaotai_timer_start=fixture_timer xiaotai_time_us=fixture_clock

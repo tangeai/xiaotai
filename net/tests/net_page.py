@@ -49,13 +49,14 @@ def main():
     symbols = re.compile(r'<svg class="symbols".*?</svg>', re.DOTALL)
     assert symbols.search(draft).group() == symbols.search(original).group()
     
+    assert "小钛" not in draft and "xiaotai" not in draft.lower()
     page = Page()
     page.feed(draft)
     assert page.uses <= page.symbols
     script = "".join(page.script)
     assert not set(re.findall(r"\$\('([^']+)'\)", script)) - page.ids
     routes = set(re.findall(r"request\('(/api/[^']+)'", script))
-    assert routes == {"/api/wifi", "/api/wifi/scan", "/api/wifi/status", "/api/wifi/networks"}
+    assert routes == {"/api/branding", "/api/wifi", "/api/wifi/scan", "/api/wifi/status", "/api/wifi/networks"}
     assert set(re.findall(r"\bnetwork\.([a-z_]+)", script)) <= {
         "ssid", "ssid_hex", "rssi", "secure", "saved", "available", "supported",
     }

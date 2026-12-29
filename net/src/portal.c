@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: MIT
 #include "portal.h"
+#include "xiaotai/product_policy.h"
+#if defined(XIAOTAI_BRANDING_POLICY_HEADER) && defined(__has_include)
+#if !__has_include(XIAOTAI_BRANDING_POLICY_HEADER)
+#undef XIAOTAI_BRANDING_POLICY_HEADER
+#endif
+#endif
+#ifdef XIAOTAI_BRANDING_POLICY_HEADER
+#include XIAOTAI_BRANDING_POLICY_HEADER
+#else
+/* Standalone builds without a generated manifest use the zero policy. */
+static const xiaotai_product_policy_t g_xiaotai_product_policy = {0};
+#endif
 #include "net_platform.h"
 #include "store.h"
 #include "xiaotai/net_config.h"
@@ -46,6 +58,10 @@ static const char *boolean_word(bool value) { return value ? "true" : "false"; }
 
 static xiaotai_err_t begin(net_exchange_t *x, int code, const char *type)
 {
+    if (code == 405) {
+        const char *const headers[] = {s_headers[0], s_headers[1], "Allow: GET"};
+        return net_platform_reply_begin(x, code, type, headers, sizeof headers / sizeof *headers);
+    }
     return net_platform_reply_begin(x, code, type, s_headers, sizeof(s_headers) / sizeof(s_headers[0]));
 }
 
@@ -104,6 +120,42 @@ static const char *provision_reason(xiaotai_net_provision_reason_t reason)
     case XIAOTAI_NET_PROVISION_REASON_SUBMISSION: return "submission";
     default: return "unconfigured";
     }
+}
+
+static bool write_text(net_exchange_t *x, const char *s)
+{
+    return net_platform_reply_chunk(x, s, strlen(s)) == XIAOTAI_OK;
+}
+
+/* Portal strings have no schema length limit. Escape bounded UTF-8 chunks
+ * directly into the response, without a second copy of the whole record. */
+static bool write_field(net_exchange_t *x, const char *key, const char *value, const char *fallback)
+{
+    if (!write_text(x, key)) return false;
+    if (!value || !*value) value = fallback;
+    size_t remaining = strlen(value);
+    while (remaining) {
+        char text[NET_PORTAL_TEXT_MAX];
+        const size_t consumed = net_portal_json_fragment(value, remaining, text);
+        if (!write_text(x, text)) return false;
+        value += consumed;
+        remaining -= consumed;
+    }
+    return true;
+}
+
+static void branding_reply(net_exchange_t *x)
+{
+    const xiaotai_branding_policy_t *brand = &g_xiaotai_product_policy.branding;
+    const char *name = brand->display_name;
+    if (name && strlen(name) > 32U) name = NULL;
+    if (begin(x, 200, JSON_TYPE) == XIAOTAI_OK &&
+        write_field(x, "{\"display_name\":\"", name, "设备") &&
+        write_field(x, "\",\"portal\":{\"title\":\"", brand->portal.title, "Wi-Fi 配网") &&
+        write_field(x, "\",\"subtitle\":\"", brand->portal.subtitle, "连接网络，让设备上线") &&
+        write_field(x, "\",\"footer\":\"", brand->portal.footer, "支持 2.4 GHz Wi-Fi") &&
+        write_text(x, "\"}}"))
+        (void)net_platform_reply_end(x);
 }
 
 static void status_reply(net_exchange_t *x, const xiaotai_net_provision_status_t *status)
@@ -261,6 +313,11 @@ static void handle(const net_request_t *r, net_exchange_t *x, void *context)
     xiaotai_net_provision_status_t status;
     if (!r->local_is_ap || !open_snapshot(token, &status)) {
         error_reply(x, 403, "provisioning closed");
+        return;
+    }
+    if (!strcmp(r->path, "/api/branding")) {
+        if (!strcmp(r->method, "GET")) branding_reply(x);
+        else error_reply(x, 405, "method not allowed");
         return;
     }
     if (!strcmp(r->method, "GET")) {

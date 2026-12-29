@@ -204,22 +204,15 @@ invalid:
     return false;
 }
 
-void net_portal_json_ssid(const char *ssid, char text[NET_PORTAL_TEXT_MAX], char hex[NET_PORTAL_HEX_MAX])
+static size_t escape_fragment(const uint8_t *bytes, size_t count, char *text, size_t *consumed)
 {
     static const char digits[] = "0123456789abcdef";
-    const uint8_t *bytes = (const uint8_t *)ssid;
-    size_t count = 0;
-    while (count < XIAOTAI_NET_SSID_MAX && bytes[count]) {
-        hex[count * 2] = digits[bytes[count] >> 4];
-        hex[count * 2 + 1] = digits[bytes[count] & 0xFU];
-        ++count;
-    }
-    hex[count * 2] = '\0';
     size_t used = 0;
-    text[used++] = '"';
-    for (size_t i = 0; i < count;) {
+    size_t i = 0;
+    while (i < count && i < XIAOTAI_NET_SSID_MAX) {
         const uint8_t ch = bytes[i];
         const size_t span = utf8_span(bytes + i, count - i);
+        if (i + span > XIAOTAI_NET_SSID_MAX) break;
         if (!span) {
             memcpy(text + used, "\\ufffd", 6);
             used += 6;
@@ -240,6 +233,31 @@ void net_portal_json_ssid(const char *ssid, char text[NET_PORTAL_TEXT_MAX], char
             i += span;
         }
     }
-    text[used++] = '"';
     text[used] = '\0';
+    if (consumed) *consumed = i;
+    return used;
+}
+
+size_t net_portal_json_fragment(const char *value, size_t count, char *text)
+{
+    size_t consumed;
+    escape_fragment((const uint8_t *)value, count, text, &consumed);
+    return consumed;
+}
+
+void net_portal_json_ssid(const char *ssid, char text[NET_PORTAL_TEXT_MAX], char hex[NET_PORTAL_HEX_MAX])
+{
+    static const char digits[] = "0123456789abcdef";
+    const uint8_t *bytes = (const uint8_t *)ssid;
+    size_t count = 0;
+    while (count < XIAOTAI_NET_SSID_MAX && bytes[count]) {
+        hex[count * 2] = digits[bytes[count] >> 4];
+        hex[count * 2 + 1] = digits[bytes[count] & 0xFU];
+        ++count;
+    }
+    hex[count * 2] = '\0';
+    text[0] = '"';
+    const size_t length = escape_fragment(bytes, count, text + 1, NULL);
+    text[length + 1] = '"';
+    text[length + 2] = '\0';
 }

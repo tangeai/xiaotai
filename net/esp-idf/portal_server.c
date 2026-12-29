@@ -172,6 +172,7 @@ static const char *status_line(int status)
         case 303: return "303 See Other";
         case 400: return "400 Bad Request";
         case 403: return "403 Forbidden";
+        case 405: return "405 Method Not Allowed";
         case 408: return "408 Request Timeout";
         case 409: return "409 Conflict";
         case 500: return "500 Internal Server Error";

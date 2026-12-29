@@ -50,6 +50,14 @@ if(ESP_PLATFORM)
                            PRIV_INCLUDE_DIRS "src"
                            REQUIRES ${requires}
                            PRIV_REQUIRES ${private})
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+        idf_build_get_property(project_dir PROJECT_DIR)
+        set(branding_header "${project_dir}/generated/xiaotai_product_policy_gen.h")
+        if(EXISTS "${branding_header}")
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE
+                XIAOTAI_BRANDING_POLICY_HEADER="${branding_header}")
+        endif()
+    endif()
     # Set by a board whose firmware before 3.0 kept its network elsewhere
     # (migration.legacy_storage.wifi in board.json).
     if(XIAOTAI_LEGACY_WIFI_SPACE)
@@ -101,6 +109,11 @@ if(COMMAND armino_component_register OR XIAOTAI_PLATFORM STREQUAL "beken" OR CON
         target_include_directories(xiaotai_net PUBLIC include PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")
         target_link_libraries(xiaotai_net PUBLIC ${requires})
         set(net_lib xiaotai_net)
+    endif()
+    set(branding_header "${XIAOTAI_GENERATED_DIR}/xiaotai_product_policy_gen.h")
+    if(XIAOTAI_GENERATED_DIR AND EXISTS "${branding_header}")
+        target_compile_definitions(${net_lib} PRIVATE
+            XIAOTAI_BRANDING_POLICY_HEADER="${branding_header}")
     endif()
     target_compile_definitions(${net_lib} PRIVATE XIAOTAI_NET_PORTAL_BUILTIN=1)
     return()

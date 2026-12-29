@@ -4,6 +4,7 @@
 #undef xiaotai_mem_calloc
 #include "companion_ui_internal.h"
 #include "companion_faces.h"
+#include "branding_fixture.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/live_types.h"
 #include "xiaotai/port/os.h"
@@ -853,11 +854,70 @@ static void verify_about(void)
     assert(xiaotai_signal_take(&done, 5000));
 }
 
+static const xiaotai_product_policy_t omitted;
+const xiaotai_product_policy_t *fixture_policy = &omitted;
+
+static void verify_brand(const xiaotai_product_policy_t *policy, const char *override,
+                         const char *name, const char *url)
+{
+    xiaotai_application_t app;
+    const xiaotai_application_t *apps[] = {&app};
+    fixture_policy = policy;
+    snap = (xiaotai_ui_snapshot_t){0};
+    if (override) assert(!xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
+        .full_ui_capable = true, .bind_url = override}));
+    assert(!xiaotai_companion_ui_app(&app));
+    assert(!xiaotai_framework_start(&(xiaotai_framework_config_t){.applications = apps, .application_count = 1}));
+    assert(!xiaotai_run(attach_capture, NULL));
+    assert(xiaotai_signal_take(&done, 5000));
+    operate(NULL, 0);
+    CHECK(!strcmp(page.title, name));
+    snap.binding = (xiaotai_ui_binding_t){.state = XIAOTAI_UI_BIND_WAITING, .generation = 4, .code = "004219"};
+    operate(NULL, 0);
+    const xiaotai_view_action_t *toggle = action("companion.bind.qr_toggle");
+    if (url) {
+        char expected[144];
+        snprintf(expected, sizeof expected, "打开 %s", url);
+        CHECK(page.item_count && !strcmp(page.items[0].label, expected));
+        assert(toggle);
+        operate(toggle->intent, toggle->value);
+        snprintf(expected, sizeof expected, "%s/bind/004219", url);
+        CHECK((page.flags & XIAOTAI_VIEW_QR) && !strcmp(payload, expected));
+    } else {
+        CHECK(!toggle && !(page.flags & XIAOTAI_VIEW_QR) && !strcmp(payload, "004219"));
+    }
+    snap.binding.state = XIAOTAI_UI_BOUND;
+    snap.online = true;
+    operate(NULL, 0);
+    CHECK(!strcmp(page.title, name));
+    xiaotai_framework_reset();
+    xiaotai_companion_ui_reset();
+    snap = (xiaotai_ui_snapshot_t){0};
+    fixture_policy = &omitted;
+}
+
 int main(void)
 {
     xiaotai_application_t app;
     const xiaotai_application_t *apps[] = {&app};
     assert(xiaotai_signal_init(&done) == XIAOTAI_OK);
+    static const xiaotai_product_policy_t door = {.branding = {
+        .display_name = "智能门铃", .bind_base_url = "https://doorbell.example.org///"}};
+    static const xiaotai_product_policy_t empty = {.branding = {.display_name = "", .bind_base_url = ""}};
+    static const xiaotai_product_policy_t companion = {.branding = {
+        .display_name = "小钛", .bind_base_url = "https://xiaotai.chat"}};
+    static const xiaotai_product_policy_t invalid = {.branding = {
+        .display_name = "Care", .bind_base_url = "https://care.example.org/"
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}};
+    verify_brand(&door, NULL, "智能门铃", "https://doorbell.example.org");
+    verify_brand(&door, "https://local.test/path/", "智能门铃", "https://local.test/path");
+    verify_brand(&companion, NULL, "小钛", "https://xiaotai.chat");
+    verify_brand(&empty, "", "小钛", "https://xiaotai.chat");
+    verify_brand(&invalid, NULL, "Care", NULL);
+    verify_brand(&door, "http://local.test", "智能门铃", NULL);
+    assert(xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
+        .bind_url = invalid.branding.bind_base_url}) == XIAOTAI_ERR_INVALID_SIZE);
     assert(xiaotai_companion_ui_app(&app) == XIAOTAI_OK);
     assert(xiaotai_framework_start(&(xiaotai_framework_config_t){
         .applications = apps, .application_count = 1

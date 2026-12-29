@@ -1,14 +1,43 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* The monochrome fallback has no graphics library. Its 32-byte binding URL
- * exactly fills one version 2-L byte segment (34 data + 10 parity bytes).
- * Fixed mask 0, one module per pixel, four quiet modules on each side. */
+/* Monochrome displays use one pixel per module, with four quiet modules.
+ * Versions 2-L through 5-L each have one data block and one alignment mark. */
 #include <stdint.h>
 #include <string.h>
 
-#define BIND_QR_SIDE 25U
 #define BIND_QR_BORDER 4U
-#define BIND_QR_WIDTH (BIND_QR_SIDE + 2U * BIND_QR_BORDER)
+#define BIND_QR_MAX_SIDE 37U
+#define BIND_QR_MAX_BYTES 106U
+
+typedef struct {
+    unsigned side;
+    uint8_t rows[BIND_QR_MAX_SIDE][(BIND_QR_MAX_SIDE + 7U) / 8U];
+} binding_qr_t;
+
+static size_t binding_url(char dst[BIND_QR_MAX_BYTES + 1U], const char *base, const char *code)
+{
+    static const char prefix[] = "https://xiaotai.chat/bind/";
+    const size_t suffix = sizeof "/bind/" - 1U;
+    size_t n;
+    if (!base || !*base) {
+        n = sizeof prefix - 1U;
+        if (n > BIND_QR_MAX_BYTES - 6U) return 0;
+        memcpy(dst, prefix, n);
+    } else {
+        if (strncmp(base, "https://", 8) || !base[8] || base[8] == '/' || base[8] == ':') return 0;
+        n = strlen(base);
+        while (n && base[n - 1] == '/') --n;
+        if (n > BIND_QR_MAX_BYTES - suffix - 6U) return 0;
+        for (size_t i = 8; i < n; ++i)
+            if ((unsigned char)base[i] <= ' ' || base[i] == 127 || strchr("@?#\\", base[i])) return 0;
+        memcpy(dst, base, n);
+        memcpy(dst + n, "/bind/", suffix);
+        n += suffix;
+    }
+    memcpy(dst + n, code, 6);
+    dst[n + 6] = '\0';
+    return n + 6;
+}
 
 static uint8_t qr_multiply(uint8_t a, uint8_t b)
 {
@@ -21,70 +50,90 @@ static uint8_t qr_multiply(uint8_t a, uint8_t b)
     return result;
 }
 
-static void binding_words(const char *code, uint8_t words[44])
+static void binding_words(const char *url, unsigned length, uint8_t *words, unsigned data, unsigned ecc)
 {
-    static const char prefix[] = "https://xiaotai.chat/bind/";
-    _Static_assert(sizeof prefix - 1 + 6 == 32, "version 2-L payload");
-    words[0] = 0x42; /* byte mode, then the high nibble of length 32 */
-    for (unsigned i = 0; i < 32; ++i) {
-        const uint8_t c = (uint8_t)(i < sizeof prefix - 1 ? prefix[i] : code[i - (sizeof prefix - 1)]);
+    /* Byte mode, eight-bit length, payload, four zero terminator bits. */
+    words[0] = (uint8_t)(0x40U | (length >> 4));
+    words[1] = (uint8_t)(length << 4);
+    for (unsigned i = 0; i < length; ++i) {
+        const uint8_t c = (uint8_t)url[i];
         words[i + 1] |= c >> 4;
         words[i + 2] = (uint8_t)(c << 4);
     }
-    /* Reed-Solomon generator for ten error correction codewords. */
-    static const uint8_t generator[10] = {216, 194, 159, 111, 199, 94, 95, 113, 157, 193};
-    uint8_t *parity = words + 34;
-    for (unsigned i = 0; i < 34; ++i) {
+    for (unsigned i = length + 2; i < data; ++i)
+        words[i] = ((i - length) & 1U) ? 0x11 : 0xec;
+
+    /* Reed-Solomon generator, roots 1, 2, 4, ... in GF(256). */
+    uint8_t generator[26] = {0};
+    generator[ecc - 1] = 1;
+    uint8_t root = 1;
+    for (unsigned i = 0; i < ecc; ++i) {
+        for (unsigned j = 0; j < ecc; ++j) {
+            generator[j] = qr_multiply(generator[j], root);
+            if (j + 1 < ecc) generator[j] ^= generator[j + 1];
+        }
+        root = qr_multiply(root, 2);
+    }
+    uint8_t *parity = words + data;
+    for (unsigned i = 0; i < data; ++i) {
         const uint8_t factor = words[i] ^ parity[0];
-        memmove(parity, parity + 1, 9);
-        parity[9] = 0;
-        for (unsigned j = 0; j < 10; ++j) parity[j] ^= qr_multiply(factor, generator[j]);
+        memmove(parity, parity + 1, ecc - 1);
+        parity[ecc - 1] = 0;
+        for (unsigned j = 0; j < ecc; ++j) parity[j] ^= qr_multiply(factor, generator[j]);
     }
 }
 
 /* Return -1 for data modules. Reflect the three corner patterns onto
  * the top-left finder, with separate copies of the L/0 format string. */
-static int binding_pattern(unsigned x, unsigned y)
+static int binding_pattern(unsigned side, unsigned x, unsigned y)
 {
     const unsigned format = 0x77c4U;
-    if (x == 6 && y >= 8 && y <= 16) return !(y & 1U);
-    if (y == 6 && x >= 8 && x <= 16) return !(x & 1U);
-    if (x == 8 && y == 17) return 1;
+    const unsigned corner = side - 8, center = side - 7;
+    if (x == 6 && y >= 8 && y < corner) return !(y & 1U);
+    if (y == 6 && x >= 8 && x < corner) return !(x & 1U);
+    if (x == 8 && y == corner) return 1;
     if (x == 8 && y <= 8) return (format >> (y < 6 ? y : y - 1)) & 1U;
-    if (x == 8 && y >= 18) return (format >> (y - 10)) & 1U;
+    if (x == 8 && y > corner) return (format >> (y - corner + 7)) & 1U;
     if (y == 8 && x < 8) return (format >> (x < 6 ? 14 - x : 8)) & 1U;
-    if (y == 8 && x >= 17) return (format >> (24 - x)) & 1U;
-    if (x >= 16 && x <= 20 && y >= 16 && y <= 20)
-        return x == 16 || x == 20 || y == 16 || y == 20 || (x == 18 && y == 18);
-    if (x >= 17 && y < 8) x = 24 - x;
-    if (y >= 17 && x < 8) y = 24 - y;
+    if (y == 8 && x >= corner) return (format >> (side - 1 - x)) & 1U;
+    if (x >= center - 2 && x <= center + 2 && y >= center - 2 && y <= center + 2)
+        return x == center - 2 || x == center + 2 || y == center - 2 || y == center + 2 ||
+               (x == center && y == center);
+    if (x >= corner && y < 8) x = side - 1 - x;
+    if (y >= corner && x < 8) y = side - 1 - y;
     if (x >= 8 || y >= 8) return -1;
     if (x == 7 || y == 7) return 0;
     return !x || !y || x == 6 || y == 6 || (x >= 2 && x <= 4 && y >= 2 && y <= 4);
 }
 
-static void binding_qr(const char *code, uint32_t rows[BIND_QR_SIDE])
+static void binding_qr(const char *url, unsigned length, binding_qr_t *qr)
 {
-    uint8_t words[44] = {0};
-    binding_words(code, words);
+    static const uint8_t data[] = {34, 55, 80, 108}, ecc[] = {10, 15, 20, 26};
+    const unsigned index = length <= 32 ? 0 : length <= 53 ? 1 : length <= 78 ? 2 : 3;
+    const unsigned side = 25 + 4 * index;
+    qr->side = side;
+    uint8_t words[108 + 26] = {0};
+    binding_words(url, length, words, data[index], ecc[index]);
+    const unsigned bits = (data[index] + ecc[index]) * 8U;
     unsigned bit = 0;
     /* Two columns per stripe, alternating upwards and downwards. */
-    for (unsigned stripe = 0; stripe < 12; ++stripe) {
-        const unsigned right = 24 - 2 * stripe - (stripe >= 9); /* skip column 6 */
-        for (unsigned i = 0; i < BIND_QR_SIDE; ++i) {
-            const unsigned y = (stripe & 1U) ? i : 24 - i;
+    for (unsigned stripe = 0; stripe < side / 2; ++stripe) {
+        const unsigned col = side - 1 - 2 * stripe;
+        const unsigned right = col > 6 ? col : col - 1;
+        for (unsigned i = 0; i < side; ++i) {
+            const unsigned y = (stripe & 1U) ? i : side - 1 - i;
             for (unsigned j = 0; j < 2; ++j) {
                 const unsigned x = right - j;
-                int dark = binding_pattern(x, y);
+                int dark = binding_pattern(side, x, y);
                 if (dark < 0) {
-                    dark = bit < sizeof words * 8U ? (words[bit / 8] >> (7 - bit % 8)) & 1U : 0;
+                    dark = bit < bits ? (words[bit / 8] >> (7 - bit % 8)) & 1U : 0;
                     dark ^= !((x + y) & 1U);
                     ++bit;
                 }
-                if (dark) rows[y] |= UINT32_C(1) << x;
+                if (dark) qr->rows[y][x / 8] |= (uint8_t)(1U << (x % 8));
             }
         }
     }
-    for (unsigned y = 0; y < BIND_QR_SIDE; ++y)
-        if (binding_pattern(6, y)) rows[y] |= UINT32_C(1) << 6;
+    for (unsigned y = 0; y < side; ++y)
+        if (binding_pattern(side, 6, y)) qr->rows[y][0] |= 1U << 6;
 }
