@@ -3,6 +3,7 @@
 #include <FreeRTOS.h>
 
 void taskYIELD(void);
+BaseType_t xTaskAbortDelay(TaskHandle_t task);
 TaskHandle_t xTaskGetCurrentTaskHandle(void);
 UBaseType_t uxTaskPriorityGet(TaskHandle_t task);
 void vTaskPrioritySet(TaskHandle_t task, UBaseType_t new_priority);

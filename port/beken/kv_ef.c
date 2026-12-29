@@ -311,23 +311,39 @@ static xiaotai_err_t write_tagged(xiaotai_kv_handle_t handle, const char *key, u
     const xiaotai_err_t stack = xiaotai_require_internal_stack("ef_set");
     if (stack != XIAOTAI_OK) return stack;
 
+    if (size > XIAOTAI_KV_VALUE_MAX) return XIAOTAI_ERR_INVALID_SIZE;
+    const size_t total = BK_KV_HDR_BYTES + size;
+    const uint8_t header[BK_KV_HDR_BYTES] = {BK_KV_MAGIC0, BK_KV_MAGIC1, tag, 0U};
+    _Alignas(uint32_t) uint8_t small[BK_KV_SMALL_BUF_BYTES];
+    /* KV worker serializes this probe with writes. EasyFlash returns the copied
+     * length separately from the stored length. Never trust a prefix match. */
+    if (size && !(tag == BK_KV_TAG_STR && size == 1U) && total <= sizeof(small)) {
+        /* 398cab28 get_env ignores ef_port_read's result. Make any byte
+         * left untouched by the device differ from the proposed encoding. */
+        for (size_t i = 0; i < total; ++i) {
+            const uint8_t byte = i < sizeof(header) ? header[i] : ((const uint8_t *)data)[i - sizeof(header)];
+            small[i] = (uint8_t)~byte;
+        }
+        size_t saved = 0U;
+        const size_t got = ef_get_env_blob(ef_key, small, total, &saved);
+        if (got == total && saved == total && memcmp(small, header, sizeof(header)) == 0 &&
+            memcmp(small + BK_KV_HDR_BYTES, data, size) == 0) {
+            return XIAOTAI_OK;
+        }
+    }
+
     /* Register key in namespace index BEFORE writing the data blob so a failed
      * index update can never leave behind an unindexed key missed by erase_all. */
     bool added_new = false;
     const xiaotai_err_t ierr = index_add_key(slot->space, key, &added_new);
     if (ierr != XIAOTAI_OK) return ierr;
 
-    const size_t total = BK_KV_HDR_BYTES + size;
-    uint8_t small[BK_KV_SMALL_BUF_BYTES];
     uint8_t *buf = total <= sizeof(small) ? small : (uint8_t *)kv_alloc(total, false);
     if (!buf) {
         if (added_new) index_remove_key(slot->space, key);
         return XIAOTAI_ERR_NO_MEM;
     }
-    buf[0] = BK_KV_MAGIC0;
-    buf[1] = BK_KV_MAGIC1;
-    buf[2] = tag;
-    buf[3] = 0U;
+    memcpy(buf, header, sizeof(header));
     if (size > 0U) memcpy(buf + BK_KV_HDR_BYTES, data, size);
 
     const EfErrCode rc = ef_set_env_blob(ef_key, buf, total);
