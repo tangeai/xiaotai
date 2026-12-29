@@ -16,6 +16,7 @@ import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from firmware.esp_validation_package import package_board
+from firmware.esp_image_identity import validate_generated_application
 import package_validation_firmware as unified
 import build_3_0 as builder
 from firmware import app_only_flash, product_build
@@ -364,6 +365,29 @@ class GeneratedEspValidation(unittest.TestCase):
                 self.assertFalse(list(self.dest.glob("*merged*")))
                 with self.assertRaises(ValueError):
                     merged_inputs(archive)
+
+    def test_s31_image_identity_without_packaging(self):
+        # S31 retains its factory system and does not use the packaging receipt.
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            build = project / "build"
+            build.mkdir()
+            elf = bytearray(b"\x7fELF\x01\x01\x01" + bytes(45))
+            struct.pack_into("<HH", elf, 16, 2, 243)
+            (build / "xiaotai_app.elf").write_bytes(elf)
+            app = build / "xiaotai_app.bin"
+            description = dict(project_path=str(project), build_dir=str(build),
+                               config_file=str(project / "sdkconfig"), target="esp32s31",
+                               project_version="3.0.1", git_revision="v6.1.1", project_name="xiaotai_app",
+                               app_bin=app.name, app_elf="xiaotai_app.elf")
+            source = dict(chip="esp32s31", firmware_version="3.0.1")
+            with patch("firmware.esp_image_identity.check_generated_identity"):
+                app.write_bytes(image(elf, "3.0.1", 0x0020, "xiaotai_app"))
+                identity = validate_generated_application(project, build, description, source)
+                self.assertEqual(identity["target"], "esp32s31")
+                app.write_bytes(image(elf, "3.0.1", 9, "xiaotai_app"))
+                with self.assertRaisesRegex(ValueError, "invalid ESP application image header or chip"):
+                    validate_generated_application(project, build, description, source)
 
     def test_factory_updater_is_not_the_application_slot(self):
         self.fixture("esp32p4", folder="waveshare/esp32p4-touch-lcd-43c")
