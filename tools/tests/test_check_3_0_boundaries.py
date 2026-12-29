@@ -134,6 +134,14 @@ def run(root: Path, *extra: str, env=None):
 
 
 class RepositoryTest(unittest.TestCase):
+    def test_git_utf8_baseline(self):
+        with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            _, _, error = boundaries._load_trusted_baseline(REPO, b"", "HEAD")
+        self.assertIsNone(error)
+        run.assert_called()
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs.get("encoding"), "utf-8")
+
     def test_current_repository_passes(self):
         code, out = run(REPO)
         self.assertEqual(code, 0, out)

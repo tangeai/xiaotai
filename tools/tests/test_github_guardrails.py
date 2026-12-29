@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -21,6 +22,16 @@ SOURCES = "net/rtc/sources.json"
 
 
 class ProtectedPathTests(unittest.TestCase):
+    def test_git_utf8_contract_registration(self):
+        with patch.object(subprocess, "check_output", return_value="abc\n") as merge_base, \
+                patch.object(subprocess, "run") as show:
+            show.return_value.stdout = "# 主机测试"
+            self.assertTrue(gates.contract_registration(REPO, "base", worktree=False))
+        self.assertEqual(merge_base.call_args.kwargs.get("encoding"), "utf-8")
+        self.assertEqual(show.call_count, 2)
+        for call in show.call_args_list:
+            self.assertEqual(call.kwargs.get("encoding"), "utf-8")
+
     def test_protected_globs_match_codeowners(self):
         patterns = set()
         for line in (REPO / ".github/CODEOWNERS").read_text(encoding="utf-8").splitlines():

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -21,6 +22,12 @@ def write_allowlist(path: Path, entries: list[str]) -> None:
 
 
 class FirmwareLayoutTests(unittest.TestCase):
+    def test_git_utf8_allowlist(self):
+        with patch.object(subprocess, "check_output", return_value="firmware/旧板  # 迁移") as show:
+            entries = layout.base_allowlist(REPO, "HEAD", "tools/firmware_layout_allowlist.txt")
+        self.assertEqual(entries, ["firmware/旧板"])
+        self.assertEqual(show.call_args.kwargs.get("encoding"), "utf-8")
+
     def test_repository_layout_currently_passes(self):
         findings = layout.check_layout(REPO)
         self.assertEqual(findings, [])
