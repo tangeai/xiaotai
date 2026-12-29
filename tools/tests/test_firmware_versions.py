@@ -579,7 +579,9 @@ class ValidationReceiptTests(unittest.TestCase):
         receipt = json.loads((self.out / "build/xiaotai_build_receipt.json").read_bytes())
         self.assertIs(receipt["dirty"], False)
         for name in ("xiaotai_home.c", "xiaotai_display_adapter.c", "xiaotai_frame_sink.h"):
-            self.assertIn("project/generated/" + name, receipt["files"])
+            self.assertNotIn("project/generated/" + name, receipt["files"])
+        self.assertEqual((self.out / "project/main/main.c").read_bytes(),
+                         (shared.IDF / "app/main/main.c").read_bytes())
 
     def test_new_project_cmake_is_not_an_output(self):
         def changed(*args):

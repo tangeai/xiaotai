@@ -6,6 +6,13 @@
 #include "xiaotai/json.h"
 #include <stdio.h>
 
+/* Profile, outgoing request and late-ring guard share one interval. */
+#if defined(XIAOTAI_PRODUCT_RING_TIMEOUT_S) && XIAOTAI_PRODUCT_RING_TIMEOUT_S > 0
+#define CLOUD_RING_TIMEOUT_S XIAOTAI_PRODUCT_RING_TIMEOUT_S
+#else
+#define CLOUD_RING_TIMEOUT_S 30
+#endif
+
 #if XIAOTAI_FEATURE_AI_TALK
 xiaotai_err_t cloud_decode_ai(const char *body, size_t size, xiaotai_api_ai_t *out);
 #endif
@@ -142,7 +149,7 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
     }
 #if XIAOTAI_FEATURE_WECHAT
     if (replace && voip) {
-        xiaotai_json_put_int(w, "calling_timeout_sec", 30);
+        xiaotai_json_put_int(w, "calling_timeout_sec", CLOUD_RING_TIMEOUT_S);
         if (voip->screen_width && voip->screen_height) {
             xiaotai_json_put_int(w, "screen_width", voip->screen_width);
             xiaotai_json_put_int(w, "screen_height", voip->screen_height);

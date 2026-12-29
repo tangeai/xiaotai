@@ -7,6 +7,10 @@
 
 #include <string.h>
 
+#ifndef XIAOTAI_PRODUCT_VOICE_CONTROL
+#define XIAOTAI_PRODUCT_VOICE_CONTROL 1
+#endif
+
 static live_view_model_t s_view;
 
 static xiaotai_err_t lock_revision(uint64_t revision, const void *out)
@@ -243,7 +247,7 @@ void live_view_init_locked(void)
             .mic_enabled = 1U,
             .mic_sensitivity = 3U,
             .voice_guide = 1U,
-            .voice_wake = 1U,
+            .voice_wake = XIAOTAI_PRODUCT_VOICE_CONTROL ? 1U : 0U,
             .brightness_percent = 80U,
             .ack_tone = (uint8_t)XIAOTAI_UI_ACK_TONE_FEMALE,
             .ai_vision = 0U,

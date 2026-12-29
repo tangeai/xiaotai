@@ -688,11 +688,25 @@ static void video_key_requests(void)
     printf("core_call: key frames on request: 2 asked of us (1 ours reflected, 1 the peer's), deltas held until each key\n");
 }
 
+static atomic_uint ring_delay;
+xiaotai_err_t __real_xiaotai_timer_start(uint32_t, xiaotai_timer_fn_t, void *, uint32_t *);
+xiaotai_err_t __wrap_xiaotai_timer_start(uint32_t delay, xiaotai_timer_fn_t fn, void *ctx, uint32_t *id)
+{
+    atomic_store(&ring_delay, delay);
+    return __real_xiaotai_timer_start(delay, fn, ctx, id);
+}
+
 static void without_simulator(void)
 {
     CHECK(xiaotai_call_configure(NULL) == XIAOTAI_OK);
     CHECK(xiaotai_framework_start(&s_framework) == XIAOTAI_OK);
+    atomic_store(&ring_delay, 0);
     on_owner(do_announce);
+#if defined(XIAOTAI_PRODUCT_RING_TIMEOUT_S) && XIAOTAI_PRODUCT_RING_TIMEOUT_S > 0
+    CHECK(atomic_load(&ring_delay) == XIAOTAI_PRODUCT_RING_TIMEOUT_S * 1000U);
+#else
+    CHECK(atomic_load(&ring_delay) == 45000U);
+#endif
     const uint32_t a = s_session;
     on_owner(do_accept);
     expect(XIAOTAI_EVENT_CALL_RINGING, a, NULL);

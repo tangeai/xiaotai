@@ -624,8 +624,7 @@ static void live_module_start(void)
         return;
     }
 #ifdef XIAOTAI_LIVE_OTA_BUILD
-    const uint32_t panel = XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH;
-    if ((s_available_needs & panel) != panel || !XIAOTAI_LIVE_OTA_BUILD) return;
+    if (!XIAOTAI_LIVE_OTA_BUILD) return;
     xiaotai_firmware_t fw = {0};
     xiaotai_firmware(&fw);
     xiaotai_cloud_ota_query_fields local = {

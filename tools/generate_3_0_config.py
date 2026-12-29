@@ -326,6 +326,9 @@ def _validate_assembly(root, board_path, product_path, *, variant, tirtc=False):
     physical, product, plugin = _resolve_pair(root, board_path, product_path, variant=variant)
     if plugin is not None and plugin.validate is not None:
         plugin.validate(root, physical)
+    timeout = product.get("arbitration", {}).get("ring_timeout_s", 0)
+    if timeout is None or timeout > 0xFFFFFFFF // 1000:
+        raise ConfigError("P7 ring_timeout_s 必须能转换为 uint32 毫秒数")
     isolated = standalone(physical, board_path, product_path, root)
     board = product_build.select(physical, product) if isolated else physical
     report = None
@@ -423,10 +426,10 @@ def board_title(board: dict[str, Any]) -> str:
 
 
 def standalone(board, board_path, product_path, root):
+    """Keep external wiring demos separate from registered live products."""
     return _pin_wiring(board) and (
         not board_path.resolve().is_relative_to((root / "boards").resolve())
-        or "display" not in board["capabilities"]
-        or product_path.resolve() != (root / COMPANION).resolve())
+        or not product_path.resolve().is_relative_to((root / "products").resolve()))
 
 
 def ui_stack(board: dict[str, Any], product: dict[str, Any], *, isolated: bool) -> str:
@@ -437,7 +440,7 @@ def ui_stack(board: dict[str, Any], product: dict[str, Any], *, isolated: bool) 
     if "display" not in caps or ui["profile"] == "headless-key" or not display.get("count", 1):
         return "none"
     # Standalone projects use their generated home and do not link the live application.
-    if (isolated or product["home"] != "companion" or not {"ai_talk", "call"} <= set(product["features"])
+    if (isolated or not {"ai_talk", "call"} <= set(product["features"])
             or ui["profile"] != "touch-full" or ui.get("display_content", "full") != "full"
             or "touch" not in caps or display.get("kind") != "color-lcd"
             or not display.get("full_ui_capable")):
@@ -475,8 +478,7 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
     mask = sum(bits[name] for name in needs)
     facts = BoardFacts(board)
     interaction = product["interaction"]
-    voice = interaction.get("voice_control", "display" not in facts.caps)
-    timeout = product.get("arbitration", {}).get("ring_timeout_s", 0)
+    defaults = product_build.runtime_defaults(product)
     tier = product_registry.TIER_ORDER[product["tier"]]
     if ota_identity is None:
         version, build = firmware_version(root)
@@ -514,8 +516,7 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         ("PRODUCT_PLUGINS", c_string(",".join(product["plugins"]))),
         ("PRODUCT_INTERACTION", c_string(interaction["profile"])),
         ("PRODUCT_LAYOUT", c_string(interaction["layout"])),
-        ("PRODUCT_VOICE_CONTROL", "1" if voice else "0"),
-        ("PRODUCT_RING_TIMEOUT_S", f"{timeout}"),
+        *defaults,
     )
     config = plugin.render(board, c_string) if plugin is not None else PlatformConfig()
     values += tuple(config.header_values)
@@ -613,6 +614,7 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         "set(XIAOTAI_COMPONENTS",
         *[f"    {name}" for name in components],
         ")",
+        *(product_build.compile_defaults(defaults) if not legacy else []),
         "",
     ]
     if "profile_model" in board:

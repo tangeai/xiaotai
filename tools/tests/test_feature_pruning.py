@@ -86,7 +86,7 @@ class FeaturePruning(unittest.TestCase):
 
     def test_same_board_products(self):
         components = {}
-        for product, stack in ((COMPANION, "lvgl"), (DOORBELL, "status")):
+        for product, stack in ((COMPANION, "lvgl"), (DOORBELL, "lvgl")):
             name = product.parent.name
             out = self.root / name
             generate(out, product)
@@ -96,15 +96,22 @@ class FeaturePruning(unittest.TestCase):
             self.assertEqual(json.loads(variables["UI_STACK"]), stack)
             self.assertIn("xiaotai_hal_camera", components[name])
             self.assertTrue((out / "xiaotai_dvp_route.h").exists())
-            self.assertEqual((out / "xiaotai_home.c").exists(), product == DOORBELL)
-            if product == DOORBELL:
-                self.assertEqual(re.findall(r'"(\w+)"', macros["PRODUCT_APPS"]), ["doorbell", "companion"])
-        self.assertEqual(components["companion"] - components["doorbell"], {
-            "xiaotai_eventlog", "xiaotai_at", "xiaotai_identity", "xiaotai_net", "xiaotai_protocol",
-            "xiaotai_cloud", "xiaotai_desk", "xiaotai_bridge", "xiaotai_desk_console",
-            "xiaotai_status_panel", "xiaotai_esp_app",
-        })
-        self.assertFalse(components["doorbell"] - components["companion"])
+            self.assertFalse((out / "xiaotai_home.c").exists())
+            self.assertNotIn("SHARED_COMPONENTS", variables)
+            self.assertLessEqual({"xiaotai_net", "xiaotai_cloud", "xiaotai_api", "xiaotai_media",
+                                  "xiaotai_call", "xiaotai_esp_app"}, components[name])
+        self.assertEqual(components["companion"], components["doorbell"])
+
+        # An external copy still exercises the generated standalone home.
+        external = self.root / "product.json"
+        external.write_bytes(DOORBELL.read_bytes())
+        out = self.root / "external"
+        generate(out, external)
+        macros, variables, selected = self.config(out, "111111")
+        self.assertEqual(re.findall(r'"(\w+)"', macros["PRODUCT_APPS"]), ["doorbell", "companion"])
+        self.assertEqual(json.loads(variables["UI_STACK"]), "status")
+        self.assertTrue((out / "xiaotai_home.c").exists())
+        self.assertNotIn("xiaotai_esp_app", selected)
 
     def test_required_audio(self):
         board = json.loads(BOARD.read_text(encoding="utf-8"))

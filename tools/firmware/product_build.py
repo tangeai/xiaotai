@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Resolve the standalone assembly before emitting C, CMake or SDK inputs."""
+"""Resolve product defaults and standalone assembly for C, CMake and SDK inputs."""
 from copy import deepcopy
 
 from . import product_registry
@@ -54,6 +54,23 @@ def select(board, product):
         board["peripherals"].pop(role, None)
     board["capabilities"] = [c for c in board["capabilities"] if c.split("-")[0] not in disabled]
     return board
+
+
+def runtime_defaults(product):
+    """Use the same numeric tokens in the generated header and component builds."""
+    return (
+        ("PRODUCT_VOICE_CONTROL", str(int(product["interaction"]["voice_control"]))),
+        ("PRODUCT_RING_TIMEOUT_S", str(product.get("arbitration", {}).get("ring_timeout_s", 0))),
+    )
+
+
+def compile_defaults(defaults):
+    flags = " ".join(f"XIAOTAI_{name}={value}" for name, value in defaults)
+    return [
+        "if(NOT CMAKE_SCRIPT_MODE_FILE AND NOT CMAKE_BUILD_EARLY_EXPANSION)",
+        f"    add_compile_definitions({flags})",
+        "endif()",
+    ]
 
 
 def components(product):
