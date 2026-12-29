@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """tools/firmware/app_only_flash.py: the printed command writes only the app slot,
 and with --board-partition-table only where the board's own table holds it."""
+import ast
 import contextlib
 import hashlib
 import io
@@ -66,6 +67,41 @@ def boot(flash, at, slots):
 def replace(rows, label, **fields):
     keys = ("name", "kind", "subtype", "offset", "size")
     return [tuple(fields.get(k, v) for k, v in zip(keys, row)) if row[0] == label else row for row in rows]
+
+
+class DeclaredPartitions(unittest.TestCase):
+    def test_dual_slot_csv_preserves_exact_lf_bytes(self):
+        for section, tables in (("s3", product_build.S3_PARTITIONS), ("p4", product_build.P4_PARTITIONS)):
+            for layout, table in tables.items():
+                with self.subTest(section=section, layout=layout), tempfile.TemporaryDirectory() as tmp:
+                    board = {"wiring": {section: {"partition_layout": layout}}}
+                    self.assertTrue(product_build.write_declared_partitions(Path(tmp), board))
+                    data = (Path(tmp) / "partitions.csv").read_bytes()
+                    self.assertEqual(data, table.encode("ascii"))
+                    self.assertNotIn(b"\r", data)
+                    self.assertTrue(data.endswith(b"\n"))
+
+    def test_single_slot_table_is_not_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "partitions.csv"
+            original = b"factory,app,factory,0x10000,0x700000\r\n"
+            path.write_bytes(original)
+            self.assertFalse(product_build.write_declared_partitions(Path(tmp), {"wiring": {}}))
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_project_module_python39_compatibility(self):
+        source = ROOT / "tools/firmware/platforms/esp_idf_project.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"), feature_version=(3, 9))
+        postponed = any(isinstance(node, ast.ImportFrom) and node.module == "__future__"
+                        and any(name.name == "annotations" for name in node.names) for node in tree.body)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "write_text":
+                self.assertNotIn("newline", [kw.arg for kw in node.keywords], f"write_text at line {node.lineno}")
+            if not postponed:
+                annotation = getattr(node, "annotation", None) or getattr(node, "returns", None)
+                if annotation:
+                    self.assertFalse(any(isinstance(op, ast.BitOr) for op in ast.walk(annotation)),
+                                     f"evaluated union at line {node.lineno}")
 
 
 class AppOnlyFlash(unittest.TestCase):
