@@ -30,6 +30,8 @@
 #endif
 #define LIVE_KEY_SELFTEST_POLLS 20U
 #define LIVE_TOUCH_POLL_MS 30U
+#define LIVE_COMBINED_TOUCH_POLL_MS 20U
+#define LIVE_COMBINED_TOUCH_RETRY_MS 5U
 #define LIVE_TOUCH_STACK_BYTES 3072U
 #define LIVE_TOUCH_TASK_PRIORITY 3U
 
@@ -448,6 +450,9 @@ static void legacy_touch_sampler_task(void *arg)
 {
     const xiaotai_display_t *display = (const xiaotai_display_t *)arg;
     while (!atomic_load_explicit(&s_touch_stop, memory_order_acquire)) {
+        /* A strip in progress is not a sample. Yield briefly and retry
+         * without overwriting the snapshot or overlapping part calls. */
+        uint32_t wait_ms = LIVE_COMBINED_TOUCH_RETRY_MS;
         if (!atomic_exchange_explicit(&s_display_busy, true, memory_order_acquire)) {
             xiaotai_touch_point_t point = {0};
             size_t count = 0U;
@@ -458,8 +463,9 @@ static void legacy_touch_sampler_task(void *arg)
                 rotate_legacy_touch(&display->desc, &point);
             }
             publish_touch_result(err, &point, count);
+            wait_ms = err == XIAOTAI_OK ? LIVE_COMBINED_TOUCH_POLL_MS : LIVE_TOUCH_POLL_MS;
         }
-        (void)xiaotai_task_wait_notify(LIVE_TOUCH_POLL_MS);
+        (void)xiaotai_task_wait_notify(wait_ms);
     }
     atomic_store_explicit(&s_touch_running, false, memory_order_release);
     xiaotai_task_exit();
