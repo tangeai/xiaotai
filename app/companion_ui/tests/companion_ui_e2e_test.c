@@ -5,7 +5,7 @@
  *   2. Deterministic RGB888 pixel rendering across all target resolutions:
  *        - 320x240 RGB565 (lcd320, 18 px body font)
  *        - 800x480 and 1024x600 RGB565 (lcd480)
- *        - 360x360 and 368x448 RGB565 (compact, 26/18 px AMOLED)
+ *        - 360x360, 368x448 and 480x480 RGB565 (compact, 26/18 px AMOLED)
  *        - 128x64  MONO1_VLSB (test FRAME backend)
  *   3. Product rules: binding server exp countdown & BIND_REPLAY_CODE,
  *      active call mic button wording ("麦克风已开"/"麦克风已关"),
@@ -1750,6 +1750,7 @@ int main(void)
     use_panel = false;
     verify_7_page_groups_on_resolution(368U, 448U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "compact", true, false);
     verify_7_page_groups_on_resolution(360U, 360U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "compact", true, false);
+    verify_7_page_groups_on_resolution(480U, 480U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "compact", true, true);
 #endif
     verify_7_page_groups_on_resolution(128U, 64U, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, "test_frame", false, false);
     const int64_t mem_after_4res = xiaotai_mem_host_outstanding();

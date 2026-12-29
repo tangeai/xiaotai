@@ -14,7 +14,8 @@
   "tier": "T2",
   "status": "bring-up",
   "peripherals": {
-    "display": {"presence": "required", "kind": "color-lcd", "part": "CO5300", "width": 480, "height": 480, "color_bits": 16},
+    "display": {"presence": "required", "kind": "color-lcd", "part": "CO5300", "width": 480, "height": 480,
+                "color_bits": 16, "full_ui_capable": true},
     "touch": {"presence": "required", "part": "CST9217/CST9220"},
     "microphone": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
     "speaker": {"presence": "required", "part": "ES8311", "sample_rate_hz": 16000, "channels": 2},
