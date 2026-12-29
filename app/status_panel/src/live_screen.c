@@ -898,6 +898,14 @@ static xiaotai_err_t end_by_key(uint8_t action, uint64_t generation, xiaotai_key
 }
 #endif
 
+#if XIAOTAI_FEATURE_WECHAT
+static xiaotai_err_t dial_wechat(const xiaotai_ui_snapshot_t *snap, bool *acted)
+{
+    if (snap->contacts_generation == 0U) return XIAOTAI_OK;
+    return post_with_acted(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap->contacts_generation, 0U, 0U, acted);
+}
+#endif
+
 static xiaotai_err_t dispatch_gesture_event(const xiaotai_ui_snapshot_t *snap, xiaotai_key_ctx_t ctx,
                                             const xiaotai_key_gesture_event_t *ev, bool *acted)
 {
@@ -975,9 +983,8 @@ static xiaotai_err_t dispatch_gesture_event(const xiaotai_ui_snapshot_t *snap, x
                 return end_by_key(XIAOTAI_UI_HANGUP, snap->call.generation, ev->key, acted);
             }
 #if XIAOTAI_FEATURE_WECHAT
-        } else if (ctx == XIAOTAI_KEY_CTX_IDLE && ev->kind == XIAOTAI_KEY_GESTURE_SHORT &&
-                   snap->contacts_generation != 0U) {
-            return post_with_acted(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap->contacts_generation, 0U, 0U, acted);
+        } else if (ctx == XIAOTAI_KEY_CTX_IDLE && ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
+            return dial_wechat(snap, acted);
 #endif
         }
         return XIAOTAI_OK;
@@ -1028,6 +1035,11 @@ static xiaotai_err_t dispatch_gesture_event(const xiaotai_ui_snapshot_t *snap, x
             break;
 #endif
         case XIAOTAI_KEY_CTX_IDLE:
+#if XIAOTAI_FEATURE_WECHAT
+            if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE && !(s_ui_display.declared_keys & XIAOTAI_LIVE_KEY_CAP_CALL)) {
+                return dial_wechat(snap, acted);
+            }
+#endif
 #if XIAOTAI_FEATURE_ROOM
             if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE) {
                 return post_with_acted(XIAOTAI_UI_ROOM_JOIN_ASSIGNED, 0U, 0U, 0U, acted);
