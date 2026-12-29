@@ -156,6 +156,17 @@ static int pcm(int16_t *p, size_t cap, xt_audio_meta_t *info, int detect, int ti
     for (int i = 0; i < 320; ++i) p[i] = ((i + block) % 40 > 20) ? 17000 : -17000;
     return 0;
 }
+#ifdef TEST_PLAYOUT_CLOCK
+static atomic_uint playout_ms;
+static int16_t rendered[4][320];
+
+int64_t __real_xiaotai_time_us(void);
+int64_t __wrap_xiaotai_time_us(void)
+{
+    unsigned now = playout_ms;
+    return now ? (int64_t)now * 1000 : __real_xiaotai_time_us();
+}
+#endif
 static int play(const int16_t *p, unsigned n, int gain, int ms)
 {
     (void)gain;
@@ -165,6 +176,13 @@ static int play(const int16_t *p, unsigned n, int gain, int ms)
         for (int i = 0; i < 2000 && hold_write; ++i) xiaotai_delay_ms(1);
         assert(!hold_write);
     }
+#ifdef TEST_PLAYOUT_CLOCK
+    if (playout_ms) {
+        unsigned at = writes;
+        assert(at < 4 && n == 320);
+        memcpy(rendered[at], p, sizeof rendered[at]);
+    }
+#endif
     if (check_gap) {
         /* The 16 kHz test WAV has two samples. During a downlink gap the
          * speaker receives those at half amplitude, then 700 ms of zeros. */
@@ -376,6 +394,97 @@ static void camera_loss(void)
     camera_step = 0;
     puts("stream: a consumed camera error drops dependent pictures until a fresh key");
 }
+
+#ifdef TEST_PLAYOUT_CLOCK
+/* Wait only for the worker to return its loans, without advancing the DAC
+ * clock. Observe the public progress result separately from this barrier. */
+static void wait_accepted(unsigned count)
+{
+    media_session_t *session;
+    assert(!xt_stream_lock(&session) && session);
+    Stream *io = session->stream;
+    media_unlock();
+    for (int i = 0; i < 1000; ++i) {
+        if ((unsigned)writes == count && !atomic_load(&io->rx.samples) && !atomic_load(&io->playing)) return;
+        xiaotai_delay_ms(2);
+    }
+    assert(!"playback worker did not retire the expected frames");
+}
+
+static void playback_tail(void)
+{
+    const uint64_t g = 1;
+    const xiaotai_media_audio_pair_t fixed = {XIAOTAI_AUDIO_UP_ALAW_16K, XIAOTAI_AUDIO_DOWN_OPUS_16K};
+    playout_ms = 1000;
+    assert(!xiaotai_media_set_output(100, false));
+    assert(!xiaotai_media_prepare_audio_profile(g, &duplex, XIAOTAI_PLAYBACK_BURST, XIAOTAI_H264_LIVE, fixed));
+    assert(!xiaotai_media_set_inputs(g, true, XIAOTAI_MEDIA_CAMERA_OFF));
+    assert(!xiaotai_media_start(g));
+    expected_generation = g;
+    xiaotai_media_frame_t up = take(false);
+    assert(up.format == XIAOTAI_FRAME_ALAW_16K && up.size == 320);
+    for (size_t i = 0; i < up.size; ++i) assert(up.data[i] == 0xd5);
+    assert(!progress(g, false));
+
+    int error;
+    OpusEncoder *enc = opus_encoder_create(16000, 1, OPUS_APPLICATION_VOIP, &error);
+    assert(enc && error == OPUS_OK);
+    OpusDecoder *ref = opus_decoder_create(16000, 1, &error);
+    assert(ref && error == OPUS_OK);
+    int16_t expected[4][320];
+    uint8_t bytes[4][320];
+    xiaotai_media_frame_t frames[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        int16_t pcm[320];
+        for (unsigned j = 0; j < 320; ++j) pcm[j] = (j / (8 + 3 * i)) % 2 ? 8000 : -8000;
+        int n = opus_encode(enc, pcm, 320, bytes[i], sizeof bytes[i]);
+        assert(n > 0 && opus_decode(ref, bytes[i], n, expected[i], 320, 0) == 320);
+        if (i) assert(memcmp(expected[i - 1], expected[i], sizeof expected[i]));
+        frames[i] = (xiaotai_media_frame_t){.format = XIAOTAI_FRAME_OPUS_16K, .data = bytes[i],
+                                           .size = (size_t)n, .timestamp_ms = 20 * i};
+    }
+    opus_decoder_destroy(ref);
+    opus_encoder_destroy(enc);
+
+    /* One write in flight and a second packet still queued at end. */
+    hold_write = true;
+    assert(xiaotai_media_submit(g, &frames[0]) == XIAOTAI_FRAME_OK);
+    assert(xiaotai_media_submit(g, &frames[1]) == XIAOTAI_FRAME_OK);
+    assert(!progress(g, true));
+    for (int i = 0; i < 500 && !writing; ++i) xiaotai_delay_ms(2);
+    assert(writing && !writes);
+
+    /* Re-sealing after a late packet must preserve both predecessors. */
+    assert(xiaotai_media_submit(g, &frames[2]) == XIAOTAI_FRAME_OK);
+    assert(!progress(g, true));
+    hold_write = false;
+    wait_accepted(3);
+    assert(!memcmp(rendered, expected, 3 * sizeof expected[0]));
+    playout_ms = 1059;
+    assert(!progress(g, false));
+    playout_ms = 1060;
+    assert(progress(g, false));
+
+    assert(xiaotai_media_submit(g, &frames[3]) == XIAOTAI_FRAME_OK);
+    /* Packet four arrived after drain. Let the burst prebuffer expire and
+     * play the last sample. No end from the previous burst may survive. */
+    assert(!progress(g, false));
+    playout_ms = 2060;
+    wait_accepted(4);
+    assert(!memcmp(rendered[3], expected[3], sizeof expected[3]));
+    playout_ms = 2080;
+    assert(!progress(g, false));
+    assert(progress(g, true));
+    up = take(false);
+    assert(up.size == 320 && up.data[0] == 0xd5);
+    assert(!xiaotai_media_set_inputs(g, false, XIAOTAI_MEDIA_CAMERA_OFF));
+    up = take(false);
+    assert(up.size == 320 && up.data[0] != 0xd5);
+    assert(!xiaotai_media_stop(g, 0));
+    assert(opens == closes);
+    puts("stream: queued Opus order, last playout tick and late admission after drain passed");
+}
+#endif
 
 static void fixed_audio(void)
 {
@@ -891,6 +1000,12 @@ bool __wrap_xiaotai_signal_take(xiaotai_signal_t *sig, uint32_t ms)
 int main(int argc, char **argv)
 {
     assert(!xiaotai_hal_init());
+#ifdef TEST_PLAYOUT_CLOCK
+    if (argc == 2 && !strcmp(argv[1], "tail")) {
+        playback_tail();
+        return 0;
+    }
+#endif
 #ifdef TEST_CAMERA_WAKE
     if (argc == 2 && (!strcmp(argv[1], "unmute_first") || !strcmp(argv[1], "hangup_first"))) {
         unmute_hangup(!strcmp(argv[1], "hangup_first"));
