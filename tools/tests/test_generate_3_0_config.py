@@ -244,7 +244,7 @@ class PolicyGenerationTest(unittest.TestCase):
             """,
         }
         common = r"""
-            assert(b.discovery_url == NULL);
+            assert(b.discovery_url && !strcmp(b.discovery_url, "http://ep-open.tangeopen.com/services"));
             assert(c.has_ring_timeout_s && !n.dns_servers && !n.dns_server_count);
             assert(i.rescue_key.hold_ms == 10000);
             #define CHECK_KEY(idx, s, k, a) do { \

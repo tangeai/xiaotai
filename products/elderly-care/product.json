@@ -49,6 +49,7 @@
     "display_name": "暖心看护",
     "ap_ssid_prefix": "CareHub-",
     "bind_base_url": "https://xiaotai.chat",
+    "discovery_url": "http://ep-open.tangeopen.com/services",
     "portal": {
       "title": "暖心看护 Wi-Fi 配网",
       "subtitle": "连接网络，开启远程看护服务",

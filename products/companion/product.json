@@ -44,6 +44,7 @@
     "display_name": "小钛",
     "ap_ssid_prefix": "XiaoTai-",
     "bind_base_url": "https://xiaotai.chat",
+    "discovery_url": "http://ep-open.tangeopen.com/services",
     "portal": {
       "title": "小钛 Wi-Fi 配网",
       "subtitle": "连接网络，让小钛上线",
