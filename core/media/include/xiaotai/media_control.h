@@ -180,7 +180,7 @@ typedef struct {
 xiaotai_media_status_t xiaotai_media_get_diagnostics(uint64_t generation, xiaotai_media_diagnostics_t *out);
 
 /* Control task, once per prepared camera generation before start.
- * Borrow a distinct naturally aligned uint32_t until stop is confirmed.
+ * Borrow a distinct naturally aligned uint32_t until media stop confirmation.
  * Only sequentially consistent atomic access: pending 0, open 1, revoked 2
  * (terminal). Zero generation, null or misaligned pointer: INVALID. Wrong
  * generation, phase, duplicate bind or nonpending word: STATE. No bounded
@@ -196,8 +196,8 @@ xiaotai_media_status_t xiaotai_media_bind_camera_permit(uint64_t generation, uin
 /* Nonblocking control-task poll for the bound generation. INVALID for zero,
  * STATE for unknown, BUSY while pending, IO if shutdown cannot be proven.
  * OK only after stop, sensor and DMA quiescence, queue discard, loan and
- * callback drain and final permit release. Retain OK until next bind.
- * A repeated stop returning OK alone does not certify hardware quiescence. */
+ * callback drain and release of the media pipeline's permit reference.
+ * Retain OK until next bind. Repeated stop alone cannot prove quiescence. */
 xiaotai_media_status_t xiaotai_media_camera_stop_confirmed(uint64_t generation);
 
 /* Prepared -> running. Reset filters, open selected paths and enable frame

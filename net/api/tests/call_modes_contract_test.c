@@ -54,7 +54,7 @@ CHECK(XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN == 0 && XIAOTAI_CLOUD_SERVICE_VOIP_AUD
       "missing or unknown WeChat room type is audio only");
 CHECK(XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY == 1 && XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV == 2 &&
       XIAOTAI_CLOUD_SERVICE_VOIP_RECVONLY == 3,
-      "only 1..3 are video directions, reject unmatched video without voice fallback");
+      "preserve video direction IDs for SENDONLY, SENDRECV and RECVONLY");
 
 #ifdef __cplusplus
 // Absent video declaration defaults to audio and absent codecs grant no direction.

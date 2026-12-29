@@ -72,7 +72,7 @@ typedef struct {
         xiaotai_cloud_service_session *s, uint64_t generation, uint64_t revision,
         uint16_t index, xiaotai_cloud_service_room_member *out);
     xiaotai_err_t (*online_generation)(xiaotai_cloud_service_session *s, uint64_t *out_generation);
-    /* 与 cloud_service 同名裁决同约定。仅微信视频上行需要，缺失时禁止开摄。
+    /* 与 cloud_service 同名裁决同约定。缺失时不支持可撤销许可的上行启动。
      * 新增回调使 ops_version 后移，提供方、消费者及静态库须一起重编。 */
     xiaotai_err_t (*try_commit_voip_camera)(
         xiaotai_cloud_service_session *s,
