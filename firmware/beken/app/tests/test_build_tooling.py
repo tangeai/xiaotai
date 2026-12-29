@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Host tests for firmware/beken/app/tools/build.sh and render_kconfig.py."""
+"""Host tests for Beken build scripts and Armino component assembly."""
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,87 @@ import render_kconfig  # noqa: E402
 
 
 class BekenSharedBuildToolingTests(unittest.TestCase):
+    def test_remote_control_has_one_definition_per_product_component(self) -> None:
+        # Check before CMake deduplicates identical -D flags in compile_commands.json.
+        for value, expected in ((None, []), ("0", ["0"]), ("OFF", ["0"]), ("ON", ["1"]), ("1", ["1"])):
+            with self.subTest(remote=value), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                script = root / "prepare.cmake"
+                script.write_text(
+                    'set(XIAOTAI_PRODUCT_NEEDS NETWORK)\n'
+                    f'include("{APP_DIR}/xiaotai_components.cmake")\n'
+                    f'xiaotai_beken_prepare_components("{REPO_DIR}" "{root}")\n',
+                    encoding="utf-8",
+                )
+                opts = [] if value is None else [f"-DXIAOTAI_FEATURE_REMOTE_CONTROL={value}"]
+                subprocess.run(["cmake", *opts, "-P", str(script)], cwd=root, check=True)
+                wrappers = root / "xiaotai_components"
+                for name in ("api", "cloud", "desk", "status_panel"):
+                    body = (wrappers / f"xiaotai_{name}/CMakeLists.txt").read_text(encoding="utf-8")
+                    flags = re.findall(r"\bXIAOTAI_FEATURE_REMOTE_CONTROL=(\w+)", body)
+                    self.assertEqual(flags, expected, name)
+
+    def test_panel_and_keys_use_private_policy_only_when_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            gen = root / "generated policy"
+            build = root / "build"
+            subprocess.run([
+                sys.executable, str(REPO_DIR / "tools/generate_3_0_config.py"),
+                "--board", str(REPO_DIR / "boards/lckfb/bk7258/board.json"),
+                "--product", str(REPO_DIR / "products/companion/product.json"), "--out", str(gen),
+            ], check=True, stdout=subprocess.PIPE)
+            # Reuse the SDK stand-in for early expansion and real target creation.
+            (root / "CMakeLists.txt").write_text(
+                'cmake_minimum_required(VERSION 3.18)\n'
+                'project(panel_probe C)\n'
+                f'include("{REPO_DIR}/firmware/esp-idf/app/tests/project.cmake")\n'
+                f'include("{gen}/xiaotai_3_0.cmake")\n'
+                f'include("{APP_DIR}/xiaotai_components.cmake")\n'
+                f'xiaotai_beken_prepare_components("{REPO_DIR}" "{gen}")\n'
+                'set(XIAOTAI_COMPONENTS xiaotai_status_panel xiaotai_hal xiaotai_rtc)\n'
+                'probe_components()\n'
+                'add_library(consumer STATIC consumer.c)\n'
+                'target_link_libraries(consumer PRIVATE xiaotai_status_panel)\n',
+                encoding="utf-8",
+            )
+            (root / "consumer.c").touch()
+            policy = gen / "xiaotai_product_policy_gen.h"
+            selected = build / "build-xiaotai_status_panel/policy/xiaotai_selected_policy.h"
+            # Reconfigure in place to catch accidental reuse of a stale private copy.
+            for present in (True, False):
+                if not present:
+                    policy.unlink()
+                subprocess.run(["cmake", "-S", str(root), "-B", str(build),
+                                "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"], check=True, stdout=subprocess.PIPE)
+                entries = json.loads((build / "compile_commands.json").read_text(encoding="utf-8"))
+                commands = {Path(c["file"]).name: c for c in entries}
+                for src in ("hal.c", "rtc_session.c", "consumer.c"):
+                    args = shlex.split(commands[src]["command"])
+                    self.assertNotIn("XIAOTAI_BRANDING_POLICY_HEADER", commands[src]["command"], src)
+                    self.assertNotIn(f"-I{selected.parent}", args, src)
+                    if src != "hal.c":  # HAL already needs the generated board table.
+                        self.assertNotIn(f"-I{gen}", args, src)
+                for src, header in (("live_screen.c", policy), ("key_gesture.c", selected)):
+                    with self.subTest(source=src, present=present):
+                        flags = shlex.split(commands[src]["command"])
+                        if src == "live_screen.c":
+                            branding = [a for a in flags if a.startswith("-DXIAOTAI_BRANDING_POLICY_HEADER")]
+                            expected = [f'-DXIAOTAI_BRANDING_POLICY_HEADER="{policy}"'] if present else []
+                            self.assertEqual(branding, expected)
+                        else:
+                            self.assertEqual(f"-I{selected.parent}" in flags, present)
+                            self.assertEqual(f"-I{gen}" in flags, present)
+                            if present:
+                                self.assertEqual(selected.read_bytes(), policy.read_bytes())
+                        # __has_include can silently fall back, so check actual compiler dependencies.
+                        deps = root / f"{src}.d"
+                        subprocess.run([
+                            *flags, f"-I{REPO_DIR}/common/framework/include", f"-I{REPO_DIR}/port/include",
+                            f"-I{REPO_DIR}/port/host/include", "-std=c11", "-MMD", "-MF", str(deps),
+                        ], cwd=commands[src]["directory"], check=True)
+                        self.assertEqual(header.name in deps.read_text(encoding="utf-8"), present)
+
     def test_playout_invalidates_cached_build(self) -> None:
         def signature(mode: str) -> str:
             with patch.dict("os.environ", {"XIAOTAI_DEVICE_PLAYOUT": mode}):

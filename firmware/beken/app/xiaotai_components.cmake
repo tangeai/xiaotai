@@ -72,10 +72,6 @@ function(xiaotai_beken_prepare_components repo_root gen_dir)
         list(APPEND _feature_defs "XIAOTAI_FEATURE_${feature}=${XIAOTAI_FEATURE_${feature}}")
     endforeach()
 
-    if(XIAOTAI_FEATURE_REMOTE_CONTROL)
-        list(APPEND _feature_defs "XIAOTAI_FEATURE_REMOTE_CONTROL=1")
-    endif()
-
     # Detect dual-eye display geometry strictly from generated board facts
     # (xiaotai_sdk_managed.h) — never from product or interaction profile names.
     set(dual_eyes_def 0)
@@ -449,6 +445,16 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         XIAOTAI_STATUS_PANEL_CJK=${cjk_def}
         XIAOTAI_DUAL_EYES=${dual_eyes_def}
     )
+    # This component builds both live_screen.c and ui_core's key_gesture.c.
+    set(branding_header \"${gen_dir}/xiaotai_product_policy_gen.h\")
+    if(EXISTS \"\${branding_header}\")
+        target_compile_definitions(\${COMPONENT_LIB} PRIVATE
+            XIAOTAI_BRANDING_POLICY_HEADER=\"\${branding_header}\")
+        configure_file(\"\${branding_header}\"
+            \"\${CMAKE_CURRENT_BINARY_DIR}/policy/xiaotai_selected_policy.h\" COPYONLY)
+        target_include_directories(\${COMPONENT_LIB} PRIVATE
+            \"\${CMAKE_CURRENT_BINARY_DIR}/policy\" \"${gen_dir}\")
+    endif()
 endif()")
 
     _xt_prefix(_srcs "${repo_root}/app/desk_console"
