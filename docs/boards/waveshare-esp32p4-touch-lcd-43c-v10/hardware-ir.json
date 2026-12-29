@@ -34,25 +34,25 @@
     {
       "id": "product-docs",
       "kind": "product-contract",
-      "location": "../../../../docs/product/PRODUCT_REQUIREMENTS.md",
+      "location": "../../product/PRODUCT_REQUIREMENTS.md",
       "revision": "小钛桌面 AI 机器人 V2.2（docs/product/README.md / PRODUCT_REQUIREMENTS.md / ROOM_REQUIREMENTS.md）"
     },
     {
       "id": "lckfb-reference",
       "kind": "reference-project",
-      "location": "../../esp32s3/lckfb-esp32s3-xiaotai",
+      "location": "../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai",
       "revision": "ES7210 TDM MIC1+MIC3 回采 AEC 参考实现（S3 板实测通过）"
     },
     {
       "id": "kit-src",
       "kind": "reference-code",
-      "location": "../../../../../tirtc-device-builder/kit-src",
+      "location": ".references/tirtc-device-builder/kit-src",
       "revision": "tirtc-device-builder 0.10.0（commit a9c93e1）；device-sim-p4 为 1.4.0 快照，P4 SDK 2.5.0 基线 9b4e35c7…"
     },
     {
       "id": "server-example",
       "kind": "platform-contract",
-      "location": "../../../../../tirtc-server-example",
+      "location": ".references/tirtc-server-example",
       "revision": "commit adba29c（device-call.md / device-voip.md / api-reference.md）"
     },
     {
@@ -85,7 +85,7 @@
     "tirtc": {
       "platform": "espressif-esp32p4",
       "version": "2.6.3",
-      "sdk_path": "../../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1",
+      "sdk_path": "../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1",
       "build_contract": "manifest/build-contract.env",
       "archive_sha256": "6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d"
     },
