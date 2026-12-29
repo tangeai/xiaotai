@@ -296,6 +296,11 @@ static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
 
 static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_signal *sig)
 {
+    /* A peer answer can overtake the owner job that publishes the dial room.
+     * Drain in dispatch order before taking live_lock: RTC startup may reenter. */
+    live_sess_flush_pending_ai_fail_owner();
+    live_sess_flush_pending_ai_handoff_owner();
+    live_sess_flush_pending_ai_handoff_target_owner();
     live_sess_flush_pending_view_io_owner();
 
     live_lock_acquire();

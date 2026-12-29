@@ -7119,6 +7119,14 @@ static uint64_t ai313_start_active_ai(void)
     return g_cloud.last_rtc_gen;
 }
 
+static void ai313_timeout_call(uint64_t rtc)
+{
+    g_cloud.rtc_cmd_err = XIAOTAI_ERR_TIMEOUT;
+    feed_ai(rtc,
+            "{\"jsonrpc\":\"2.0\",\"id\":\"late\",\"method\":\"device_action\","
+            "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
+}
+
 static void test_issue_313_ai_voice_control(void)
 {
     /* An executing command can still succeed after the wait expires.
@@ -7126,10 +7134,7 @@ static void test_issue_313_ai_voice_control(void)
     ai313_setup(false);
     const uint64_t expired = ai313_start_active_ai();
     atomic_store(&held_audio_gen, 0);
-    g_cloud.rtc_cmd_err = XIAOTAI_ERR_TIMEOUT;
-    feed_ai(expired,
-            "{\"jsonrpc\":\"2.0\",\"id\":\"late\",\"method\":\"device_action\","
-            "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"contact_name\":\"客厅\"}}}");
+    ai313_timeout_call(expired);
     settle();
     assert(atomic_load(&held_audio_gen) == expired);
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_IDLE && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
@@ -10668,6 +10673,118 @@ static void test_device_call_video_profiles(void)
 }
 
 #include "remote_unbind_test.inc"
+
+typedef struct {
+    ai_delivery_t delivery;
+    xiaotai_cloud_service_call_signal answer;
+} fast_answer_t;
+
+/* Keep the owner in this job while the real dial worker finishes. A rejected
+ * completion post leaves READY, a successful one queues behind this signal. */
+static void fast_answer_owner(void *ctx)
+{
+    const fast_answer_t *test = ctx;
+    xiaotai_signal_give(&view_resume);
+    assert(wait_until(dial_result_queued, 1000));
+    atomic_store(&s_fail_worker_run, false);
+    live_lock_acquire();
+    assert(g_live.ai.target == test->delivery && !g_live.call_room[0]);
+    assert(g_live.ai.handoff_target_biz_gen == live_snap_locked()->call.generation);
+    assert(live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING);
+    live_lock_release();
+    assert(!xiaotai_live_feed_call_signal(&test->answer));
+}
+
+static bool dial_connected(void) { return snap_now().call.cloud_connected; }
+
+enum answer_case { MATCHING_ANSWER, STALE_ONLINE, WRONG_ROOM, FAILED_DIAL };
+
+static void test_fast_video_answer(ai_delivery_t delivery, enum answer_case scenario)
+{
+    boot_env(5000, 5000);
+    if (scenario == STALE_ONLINE) assert(!xiaotai_live_set_online(true, 2));
+    test_caps = (xiaotai_media_video_capabilities_t){
+        .up_mask = 1U << XIAOTAI_VIDEO_H264, .down_mask = 1U << XIAOTAI_VIDEO_MJPEG,
+        .duplex_mask = 2, .screen_width = 320, .screen_height = 240};
+    install_extensions(&g_cloud);
+    fast_answer_t test = {delivery, device_video_answer()};
+    if (scenario == WRONG_ROOM) live_copy_utf8(test.answer.room_id, sizeof test.answer.room_id, "out-room-10");
+    if (scenario == FAILED_DIAL) g_cloud.call_request_err = XIAOTAI_FAIL;
+    assert(!xiaotai_signal_init(&view_entered));
+    assert(!xiaotai_signal_init(&view_resume));
+    pause_at = CALL_REQUEST;
+    post_owner(XIAOTAI_UI_VIDEO_DIAL, snap_now().contacts_generation);
+    assert(xiaotai_signal_take(&view_entered, 1000));
+    const uint64_t gen = snap_now().call.generation;
+    s_test_main_tid = pthread_self();
+    atomic_store(&s_fail_worker_run, delivery == AI_READY);
+    assert(!xiaotai_run(fast_answer_owner, &test));
+    assert(wait_until(scenario == FAILED_DIAL ? dial_failed : dial_connected, 1000));
+    settle();
+    pause_at = VIEW_NONE;
+    xiaotai_signal_deinit(&view_entered);
+    xiaotai_signal_deinit(&view_resume);
+    if (scenario == FAILED_DIAL) {
+        assert(call_idle() && !g_cloud.rtc_start_calls && !g_media.start_calls && xiaotai_lease_idle());
+        return;
+    }
+    assert(g_cloud.rtc_start_calls == 1);
+    if (scenario != MATCHING_ANSWER) {
+        feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
+        assert(call_dialing() && !g_media.start_calls && !sub_video);
+        xiaotai_cloud_service_call_signal answer = device_video_answer();
+        if (scenario == STALE_ONLINE) answer.online_generation = 2;
+        assert(!xiaotai_live_feed_call_signal(&answer));
+    }
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
+    const xiaotai_ui_snapshot_t s = snap_now();
+    if (s.call.state == XIAOTAI_UI_CALL_DIALING)
+        fprintf(stderr, "%s: video call still DIALING after answer and RTC confirmation\n",
+                delivery == AI_READY ? "AI_READY" : "AI_QUEUED");
+    assert(s.call.generation == gen && s.call.state == XIAOTAI_UI_CALL_TALKING);
+    assert(s.call.video_dir == XIAOTAI_UI_CALL_VIDEO_SENDRECV && sub_video == 11);
+    live_lock_acquire();
+    assert(g_live.ai.target == AI_EMPTY && !strcmp(g_live.call_room, "out-room-1"));
+    live_lock_release();
+    closed_event(g_cloud.last_rtc_gen);
+}
+
+static bool handoff_failure_pending(void)
+{
+    live_lock_acquire();
+    const bool pending = g_live.ai.failure == AI_FAIL_STOP_RTC;
+    live_lock_release();
+    return pending;
+}
+
+static void signal_during_failed_handoff(void *ctx)
+{
+    xiaotai_signal_give(&g_ai313_release);
+    assert(wait_until(handoff_failure_pending, 1000));
+    assert(!xiaotai_live_feed_call_signal(ctx));
+    /* Check before the queued failure job can hide a missed flush. */
+    const xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.ai.state == XIAOTAI_UI_SESSION_IDLE && s.call.state == XIAOTAI_UI_CALL_IDLE);
+}
+
+static void test_failed_handoff_signal(xiaotai_cloud_service_signal_kind kind)
+{
+    ai313_setup(false);
+    const uint64_t rtc = ai313_start_active_ai();
+    assert(!xiaotai_signal_init(&g_ai313_entered));
+    assert(!xiaotai_signal_init(&g_ai313_release));
+    g_ai313_pause_handoff_cmd = true;
+    ai313_timeout_call(rtc);
+    assert(xiaotai_signal_take(&g_ai313_entered, 1000));
+    xiaotai_cloud_service_call_signal sig = device_video_answer();
+    sig.kind = kind;
+    assert(!xiaotai_run(signal_during_failed_handoff, &sig));
+    settle();
+    assert(call_idle() && !g_cloud.last_dial_peer[0] && !snap_now().recent_calls_count && xiaotai_lease_idle());
+    xiaotai_signal_deinit(&g_ai313_entered);
+    xiaotai_signal_deinit(&g_ai313_release);
+}
+
 #ifdef TEST_PRODUCT_POLICY
 #include "product_policy_test.inc"
 #endif
@@ -10761,6 +10878,13 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reset_rollback")) test_view_reset(VIEW_ROLLBACK);
     if (!only || !strcmp(only, "reset_drain")) test_drain_reset(VIEW_DRAIN);
     if (only && !strcmp(only, "call_http")) {
+        test_fast_video_answer(AI_QUEUED, MATCHING_ANSWER);
+        test_fast_video_answer(AI_READY, MATCHING_ANSWER);
+        test_fast_video_answer(AI_READY, STALE_ONLINE);
+        test_fast_video_answer(AI_QUEUED, WRONG_ROOM);
+        test_fast_video_answer(AI_QUEUED, FAILED_DIAL);
+        test_failed_handoff_signal(XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED);
+        test_failed_handoff_signal(XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL);
         test_device_terminals();
         test_early_device_terminal();
         test_call_http_races();
