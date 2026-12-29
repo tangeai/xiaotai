@@ -25,6 +25,6 @@ typedef struct {
 audio_record_t *audio_record_create(audio_record_type_t type, audio_record_cfg_t *cfg);
 bk_err_t audio_record_open(audio_record_t *rec);
 bk_err_t audio_record_close(audio_record_t *rec);
-int audio_record_read_data(audio_record_t *rec, char *buf, uint32_t size);
+bk_err_t audio_record_read_data(audio_record_t *rec, char *buf, uint32_t size);
 bk_err_t audio_record_control(audio_record_t *rec, audio_record_ctl_t ctl);
 bk_err_t audio_record_destroy(audio_record_t *rec);

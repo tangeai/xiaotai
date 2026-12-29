@@ -21,6 +21,7 @@
 
 #include <audio_play.h>
 #include <audio_record.h>
+#include <task.h>
 #include <components/bk_camera_ctlr.h>
 #include <driver/gpio.h>
 #include <driver/h264.h>
@@ -137,6 +138,16 @@ static struct {
     uint32_t lcd_last_pixel_bytes;
 
     atomic_bool pcm_block_read;
+    atomic_bool pcm_interruptible;
+    atomic_bool pcm_aborted;
+    atomic_int pcm_aborts;
+    atomic_bool pcm_no_data;
+    atomic_bool pcm_read_error;
+    atomic_bool pcm_fail_resume;
+    atomic_bool pcm_block_destroy;
+    atomic_bool pcm_in_destroy;
+    atomic_int pcm_pauses;
+    atomic_int pcm_resumes;
     atomic_bool pcm_in_read;
     atomic_bool pcm_closed;
     atomic_int pcm_close_while_reading_faults;
@@ -623,17 +634,36 @@ bk_err_t audio_record_close(audio_record_t *rec)
     xiaotai_signal_give(&m.pcm_unblock_read);
     return BK_OK;
 }
-int audio_record_read_data(audio_record_t *rec, char *buf, uint32_t size)
+TaskHandle_t xTaskGetCurrentTaskHandle(void)
+{
+    return &s_rec;
+}
+
+BaseType_t xTaskAbortDelay(TaskHandle_t task)
+{
+    assert(task == &s_rec && !atomic_load(&m.pcm_in_destroy));
+    if (!atomic_load(&m.pcm_interruptible) || !atomic_load(&m.pcm_in_read)) return pdFALSE;
+    /* Miss the first interrupt as if the task has not blocked yet. */
+    if (atomic_fetch_add(&m.pcm_aborts, 1) == 0) return pdFALSE;
+    atomic_store(&m.pcm_aborted, true);
+    xiaotai_signal_give(&m.pcm_unblock_read);
+    return pdTRUE;
+}
+
+bk_err_t audio_record_read_data(audio_record_t *rec, char *buf, uint32_t size)
 {
     (void)rec;
     atomic_store_explicit(&m.pcm_in_read, true, memory_order_release);
     while (atomic_load_explicit(&m.pcm_block_read, memory_order_acquire) &&
+           !atomic_load(&m.pcm_aborted) &&
            !atomic_load_explicit(&m.pcm_closed, memory_order_acquire)) {
         (void)xiaotai_signal_take(&m.pcm_unblock_read, 10U);
     }
-    if (atomic_load_explicit(&m.pcm_closed, memory_order_acquire)) {
+    const bool no_data = atomic_load(&m.pcm_no_data);
+    if (atomic_exchange(&m.pcm_aborted, false) || no_data || atomic_load(&m.pcm_read_error) ||
+        atomic_load_explicit(&m.pcm_closed, memory_order_acquire)) {
         atomic_store_explicit(&m.pcm_in_read, false, memory_order_release);
-        return -1;
+        return no_data ? 0 : BK_FAIL;
     }
     const int seq = atomic_fetch_add_explicit(&m.pcm_read_seq, 1, memory_order_acq_rel) + 1;
     atomic_fetch_add_explicit(&m.pcm_reads, 1, memory_order_release);
@@ -642,11 +672,26 @@ int audio_record_read_data(audio_record_t *rec, char *buf, uint32_t size)
     xiaotai_delay_ms(1U);
     return (int)size;
 }
-bk_err_t audio_record_control(audio_record_t *rec, audio_record_ctl_t ctl) { (void)rec; (void)ctl; return BK_OK; }
+bk_err_t audio_record_control(audio_record_t *rec, audio_record_ctl_t ctl)
+{
+    assert(rec == &s_rec && !atomic_load(&m.pcm_in_read) && !atomic_load(&m.pcm_closed));
+    if (ctl == AUDIO_RECORD_PAUSE) {
+        atomic_fetch_add(&m.pcm_pauses, 1);
+    } else {
+        assert(ctl == AUDIO_RECORD_RESUME);
+        assert(atomic_fetch_add(&m.pcm_resumes, 1) < atomic_load(&m.pcm_pauses));
+        if (atomic_load(&m.pcm_fail_resume)) return BK_FAIL;
+        atomic_store(&m.pcm_block_read, false);
+    }
+    return BK_OK;
+}
 bk_err_t audio_record_destroy(audio_record_t *rec)
 {
     /* Mirrors real 398cab28 audio_record.c:93: destroy calls close internally. */
+    atomic_store(&m.pcm_in_destroy, true);
+    while (atomic_load(&m.pcm_block_destroy)) xiaotai_delay_ms(1U);
     (void)audio_record_close(rec);
+    atomic_store(&m.pcm_in_destroy, false);
     ++m.pcm_record_destroys;
     return BK_OK;
 }
@@ -1060,6 +1105,99 @@ static void test_gpio_irq_cb(void *ctx, uint32_t level, uint64_t timestamp_us)
     atomic_store_explicit(&s_gpio_last_level, level, memory_order_release);
     atomic_fetch_add_explicit(&s_gpio_irq_hits, 1, memory_order_release);
     xiaotai_signal_give(&s_gpio_irq_sig);
+}
+
+static void wait_for_pcm_read(void)
+{
+    for (unsigned i = 0; i < 500 && !atomic_load(&m.pcm_in_read); ++i) xiaotai_delay_ms(1U);
+    assert(atomic_load(&m.pcm_in_read));
+}
+
+static void test_pcm_stalls(void)
+{
+    const xiaotai_stream_ops_t *pcm = xiaotai_chip_query(XIAOTAI_CHIP_PCM)->ops;
+    xiaotai_stream_config_t cfg = {
+        .struct_size = sizeof(cfg), .mode = XIAOTAI_PCM_CAPTURE,
+        .format = XIAOTAI_FORMAT_S16LE, .rate_hz = 16000U, .channels = 1U,
+    };
+    xiaotai_stream_t *mic = NULL;
+    xiaotai_loan_t *loan = NULL;
+    xiaotai_buffer_t info = {.struct_size = sizeof(info)};
+    const uint8_t *data = NULL;
+    uint32_t align = 0;
+    assert(xiaotai_signal_init(&m.pcm_unblock_read) == XIAOTAI_OK);
+    atomic_store(&m.pcm_interruptible, true);
+    atomic_store(&m.pcm_block_read, true);
+    const int destroys = m.pcm_record_destroys;
+    assert(pcm->open(&cfg, &mic, &align) == XIAOTAI_OK);
+    wait_for_pcm_read();
+    const int64_t start = xiaotai_time_us();
+    assert(pcm->close(mic, 500U) == XIAOTAI_OK);
+    assert(xiaotai_time_us() - start < 500000 && atomic_load(&m.pcm_aborts) >= 2);
+    assert(m.pcm_record_destroys == destroys + 1 && !atomic_load(&m.pcm_in_read));
+
+    /* An SDK call that ignores every abort must surface a fault, retain the
+     * recorder on close timeout, and allow a later close to finish. */
+    atomic_store(&m.pcm_interruptible, false);
+    assert(pcm->open(&cfg, &mic, &align) == XIAOTAI_OK);
+    assert(pcm->acquire(mic, &loan, &data, &info, 1800U) == XIAOTAI_FAIL);
+    assert(pcm->close(mic, 20U) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.pcm_record_destroys == destroys + 1);
+    atomic_store(&m.pcm_interruptible, true);
+    assert(pcm->close(mic, 500U) == XIAOTAI_OK);
+
+    /* Only a successful DMA restart makes this blocked source produce frames. */
+    assert(pcm->open(&cfg, &mic, &align) == XIAOTAI_OK);
+    assert(pcm->acquire(mic, &loan, &data, &info, 2000U) == XIAOTAI_OK);
+    assert(info.bytes == 640U && atomic_load(&m.pcm_resumes) == 1);
+    assert(pcm->release(loan) == XIAOTAI_OK);
+    assert(pcm->close(mic, 500U) == XIAOTAI_OK);
+
+    /* Immediate read errors, then failed restarts: report a terminal error. */
+    atomic_store(&m.pcm_read_error, true);
+    atomic_store(&m.pcm_fail_resume, true);
+    assert(pcm->open(&cfg, &mic, &align) == XIAOTAI_OK);
+    assert(pcm->acquire(mic, &loan, &data, &info, 2000U) == XIAOTAI_FAIL);
+    assert(atomic_load(&m.pcm_resumes) == 4);
+    assert(pcm->close(mic, 500U) == XIAOTAI_OK);
+
+    /* Stop during recovery backoff without spending the remaining retry budget. */
+    assert(pcm->open(&cfg, &mic, &align) == XIAOTAI_OK);
+    for (unsigned i = 0; i < 500 && atomic_load(&m.pcm_resumes) == 4; ++i) xiaotai_delay_ms(1U);
+    assert(atomic_load(&m.pcm_resumes) == 5);
+    assert(pcm->close(mic, 100U) == XIAOTAI_OK && atomic_load(&m.pcm_resumes) == 5);
+    atomic_store(&m.pcm_fail_resume, false);
+
+    /* A successful RESUME with no new bytes must not reset the retry limit. */
+    atomic_store(&m.pcm_read_error, false);
+    atomic_store(&m.pcm_no_data, true);
+    assert(pcm->open(&cfg, &mic, &align) == XIAOTAI_OK);
+    assert(pcm->acquire(mic, &loan, &data, &info, 2000U) == XIAOTAI_FAIL);
+    assert(atomic_load(&m.pcm_resumes) == 8);
+    assert(pcm->close(mic, 500U) == XIAOTAI_OK);
+    atomic_store(&m.pcm_no_data, false);
+
+    /* The SDK writer join inside destroy may itself stall. Keep ownership for retry. */
+    atomic_store(&m.pcm_block_destroy, true);
+    assert(pcm->open(&cfg, &mic, &align) == XIAOTAI_OK);
+    const int64_t join_start = xiaotai_time_us();
+    assert(pcm->close(mic, XIAOTAI_WAIT_FOREVER) == XIAOTAI_ERR_TIMEOUT);
+    assert(xiaotai_time_us() - join_start < 1500000);
+    assert(atomic_load(&m.pcm_in_destroy));
+    assert(pcm->open(&cfg, &mic, &align) == XIAOTAI_ERR_BUSY);
+    atomic_store(&m.pcm_block_destroy, false);
+    assert(pcm->close(mic, 500U) == XIAOTAI_OK);
+
+    atomic_store(&m.pcm_block_read, true);
+    for (unsigned i = 0; i < 100; ++i) {
+        cfg.rate_hz = (i & 1) ? 8000U : 16000U;
+        assert(pcm->open(&cfg, &mic, &align) == XIAOTAI_OK);
+        if (i & 2) wait_for_pcm_read();
+        assert(pcm->close(mic, 500U) == XIAOTAI_OK);
+    }
+    assert(m.pcm_record_destroys == destroys + 107);
+    assert(!atomic_load(&m.pcm_close_while_reading_faults));
+    xiaotai_signal_deinit(&m.pcm_unblock_read);
 }
 
 static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
@@ -1759,6 +1897,7 @@ int main(void)
     test_shared_i2c2_camera_mutex_errors_and_rollback();
     test_camera_2_1_alignment();
     test_gpio_dual_edge_pwm_display_pcm_codec();
+    test_pcm_stalls();
     pins_bk_test_shutdown();
     xiaotai_bk_camera_test_reset();
     bk_i2c_shared_test_reset();

@@ -88,6 +88,11 @@ typedef struct {
 static mock_ef_entry_t s_ef[MOCK_EF_MAX_ENTRIES];
 static int s_ef_init_calls;
 static int s_ef_save_calls;
+static int s_ef_writes;
+static int s_index_reads;
+static bool s_short_read;
+static bool s_incomplete_copy;
+static bool s_read_error;
 static bool s_fail_save;
 static const char *s_fail_set_key;
 static const char *s_fail_del_key;
@@ -106,6 +111,7 @@ EfErrCode ef_save_env(void)
 
 size_t ef_get_env_blob(const char *key, void *value_buf, size_t buf_len, size_t *saved_value_len)
 {
+    if (key && key[0] == 'Z') ++s_index_reads;
     if (!key || strlen(key) >= MOCK_EF_NAME_MAX) {
         if (saved_value_len) *saved_value_len = 0U;
         return 0U;
@@ -115,7 +121,14 @@ size_t ef_get_env_blob(const char *key, void *value_buf, size_t buf_len, size_t 
             if (saved_value_len) *saved_value_len = s_ef[i].size;
             if (!value_buf || buf_len == 0U) return 0U;
             const size_t copy = s_ef[i].size < buf_len ? s_ef[i].size : buf_len;
+            if (key[0] != 'Z' && s_incomplete_copy) {
+                memcpy(value_buf, s_ef[i].data, copy - 1U);
+                return copy; /* get_env does not propagate ef_port_read failure. */
+            }
             memcpy(value_buf, s_ef[i].data, copy);
+            /* Even a matching prefix or stale buffer cannot prove equality. */
+            if (key[0] != 'Z' && s_read_error) return 0;
+            if (key[0] != 'Z' && s_short_read) return copy - 1U;
             return copy;
         }
     }
@@ -125,6 +138,7 @@ size_t ef_get_env_blob(const char *key, void *value_buf, size_t buf_len, size_t 
 
 EfErrCode ef_set_env_blob(const char *key, const void *value_buf, size_t buf_len)
 {
+    ++s_ef_writes;
     /* Strictly enforce real EasyFlash EF_ENV_NAME_MAX (32 incl. NUL => len <= 31)! */
     if (!key || strlen(key) >= MOCK_EF_NAME_MAX) return EF_ENV_NAME_ERR;
     if (buf_len > MOCK_EF_VAL_MAX) return EF_WRITE_ERR;
@@ -166,6 +180,67 @@ static bool mock_ef_has_key(const char *key)
     return false;
 }
 
+static void test_write_dedup(void)
+{
+    const char *ns = "xt_settings";
+    assert(xiaotai_kv_set_u8(ns, "volume", 7U, 1000U) == XIAOTAI_OK);
+    assert(xiaotai_kv_set_u8(ns, "muted", 0U, 1000U) == XIAOTAI_OK);
+    int writes = s_ef_writes;
+    const int reads = s_index_reads;
+    assert(xiaotai_kv_set_u8(ns, "volume", 7U, 1000U) == XIAOTAI_OK);
+    assert(xiaotai_kv_set_u8(ns, "muted", 0U, 1000U) == XIAOTAI_OK);
+    assert(s_ef_writes == writes && s_index_reads == reads);
+    assert(xiaotai_kv_set_u8(ns, "volume", 8U, 1000U) == XIAOTAI_OK);
+    assert(xiaotai_kv_set_int(ns, "volume", XIAOTAI_KV_U16, 8, 1000U) == XIAOTAI_OK);
+    assert(s_ef_writes == writes + 2);
+
+    uint8_t blob[128] = {1, 0, 3};
+    assert(xiaotai_kv_set(ns, "bin", blob, 60U, 1000U) == XIAOTAI_OK);
+    writes = s_ef_writes;
+    assert(xiaotai_kv_set(ns, "bin", blob, 60U, 1000U) == XIAOTAI_OK);
+    assert(s_ef_writes == writes);
+    blob[59] = 4;
+    assert(xiaotai_kv_set(ns, "bin", blob, 60U, 1000U) == XIAOTAI_OK);
+    assert(xiaotai_kv_set(ns, "bin", blob, 59U, 1000U) == XIAOTAI_OK);
+    assert(s_ef_writes == writes + 2);
+    /* Corrupt only the reserved header byte, preserving payload and tag. */
+    for (size_t i = 0; i < MOCK_EF_MAX_ENTRIES; ++i) {
+        if (s_ef[i].used && strcmp(s_ef[i].key, "Kxt_settingsbin") == 0) s_ef[i].data[3] = 1;
+    }
+    assert(xiaotai_kv_set(ns, "bin", blob, 59U, 1000U) == XIAOTAI_OK);
+    assert(s_ef_writes == writes + 3);
+    s_short_read = true;
+    assert(xiaotai_kv_set(ns, "bin", blob, 59U, 1000U) == XIAOTAI_OK);
+    s_short_read = false;
+    s_read_error = true;
+    assert(xiaotai_kv_set(ns, "bin", blob, 59U, 1000U) == XIAOTAI_OK);
+    s_read_error = false;
+    assert(s_ef_writes == writes + 5);
+
+    s_incomplete_copy = true;
+    assert(xiaotai_kv_set(ns, "bin", blob, 59U, 1000U) == XIAOTAI_OK);
+    s_incomplete_copy = false;
+    assert(s_ef_writes == writes + 6);
+
+    /* Empty and over-scratch values always take the normal write path. */
+    writes = s_ef_writes;
+    assert(xiaotai_kv_set(ns, "bin", NULL, 0U, 1000U) == XIAOTAI_OK);
+    assert(xiaotai_kv_set(ns, "bin", NULL, 0U, 1000U) == XIAOTAI_OK);
+    assert(xiaotai_kv_set(ns, "bin", blob, sizeof(blob), 1000U) == XIAOTAI_OK);
+    assert(xiaotai_kv_set(ns, "bin", blob, sizeof(blob), 1000U) == XIAOTAI_OK);
+    blob[127] = 1U;
+    assert(xiaotai_kv_set(ns, "bin", blob, sizeof(blob), 1000U) == XIAOTAI_OK);
+    assert(s_ef_writes == writes + 5);
+    assert(xiaotai_kv_set_str(ns, "bin", "", 1000U) == XIAOTAI_OK);
+    assert(xiaotai_kv_set_str(ns, "bin", "", 1000U) == XIAOTAI_OK);
+    assert(s_ef_writes == writes + 7);
+    assert(xiaotai_kv_erase(ns, "muted", 1000U) == XIAOTAI_OK);
+    writes = s_ef_writes;
+    assert(xiaotai_kv_set_u8(ns, "muted", 0U, 1000U) == XIAOTAI_OK);
+    assert(s_ef_writes == writes + 2); /* Index and payload. */
+    assert(xiaotai_kv_erase_space(ns, 1000U) == XIAOTAI_OK);
+}
+
 int main(void)
 {
     xiaotai_err_t local_err = XIAOTAI_FAIL;
@@ -174,6 +249,8 @@ int main(void)
     /* Flash safety guard: xiaotai_kv worker MUST keep its stack in internal SRAM. */
     assert(atomic_load(&s_kv_task_creates) == 1U);
     assert(atomic_load(&s_kv_task_stack_kind) == (int)XIAOTAI_MEM_INTERNAL);
+
+    test_write_dedup();
 
     /* 1. String, blob, and integer round-trip through kv_worker -> kv_ef. */
     const uint8_t blob_in[5] = {0xDE, 0xAD, 0xBE, 0xEF, 0x42};
