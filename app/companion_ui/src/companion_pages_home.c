@@ -59,11 +59,10 @@ void companion_project_provisioning(companion_ui_state_t *st)
     view.display = st->cfg.display;
     view.layer = (uint8_t)XIAOTAI_LAYER_PAGE;
 
-    if (snap->provisioning == XIAOTAI_UI_SETUP_WAITING) {
+    if (snap->provisioning == XIAOTAI_UI_SETUP_WAITING && snap->setup_address[0]) {
         companion_copy(ap_detail, sizeof ap_detail,
                        snap->setup_name[0] ? snap->setup_name : "Xiaotai-Setup");
-        companion_copy(addr_detail, sizeof addr_detail,
-                       snap->setup_address[0] ? snap->setup_address : "http://192.168.4.1");
+        companion_copy(addr_detail, sizeof addr_detail, snap->setup_address);
         items[0] = (xiaotai_view_item_t){.label = "配网热点", .detail = ap_detail};
         items[1] = (xiaotai_view_item_t){.label = "访问地址", .detail = addr_detail};
         view.kind = XIAOTAI_VIEW_CODE;
@@ -78,14 +77,19 @@ void companion_project_provisioning(companion_ui_state_t *st)
         return;
     }
 
-    if (snap->provisioning == XIAOTAI_UI_SETUP_CONNECTING ||
+    if (snap->provisioning == XIAOTAI_UI_SETUP_WAITING ||
+        snap->provisioning == XIAOTAI_UI_SETUP_CONNECTING ||
         snap->provisioning == XIAOTAI_UI_SETUP_SAVING) {
         view.kind = XIAOTAI_VIEW_PROGRESS;
         view.id = "setup.progress";
         view.title = "设备配网";
-        view.text = (snap->provisioning == XIAOTAI_UI_SETUP_SAVING)
-                        ? "正在保存网络配置…"
-                        : "正在连接无线网络…";
+        if (snap->provisioning == XIAOTAI_UI_SETUP_WAITING) {
+            view.text = "正在等待热点就绪…";
+        } else if (snap->provisioning == XIAOTAI_UI_SETUP_SAVING) {
+            view.text = "正在保存网络配置…";
+        } else {
+            view.text = "正在连接无线网络…";
+        }
         companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
         return;
     }

@@ -150,7 +150,43 @@ static void check_disabled_incoming(bool video)
     assert(g_live.next_gen == next && posts == queued && !g_live.q_count);
 }
 
-static unsigned dials, starts;
+static unsigned dials, starts, answer_attempts;
+
+static xiaotai_err_t answer_rtc(xiaotai_cloud_service_session *session, xiaotai_cloud_service_rtc_mode mode,
+                                uint64_t generation)
+{
+    assert(session && generation && mode == XIAOTAI_CLOUD_SERVICE_RTC_DIAL);
+    return ++answer_attempts == 1 ? XIAOTAI_ERR_BUSY : XIAOTAI_OK;
+}
+
+/* An incoming device call waits for the previous hangup, then retries a busy RTC start. */
+static void check_answer_retry(void)
+{
+    if (!CORE_DEVICE_CALL) return;
+    const xiaotai_live_cloud_ops_t ops = {.rtc_start = answer_rtc};
+    xiaotai_live_set_cloud((xiaotai_cloud_service_session *)(void *)&answer_attempts, &ops);
+    live_lock_acquire();
+    const uint64_t gen = live_alloc_gen_locked();
+    live_view_ring_locked(gen, !XIAOTAI_FEATURE_CALL, false);
+    assert(live_view_call_step_locked(CALL_ACCEPT));
+    g_live.call.handover_gen = gen;
+    g_live.call.lease.active = g_live.call.lease.granted = true;
+    g_live.call.answer_deadline_us = xiaotai_time_us() + 5000000;
+    g_live_variant.notices[0].lane = LIVE_NOTICE_END;
+    g_live.call.notice_count = 1;
+    live_lock_release();
+
+    live_session_on_handover_complete(gen, XIAOTAI_OK);
+    assert(!answer_attempts && g_live.call.access_retry_gen == gen);
+    live_lock_acquire();
+    g_live.call.notice_count = 0;
+    live_lock_release();
+    live_sess_retry_voip_access_owner();
+    assert(answer_attempts == 1 && snapshot().call.state == XIAOTAI_UI_CALL_ANSWERING);
+    live_sess_retry_voip_access_owner();
+    assert(answer_attempts == 2 && snapshot().call.state == XIAOTAI_UI_CALL_CONNECTING);
+    assert(!g_live.call.access_retry_gen);
+}
 
 static xiaotai_err_t dial_peer(xiaotai_cloud_service_session *session, const char *peer, bool video,
                                char *room, size_t capacity)
@@ -199,6 +235,7 @@ static void check_shared_dispatch(void)
     }
     live_sess_start_target_rtc_owner(7);
     assert(starts == 1);
+    if (CORE_DEVICE_CALL) live_sess_finish_call_owner(6, XIAOTAI_UI_LOCAL_HANGUP, false);
 }
 
 int main(void)
@@ -259,5 +296,6 @@ int main(void)
     if (!XIAOTAI_FEATURE_VIDEO_CALL) check_disabled_incoming(true);
     if (!XIAOTAI_FEATURE_CALL) check_disabled_incoming(false);
     check_shared_dispatch();
+    check_answer_retry();
     return 0;
 }
