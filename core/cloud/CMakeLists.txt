@@ -52,6 +52,13 @@ if(ESP_PLATFORM)
     if(NOT CMAKE_BUILD_EARLY_EXPANSION AND TARGET idf::xiaotai_desk AND TARGET idf::xiaotai_identity AND TARGET idf::xiaotai_media AND TARGET idf::xiaotai_at)
         add_library(xiaotai_live_start STATIC ${live_sources})
         xiaotai_live_clock_config(xiaotai_live_start)
+        idf_build_get_property(policy_project PROJECT_DIR)
+        if(EXISTS "${policy_project}/generated/xiaotai_product_policy_gen.h")
+            configure_file("${policy_project}/generated/xiaotai_product_policy_gen.h"
+                "${CMAKE_CURRENT_BINARY_DIR}/policy/xiaotai_selected_policy.h" COPYONLY)
+            target_include_directories(xiaotai_live_start PRIVATE
+                "${CMAKE_CURRENT_BINARY_DIR}/policy" "${policy_project}/generated")
+        endif()
         target_include_directories(xiaotai_live_start
             PUBLIC "${CMAKE_CURRENT_LIST_DIR}/assembly"
             PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")

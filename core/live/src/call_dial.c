@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Outgoing calls and in-call actions. */
+#include "live_policy.h"
 #include "call_internal.h"
 
 #include <string.h>
@@ -68,7 +69,7 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     const bool wechat = action == XIAOTAI_UI_WECHAT_AUDIO_DIAL || action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;
     const bool cancel_busy = wechat && live_sess_flush_voip_cancel() == XIAOTAI_ERR_BUSY;
     if (cancel_busy) live_sess_arm_drain_retry_owner();
-    const bool video = action != XIAOTAI_UI_WECHAT_AUDIO_DIAL && action != XIAOTAI_UI_DIAL;
+    bool video = action != XIAOTAI_UI_WECHAT_AUDIO_DIAL && action != XIAOTAI_UI_DIAL;
     char peer_id[65] = {0};
     char peer_name[65] = {0};
     xiaotai_cloud_service_voip_contact contact = {0};
@@ -130,6 +131,7 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     }
     const uint64_t online = g_live.online_gen;
     const live_call_video_t pair = live_dial_video_locked(action, index);
+    if (!live_video_direction(pair) && live_audio_fallback() && (wechat || XIAOTAI_FEATURE_CALL)) video = false;
     cs = g_live.cloud_session;
     cops = g_live.cloud_ops;
     has_cloud = g_live.has_cloud_ops && cs != NULL;
@@ -238,10 +240,13 @@ void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t actio
     } else {
         peer = g_live.first_wechat.name;
     }
-    live_sess_remember_dial_locked(gen, peer, video);
+    const bool fallback = video && !live_video_direction(pair) && live_audio_fallback() &&
+                          (wechat || XIAOTAI_FEATURE_CALL);
+    if (fallback) action = wechat ? XIAOTAI_UI_WECHAT_AUDIO_DIAL : XIAOTAI_UI_DIAL;
+    live_sess_remember_dial_locked(gen, peer, video && !fallback);
     live_lock_release();
 
-    if (cancel_busy || call_lease_busy || (video && !live_video_direction(pair))) {
+    if (cancel_busy || call_lease_busy || (video && !fallback && !live_video_direction(pair))) {
         live_sess_publish_dial_failure(gen);
         return;
     }

@@ -3,6 +3,7 @@
  * registration, nonblocking consistent snapshots, contact/device book lookup,
  * local-only room password projection, strict request validation with local
  * vs external origin separation, and A0 callback-slot injection. */
+#include "live_policy.h"
 #include "live_session_internal.h"
 #include "call_video.h"
 #include "../../internal/rtc_generation.h"
@@ -224,6 +225,7 @@ xiaotai_err_t live_restore_settings(uint32_t needs, live_preference_load_fn load
 {
     if (!load) return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
+    g_live.ota_input = (needs & XIAOTAI_NEED_TOUCH) ? LIVE_OTA_TOUCH : LIVE_OTA_NO_TOUCH;
     const xiaotai_ui_settings_view_t initial = live_view_locked()->settings_view;
     const xiaotai_live_media_ops_t media = *live_media_ops();
     live_lock_release();
@@ -388,7 +390,7 @@ static xiaotai_err_t check_target_locked(const xiaotai_ui_request_t *req)
         } else if (req->value >= live_snap_locked()->wechat_count) {
             return XIAOTAI_ERR_NOT_FOUND;
         } else if (req->action == XIAOTAI_UI_WECHAT_VIDEO_DIAL &&
-                   !live_video_direction(live_dial_video_locked(req->action, req->value))) {
+                   !live_video_direction(live_dial_video_locked(req->action, req->value)) && !live_audio_fallback()) {
             return XIAOTAI_ERR_NOT_SUPPORTED;
         }
         break;
@@ -399,7 +401,8 @@ static xiaotai_err_t check_target_locked(const xiaotai_ui_request_t *req)
         if (live_snap_locked()->contacts_generation == 0U || req->generation != live_snap_locked()->contacts_generation)
             return XIAOTAI_ERR_INVALID_STATE;
         if (req->value >= live_snap_locked()->device_count) return XIAOTAI_ERR_NOT_FOUND;
-        if (req->action != XIAOTAI_UI_DIAL && !live_video_direction(live_dial_video_locked(req->action, req->value)))
+        if (req->action != XIAOTAI_UI_DIAL && !live_audio_fallback() &&
+            !live_video_direction(live_dial_video_locked(req->action, req->value)))
             return XIAOTAI_ERR_NOT_SUPPORTED;
         break;
     case XIAOTAI_UI_AI_INTERRUPT:
@@ -590,6 +593,12 @@ xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
         return XIAOTAI_ERR_INVALID_STATE;
     }
     g_live.config = *config;
+    const xiaotai_call_policy_t *policy = &g_xiaotai_product_policy.call_policy;
+    if (policy->has_ring_timeout_s) {
+        const unsigned seconds = policy->ring_timeout_s;
+        g_live.config.ring_timeout_ms = (seconds >= 5 && seconds <= 180 ? seconds :
+                                         XIAOTAI_DEFAULT_RING_TIMEOUT_S) * 1000U;
+    }
     g_live.registered = true;
     live_view_init_locked();
     live_publish_locked();

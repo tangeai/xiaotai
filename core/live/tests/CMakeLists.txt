@@ -49,6 +49,44 @@ if(TEST desk_live_business)
     set_tests_properties(desk_live_business_busy PROPERTIES LABELS live TIMEOUT 30)
 endif()
 
+# Compile with the same include order as a generated policy build.
+if(XIAOTAI_HOST_SANITIZE)
+    get_target_property(policy_links xiaotai_desk INTERFACE_LINK_LIBRARIES)
+    add_library(policy_desk STATIC ${desk_sources})
+    target_compile_options(policy_desk PRIVATE ${XIAOTAI_HOST_COMPILE_OPTIONS})
+    target_include_directories(policy_desk PUBLIC policy ../../desk/include ../include)
+    target_compile_definitions(policy_desk PUBLIC TEST_PRODUCT_POLICY=1 PRIVATE XIAOTAI_DESK_OTA=1)
+    if(NOT DEFINED XIAOTAI_FEATURE_REMOTE_CONTROL)
+        target_compile_definitions(policy_desk PUBLIC XIAOTAI_FEATURE_REMOTE_CONTROL=1)
+    endif()
+    target_link_libraries(policy_desk PUBLIC ${policy_links})
+    xiaotai_host_test(live_policy_calls SOURCES ${live_business_sources}
+        INCLUDE ../src LINK policy_desk xiaotai_hal TIMEOUT 40)
+    target_link_options(live_policy_calls PRIVATE ${live_business_wraps} LINKER:--wrap=live_watch_passive_mask_owner)
+    add_test(NAME live_policy_standby_ai COMMAND live_policy_calls standby_ai)
+    add_test(NAME live_policy_standby_room COMMAND live_policy_calls standby_room)
+    add_test(NAME live_policy_standby_manual COMMAND live_policy_calls standby_manual)
+    add_test(NAME live_policy_standby_auto COMMAND live_policy_calls standby_auto)
+    add_test(NAME live_policy_standby_dial COMMAND live_policy_calls standby_dial)
+    add_test(NAME live_policy_standby_observe COMMAND live_policy_calls standby_observe)
+    add_test(NAME live_policy_view_priority COMMAND live_policy_calls view_priority)
+    set_tests_properties(live_policy_standby_ai live_policy_standby_room live_policy_standby_manual
+        live_policy_standby_auto live_policy_standby_dial live_policy_standby_observe live_policy_view_priority
+        PROPERTIES LABELS live TIMEOUT 30)
+    add_test(NAME live_policy_voice COMMAND live_policy_calls policy_voice)
+    add_test(NAME live_policy_room COMMAND live_policy_calls policy_room)
+    add_test(NAME live_policy_standby COMMAND live_policy_calls standby)
+    add_test(NAME live_policy_resume_abort COMMAND live_policy_calls resume_abort)
+    set_tests_properties(live_policy_standby live_policy_resume_abort live_policy_room live_policy_voice PROPERTIES LABELS live TIMEOUT 30)
+    xiaotai_host_test(live_policy_ota SOURCES live_ota_actions_test.c
+        INCLUDE ../src LINK policy_desk xiaotai_hal TIMEOUT 30)
+    add_test(NAME live_policy_ota_standby COMMAND live_policy_ota standby)
+    add_test(NAME live_policy_ota_stop COMMAND live_policy_ota stop)
+    set_tests_properties(live_policy_ota_standby live_policy_ota_stop PROPERTIES LABELS live TIMEOUT 20)
+    target_link_options(live_policy_ota PRIVATE "$<TARGET_PROPERTY:desk_ota_actions,LINK_OPTIONS>"
+        LINKER:--wrap=live_watch_passive_mask_owner)
+endif()
+
 # The contacts capacity case on the business built as for a board without
 # external RAM (core/desk/Kconfig).
 get_target_property(desk_links xiaotai_desk INTERFACE_LINK_LIBRARIES)

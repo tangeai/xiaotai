@@ -50,6 +50,16 @@ static xiaotai_err_t select_room_owner(xiaotai_cloud_service_session *cs, const 
     xiaotai_cloud_service_room *room = &out->room;
     const bool invite = mode == LIVE_ROOM_START_INVITE && code && code[0];
     xiaotai_err_t err;
+    if (mode == LIVE_ROOM_START_RESUME) {
+        out->stage = "resume";
+        live_lock_acquire();
+        *room = g_live.call.resume_room;
+        const bool current = room->assigned && room->version == g_live.room.assignment_version &&
+                             online == g_live.call.resume_online && online == g_live.online_gen && g_live.cloud_online;
+        live_clear_resume_locked();
+        live_lock_release();
+        return current ? XIAOTAI_OK : XIAOTAI_ERR_NOT_FOUND;
+    }
     if (invite) {
         out->origin = password && password[0] ? ROOM_REMOTE_PROTECTED : ROOM_REMOTE;
         out->stage = "join";
@@ -294,7 +304,7 @@ void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, live_roo
         .name = "room",
         .generation = gen,
         .resources = mask,
-        .may_preempt = true,
+        .may_preempt = mode != LIVE_ROOM_START_RESUME,
         .deadline_us = xiaotai_time_us() + LIVE_LEASE_HANDOFF_TIMEOUT_US,
     };
     xiaotai_lease_key_t key = {0};
@@ -378,6 +388,12 @@ void live_room_signal(const xiaotai_cloud_service_room_signal *sig)
     }
     const bool refresh = current && sig->kind == XIAOTAI_CLOUD_SERVICE_ROOM_ASSIGNMENT_CHANGED &&
                          (!sig->assignment_version || sig->assignment_version > g_live.room.assignment_version);
+    if (g_live.call.resume_online == sig->online_generation &&
+        (refresh || (online_match && sig->kind == XIAOTAI_CLOUD_SERVICE_ROOM_CLOSED &&
+                    (current || !sig->assignment_version) && sig->room_id[0] &&
+                    !strcmp(sig->room_id, g_live.call.resume_room.id)))) {
+        live_clear_resume_locked();
+    }
     if (close && sig->assignment_version > g_live.room.assignment_version) {
         g_live.room.assignment_version = sig->assignment_version;
     }

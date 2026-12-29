@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 /* Incoming offers, waiting queue, acceptance and terminal cleanup. */
+#include "live_policy.h"
 #include "call_internal.h"
 #include "live_local_runtime.h"
 
@@ -77,8 +78,79 @@ void live_ring_start_owner(void)
 #endif
 }
 
+static void cancel_auto_locked(void)
+{
+    if (g_live.call.auto_timer) xiaotai_timer_cancel(g_live.call.auto_timer);
+    g_live.call.auto_timer = 0;
+    g_live.call.auto_online = 0;
+}
+
+#if CORE_ANY_CALL
+/* An invitation reference or display name is never a contact identity.
+ * Re-read the current device book when the delay expires. */
+static bool trusted_caller_locked(void)
+{
+    if (live_snap_locked()->call_is_wechat || !g_live.call.peer_id[0] ||
+        !live_snap_locked()->contacts_generation) return false;
+    for (uint16_t i = 0; i < live_snap_locked()->device_count; ++i)
+        if (!strcmp(g_live.devices[i].id, g_live.call.peer_id)) return true;
+    return false;
+}
+
+static bool may_answer_locked(void)
+{
+    const xiaotai_call_policy_t *p = &g_xiaotai_product_policy.call_policy;
+    const bool trusted = trusted_caller_locked();
+    if (p->answer_mode != XIAOTAI_ANSWER_ALWAYS_AUTO &&
+        !(p->answer_mode == XIAOTAI_ANSWER_WHITELIST_AUTO && trusted)) return false;
+    return !g_live.call.video_mode || p->camera_permit == XIAOTAI_CAMERA_PERMIT_AUTO ||
+           (p->camera_permit == XIAOTAI_CAMERA_PERMIT_WHITELIST_AUTO && trusted);
+}
+
+static void answer_due(void *ctx)
+{
+    const uint64_t gen = (uintptr_t)ctx;
+    if (!live_sess_enter_operation()) return;
+    live_lock_acquire();
+    const bool ringing = live_snap_locked()->call.generation == gen &&
+                         live_snap_locked()->call.state == XIAOTAI_UI_CALL_RINGING;
+    const bool accept = ringing && g_live.call.auto_online && g_live.cloud_online &&
+        g_live.online_gen == g_live.call.auto_online && g_live_variant.account != ACCOUNT_REVOKED &&
+        !live_sess_system_busy_locked() && may_answer_locked();
+    if (ringing) {
+        g_live.call.auto_timer = 0;
+        g_live.call.auto_online = 0;
+    }
+    const bool reject = accept && g_xiaotai_product_policy.call_policy.busy_policy != XIAOTAI_BUSY_PREEMPT_BY_PRIORITY &&
+                        !live_sess_background_only_locked();
+    if (accept && !reject) g_live.call.auto_generation = gen;
+    live_lock_release();
+    if (reject) live_sess_call_reject_action_owner(gen);
+    else if (accept) live_sess_start_answer_owner(gen);
+    live_sess_leave_operation();
+}
+
+void live_auto_answer_owner(uint64_t gen)
+{
+    const unsigned delay = g_xiaotai_product_policy.call_policy.auto_answer_delay_s;
+    live_lock_acquire();
+    if (live_snap_locked()->call.generation != gen || live_snap_locked()->call.state != XIAOTAI_UI_CALL_RINGING ||
+        !may_answer_locked() || delay > 30) {
+        live_lock_release();
+        return;
+    }
+    g_live.call.auto_online = g_live.call.online;
+    if (delay && xiaotai_timer_start(delay * 1000U, answer_due, (void *)(uintptr_t)gen, &g_live.call.auto_timer))
+        g_live.call.auto_online = 0;
+    live_lock_release();
+    if (!delay) answer_due((void *)(uintptr_t)gen);
+}
+#endif
+
 void live_sess_cancel_call_timers_locked(void)
 {
+    cancel_auto_locked();
+    g_live.call.auto_generation = 0;
     if (g_live.call.ring_timer_id != 0U) {
         xiaotai_timer_cancel(g_live.call.ring_timer_id);
         g_live.call.ring_timer_id = 0U;
@@ -238,6 +310,9 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
     uint64_t rtc_gen = 0U;
     waiting_rejections_t others = {0};
     bool offline_ring = false;
+#if defined(LIVE_WAITING_CALLS) && CORE_ANY_CALL
+    uint64_t promoted = 0;
+#endif
     live_lock_acquire();
     if (live_snap_locked()->call.generation == gen && live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE) {
         const bool offline_wechat = live_snap_locked()->call_is_wechat && !g_live.net_connected &&
@@ -304,6 +379,10 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
                       g_live.draining_rtc_gen == g_live.call.lease_draining_rtc_gen &&
                       !g_live.ai.io_stopping);
         offline_ring = promote_waiting_locked(&others, reason, offline_wechat);
+#if defined(LIVE_WAITING_CALLS) && CORE_ANY_CALL
+        if (!offline_ring && live_snap_locked()->call.state == XIAOTAI_UI_CALL_RINGING)
+            promoted = live_snap_locked()->call.generation;
+#endif
         live_sess_cancel_rtc_drain_timer_if_idle_locked();
         live_publish_locked();
     }
@@ -350,6 +429,9 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
         /* A call that only rang held no lease, so nothing else brings the listener back. */
         live_sess_schedule_passive_view_reconcile();
     }
+#if defined(LIVE_WAITING_CALLS) && CORE_ANY_CALL
+    if (promoted) live_auto_answer_owner(promoted);
+#endif
 }
 
 void live_call_on_ring_timeout(void *ctx)
@@ -453,10 +535,15 @@ void live_sess_start_answer_owner(uint64_t gen)
 #if XIAOTAI_FEATURE_VIDEO_CALL
     live_call_profile(g_live.caps, &up, &down);
 #endif
-    const bool unavailable = live_snap_locked()->call.video &&
+    bool unavailable = live_snap_locked()->call.video &&
         (!XIAOTAI_FEATURE_VIDEO_CALL || !live_snap_locked()->call.video_dir ||
          (g_live.call.video_mode && g_live.call.video_mode != up) ||
          (g_live.call.down && g_live.call.down != down));
+    if (unavailable && live_audio_fallback() && (live_snap_locked()->call_is_wechat || XIAOTAI_FEATURE_CALL)) {
+        live_agree_video_locked((live_call_video_t){0});
+        live_view_set_call_video_locked(0);
+        unavailable = false;
+    }
     if (!sys_busy) {
         if (live_sess_deadline_expired(g_live.call.ring_deadline_us)) {
             ring_expired = true;
@@ -497,6 +584,7 @@ void live_sess_start_answer_owner(uint64_t gen)
         xiaotai_timer_cancel(g_live.call.ring_timer_id);
         g_live.call.ring_timer_id = 0U;
     }
+    cancel_auto_locked();
     g_live.call.ring_deadline_us = 0;
     g_live.call.answer_timer_id = tid;
     g_live.call.answer_deadline_us = ans_deadline;
@@ -511,6 +599,8 @@ void live_sess_start_answer_owner(uint64_t gen)
     live_view_set_call_media_ready_locked(0U);
     g_live.call.handover_gen = gen;
     g_live.call.handover_drain_err = XIAOTAI_OK;
+    const bool release_standby = g_live.call.auto_generation == gen && g_live.view.role == VIEW_STANDBY &&
+        g_xiaotai_product_policy.call_policy.busy_policy != XIAOTAI_BUSY_PREEMPT_BY_PRIORITY;
     /* Answer preemption immediately cancels and wipes any pending AI handoff
      * (including room password) so old handoffs never swallow answer handover. */
     const bool ai_was_ending = live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ENDING;
@@ -522,6 +612,9 @@ void live_sess_start_answer_owner(uint64_t gen)
     live_publish_locked();
     live_lock_release();
 
+    /* Busy-reject gives up standby voluntarily. A sensor lease may still
+     * be finishing its handoff when the link has drained. */
+    if (release_standby) live_sess_begin_view_teardown_owner();
     live_ring_stop_owner();
     /* Cancel any lower-priority pending waiter before requesting call lease. */
     send_declines_owner(&others);

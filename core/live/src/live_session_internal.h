@@ -70,6 +70,7 @@ typedef struct {
     uint8_t up, down;
     uint32_t timer;
     int64_t deadline;
+    uint64_t online;
     char room[64], peer[65];
     live_sess_voip_rejection_t voip;
     bool wechat;
@@ -186,11 +187,7 @@ void live_sess_leave_view_locked(void);
 
 /* The service and owner may deliver signals independently. Terminal
  * notifications must still reach the session that owns them. */
-static inline bool live_call_signal_enabled(const xiaotai_cloud_service_call_signal *signal)
-{
-    return signal->kind != XIAOTAI_CLOUD_SERVICE_CALL_INCOMING ||
-           (signal->video ? XIAOTAI_FEATURE_VIDEO_CALL : XIAOTAI_FEATURE_CALL);
-}
+bool live_call_signal_enabled(const xiaotai_cloud_service_call_signal *signal);
 
 bool live_sess_enter_operation(void);
 void live_sess_leave_operation(void);
@@ -211,6 +208,13 @@ bool live_sess_fg_lease_usable_owner(void);
 void live_sess_cancel_pending_fg_owner(bool count_failure);
 void live_sess_cancel_pending_dial_owner(bool publish_failure);
 void live_sess_try_complete_pending_system_action_owner(void);
+static inline void live_clear_resume_locked(void)
+{
+    g_live.call.resume_online = 0;
+    g_live.call.resume_room = (xiaotai_cloud_service_room){0};
+}
+
+bool live_sess_background_only_locked(void);
 bool live_sess_foreground_open_locked(void);
 bool live_sess_session_open_locked(void);
 live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void);

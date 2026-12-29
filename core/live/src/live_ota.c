@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* The owner is the only writer of business stages. Workers publish to a
  * mailbox under the live lock, never to the UI or the lease manager. */
+#include "live_policy.h"
 #include "live_ota.h"
 #include "live_session_internal.h"
 #include "xiaotai/framework.h"
@@ -33,7 +34,7 @@ static struct {
     xiaotai_ui_ota_snapshot_t view;
     uint64_t query_gen, online_gen, pending_gen;
     uintptr_t epoch;
-    uint32_t ticket, timer;
+    uint32_t ticket, timer, idle_timer;
     uint32_t probe_delay_ms;
     int64_t drain_until;
     uint8_t pending, pending_stage;
@@ -91,6 +92,10 @@ static bool current_locked(uintptr_t epoch)
 static void close_owner_locked(void)
 {
     if (!s.stopping || s.owner_busy || s.io.running || s.io.cancelling) return;
+    if (s.idle_timer) {
+        xiaotai_timer_cancel(s.idle_timer);
+        s.idle_timer = 0;
+    }
     if (s.timer) {
         xiaotai_timer_cancel(s.timer);
         s.timer = 0;
@@ -316,6 +321,52 @@ static bool valid_version(const char *v, size_t capacity)
     return false;
 }
 
+static void idle_owner(void *ctx);
+
+/* A candidate is not an approval. Without a trusted approval source,
+ * both cloud-confirmed and manual modes retain explicit local consent. */
+static void arm_idle_locked(void)
+{
+    if (g_xiaotai_product_policy.ota.headless_policy != XIAOTAI_OTA_HEADLESS_AUTO_IDLE ||
+        g_live.ota_input != LIVE_OTA_NO_TOUCH || s.idle_timer || s.stopping) return;
+    (void)xiaotai_timer_start(250, idle_owner, (void *)s.epoch, &s.idle_timer);
+}
+
+static bool idle_locked(void)
+{
+    return !occupied_locked() && live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE &&
+           !g_live.call.lease.active && !g_live.ai.io_reserving && !g_live.media_gen &&
+           !xiaotai_quiesced() && !xiaotai_restart_pending() && live_sess_background_only_locked();
+}
+
+/* Owner-only internal schedule. Never synthesize a local UI gesture or
+ * grant a remote request. Stop after one check or a terminal result. */
+static void idle_owner(void *ctx)
+{
+    live_lock_acquire();
+    if (current_locked((uintptr_t)ctx)) {
+        s.idle_timer = 0;
+        const bool check = s.view.stage == XIAOTAI_UI_OTA_IDLE || s.view.stage == XIAOTAI_UI_OTA_CONFIRMED;
+        const bool install = s.view.stage == XIAOTAI_UI_OTA_AVAILABLE;
+        if (!s.pending && s.view.actions && (check || install)) {
+            if (install && !online_locked()) fail_locked(XIAOTAI_UI_OTA_FAILURE_OFFLINE);
+            else if (!g_live.cloud_online || !g_live.online_gen ||
+                     live_snap_locked()->binding.state != XIAOTAI_UI_BOUND || !idle_locked()) arm_idle_locked();
+            else {
+                s.pending = check ? XIAOTAI_UI_OTA_CHECK : XIAOTAI_UI_OTA_CONFIRM_INSTALL;
+                s.pending_gen = s.view.generation;
+                s.pending_stage = s.view.stage;
+                s.view.actions = 0;
+                ++s.view.revision;
+                live_lock_release();
+                request_owner(ctx);
+                return;
+            }
+        }
+    }
+    live_lock_release();
+}
+
 static void finish_query_locked(void)
 {
     if (!online_locked()) {
@@ -336,6 +387,7 @@ static void finish_query_locked(void)
         live_copy_utf8(s.view.candidate_version, sizeof s.view.candidate_version, s.offer.firmware_version);
         s.view.candidate_build_number = s.offer.build_number;
         publish_locked(XIAOTAI_UI_OTA_AVAILABLE, 0, XIAOTAI_UI_OTA_CONFIRM_INSTALL);
+        arm_idle_locked();
         break;
     case XIAOTAI_CLOUD_OTA_BUSY:
     case XIAOTAI_CLOUD_OTA_NO_MEM: fail_locked(XIAOTAI_UI_OTA_FAILURE_BUSY); break;
@@ -500,6 +552,7 @@ static void finish_probe_locked(void)
         break;
     case XIAOTAI_OTA_BOOT_TRIAL_CONFIRMED:
         publish_locked(XIAOTAI_UI_OTA_CONFIRMED, 0, XIAOTAI_UI_OTA_CHECK);
+        arm_idle_locked();
         break;
     case XIAOTAI_OTA_BOOT_ROLLED_BACK:
         fail_locked(XIAOTAI_UI_OTA_FAILURE_ROLLBACK);
@@ -507,6 +560,7 @@ static void finish_probe_locked(void)
     default:
         /* A usable writer does not imply that this boot has a known outcome. */
         publish_locked(XIAOTAI_UI_OTA_IDLE, 0, XIAOTAI_UI_OTA_CHECK);
+        arm_idle_locked();
         break;
     }
 }
@@ -670,7 +724,7 @@ void live_ota_stop(void)
     }
     while (s.epoch == epoch) {
         if (!s.owner_busy && !s.io.running && !s.io.cancelling) {
-            if (!xiaotai_framework_active() || (!s.ticket && !s.timer)) {
+            if (!xiaotai_framework_active() || (!s.ticket && !s.timer && !s.idle_timer)) {
                 xiaotai_live_wipe(&s, sizeof s);
                 wake_stops_locked();
                 break;

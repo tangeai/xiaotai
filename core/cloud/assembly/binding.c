@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "cloud_policy.h"
 #include "online_runtime.h"
 
 typedef struct {
@@ -330,7 +331,7 @@ void cloud_finish_rebind(void)
 
 bool cloud_local_confirm_locked(void)
 {
-    return cloud_binding.require_local_confirm;
+    return cloud_binding.require_local_confirm || g_xiaotai_product_policy.binding.require_local_confirm;
 }
 
 cloud_bind_snapshot_t cloud_binding_snapshot_locked(void)

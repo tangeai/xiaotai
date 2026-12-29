@@ -28,6 +28,7 @@ static inline uint64_t live_passive_rtc_gen_locked(uint64_t gen)
 }
 
 static inline bool live_watch_owned_locked(void) { return false; }
+uint32_t live_watch_passive_mask_owner(void);
 static inline bool live_watch_defer_locked(uint64_t passive, bool incoming)
 {
     (void)passive;

@@ -7,6 +7,7 @@
 /* Private to call implementation files. _locked requires live_lock, _owner
  * runs in the serialized session, _worker runs on the I/O thread. */
 void live_call_on_ring_timeout(void *ctx);
+void live_auto_answer_owner(uint64_t gen);
 void live_call_reject_voip_owner(live_sess_voip_rejection_t op);
 const char *live_call_resolve_peer_name_locked(const char *peer_id);
 xiaotai_err_t live_call_restart_answer_locked(uint64_t gen, uint32_t ms);

@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MIT
 /* live_view and H5 stream-14 downlink talkback domain for core/desk live session. */
 #include "live_local_runtime.h"
+#include "live_policy.h"
 
 #include "xiaotai/port/log.h"
+
+#if !LIVE_LOCAL_WORKERS
+/* A headless listener owns only LINK. There is no local capture worker. */
+uint32_t live_watch_passive_mask_owner(void) { return 0; }
+#endif
 
 bool live_sess_has_pending_view_io_locked(void)
 {
@@ -687,17 +693,58 @@ static void connect_view_locked(uint64_t biz_gen, uint64_t rtc_gen)
 #endif
 
 #if CORE_PASSIVE_LISTEN
-/* Neither standby nor promotion may preempt another lease. */
+/* A listener competes at the background default (1). Only a real
+ * viewer or connected controller uses the product's view priority. */
 static xiaotai_err_t request_view_lease(uint64_t generation, uint32_t mask, xiaotai_lease_key_t *key)
 {
     const xiaotai_lease_request_t req = {
-        .name = "view",
+        .name = mask == XIAOTAI_RESOURCE_LINK ? "standby" : "view",
         .generation = generation,
         .resources = mask,
         .may_preempt = false,
         .deadline_us = xiaotai_time_us() + LIVE_LEASE_HANDOFF_TIMEOUT_US,
     };
     return xiaotai_lease_request(&req, key);
+}
+
+/* Transfer only our own LINK in one owner turn. Reserve the successor
+ * before relinquishing the listener so the same RTC remains exclusive
+ * throughout, without an idle edge or a second transport startup. */
+static bool promote_view_link_locked(void)
+{
+    live_lease_t *link = &g_live.fg_lease;
+    xiaotai_lease_snapshot_t snap;
+    if (!view_can_promote(g_live.view.close, g_live.view.role) ||
+        !link->active || !link->granted || link->returning || link->reclaimed ||
+        xiaotai_lease_snapshot(link->key, &snap) || snap.held != XIAOTAI_RESOURCE_LINK ||
+        snap.returning || snap.pending || snap.recovering) return false;
+
+    const xiaotai_lease_request_t req = {
+        .name = "view", .generation = link->key.generation,
+        .resources = XIAOTAI_RESOURCE_LINK, .may_preempt = true,
+        .deadline_us = xiaotai_time_us() + LIVE_LEASE_HANDOFF_TIMEOUT_US,
+    };
+    xiaotai_lease_key_t next;
+    const xiaotai_err_t err = xiaotai_lease_request(&req, &next);
+#ifndef HAS_GENERATED_POLICY
+    /* Standalone clients without a priority table give both names rank 1.
+     * A refused self-upgrade must not disconnect an uncontested link.
+     * Retain only the original grant, without gaining any priority. */
+    if (err == XIAOTAI_ERR_BUSY && !xiaotai_quiesced() && !xiaotai_restart_pending())
+        return !xiaotai_lease_snapshot(link->key, &snap) && snap.held == req.resources &&
+               !snap.pending && !snap.returning && !snap.recovering;
+#endif
+    if (err) return false;
+    if (xiaotai_lease_confirm_return(link->key, req.resources)) {
+        (void)xiaotai_lease_cancel(next);
+        return false;
+    }
+    /* The sole conflicting bit has been returned, granting next. Queued
+     * notifications for the old key can no longer tear down this RTC. */
+    link->key = next;
+    link->granted = !xiaotai_lease_snapshot(next, &snap) && snap.held == req.resources &&
+                    !snap.pending && !snap.returning && !snap.recovering;
+    return link->granted;
 }
 #endif
 
@@ -912,10 +959,11 @@ void live_sess_start_view_owner(void)
             goto rejected;
         }
         live_lock_acquire();
-        if (!view_can_promote(g_live.view.close, g_live.view.role) ||
-            !g_live.fg_lease.active || g_live.fg_lease.returning || g_live.fg_lease.reclaimed) {
+        if (!promote_view_link_locked()) {
+            const bool lost_link = !g_live.fg_lease.granted;
             live_lock_release();
             (void)xiaotai_lease_confirm_return(mkey, media_mask);
+            if (lost_link) live_sess_begin_view_teardown_owner();
             goto rejected;
         }
         g_live.view.role = VIEW_FOREGROUND;
@@ -1032,9 +1080,16 @@ void live_promote_passive_inbound_locked(uint64_t rtc_gen)
             live_sess_begin_view_teardown_owner();
         }
         live_lock_acquire();
-        if (g_live.fg_rtc_gen == rtc_gen && view_can_promote(g_live.view.close, g_live.view.role)) {
-            g_live.view.video_mode = XIAOTAI_VIDEO_OFF;
-            if (XIAOTAI_FEATURE_REMOTE_CONTROL) g_live.view.role = VIEW_CONTROL_CONNECTED;
+        if (XIAOTAI_FEATURE_REMOTE_CONTROL && g_live.fg_rtc_gen == rtc_gen &&
+            view_can_promote(g_live.view.close, g_live.view.role)) {
+            if (promote_view_link_locked()) {
+                g_live.view.video_mode = XIAOTAI_VIDEO_OFF;
+                g_live.view.role = VIEW_CONTROL_CONNECTED;
+            } else {
+                live_lock_release();
+                live_sess_begin_view_teardown_owner();
+                live_lock_acquire();
+            }
         }
         live_sess_leave_view_locked();
         live_lock_release();
@@ -1066,8 +1121,7 @@ void live_promote_passive_inbound_locked(uint64_t rtc_gen)
 
     live_lock_acquire();
     if (g_live.ai.io_stopping || live_sess_system_busy_locked() ||
-        !view_can_promote(g_live.view.close, g_live.view.role) || g_live.fg_rtc_gen != rtc_gen ||
-        !g_live.fg_lease.active || g_live.fg_lease.returning || g_live.fg_lease.reclaimed) {
+        g_live.fg_rtc_gen != rtc_gen || !promote_view_link_locked()) {
         live_lock_release();
         (void)xiaotai_lease_confirm_return(mkey, media_mask);
         live_sess_begin_view_teardown_owner();
@@ -1114,11 +1168,11 @@ bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
             live_lock_release();
             XIAOTAI_LOGI(LIVE_TAG, "passive view listen ready: rtc_gen=%llu", (unsigned long long)ev->generation);
         } else if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED) {
-            /* A control-only connection stays in standby with just the link.
-             * Existing teardown, preemption and offline paths still own it. */
             if (g_live.view.video_mode == XIAOTAI_VIDEO_OFF) {
-                g_live.view.role = VIEW_CONTROL_CONNECTED;
+                const bool connected = g_live.view.role == VIEW_CONTROL_CONNECTED || promote_view_link_locked();
+                if (connected) g_live.view.role = VIEW_CONTROL_CONNECTED;
                 live_lock_release();
+                if (!connected) live_sess_begin_view_teardown_owner();
             } else {
                 live_promote_passive_inbound_locked(ev->generation);
             }

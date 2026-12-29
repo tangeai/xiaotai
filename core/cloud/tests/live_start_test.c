@@ -18,6 +18,46 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef TEST_PRODUCT_POLICY
+#include "clock_defaults.h"
+#include "xiaotai/resource_lease.h"
+static const char *const servers[] = {"time.test", "backup.test"};
+static const xiaotai_product_policy_t doorbell = {
+    .binding = {.has_headless_min_volume_pct = true, .headless_min_volume_pct = 90},
+    .arbitration = {.policy = XIAOTAI_ARB_POLICY_CUSTOM, .priority_rank = {6, 5, 4, 3, 2, 1}},
+    .branding.network_defaults = {.has_timezone_offset = true, .timezone_offset_min = -330,
+                                  .ntp_servers = servers, .ntp_server_count = 2},
+};
+static const xiaotai_product_policy_t care = {
+    .binding = {.require_local_confirm = true},
+    .branding.network_defaults = {.has_timezone_offset = true, .timezone_offset_min = -330,
+                                  .ntp_servers = servers, .ntp_server_count = 2},
+};
+static xiaotai_product_policy_t muted;
+const xiaotai_product_policy_t *cloud_profile = &doorbell;
+
+static void test_network_defaults(void)
+{
+    static const char *const invalid[] = {"invalid server"};
+    static const xiaotai_product_policy_t bad = {
+        .branding.network_defaults = {.has_timezone_offset = true, .timezone_offset_min = 841,
+                                      .ntp_servers = invalid, .ntp_server_count = 1},
+    };
+    static const xiaotai_product_policy_t utc = {
+        .branding.network_defaults = {.has_timezone_offset = true, .ntp_servers = servers},
+    };
+    char zone[XIAOTAI_CLOCK_NAME_MAX];
+    cloud_profile = &bad;
+    xiaotai_clock_config_t cfg = clock_defaults(zone);
+    assert(!strcmp(cfg.timezone, XIAOTAI_LIVE_TIMEZONE) && cfg.server_count == 2);
+    assert(!strcmp(cfg.servers[0], XIAOTAI_LIVE_NTP_PRIMARY));
+    cloud_profile = &utc;
+    cfg = clock_defaults(zone);
+    assert(!strcmp(cfg.timezone, "UTC0") && !cfg.server_count);
+    cloud_profile = &doorbell;
+}
+#endif
+
 #include "xiaotai/identity_provider.h"
 #include "../../live/feature_defaults.h"
 #include "live_binding.h"
@@ -635,7 +675,11 @@ xiaotai_media_status_t __wrap_xiaotai_media_prompt_start(uint64_t gen, uint32_t 
     }
     assert(id && id == voice_asset);
     assert(opts && opts->repeat_count == 3 && opts->gap_ms == 700);
+#ifdef TEST_PRODUCT_POLICY
+    assert(opts->min_volume_pct == ((g_prepare_needs & XIAOTAI_NEED_DISPLAY) || cloud_profile == &muted ? 0 : 90));
+#else
     assert(opts->min_volume_pct == ((g_prepare_needs & XIAOTAI_NEED_DISPLAY) ? 0 : 35));
+#endif
     voice_active = voice_last = gen;
     atomic_fetch_add(&voice_starts, 1);
     return XIAOTAI_MEDIA_OK;
@@ -2168,7 +2212,11 @@ static void test_production_online_binding_optin_local_confirm(void)
     xiaotai_kv_host_clear();
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
     atomic_store(&g_send_bind_grant, true);
+#ifdef TEST_PRODUCT_POLICY
+    xiaotai_live_start_set_bind_local_confirm(false);
+#else
     xiaotai_live_start_set_bind_local_confirm(true);
+#endif
 
     g_delegate_fw_start = true;
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
@@ -2392,7 +2440,10 @@ xiaotai_err_t __real_xiaotai_clock_init(const xiaotai_clock_config_t *config);
 xiaotai_err_t __wrap_xiaotai_clock_init(const xiaotai_clock_config_t *config)
 {
     assert(config && config->server_count == 2U && config->servers && config->timezone);
-#ifdef TEST_CLOCK_OVERRIDE
+#ifdef TEST_PRODUCT_POLICY
+    assert(!strcmp(config->servers[0], "time.test") && !strcmp(config->servers[1], "backup.test"));
+    assert(!strcmp(config->timezone, "UTC+5:30"));
+#elif defined(TEST_CLOCK_OVERRIDE)
     assert(strcmp(config->servers[0], "time.test") == 0);
     assert(strcmp(config->servers[1], "backup.test") == 0);
     assert(strcmp(config->timezone, "UTC0") == 0);
@@ -4877,6 +4928,54 @@ static void check_fallback_health(const char *url, xiaotai_live_boot_network_t s
     assert(xiaotai_app_ota_health() == XIAOTAI_APP_OTA_PENDING);
 }
 
+#ifdef TEST_PRODUCT_POLICY
+static void preempt_observe(void *ctx)
+{
+    const xiaotai_priority_t *priorities = ctx;
+    for (unsigned i = 0; priorities[i].activity; ++i) {
+        xiaotai_lease_key_t watch, business;
+        xiaotai_lease_request_t req = {.name = "observe", .generation = 1, .resources = XIAOTAI_RESOURCE_AUDIO_IN,
+            .deadline_us = xiaotai_time_us() + 1000000};
+        assert(!xiaotai_lease_request(&req, &watch));
+        req.name = priorities[i].activity;
+        req.may_preempt = true;
+        assert(!xiaotai_lease_request(&req, &business));
+        assert(!xiaotai_lease_confirm_return(watch, req.resources));
+        assert(!xiaotai_lease_confirm_return(business, req.resources));
+    }
+    xiaotai_signal_give(&g_sync_sig);
+}
+
+static void test_priorities(void)
+{
+    static const xiaotai_product_policy_t profiles[] = {
+        {.arbitration.policy = XIAOTAI_ARB_POLICY_DOORBELL},
+        {.arbitration.policy = XIAOTAI_ARB_POLICY_CARE},
+        {.arbitration = {.policy = XIAOTAI_ARB_POLICY_CUSTOM, .priority_rank = {0, 0, 255, 1, 254, 0}}},
+    };
+    reset_harness();
+    for (unsigned i = 0; i < 3; ++i) {
+        cloud_profile = &profiles[i];
+        xiaotai_module_t identity, live;
+        xiaotai_cloud_live_input_t input = {.url = "https://example.test"};
+        assert(!xiaotai_cloud_live_begin(NULL));
+        assert(!xiaotai_cloud_live_prepare(&input, &identity, &live));
+        const xiaotai_framework_config_t fw = {.priorities = live.activities};
+        assert(!__real_xiaotai_framework_start(&fw));
+        assert(!xiaotai_run(preempt_observe, (void *)live.activities) && xiaotai_signal_take(&g_sync_sig, 2000));
+        xiaotai_framework_reset();
+        if (i == 2) {
+            assert(live.activities[0].priority > live.activities[2].priority);
+            assert(live.activities[2].priority > live.activities[3].priority);
+            assert(live.activities[3].priority > live.activities[1].priority);
+            assert(live.activities[1].priority == live.activities[4].priority);
+        }
+        assert(!xiaotai_cloud_live_finish(XIAOTAI_FAIL));
+    }
+    cloud_profile = &doorbell;
+}
+#endif
+
 static void test_cloud_lifecycle(void)
 {
     reset_harness();
@@ -4913,6 +5012,14 @@ static void test_cloud_lifecycle(void)
     assert(!xiaotai_cloud_live_prepare(&input, &identity, &live));
     assert(!strcmp(identity.name, "identity") && identity.init);
     assert(!strcmp(live.name, "live") && live.init && live.start && live.activities);
+#ifdef TEST_PRODUCT_POLICY
+    assert(live.activities[0].priority == 5 && live.activities[1].priority == 2 &&
+           live.activities[2].priority == 3 && live.activities[3].priority == 4 &&
+           live.activities[4].priority == 7 && live.activities[5].priority == 6);
+#else
+    assert(live.activities[0].priority == 10 && live.activities[1].priority == 5 &&
+           live.activities[2].priority == 4 && live.activities[3].priority == 3);
+#endif
     assert(xiaotai_cloud_live_prepare(&input, &identity, &live) == XIAOTAI_ERR_INVALID_STATE);
     assert(!xiaotai_cloud_live_finish(XIAOTAI_FAIL));
 
@@ -5288,6 +5395,12 @@ static void test_bind_voice(void)
         xiaotai_kv_host_clear();
         g_prepare_needs |= XIAOTAI_NEED_AUDIO_OUT;
         if (scenario == CANCEL) g_prepare_needs &= ~XIAOTAI_NEED_DISPLAY;
+#ifdef TEST_PRODUCT_POLICY
+        muted = doorbell;
+        muted.binding.headless_min_volume_pct = 0;
+        cloud_profile = scenario == REPROVISION ? &muted : &doorbell;
+        if (scenario == REPROVISION) g_prepare_needs &= ~XIAOTAI_NEED_DISPLAY;
+#endif
         if (scenario == REFRESH) atomic_store(&g_bind_budget_ms, 1500);
         atomic_store(&voice_fail, scenario == FAILURE);
         atomic_store(&voice_block, scenario == LATE_ACK || scenario == RESET);
@@ -5367,6 +5480,11 @@ static void test_bind_voice(void)
 
 int main(int argc, char **argv)
 {
+#ifdef TEST_PRODUCT_POLICY
+    if (argc == 2 && !strcmp(argv[1], "priority")) { test_priorities(); return 0; }
+    if (argc == 1) { test_network_defaults(); test_cloud_lifecycle(); return 0; }
+    if (!strcmp(argv[1], "optin_bind")) cloud_profile = &care;
+#endif
 #ifdef XIAOTAI_LIVE_COMPANION
     test_companion_lifecycle();
     return 0;

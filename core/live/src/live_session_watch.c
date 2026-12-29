@@ -170,6 +170,11 @@ static bool holding(void)
            !s.recovering;
 }
 
+uint32_t live_watch_passive_mask_owner(void)
+{
+    return path.lease.active && !path.job.playing && holding() ? path.lease.mask : 0;
+}
+
 static bool acquire(const live_watch_config_t *cfg, bool playing)
 {
     uint32_t resources = playing ? XIAOTAI_RESOURCE_AUDIO_OUT : 0;

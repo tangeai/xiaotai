@@ -20,6 +20,22 @@ set(xiaotai_live_ota_transfer "${CMAKE_CURRENT_LIST_DIR}/src/live_ota_transfer.c
 # properties keep the switches private even in a monolithic application.
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     include("${CMAKE_CURRENT_LIST_DIR}/features.cmake")
+    # Stage the selected data in this build, never search another project's samples.
+    set(policy_dir "${XT_GENERATED}")
+    if(ESP_PLATFORM)
+        idf_build_get_property(policy_project PROJECT_DIR)
+        set(policy_dir "${policy_project}/generated")
+    endif()
+    if(policy_dir AND EXISTS "${policy_dir}/xiaotai_product_policy_gen.h")
+        configure_file("${policy_dir}/xiaotai_product_policy_gen.h"
+            "${CMAKE_CURRENT_BINARY_DIR}/policy/xiaotai_selected_policy.h" COPYONLY)
+        # Monolithic applications also compile the cloud composition here.
+        set_property(SOURCE ${xiaotai_live_sources}
+            "${CMAKE_CURRENT_LIST_DIR}/../cloud/assembly/live_start.c"
+            "${CMAKE_CURRENT_LIST_DIR}/../cloud/assembly/online.c"
+            "${CMAKE_CURRENT_LIST_DIR}/../cloud/assembly/binding.c"
+            APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/policy" "${policy_dir}")
+    endif()
     set_property(SOURCE ${xiaotai_live_sources} ${xiaotai_live_local_sources}
         # Monolithic applications compile these directly, outside the
         # corresponding component directories.

@@ -73,6 +73,7 @@ typedef enum {
 typedef enum {
     LIVE_ROOM_START_ASSIGNED_OR_CREATE = 0,
     LIVE_ROOM_START_ASSIGNED_ONLY,
+    LIVE_ROOM_START_RESUME,
     LIVE_ROOM_START_INVITE,
     LIVE_ROOM_START_CREATE_OPEN,
     LIVE_ROOM_START_CREATE_PROTECTED,
@@ -251,6 +252,10 @@ typedef struct {
     live_call_access_t access;
     uint32_t confirm_timer_id;
     uint32_t ring_timer_id;
+    uint32_t auto_timer;
+    uint64_t auto_online, auto_generation;
+    uint64_t resume_online;
+    xiaotai_cloud_service_room resume_room;
     live_ring_t ring;
     /* Wi-Fi went away while a device call was ringing. The deadline is 0 once
      * the cloud is online again. */
@@ -414,6 +419,7 @@ typedef struct {
     bool registered;
     bool business_installed;
     xiaotai_live_config_t config;
+    enum { LIVE_OTA_INPUT_UNKNOWN, LIVE_OTA_TOUCH, LIVE_OTA_NO_TOUCH } ota_input;
     xiaotai_live_snapshot_fn net_snapshot_fn;
     xiaotai_live_pump_t pump_ops;
     xiaotai_live_assembly_hooks_t assembly;

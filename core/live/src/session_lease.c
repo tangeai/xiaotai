@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "live_local_runtime.h"
+#include "live_policy.h"
 
 #include <string.h>
 
@@ -8,7 +9,7 @@ static bool lease_key_eq(xiaotai_lease_key_t a, xiaotai_lease_key_t b)
     return a.id != 0U && a.id == b.id && a.generation == b.generation;
 }
 
-void live_sess_lease_release_owner(live_lease_t *slot)
+static void release_lease_owner(live_lease_t *slot)
 {
     if (!slot) return;
     xiaotai_lease_key_t key = {0};
@@ -50,6 +51,32 @@ void live_sess_lease_release_owner(live_lease_t *slot)
     if (should_reconcile) {
         live_sess_schedule_passive_view_reconcile();
     }
+}
+
+void live_sess_lease_release_owner(live_lease_t *slot)
+{
+    release_lease_owner(slot);
+#if XIAOTAI_FEATURE_ROOM
+    if (slot != &g_live.call.lease || !xiaotai_on_owner()) return;
+    /* Wait for the call's final RTC drain. Resume once, without preempting
+     * another activity or polling for a new assignment. */
+    live_lock_acquire();
+    const bool resume = g_live.call.resume_online && g_live.call.resume_online == g_live.online_gen &&
+        g_live.cloud_online && !g_live.ai.io_stopping && g_live_variant.account != ACCOUNT_REVOKED &&
+        live_snap_locked()->binding.state == XIAOTAI_UI_BOUND && !live_sess_system_busy_locked() &&
+        live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE && !live_sess_foreground_open_locked() &&
+        !g_live.draining_rtc_gen && !g_live.pending_fg.lease.active && !g_live.call.pending_dial.active;
+    if (!resume) live_clear_resume_locked();
+    live_lock_release();
+    if (resume) {
+        /* A non-preempting resume either consumes the assignment synchronously
+         * or aborts before selection (missing ops, drain or lease conflict). */
+        live_sess_start_room_owner(NULL, LIVE_ROOM_START_RESUME);
+        live_lock_acquire();
+        live_clear_resume_locked();
+        live_lock_release();
+    }
+#endif
 }
 
 bool live_sess_fg_lease_usable_owner(void)
@@ -138,6 +165,34 @@ void live_sess_cancel_pending_dial_owner(bool publish_failure)
     }
 }
 
+static bool end_room_locked(bool stopping, bool revoked)
+{
+    bool preserve_assignment;
+    if (g_xiaotai_product_policy.call_policy.resume_room_after_call &&
+        g_live.call.handover_gen && live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING &&
+        live_snap_locked()->room.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.room.phase != ROOM_LEAVING &&
+        g_live.room.online == g_live.online_gen && !stopping && !revoked && g_live.cloud_online) {
+        g_live.call.resume_room = g_live.room.active;
+        g_live.call.resume_online = g_live.online_gen;
+        g_live.room.exit_policy = ROOM_KEEP_ASSIGNMENT;
+    }
+    preserve_assignment = g_live.room.exit_policy == ROOM_KEEP_ASSIGNMENT;
+    g_live.room.exit_policy = ROOM_RELEASE_ASSIGNMENT;
+    char saved_code[8] = {0};
+    if (preserve_assignment) {
+        memcpy(saved_code, live_snap_locked()->room_code, sizeof saved_code);
+    }
+    (void)live_view_room_step_locked(ROOM_END);
+    live_view_set_room_elapsed_s_locked(0U);
+    g_live.room.start_us = 0;
+    g_live.fg_has_access = false;
+    live_sess_clear_room_private_locked();
+    if (preserve_assignment) {
+        live_view_restore_room_code_locked(saved_code);
+    }
+    return preserve_assignment;
+}
+
 live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
 {
     live_sess_fg_cleanup_t cleanup = {0};
@@ -199,23 +254,10 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     } else if (live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE) {
         biz_gen = live_snap_locked()->room.generation;
         was_room = true;
-        preserve_assignment = g_live.room.exit_policy == ROOM_KEEP_ASSIGNMENT;
-        g_live.room.exit_policy = ROOM_RELEASE_ASSIGNMENT;
-        char saved_code[8] = {0};
-        if (preserve_assignment) {
-            memcpy(saved_code, live_snap_locked()->room_code, sizeof saved_code);
-        }
         room_copy = g_live.room.active;
         link_copy.room = g_live.room.active;
         memcpy(link_copy.session_id, g_live.room.session_id, sizeof link_copy.session_id);
-        (void)live_view_room_step_locked(ROOM_END);
-        live_view_set_room_elapsed_s_locked(0U);
-        g_live.room.start_us = 0;
-        g_live.fg_has_access = false;
-        live_sess_clear_room_private_locked();
-        if (preserve_assignment) {
-            live_view_restore_room_code_locked(saved_code);
-        }
+        preserve_assignment = end_room_locked(stopping, revoked);
     }
     if (biz_gen != 0U) live_publish_locked();
     live_lock_release();
@@ -289,6 +331,41 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     live_lock_release();
     if (check_sys) live_sess_try_complete_pending_system_action_owner();
     return cleanup;
+}
+
+/* Owner only. Ignore a passive listener and sensor capture, never a
+ * connected controller, playback, a promotion or an unrelated lease. */
+bool live_sess_background_only_locked(void)
+{
+    if (live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
+        live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE ||
+        live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE ||
+        g_live.view.role == VIEW_CONTROL_CONNECTED || g_live.view.close != VIEW_OPEN ||
+        g_live.pending_fg.lease.active || g_live.call.pending_dial.active ||
+        g_live.view.media_lease.active || g_live.held_start.active || g_live.draining_rtc_gen ||
+        g_live.fg_lease_draining_rtc_gen || live_sess_has_pending_view_io_locked()) return false;
+    if (xiaotai_lease_idle()) return !g_live.fg_lease.active;
+
+    uint32_t passive = live_watch_passive_mask_owner();
+    if (g_live.fg_lease.active) {
+        xiaotai_lease_snapshot_t snap;
+        if (g_live.view.role != VIEW_STANDBY || xiaotai_lease_snapshot(g_live.fg_lease.key, &snap) ||
+            snap.held != XIAOTAI_RESOURCE_LINK || snap.pending || snap.returning || snap.recovering)
+            return false;
+        passive |= XIAOTAI_RESOURCE_LINK;
+    }
+    if (!passive) return false;
+
+    /* The ledger exposes individual keys, not a global mask. Verify the
+     * remaining resources in one non-preempting owner turn and return them
+     * immediately. Any contention or admission failure means busy. */
+    const xiaotai_lease_request_t check = {
+        .name = "idle", .generation = g_live.online_gen ? g_live.online_gen : 1U,
+        .resources = XIAOTAI_LEASE_ALL & ~passive,
+        .may_preempt = false, .deadline_us = xiaotai_time_us() + LIVE_LEASE_HANDOFF_TIMEOUT_US,
+    };
+    xiaotai_lease_key_t key;
+    return !xiaotai_lease_request(&check, &key) && !xiaotai_lease_confirm_return(key, check.resources);
 }
 
 bool live_sess_foreground_open_locked(void)
