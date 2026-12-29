@@ -25,6 +25,7 @@ class EarlyCdcTest(unittest.TestCase):
             (work / "xiaotai/port/console.h").write_text(
                 '#include "xiaotai/port/os.h"\nxiaotai_err_t xiaotai_console_open(const void *config);\n',
                 encoding="ascii")
+            (work / "xiaotai_product_config.h").write_text("#define XIAOTAI_PRODUCT_DISCOVERY_URL NULL\n")
             (work / "generated").mkdir()
             (work / "main").mkdir()
             shutil.copyfile(APP_MAIN_CMAKE, work / "main/CMakeLists.txt")

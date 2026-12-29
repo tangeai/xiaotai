@@ -20,6 +20,8 @@ int main(int argc, char **argv)
     const xiaotai_branding_policy_t *brand = &policy->branding;
     assert(!strcmp(brand->display_name, name) && !strcmp(brand->ap_ssid_prefix, prefix));
     assert(!strcmp(brand->bind_base_url, "https://xiaotai.chat"));
+    assert(brand->discovery_url && !strcmp(brand->discovery_url, "http://ep-open.tangeopen.com/services"));
+    assert(!strcmp(brand->discovery_url, XIAOTAI_PRODUCT_DISCOVERY_URL));
     const xiaotai_network_defaults_t *net = &brand->network_defaults;
     assert(!net->dns_servers && net->dns_server_count == 0U);
     assert(net->has_timezone_offset && net->timezone_offset_min == 480);

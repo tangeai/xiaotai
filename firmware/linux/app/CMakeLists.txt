@@ -228,7 +228,7 @@ target_link_libraries(xt_core PUBLIC xt_common xt_media PRIVATE xt_net)
 
 add_dependencies(${XT_LINUX_PROGRAM} xt_peripherals)
 target_compile_options(${XT_LINUX_PROGRAM} PRIVATE -Wall -Wextra -Werror)
-target_include_directories(${XT_LINUX_PROGRAM} PRIVATE "${XT_ROOT}/port/include" "${XT_ROOT}/port/linux"
+target_include_directories(${XT_LINUX_PROGRAM} PRIVATE "${XT_GENERATED}" "${XT_ROOT}/port/include" "${XT_ROOT}/port/linux"
     "${XT_ROOT}/net/linux")
 target_link_directories(${XT_LINUX_PROGRAM} PRIVATE "${DEPS}/lib" "${MEDIA}/lib")
 target_link_options(${XT_LINUX_PROGRAM} PRIVATE "LINKER:-u,xiaotai_media_prompt_start"

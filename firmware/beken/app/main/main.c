@@ -3,6 +3,7 @@
  * Calls chip-neutral xiaotai_app_start() (xiaotai/app_start.h) with a minimal
  * L7 pre-assembly boot hook. Zero legacy platforms/beken/ dependencies, zero
  * UI/business/media orchestration here. */
+#include <stddef.h>
 #include <components/log.h>
 #include <components/system.h>
 #include <media_service.h>
@@ -14,10 +15,6 @@
 
 #define TAG "xiaotai_bk_main"
 
-#ifndef XIAOTAI_DISCOVERY_URL
-#define XIAOTAI_DISCOVERY_URL "http://ep-open.tangeopen.com/services"
-#endif
-
 int main(void)
 {
     bk_init();
@@ -25,6 +22,10 @@ int main(void)
             XIAOTAI_BOARD_ID, XIAOTAI_PRODUCT_ID, XIAOTAI_FIRMWARE_VERSION,
             (unsigned)bk_misc_get_reset_reason());
     media_service_init();
-    xiaotai_app_start(XIAOTAI_DISCOVERY_URL, xiaotai_beken_pre_assembly_boot);
+    const char *url = XIAOTAI_PRODUCT_DISCOVERY_URL;
+#ifdef XIAOTAI_DISCOVERY_URL
+    if (XIAOTAI_DISCOVERY_URL[0] != '\0') url = XIAOTAI_DISCOVERY_URL;
+#endif
+    xiaotai_app_start(url, xiaotai_beken_pre_assembly_boot);
     return 0;
 }

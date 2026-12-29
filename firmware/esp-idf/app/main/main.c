@@ -85,13 +85,19 @@ static void ota_confirm_schedule(void)
 }
 
 #ifndef XIAOTAI_OTA_CONFIRM_HOST_TEST
+#include "xiaotai_product_config.h"
+
 void app_main(void)
 {
 #ifdef XIAOTAI_APP_USB_CDC
     /* Keep the early console optional: startup must not depend on a USB host. */
     (void)xiaotai_console_open(NULL);
 #endif
-    xiaotai_esp_app_start(XIAOTAI_DISCOVERY_URL, NULL);
+    const char *url = XIAOTAI_PRODUCT_DISCOVERY_URL;
+#ifdef XIAOTAI_DISCOVERY_URL
+    if (XIAOTAI_DISCOVERY_URL[0] != '\0') url = XIAOTAI_DISCOVERY_URL;
+#endif
+    xiaotai_esp_app_start(url, NULL);
     ota_confirm_schedule();
 }
 #endif

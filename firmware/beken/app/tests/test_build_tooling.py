@@ -272,6 +272,15 @@ class BekenSharedBuildToolingTests(unittest.TestCase):
             self.assertIn("XIAOTAI_SDK_DISPLAY_SPI_ID", hdr_a)
             self.assertNotIn("XIAOTAI_SDK_DISPLAY_LEFT_BUS", hdr_a)
 
+            # An older generator can leave the same input signature but no boot URL.
+            config = gen_dir / "xiaotai_product_config.h"
+            original = config.read_text(encoding="utf-8")
+            self.assertIn("XIAOTAI_PRODUCT_DISCOVERY_URL", original)
+            config.write_text("".join(line for line in original.splitlines(keepends=True)
+                                      if "XIAOTAI_PRODUCT_DISCOVERY_URL" not in line), encoding="utf-8")
+            subprocess.run(res_a.args, check=True, stdout=subprocess.PIPE)
+            self.assertEqual(config.read_text(encoding="utf-8"), original)
+
             # Seed simulated board-A build outputs in out_dir
             (out_dir / ".build" / "bk7258").mkdir(parents=True)
             (out_dir / ".build" / "bk7258" / "stale.obj").write_bytes(b"old")

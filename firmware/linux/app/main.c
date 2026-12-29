@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "launch.h"
 #include "xiaotai/app_start.h"
+#include "xiaotai_product_config.h"
 #include "foreground.h"
 #include "station_gate.h"
 
@@ -17,8 +18,12 @@ static int start(const xiaotai_entry_options_t *o)
         .interactive = !o->probe && !o->offline, .quit = o->quit,
         .listen = o->listen, .disconnect = o->disconnect, .station_tick = xt_station_tick,
     };
+    const char *url = XIAOTAI_PRODUCT_DISCOVERY_URL;
+#ifdef XIAOTAI_DISCOVERY_URL
+    if (XIAOTAI_DISCOVERY_URL[0] != '\0') url = XIAOTAI_DISCOVERY_URL;
+#endif
     const xiaotai_app_process_t hooks = {
-        .url = "https://ep-open.tangeopen.com/services",
+        .url = url,
         .offline = o->offline, .probe = o->probe, .portrait = o->portrait,
         .foreground = xt_live_foreground, .context = &ui, .station_close = xt_station_close,
     };
