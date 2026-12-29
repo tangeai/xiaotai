@@ -136,9 +136,11 @@ endif()
 
 xiaotai_host_test(net_provision SOURCES provision_test.c LINK xiaotai_net INCLUDE ../src)
 target_link_options(net_provision PRIVATE "LINKER:--wrap=xiaotai_time_us" "LINKER:--wrap=xiaotai_restart_request"
-                    "LINKER:--wrap=net_status_edit")
+                    "LINKER:--wrap=net_status_edit" "LINKER:--wrap=xiaotai_kv_commit"
+                    "LINKER:--wrap=xiaotai_kv_get_blob_strict")
 if(TEST net_provision)
-    foreach(case combinations legacy recovery saved manual_disconnect store_order store_notice store_auto store_start_over
+    foreach(case ble_record ble_plain ble_commit ble_timeout ble_short ble_mismatch ble_unverified
+                 combinations legacy recovery saved manual_disconnect store_order store_notice store_auto store_start_over
                  store_start_over_leave store_start_over_saved control_race xmini_credentials xmini_portal_storage)
         add_test(NAME net_provision_${case} COMMAND net_provision ${case})
         set_tests_properties(net_provision_${case} PROPERTIES LABELS xiaotai_net TIMEOUT 20)
