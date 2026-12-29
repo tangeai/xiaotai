@@ -395,6 +395,7 @@ void net_set_driver_tap(void (*tap)(const xiaotai_net_driver_event_t *event, voi
 xiaotai_err_t net_config_check(const xiaotai_net_config_t *config);
 /* [any] Every default applied: space, history capacity, AP prefix, the
  * retry policy's first_ms, max_ms and max_credentials_ms. */
+const char *net_product_dns(void);
 void net_config_resolve(const xiaotai_net_config_t *configured, xiaotai_net_config_t *effective);
 /* [any] As given to xiaotai_net_configure (all zero without a call). */
 void net_config_configured(xiaotai_net_config_t *configured);

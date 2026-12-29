@@ -2,6 +2,18 @@
 /* Page groups 1 (Startup / Idle / Provisioning / Binding & QR) and 2 (AI Chat)
  * for Layer-1 stateless app/companion_ui. Pure C11, zero raw heap, owner-only. */
 #include "companion_ui_internal.h"
+#include "xiaotai/product_policy.h"
+#if defined(XIAOTAI_BRANDING_POLICY_HEADER) && defined(__has_include)
+#if !__has_include(XIAOTAI_BRANDING_POLICY_HEADER)
+#undef XIAOTAI_BRANDING_POLICY_HEADER
+#endif
+#endif
+#ifdef XIAOTAI_BRANDING_POLICY_HEADER
+#include XIAOTAI_BRANDING_POLICY_HEADER
+#else
+/* Standalone builds without a generated manifest use the zero policy. */
+static const xiaotai_product_policy_t g_xiaotai_product_policy = {0};
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -116,6 +128,28 @@ void companion_project_provisioning(companion_ui_state_t *st)
     companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
 }
 
+static const char *display_name(void)
+{
+    const char *name = g_xiaotai_product_policy.branding.display_name;
+    return name && *name && strlen(name) <= 32U ? name : "小钛";
+}
+
+/* A malformed explicit base must never redirect a code to the default site. */
+static bool binding_base(const companion_ui_state_t *st, char *dst, size_t capacity)
+{
+    const char *url = st->bind_url[0] ? st->bind_url : g_xiaotai_product_policy.branding.bind_base_url;
+    if (!url || !*url) url = COMPANION_BIND_URL_DEFAULT;
+    if (strncmp(url, "https://", 8) || !url[8] || url[8] == '/' || url[8] == ':') return false;
+    size_t n = strlen(url);
+    while (n && url[n - 1] == '/') --n;
+    if (n >= capacity) return false;
+    for (size_t i = 8; i < n; ++i)
+        if ((unsigned char)url[i] <= ' ' || url[i] == 127 || strchr("@?#\\", url[i])) return false;
+    memcpy(dst, url, n);
+    dst[n] = '\0';
+    return true;
+}
+
 static void project_binding_code(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
@@ -131,8 +165,18 @@ static void project_binding_code(companion_ui_state_t *st)
     view.display = st->cfg.display;
     view.layer = (uint8_t)XIAOTAI_LAYER_PAGE;
 
-    const char *base_url = st->bind_url[0] ? st->bind_url : COMPANION_BIND_URL_DEFAULT;
-    snprintf(open_line, sizeof open_line, "打开 %s", base_url);
+    char base_url[sizeof st->bind_url];
+    const bool valid = binding_base(st, base_url, sizeof base_url);
+    if (valid) snprintf(open_line, sizeof open_line, "打开 %s", base_url);
+    else companion_copy(open_line, sizeof open_line, "请使用设备验证码绑定");
+    const char *code = snap->binding.code;
+    if (!memchr(code, '\0', sizeof snap->binding.code)) code = "";
+    const bool can_show = valid && *code && strspn(code, "0123456789") == strlen(code);
+    bool show = st->bind_show_qr && can_show;
+    if (show) {
+        const int n = snprintf(qr_payload, sizeof qr_payload, "%s/bind/%s", base_url, code);
+        show = n > 0 && (size_t)n < sizeof qr_payload;
+    }
     items[0] = (xiaotai_view_item_t){.label = open_line};
     items[1] = (xiaotai_view_item_t){.label = "登录后选「添加设备」输入验证码"};
 
@@ -150,23 +194,20 @@ static void project_binding_code(companion_ui_state_t *st)
     view.kind = XIAOTAI_VIEW_CODE;
     view.id = "bind.code";
     view.title = "设备绑定";
-    view.subtitle = st->bind_show_qr && !snap->bind_expiry_known ? "扫码绑定设备" : subtitle;
-    if (st->bind_show_qr && snap->binding.code[0]) {
-        snprintf(qr_payload, sizeof qr_payload, "%s/bind/%s", base_url, snap->binding.code);
+    view.subtitle = show && !snap->bind_expiry_known ? "扫码绑定设备" : subtitle;
+    if (show) {
         view.text = qr_payload;
         view.flags = XIAOTAI_VIEW_QR;
     } else {
-        view.text = snap->binding.code[0] ? snap->binding.code : "------";
-    }
-    if (!st->bind_show_qr) {
+        view.text = *code ? code : "------";
         view.items = items;
         view.item_count = 2U;
     }
 
     /* A code alone enables REPLAY_CODE even without a speech provider. */
     size_t n_act = 0U;
-    actions[n_act++] = (xiaotai_view_action_t){
-        .label = st->bind_show_qr ? "查看验证码" : "显示二维码",
+    if (can_show) actions[n_act++] = (xiaotai_view_action_t){
+        .label = show ? "查看验证码" : "显示二维码",
         .intent = COMP_INTENT_BIND_QR_TOGGLE,
         .value = companion_ticket_value(st->bind_ticket),
         .role = (uint8_t)XIAOTAI_ROLE_AUX,
@@ -298,7 +339,7 @@ void companion_project_binding(companion_ui_state_t *st)
     }
     view.kind = remote ? XIAOTAI_VIEW_NOTICE : XIAOTAI_VIEW_PROGRESS;
     view.id = "startup";
-    view.title = remote ? "设备绑定" : "小钛";
+    view.title = remote ? "设备绑定" : display_name();
     view.text = remote ? "设备已解绑，正在获取绑定码" :
                 snap->online ? "正在获取绑定码…" : "正在启动并连接网络…";
     companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
@@ -397,7 +438,7 @@ void companion_project_home(companion_ui_state_t *st)
     xiaotai_view_t view = {
         .kind = clock ? XIAOTAI_VIEW_CLOCK : XIAOTAI_VIEW_HOME,
         .id = clock ? "clock" : "home",
-        .title = "小钛",
+        .title = display_name(),
         .status = snap->online ? "已在线" : "离线",
         .text = clock && snap->online ? NULL : hint,
         .emotion = clock ? NULL : emotion,

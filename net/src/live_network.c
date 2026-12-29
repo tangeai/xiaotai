@@ -248,17 +248,17 @@ xiaotai_err_t xiaotai_net_live_module(const char *url, xiaotai_module_t *out)
     const xiaotai_err_t url_err = validate_discovery_url(url, &url_len);
     if (url_err != XIAOTAI_OK) return url_err;
 
-    static const xiaotai_net_config_t k_live_net_config = {
+    const xiaotai_net_config_t live_config = {
         .space = "xiaotai_net",
         .import_space = XIAOTAI_NET_LIVE_IMPORT_SPACE,
 #if (!defined(CONFIG_XIAOTAI_NET_PROVISION_PORTAL) || !CONFIG_XIAOTAI_NET_PROVISION_PORTAL) && \
     (!defined(CONFIG_XIAOTAI_NET_PROVISION_SERIAL) || !CONFIG_XIAOTAI_NET_PROVISION_SERIAL)
         .skip_history_update = true,
 #endif
-        .dns_fallback = XIAOTAI_NET_DNS_FALLBACK_NEVER,
+        .dns_fallback = net_product_dns() ? XIAOTAI_NET_DNS_FALLBACK_ALL_EMPTY : XIAOTAI_NET_DNS_FALLBACK_NEVER,
     };
 
-    const xiaotai_err_t cfg_err = xiaotai_net_configure(&k_live_net_config);
+    const xiaotai_err_t cfg_err = xiaotai_net_configure(&live_config);
     if (cfg_err != XIAOTAI_OK) return cfg_err;
 
     memset(s_live_discovery_url, 0, sizeof(s_live_discovery_url));

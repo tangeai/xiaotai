@@ -1166,7 +1166,7 @@ static xiaotai_err_t companion_app_init(void)
             .has_touch = true,
             .declared_keys = k_default_declared_keys,
         };
-        companion_copy(st->bind_url, sizeof st->bind_url, COMPANION_BIND_URL_DEFAULT);
+        st->bind_url[0] = '\0';
 #if XIAOTAI_FEATURE_WECHAT
         companion_copy(st->wechat_qr, sizeof st->wechat_qr, COMPANION_WECHAT_QR_DEFAULT);
 #endif
@@ -1360,14 +1360,13 @@ static void configure(const xiaotai_companion_ui_config_t *config)
             .has_touch = true,
             .declared_keys = k_default_declared_keys,
         };
-        companion_copy(st->bind_url, sizeof st->bind_url, COMPANION_BIND_URL_DEFAULT);
+        st->bind_url[0] = '\0';
 #if XIAOTAI_FEATURE_WECHAT
         companion_copy(st->wechat_qr, sizeof st->wechat_qr, COMPANION_WECHAT_QR_DEFAULT);
 #endif
     } else {
         st->cfg = *config;
-        companion_copy(st->bind_url, sizeof st->bind_url,
-                       (config->bind_url && config->bind_url[0]) ? config->bind_url : COMPANION_BIND_URL_DEFAULT);
+        companion_copy(st->bind_url, sizeof st->bind_url, config->bind_url);
 #if XIAOTAI_FEATURE_WECHAT
         companion_copy(st->wechat_qr, sizeof st->wechat_qr,
                        (config->wechat_qr && config->wechat_qr[0]) ? config->wechat_qr : COMPANION_WECHAT_QR_DEFAULT);
@@ -1381,6 +1380,8 @@ static void configure(const xiaotai_companion_ui_config_t *config)
 xiaotai_err_t xiaotai_companion_ui_configure(const xiaotai_companion_ui_config_t *config)
 {
     if (s_state.started || companion_live_installed()) return XIAOTAI_ERR_INVALID_STATE;
+    if (config && config->bind_url && strlen(config->bind_url) >= sizeof s_state.bind_url)
+        return XIAOTAI_ERR_INVALID_SIZE;
     configure(config);
     return XIAOTAI_OK;
 }

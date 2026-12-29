@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light">
-  <title>小钛 · Wi-Fi 配网</title>
+  <title id="page-title">Wi-Fi 配网</title>
   <style>
     :root { color-scheme:light; font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; color:#1c292e; background:#f5f7f8; letter-spacing:0; }
     * { box-sizing:border-box; }
@@ -20,6 +20,7 @@
     header { display:flex; gap:14px; align-items:center; padding:8px 0 28px; }
     .brand { width:48px; height:48px; border-radius:8px; background:#e4f5ef; color:#138466; display:grid; place-items:center; flex-shrink:0; }
     .brand svg { width:28px; height:28px; }
+    header, footer, .message, .complete { overflow-wrap:anywhere; }
     h1 { font-size:24px; line-height:1.3; margin:0; font-weight:650; }
     .subtitle { color:#687b83; font-size:14px; margin:6px 0 0; }
     h2 { margin:0; font-size:16px; font-weight:650; }
@@ -79,7 +80,10 @@
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol>
   </svg>
   <main>
-    <header><div class="brand"><svg aria-hidden="true"><use href="#i-wifi"/></svg></div><div><h1>小钛 Wi-Fi 配网</h1><p class="subtitle">连接网络，让小钛上线</p></div></header>
+    <header><div class="brand"><svg aria-hidden="true"><use href="#i-wifi"/></svg></div><div>
+      <span class="subtitle" id="display-name" hidden></span>
+      <h1 id="heading">Wi-Fi 配网</h1>
+      <p class="subtitle" id="subtitle">连接网络，让设备上线</p></div></header>
     <section id="picker" aria-labelledby="nearby-title">
       <div class="section-heading"><h2 id="nearby-title">附近的网络</h2><button id="refresh" class="icon-button" type="button" aria-label="重新扫描网络" title="重新扫描网络"><svg><use href="#i-refresh"/></svg></button></div>
       <p id="status" class="status" role="status" aria-live="polite">正在读取网络列表…</p>
@@ -99,7 +103,7 @@
       <p id="message" class="message" role="alert" hidden></p>
     </form>
     <section id="complete" class="complete" role="status" hidden><svg aria-hidden="true"><use href="#i-check"/></svg><h2>配置已保存</h2><p id="complete-next"></p><p>如果没有连上，请重新进入配网页检查网络名称和密码。</p></section>
-    <footer>支持 2.4 GHz Wi-Fi</footer>
+    <footer id="footer">支持 2.4 GHz Wi-Fi</footer>
   </main>
   <script>
     'use strict';
@@ -124,6 +128,27 @@
         return {ok:response.ok, status:response.status, body:await response.text()};
       }
       finally { clearTimeout(timer); }
+    }
+    let displayName = '设备';
+    async function loadBranding() {
+      try {
+        const response = await request('/api/branding');
+        if (!response.ok) return;
+        const data = JSON.parse(response.body);
+        const present = value => typeof value === 'string' && value.trim();
+        const portal = data.portal || {};
+        if (present(data.display_name)) {
+          displayName = data.display_name;
+          $('display-name').textContent = displayName;
+          $('display-name').hidden = Boolean(present(portal.title) && portal.title.includes(displayName));
+        }
+        if (present(portal.title)) {
+          $('page-title').textContent = portal.title;
+          $('heading').textContent = portal.title;
+        }
+        if (present(portal.subtitle)) $('subtitle').textContent = portal.subtitle;
+        if (present(portal.footer)) $('footer').textContent = portal.footer;
+      } catch (_) { /* Offline or older firmware: retain the built-in copy. */ }
     }
     function signalLabel(rssi) { return rssi >= -60 ? '信号强' : rssi >= -75 ? '信号良好' : '信号较弱'; }
     function render() {
@@ -188,7 +213,7 @@
           else if (data.history_error) status('已保存的网络暂不可用，请手动输入密码。', true);
           else status(data.truncated ? '附近网络较多，展示部分结果，可重新扫描。' : '附近网络 ' + networks.filter(n => n.available).length + ' 个');
         }
-      } catch (_) { scanning(false); status('连接中断，请确认手机仍连接着小钛热点，然后重新扫描。', true); }
+      } catch (_) { scanning(false); status(`连接中断，请确认手机仍连接着${displayName}热点，然后重新扫描。`, true); }
       finally { loading = false; }
     }
     async function scan() {
@@ -198,7 +223,7 @@
         const response = await request('/api/wifi/scan', {method:'POST'});
         if (!response.ok) throw new Error('scan');
         await refreshState();
-      } catch (_) { scanning(false); status('无法开始扫描，请确认手机连接着小钛热点后重试。', true); }
+      } catch (_) { scanning(false); status(`无法开始扫描，请确认手机连接着${displayName}热点后重试。`, true); }
     }
     async function waitForScan() {
       const deadline = Date.now() + 20000;
@@ -214,7 +239,7 @@
       return request('/api/wifi', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
     }
     async function waitForSave(accepted) {
-      message(accepted.verify ? '小钛正在验证网络，请稍等。' : '小钛正在保存网络，请稍等。');
+      message(accepted.verify ? `${displayName}正在验证网络，请稍等。` : `${displayName}正在保存网络，请稍等。`);
       const deadline = Date.now() + 40000;
       let storeFailed = false;
       while (Date.now() < deadline) {
@@ -223,23 +248,23 @@
         const progress = JSON.parse(response.body);
         if (progress.state === 'done') return progress;
         if (progress.state === 'rejected') {
-          message(progress.error === 'not_found' ? '小钛没有找到该网络，请检查名称或重新扫描。' :
+          message(progress.error === 'not_found' ? `${displayName}没有找到该网络，请检查名称或重新扫描。` :
                   progress.error === 'timeout' ? '连接网络超时，请检查信号和密码后重试。' : '网络未通过验证，请检查密码后重试。');
           return null;
         }
         if (progress.state === 'open') {
-          message('小钛已重新开始配网，刚才填写的网络没有保存，请重新提交。');
+          message(`${displayName}已重新开始配网，刚才填写的网络没有保存，请重新提交。`);
           return null;
         }
         if (progress.state === 'store_failed') {
           storeFailed = true;
-          message('小钛暂时没能保存网络，正在自动重试，请稍等。');
+          message(`${displayName}暂时没能保存网络，正在自动重试，请稍等。`);
         }
-        if (progress.state === 'storing') message('小钛正在保存网络，请稍等。');
+        if (progress.state === 'storing') message(`${displayName}正在保存网络，请稍等。`);
         await sleep(1000);
       }
       if (storeFailed) {
-        message('小钛一直没能保存网络，仍在自动重试。请查看设备屏幕；若仍未联网，请在设备上重新配网。');
+        message(`${displayName}一直没能保存网络，仍在自动重试。请查看设备屏幕；若仍未联网，请在设备上重新配网。`);
         return null;
       }
       throw new Error('save timeout');
@@ -266,7 +291,7 @@
         else payload.password = password;
         let response = await sendCredentials(payload);
         if (response.status === 409 && response.body.trim() === 'scan running') {
-          message('小钛正在扫描，扫描完成后会再试一次。');
+          message(`${displayName}正在扫描，扫描完成后会再试一次。`);
           if (await waitForScan()) response = await sendCredentials(payload);
         }
         if (!response.ok) {
@@ -282,10 +307,10 @@
         const progress = await waitForSave(JSON.parse(response.body));
         if (!progress) return;
         done = true; $('picker').hidden = true; $('form').hidden = true; $('complete').hidden = false;
-        $('complete-next').textContent = progress.restart ? '小钛正在重启并连接 Wi-Fi，请在设备屏幕上查看联网状态。' :
-          '小钛已连接 Wi-Fi，设备热点会关闭。';
+        $('complete-next').textContent = progress.restart ? `${displayName}正在重启并连接 Wi-Fi，请在设备屏幕上查看联网状态。` :
+          `${displayName}已连接 Wi-Fi，设备热点会关闭。`;
         $('password').value = ''; $('complete').scrollIntoView({block:'start'});
-      } catch (_) { message('未收到保存结果，手机可能已断开设备热点。请先查看设备屏幕；若未联网，再连回小钛热点重试。'); }
+      } catch (_) { message(`未收到保存结果，手机可能已断开设备热点。请先查看设备屏幕；若未联网，再连回${displayName}热点重试。`); }
       finally {
         submitting = false; $('submit').disabled = false; $('manual').disabled = false; $('edit-password').disabled = false; $('ssid').disabled = false; $('password').disabled = false;
         $('submit').firstElementChild.textContent = '保存并连接'; scanning(false); render();
@@ -294,7 +319,7 @@
     // Captive-network probes may arrive through arbitrary host names. Keep
     // credential requests on the canonical AP origin, with no external assets.
     if (location.protocol === 'http:' && location.host !== '192.168.6.1') location.replace('http://192.168.6.1/');
-    else if (location.protocol === 'http:') { refreshState().then(scan); }
+    else if (location.protocol === 'http:') { loadBranding(); refreshState().then(scan); }
     else { status('页面预览：实际网络列表需连接设备热点后加载。'); $('empty').hidden = false; $('empty').textContent = '请在设备热点中打开 192.168.6.1'; }
   </script>
 </body>

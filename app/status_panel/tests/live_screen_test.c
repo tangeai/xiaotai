@@ -7,6 +7,7 @@
 
 #include "xiaotai/key_gesture.h"
 #include "live_screen.h"
+#include "branding_fixture.h"
 #include "status_panel_font.h"
 #include "xiaotai/ui_live.h"
 #include "xiaotai/port/log.h"
@@ -2285,8 +2286,81 @@ static void test_remote_binding_headless(void)
     xiaotai_live_ui_reset();
 }
 
+static const xiaotai_product_policy_t omitted;
+const xiaotai_product_policy_t *fixture_policy = &omitted;
+
+static void test_branding(void)
+{
+    /* Independent byte-mode, low ECC, mask 0 pixel references, with quiet zones. */
+    static const struct {
+        xiaotai_product_policy_t policy;
+        unsigned width;
+        uint32_t hash;
+    } cases[] = {
+        {{.branding = {.display_name = "Doorbell", .bind_base_url = "https://d.test///"}}, 33, 0xcc1beb95},
+        {{.branding.bind_base_url = "https://doorbell.example.org/"}, 37, 0x3d7f08a5},
+        {{.branding.bind_base_url = "https://care.example.org/01234567890123456789"}, 41, 0x5ccc5701},
+        {{.branding.bind_base_url = "https://care.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+         45, 0xd3583ea7},
+        {{.branding.bind_base_url = "https://care.example.org/"
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, 0, 0},
+        {{.branding.bind_base_url = "http://d.test"}, 0, 0},
+        {{.branding.bind_base_url = ""}, 33, 0x5cd8c493},
+        {{.branding = {.display_name = "小钛", .bind_base_url = "https://xiaotai.chat"}}, 33, 0x5cd8c493},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        fixture_policy = &cases[i].policy;
+        xiaotai_live_screen_t screen;
+        uint16_t width = W;
+        const xiaotai_live_screen_config_t cfg = {
+            .width = W, .height = H, .strip_rows = 1, .strip = g_strip, .present = capture_binding, .ctx = &width,
+        };
+        assert(!xiaotai_live_screen_init(&screen, &cfg));
+        xiaotai_ui_snapshot_t state = {.binding = {.state = XIAOTAI_UI_BIND_WAITING, .code = "004219"}};
+        assert(!xiaotai_live_screen_draw_snapshot(&screen, &state, NULL));
+        assert(!strcmp(screen.shown.lines[1].text, "004219"));
+        const unsigned side = cases[i].width;
+        if (!side) {
+            assert(!screen.shown.binding_code);
+            continue;
+        }
+        uint32_t hash = 2166136261U;
+        for (unsigned y = H - side; y < H; ++y)
+            for (unsigned x = 0; x < side; ++x)
+                hash = (hash ^ !g_screen[y][(W - side) / 2 + x]) * 16777619U;
+        assert(hash == cases[i].hash);
+        if (!i) assert(!strcmp(screen.shown.title, "Doorbell  OFFLINE"));
+    }
+    fixture_policy = &omitted;
+}
+
+static void test_title_width(void)
+{
+    static const xiaotai_product_policy_t companion = {.branding = {
+        .display_name = "小钛", .ap_ssid_prefix = "XiaoTai-", .bind_base_url = "https://xiaotai.chat"}};
+    for (uint16_t width = 61; width <= W; ++width) {
+        const xiaotai_live_screen_config_t cfg = {
+            .width = width, .height = H, .strip_rows = 1, .strip = g_strip, .present = capture_binding, .ctx = &width,
+        };
+        xiaotai_live_screen_t screen;
+        xiaotai_ui_snapshot_t state = {.online = true};
+        assert(!xiaotai_live_screen_init(&screen, &cfg));
+        assert(!xiaotai_live_screen_draw_snapshot(&screen, &state, NULL));
+        assert(!strcmp(screen.shown.title, width < 120U ? "ONLINE" : "XIAOTAI 3.0  ONLINE"));
+        static uint16_t reference[H][W];
+        memcpy(reference, g_screen, sizeof reference);
+        fixture_policy = &companion;
+        assert(!xiaotai_live_screen_init(&screen, &cfg));
+        assert(!xiaotai_live_screen_draw_snapshot(&screen, &state, NULL));
+        assert(!memcmp(reference, g_screen, sizeof reference));
+        fixture_policy = &omitted;
+    }
+}
+
 int main(void)
 {
+    test_branding();
+    test_title_width();
     test_remote_binding_headless();
     test_remote_binding_screen();
     test_fallback_bounds();

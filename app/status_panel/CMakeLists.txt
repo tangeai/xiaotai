@@ -41,6 +41,13 @@ if(ESP_PLATFORM)
                            INCLUDE_DIRS ${panel_includes}
                            REQUIRES ${panel_requires})
     idf_component_optional_requires(PRIVATE xiaotai_ui_core)
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+        set(branding_header "${project_dir}/generated/xiaotai_product_policy_gen.h")
+        if(EXISTS "${branding_header}")
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE
+                XIAOTAI_BRANDING_POLICY_HEADER="${branding_header}")
+        endif()
+    endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ${ui_features} XIAOTAI_STATUS_PANEL_CJK=${panel_cjk})
     return()
 endif()

@@ -5,6 +5,8 @@
 // Replaces legacy: tests/regression/test_wifi_credentials.py
 // Replaces legacy: tests/regression/test_wifi_manual_disconnect.py
 #include "internal.h"
+#include "xiaotai/net_live.h"
+#include "branding_fixture.h"
 #include "net_platform.h"
 #include "portal.h"
 #include "xiaotai/at.h"
@@ -18,6 +20,22 @@
 #include <stdio.h>
 #include <string.h>
 
+static const xiaotai_product_policy_t omitted;
+static const xiaotai_product_policy_t companion = {.branding = {
+    .ap_ssid_prefix = "XiaoTai-", .display_name = "小钛", .portal = {"小钛 Wi-Fi 配网", "连接网络，让小钛上线", NULL}
+}};
+static const char *const servers[] = {NULL, "", "1.2.3", "256.2.3.4", "0.0.0.0", "01.2.3.4", "1.2.3.4x",
+                                     "224.0.0.1", "9.9.9.9", "1.1.1.1"};
+static const xiaotai_product_policy_t custom = {.branding = {
+    .ap_ssid_prefix = "Doorbell-", .display_name = "门铃\"\\", .portal = {"<门>&", "配网\n\t", "Done"},
+    .network_defaults = {.dns_servers = servers, .dns_server_count = sizeof servers / sizeof *servers}
+}};
+static const xiaotai_product_policy_t invalid = {.branding = {
+    .ap_ssid_prefix = "12345678901234567", .display_name = "", .portal = {"", NULL, ""},
+    .network_defaults = {.dns_servers = servers, .dns_server_count = 8}
+}};
+const xiaotai_product_policy_t *fixture_policy = &omitted;
+
 #define WAIT_MS 2000U
 
 struct net_exchange {
@@ -26,7 +44,7 @@ struct net_exchange {
     unsigned receive_timeouts, fail_chunk;
     bool late, close_on_read;
     int code;
-    bool ended, no_store, nosniff, redirected;
+    bool ended, no_store, nosniff, redirected, allow_get;
     char content_type[64], response[12000];
 };
 
@@ -138,6 +156,7 @@ xiaotai_err_t net_platform_reply_begin(net_exchange_t *x, int status, const char
     for (size_t i = 0; i < count; ++i) {
         if (!strcmp(headers[i], "Cache-Control: no-store")) x->no_store = true;
         else if (!strcmp(headers[i], "X-Content-Type-Options: nosniff")) x->nosniff = true;
+        else if (!strcmp(headers[i], "Allow: GET")) x->allow_get = true;
         else if (!strcmp(headers[i], "Location: " XIAOTAI_NET_AP_URL)) x->redirected = true;
         else assert(false);
     }
@@ -218,15 +237,22 @@ static void boot(const char *space, bool unverified)
     static const net_provision_portal_io_t portal = {net_portal_start, net_portal_stop, dns_start, dns_stop};
     static const xiaotai_module_t net = {.name = "net", .init = xiaotai_engine_net_init,
                                           .start = xiaotai_engine_net_start};
-    const xiaotai_module_t *const modules[] = {&net};
+    const xiaotai_module_t *modules[] = {&net};
     const xiaotai_net_config_t config = {.space = space, .store_unverified = unverified};
     atomic_store(&s_restarts, 0);
     assert(xiaotai_signal_init(&s_owner) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&s_stop_entered) == XIAOTAI_OK);
     xiaotai_net_host_set_mac(XIAOTAI_OK, (const uint8_t[]){1, 2, 3, 4, 5, 6});
-    assert(xiaotai_net_configure(&config) == XIAOTAI_OK);
+    static xiaotai_module_t live;
+    if (space) {
+        assert(xiaotai_net_configure(&config) == XIAOTAI_OK);
+    } else {
+        assert(xiaotai_net_live_module(NULL, &live) == XIAOTAI_OK);
+        modules[0] = &live;
+    }
     assert(net_provision_portal_register(&portal) == XIAOTAI_OK);
-    assert(xiaotai_framework_start(&(xiaotai_framework_config_t){.modules = modules, .module_count = 1}) == XIAOTAI_OK);
+    assert(xiaotai_framework_start(&(xiaotai_framework_config_t){
+        .modules = modules, .module_count = 1, .available_needs = XIAOTAI_NEED_NETWORK}) == XIAOTAI_OK);
     sync();
     pthread_mutex_lock(&s_lock);
     assert(s_handler);
@@ -699,8 +725,85 @@ static void legacy_s3_credentials(void)
     stop();
 }
 
+static void network_case(const xiaotai_product_policy_t *policy, const char *ssid, const char *dns)
+{
+    fixture_policy = policy;
+    boot(NULL, false);
+    xiaotai_net_host_record_t calls[16];
+    const size_t size = xiaotai_net_host_records(calls, 16);
+    xiaotai_net_provision_status_t status;
+    xiaotai_net_provision_status(&status);
+    bool start = false, ap = false;
+    for (size_t i = 0; i < size; ++i) {
+        if (calls[i].call == XIAOTAI_NET_HOST_START) {
+            start = true;
+            assert(!strcmp(calls[i].start.fallback_dns, dns ? dns : XIAOTAI_NET_FALLBACK_DNS_IPV4));
+            assert(calls[i].start.fallback_dns_rule ==
+                   (dns ? XIAOTAI_NET_DNS_FALLBACK_ALL_EMPTY : XIAOTAI_NET_DNS_FALLBACK_NEVER));
+        } else if (calls[i].call == XIAOTAI_NET_HOST_AP_START) {
+            ap = true;
+            assert(!strcmp(calls[i].ap.ssid, ssid));
+        }
+    }
+    assert(start && ap);
+    assert(!strcmp(status.ap_ssid, ssid));
+    stop();
+}
+
+static void branding_case(const xiaotai_product_policy_t *policy, const char *json)
+{
+    fixture_policy = policy;
+    boot("branding", false);
+    net_exchange_t x = {0};
+    checked(&x, "GET", "/api/branding", NULL, true, 0, 200, json);
+    assert(!strcmp(x.content_type, "application/json"));
+    x = (net_exchange_t){0};
+    checked(&x, "POST", "/api/branding", NULL, true, 1, 405, "method not allowed");
+    assert(x.allow_get && !x.received);
+    x = (net_exchange_t){.fail_chunk = 3};
+    run(&x, &(net_request_t){.method = "GET", .path = "/api/branding", .local_is_ap = true});
+    assert(x.chunks == 3 && !x.ended);
+    x = (net_exchange_t){0};
+    checked(&x, "GET", "/api/branding", NULL, false, 0, 403, "provisioning closed");
+    stop();
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "network")) {
+        static const xiaotai_product_policy_t bad = {.branding.ap_ssid_prefix = "bad\n"};
+        static const xiaotai_product_policy_t empty = {.branding = {
+            .ap_ssid_prefix = "", .network_defaults = {.dns_servers = servers}
+        }};
+        static const xiaotai_product_policy_t limit = {.branding.ap_ssid_prefix = "1234567890123456"};
+        static const xiaotai_product_policy_t non_ascii = {.branding.ap_ssid_prefix = "门铃"};
+        network_case(&limit, "12345678901234560506", NULL);
+        network_case(&non_ascii, "XiaoTai-0506", NULL);
+        network_case(&custom, "Doorbell-0506", "9.9.9.9");
+        network_case(&companion, "XiaoTai-0506", NULL);
+        network_case(&invalid, "XiaoTai-0506", NULL);
+        network_case(&bad, "XiaoTai-0506", NULL);
+        network_case(&empty, "XiaoTai-0506", NULL);
+        network_case(&omitted, "XiaoTai-0506", NULL);
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "branding")) {
+        const char *neutral = "{\"display_name\":\"设备\",\"portal\":{\"title\":\"Wi-Fi 配网\","
+                              "\"subtitle\":\"连接网络，让设备上线\",\"footer\":\"支持 2.4 GHz Wi-Fi\"}}";
+        branding_case(&custom, "{\"display_name\":\"门铃\\\"\\\\\",\"portal\":{\"title\":\"\\u003c门\\u003e\\u0026\","
+                               "\"subtitle\":\"配网\\u000a\\u0009\",\"footer\":\"Done\"}}");
+        branding_case(&companion, "{\"display_name\":\"小钛\",\"portal\":{\"title\":\"小钛 Wi-Fi 配网\","
+                                  "\"subtitle\":\"连接网络，让小钛上线\",\"footer\":\"支持 2.4 GHz Wi-Fi\"}}");
+        static const xiaotai_product_policy_t large = {.branding = {
+            .display_name = "123456789012345678901234567890123",
+            .portal.title = "1234567890123456789012345678901门铃<\xff"
+        }};
+        branding_case(&large, "{\"display_name\":\"设备\",\"portal\":{\"title\":\"1234567890123456789012345678901门铃"
+                              "\\u003c\\ufffd\",\"subtitle\":\"连接网络，让设备上线\",\"footer\":\"支持 2.4 GHz Wi-Fi\"}}");
+        branding_case(&invalid, neutral);
+        branding_case(&omitted, neutral);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "native-transaction")) {
         native_transaction();
         return 0;

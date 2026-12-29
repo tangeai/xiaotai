@@ -441,7 +441,8 @@ static void run_due(void)
 void net_driver_start_args(xiaotai_net_driver_start_t *args)
 {
     memset(args, 0, sizeof(*args));
-    args->fallback_dns = XIAOTAI_NET_FALLBACK_DNS_IPV4;
+    const char *dns = net_product_dns();
+    args->fallback_dns = dns ? dns : XIAOTAI_NET_FALLBACK_DNS_IPV4;
     args->emit = net_driver_emit;
     args->emit_ctx = NULL;
     args->fallback_dns_rule = net_state->config.dns_fallback;

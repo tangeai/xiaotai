@@ -2,6 +2,18 @@
 /* T1 monochrome status, shared display/video bindings and physical keys. */
 #include "live_screen.h"
 #include "binding_qr.h"
+#include "xiaotai/product_policy.h"
+#if defined(XIAOTAI_BRANDING_POLICY_HEADER) && defined(__has_include)
+#if !__has_include(XIAOTAI_BRANDING_POLICY_HEADER)
+#undef XIAOTAI_BRANDING_POLICY_HEADER
+#endif
+#endif
+#ifdef XIAOTAI_BRANDING_POLICY_HEADER
+#include XIAOTAI_BRANDING_POLICY_HEADER
+#else
+/* Standalone builds without a generated manifest use the zero policy. */
+static const xiaotai_product_policy_t g_xiaotai_product_policy = {0};
+#endif
 
 #include <inttypes.h>
 #include <stdatomic.h>
@@ -117,11 +129,41 @@ static unsigned wrap_lines(const xiaotai_live_screen_t *s, xiaotai_live_screen_v
     return first;
 }
 
+static void build_title(xiaotai_live_screen_view_t *v, unsigned cols, const char *network)
+{
+    const xiaotai_branding_policy_t *brand = &g_xiaotai_product_policy.branding;
+    const char *name = brand->display_name;
+    if (!name || !*name) {
+        snprintf(v->title, sizeof v->title, "%s%s", cols >= 20U ? "XIAOTAI 3.0  " : "", network);
+        return;
+    }
+    if (compact_text(name)) {
+        if (strlen(name) + 2 + strlen(network) <= cols) {
+            snprintf(v->title, sizeof v->title, "%s  %s", name, network);
+            return;
+        }
+    } else if (cols >= 20U) {
+        /* The 5x7 font can use the product's ASCII hotspot prefix as a
+         * short label. Preserve the network status and version when they fit. */
+        const char *alias = brand->ap_ssid_prefix;
+        if (alias && compact_text(alias)) {
+            size_t n = strlen(alias);
+            if (n && alias[n - 1] == '-') --n;
+            if (n && n + 2 + strlen(network) <= cols) {
+                const char *version = n + 6 + strlen(network) <= cols ? " 3.0" : "";
+                snprintf(v->title, sizeof v->title, "%.*s%s  %s", (int)n, alias, version, network);
+                return;
+            }
+        }
+    }
+    snprintf(v->title, sizeof v->title, "%s", network);
+}
+
 static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot_t *snap,
                                xiaotai_live_screen_view_t *v)
 {
     const char *network = snap->no_memory ? "LOW MEM" : snap->online ? "ONLINE" : "OFFLINE";
-    snprintf(v->title, sizeof v->title, "%s%s", text_columns(s->config.width) >= 20U ? "XIAOTAI 3.0  " : "", network);
+    build_title(v, text_columns(s->config.width), network);
     if (snap->provisioning != XIAOTAI_UI_SETUP_OFF && !remote_unbind(snap)) {
         const char *status = "WI-FI SETUP";
         switch (snap->provisioning) {
@@ -229,28 +271,32 @@ static void notice_row(unsigned width, unsigned y, uint16_t *row)
     if (!line && scan >= 9) row[start + (scan == 11 ? 59 : 60)] = UINT16_MAX;
 }
 
-static void render_row(uint16_t width, const xiaotai_live_screen_view_t *v, const uint32_t *qr,
+static void render_row(uint16_t width, const xiaotai_live_screen_view_t *v, const binding_qr_t *qr,
                        unsigned y, uint16_t *row)
 {
+    const unsigned qr_width = qr->side + 2U * BIND_QR_BORDER;
     const unsigned margin = (width - text_columns(width) * CELL_COLUMNS) / 2U;
     memset(row, 0, width * sizeof *row);
     if (v->remote_unbind && y >= TITLE_HEIGHT) {
         notice_row(width, y, row);
-    } else if (v->binding_code && y >= 64 - BIND_QR_WIDTH) {
-        const unsigned scan = y - (64 - BIND_QR_WIDTH);
-        const unsigned left = (width - BIND_QR_WIDTH) / 2;
-        for (unsigned x = 0; x < BIND_QR_WIDTH; ++x) {
+    } else if (v->binding_code && y >= 64 - qr_width) {
+        const unsigned scan = y - (64 - qr_width);
+        const unsigned left = (width - qr_width) / 2;
+        for (unsigned x = 0; x < qr_width; ++x) {
             const unsigned i = x - BIND_QR_BORDER, j = scan - BIND_QR_BORDER;
-            if (i >= BIND_QR_SIDE || j >= BIND_QR_SIDE || !(qr[j] & (UINT32_C(1) << i)))
+            if (i >= qr->side || j >= qr->side || !(qr->rows[j][i / 8] & (1U << (i % 8))))
                 row[left + x] = UINT16_MAX;
         }
-    } else if (v->binding_code && v->lines[2].text[0]) {
-        /* Three text bands above the QR quiet zone. */
-        if (y >= 30) return;
-        const char *text = v->lines[y / 10].text;
+    } else if (v->binding_code && (v->lines[2].text[0] || qr->side > 25U)) {
+        /* Reserve the full quiet zone. Larger symbols leave room for just
+         * the code and expiry when both are present. */
+        const unsigned first = qr_width > 37U && v->lines[2].text[0] ? 1U : 0U;
+        const unsigned band = qr_width == 33U ? 10U : 9U;
+        if (first + y / band >= 3U) return;
+        const char *text = v->lines[first + y / band].text;
         const unsigned span = (unsigned)strlen(text) * CELL_COLUMNS;
         const unsigned left = span < width ? (width - span) / 2 : 0;
-        status_panel_font_row(row + left, width - left, text, y % 10);
+        status_panel_font_row(row + left, width - left, text, y % band);
     } else if (y < TITLE_HEIGHT) {
         status_panel_font_row(row + margin, width - margin, v->title, y);
     } else {
@@ -296,8 +342,15 @@ xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, c
     xiaotai_live_screen_view_t view = {0};
     screen->last_snapshot = *snap;
     panel_filter(&screen->last_snapshot);
+    if (!memchr(snap->binding.code, '\0', sizeof snap->binding.code))
+        screen->last_snapshot.binding.code[0] = '\0';
     build_compact_view(screen, &screen->last_snapshot, &view);
+    char url[BIND_QR_MAX_BYTES + 1U];
+    const size_t length = view.binding_code ?
+        binding_url(url, g_xiaotai_product_policy.branding.bind_base_url, view.lines[1].text) : 0;
+    view.binding_code = length != 0;
     if (screen->drawn && !screen->in_progress && !memcmp(&view, &screen->shown, sizeof view)) {
+        if (length) wipe_bytes(url, length);
         wipe_bytes(&view, sizeof view);
         return XIAOTAI_OK;
     }
@@ -307,14 +360,17 @@ xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, c
         screen->resume_y = 0U;
     }
     const xiaotai_live_screen_config_t *cfg = &screen->config;
-    uint32_t qr[BIND_QR_SIDE] = {0};
-    if (view.binding_code) binding_qr(view.lines[1].text, qr);
+    binding_qr_t qr = {0};
+    if (view.binding_code) {
+        binding_qr(url, (unsigned)length, &qr);
+        wipe_bytes(url, length);
+    }
     uint16_t y = screen->resume_y;
     while (y < cfg->height) {
         uint16_t rows = cfg->strip_rows;
         if (y + rows > cfg->height) rows = (uint16_t)(cfg->height - y);
         for (uint16_t r = 0U; r < rows; ++r)
-            render_row(cfg->width, &view, qr, y + r, cfg->strip + (size_t)r * cfg->width);
+            render_row(cfg->width, &view, &qr, y + r, cfg->strip + (size_t)r * cfg->width);
 
         const xiaotai_live_screen_area_t area = {0U, y, cfg->width, rows};
         const xiaotai_err_t err = cfg->present(&area, cfg->strip, cfg->ctx);

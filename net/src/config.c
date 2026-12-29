@@ -7,6 +7,18 @@
 #include <string.h>
 #include "internal.h"
 #include "xiaotai/port/kv.h"
+#include "xiaotai/product_policy.h"
+#if defined(XIAOTAI_BRANDING_POLICY_HEADER) && defined(__has_include)
+#if !__has_include(XIAOTAI_BRANDING_POLICY_HEADER)
+#undef XIAOTAI_BRANDING_POLICY_HEADER
+#endif
+#endif
+#ifdef XIAOTAI_BRANDING_POLICY_HEADER
+#include XIAOTAI_BRANDING_POLICY_HEADER
+#else
+/* Standalone builds without a generated manifest use the zero policy. */
+static const xiaotai_product_policy_t g_xiaotai_product_policy = {0};
+#endif
 
 #define DEFAULT_SPACE "wifi_cfg"
 #define DEFAULT_AP_PREFIX "XiaoTai-"
@@ -19,6 +31,45 @@
 
 static xiaotai_net_config_t s_configured;
 static atomic_bool s_closed;
+
+static const char *product_prefix(void)
+{
+    const char *prefix = g_xiaotai_product_policy.branding.ap_ssid_prefix;
+    if (!prefix || !*prefix) return DEFAULT_AP_PREFIX;
+    for (size_t i = 0; prefix[i]; ++i) {
+        if (i >= 16U || i >= AP_PREFIX_MAX || prefix[i] < ' ' || prefix[i] > '~')
+            return DEFAULT_AP_PREFIX;
+    }
+    return prefix;
+}
+
+/* The driver has one IPv4 fallback slot. Reject ambiguous octal notation,
+ * unspecified, loopback, multicast and reserved addresses. */
+static bool dns_ipv4(const char *s)
+{
+    if (!s) return false;
+    for (unsigned i = 0; i < 4; ++i) {
+        if (*s < '0' || *s > '9') return false;
+        if (*s == '0' && s[1] >= '0' && s[1] <= '9') return false;
+        unsigned value = 0;
+        do {
+            value = 10U * value + (unsigned)(*s++ - '0');
+            if (value > 255U) return false;
+        } while (*s >= '0' && *s <= '9');
+        if (!i && (!value || value == 127U || value >= 224U)) return false;
+        if (*s++ != (i == 3 ? '\0' : '.')) return false;
+    }
+    return true;
+}
+
+const char *net_product_dns(void)
+{
+    const xiaotai_network_defaults_t *network = &g_xiaotai_product_policy.branding.network_defaults;
+    if (!network->dns_servers || !XIAOTAI_NET_FALLBACK_DNS_IPV4[0]) return NULL;
+    for (size_t i = 0; i < network->dns_server_count; ++i)
+        if (dns_ipv4(network->dns_servers[i])) return network->dns_servers[i];
+    return NULL;
+}
 
 static bool text_fits(const char *text, size_t min, size_t max)
 {
@@ -84,7 +135,7 @@ void net_config_resolve(const xiaotai_net_config_t *configured, xiaotai_net_conf
     }
     if (!effective->space && effective->layout == XIAOTAI_NET_STORE_RECORD) effective->space = DEFAULT_SPACE;
     if (effective->history_capacity == 0U) effective->history_capacity = DEFAULT_HISTORY;
-    if (!effective->ap_prefix) effective->ap_prefix = DEFAULT_AP_PREFIX;
+    if (!effective->ap_prefix) effective->ap_prefix = product_prefix();
     xiaotai_net_retry_policy_t *retry = &effective->retry;
     if (retry->first_ms == 0U) retry->first_ms = DEFAULT_FIRST_MS;
     if (retry->max_ms == 0U) retry->max_ms = DEFAULT_MAX_MS;

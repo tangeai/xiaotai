@@ -44,6 +44,11 @@ if(XIAOTAI_TERMINAL)
     list(TRANSFORM terminal_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
     xt_module(xt_companion ${terminal_sources})
     target_include_directories(xt_companion PRIVATE include src)
+    set(branding_header "${XT_GENERATED}/xiaotai_product_policy_gen.h")
+    if(XT_GENERATED AND EXISTS "${branding_header}")
+        target_compile_definitions(xt_companion PRIVATE
+            XIAOTAI_BRANDING_POLICY_HEADER="${branding_header}")
+    endif()
     target_compile_definitions(xt_companion PRIVATE ${ui_features} XT_TERMINAL_NEEDS=${XIAOTAI_PRODUCT_NEEDS_MASK})
     target_link_libraries(xt_companion PRIVATE xt_ui_core)
     target_compile_definitions(xt_panel_replay PRIVATE ${ui_features})
@@ -71,6 +76,13 @@ if(ESP_PLATFORM)
                            PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src" "${compact_dir}/include"
                            REQUIRES xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel
                            PRIV_REQUIRES xiaotai_theme_lcd320 xiaotai_theme_lcd480 xiaotai_theme_lcd_kit lvgl)
+    if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+        set(branding_header "${project_dir}/generated/xiaotai_product_policy_gen.h")
+        if(EXISTS "${branding_header}")
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE
+                XIAOTAI_BRANDING_POLICY_HEADER="${branding_header}")
+        endif()
+    endif()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ${ui_features})
     # Preserve the generated component metadata consumed by config checks.
     foreach(feature ROOM LIVE_VIEW WECHAT VIDEO_CALL)
