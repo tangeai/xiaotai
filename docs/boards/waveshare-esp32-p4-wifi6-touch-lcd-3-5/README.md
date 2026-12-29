@@ -2,11 +2,13 @@
 
 [返回开发板目录](../README.md)
 
-板卡 ID：`waveshare-esp32-p4-wifi6-touch-lcd-3-5`。这是 3.0 基础版的硬件样例，**还没有发布固件**。屏、触摸、音频（ES8311）、摄像头（OV5647）、主按键和网络（板上 ESP32-C6 协处理器的 Wi-Fi）都已接入 3.0（`hal/drivers`）。开机直接进入产品界面，没有自测：没存过 Wi-Fi 就打开配网，连上网后没绑定就显示绑定码，绑定过就登录并保持在线。
+板卡 ID：`waveshare-esp32-p4-wifi6-touch-lcd-3-5`。这是 3.0 基础版的硬件样例，已有 `v3.0.0-rc.2` 预发布整片包。屏、触摸、音频（ES8311）、摄像头（OV5647）、主按键和网络（板上 ESP32-C6 协处理器的 Wi-Fi）都已接入 3.0（`hal/drivers`）。开机直接进入产品界面，没有自测：没存过 Wi-Fi 就打开配网，连上网后没绑定就显示绑定码，绑定过就登录并保持在线。
 
 ## 烧录
 
-板上 USB 口接 USB 转串口芯片（CH343），它的 DTR/RTS 接着芯片的 BOOT 和 EN，esptool 自己能进下载模式、烧完复位，不用按键。小钛只写唯一的应用槽 `factory`（0x10000）；下面的 `nvs`（0x9000，设置、Wi-Fi 和绑定）、引导程序和分区表烧录时都不动。开机后网络引擎只读 2.x 的 `wifi_cfg`，自己记的“连上过的网络”写在独立命名空间 `xiaotai_net`，2.x 的键不改。烧录命令由工具核对后给出：
+全新板装上 3.0 后一直没有配网热点，先看[协处理器固件](#协处理器固件)。下面的开发烧录只更新 P4 应用，不能升级板载 C6。
+
+板上 UART 口接 USB 转串口芯片（CH343），它的 DTR/RTS 接着芯片的 BOOT 和 EN，esptool 自己能进下载模式、烧完复位，不用按键。开发烧录只写唯一的应用槽 `factory`（0x10000）；下面的 `nvs`（0x9000，设置、Wi-Fi 和绑定）、引导程序和分区表烧录时都不动。开机后网络引擎只读 2.x 的 `wifi_cfg`，自己记的“连上过的网络”写在独立命名空间 `xiaotai_net`，2.x 的键不改。烧录命令由工具核对后给出：
 
 ```sh
 python3 -m esptool --chip esp32p4 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
@@ -125,26 +127,42 @@ python3 tools/run_win_sample.py
 ## 排查
 
 - 开机出现 `hal live prepare failed: <错误码>`：板表没起来，网络、界面和串口命令都不会启动。
-- 全新板一直没有网：可能是 ESP32-C6 还是出厂固件，见下面“协处理器固件”。
+- 全新板一直没有网：先检查[协处理器固件](#协处理器固件)。
 - 新固件起不来：这块板只有一个应用槽，不会自动退回上一版，要接电脑重烧应用。
 - 开机停在 `Store access fault` 或 `Load access fault`、地址看着正常：检查 `cache_arbiter.c` 是否编进去了（`l1_dcache_round_robin` 在不在符号表里）。
 - 编译报引导程序太大：`sdkconfig.defaults` 里的引导程序日志级别要保持 warning。
 
 ### 协处理器固件
 
-ESP32-C6 还是出厂固件时，3.0 读不到它的版本，就不联网，也没有升级它的入口。日志里会有下面三行之一：
+全新板卡如果一直停在启动页、手机搜不到配网热点，先看串口日志。ESP-Hosted 可能提示版本不兼容（例如 C6 报 `0.0.0`，P4 需要 `3.0.7`），也可能出现 `fault=2`。后者表示网络准备阶段不支持当前配置，不是 Wi-Fi 密码错误。仅凭这两个数值不能确定 C6 能否升级。已经能正常联网的板卡不用刷过渡包。
 
-- `failed to read coprocessor fw version`
-- `failed to read coprocessor app desc`
-- `empty coprocessor app desc`
+> [!CAUTION]
+> **严禁把微雪 P4 4.3C 的 `c6-factory-updater` 或整片包刷入本板。**
+> 4.3C 的 `v3.0.0-rc.2` 镜像适用 P4 rev1.0～1.99，按 32 MB Flash 布局，升级器要从两个 OTA 槽中的 `ota_0` 启动产品应用。本板镜像适用 P4 rev3.1～3.99，16 MB Flash 只有一个 `factory` 应用槽，没有 `ota_0`。
 
-处理办法：先装一次上一代小钛固件（0.5.x）并开机，它会把 C6 升到 ESP-Hosted 3.0.7，再装 3.0。这一步由源码核对得出，待实板验证。
+#### 全新板卡过渡升级：从出厂协议到 ESP-Hosted 3.0.7
 
-不要用 `firmware/esp-idf/common/c6-factory-updater` 给这块板升级 C6。它要求有 `ota_0` 分区，这块板只有 `factory`。`nvs` 没有空闲页时，它还会整片擦掉 `nvs`，Wi-Fi 和绑定都会丢。
+**仅限全新板卡或允许清空用户数据的板卡。** 两次写入整片包都会覆盖 P4 的引导程序、分区表和 `nvs`，即使不另行擦除也会丢失 Wi-Fi、绑定和设置。需要保留数据、设备受保护或上次升级结果不明时，先停止操作。
+
+先下载这两个官方 Release 整片包，逐个核对 SHA-256。任一不符都不要烧录。
+
+- 过渡包：[v0.5.5_waveshare-esp32p4-3.5_merged.bin](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.5/v0.5.5_waveshare-esp32p4-3.5_merged.bin)（[校验清单](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.5/SHA256SUMS.txt)）
+  - SHA-256：`3a8cf0e6ccc7e80b0fbb0b2dc5749ae3b7827d7ee2a4c8de31d41e1365415378`
+- 回刷包：[v3.0.0-rc.2_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0-rc.2/v3.0.0-rc.2_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin)（[校验清单](https://github.com/tangeai/xiaotai/releases/download/v3.0.0-rc.2/v3.0.0-rc.2_SHA256SUMS.txt)）
+  - SHA-256：`6e9dce5120de5a63798ad396cfeac74f9496aa918ad73b41fb007ba619a2c42b`
+
+1. **刷入过渡包。** 接标有 UART / USB TO UART 的 Type-C 口，不接 USB OTG 口。关闭串口监视器，用 esptool 的 `flash-id` 确认目标为 ESP32-P4 rev3.1～3.99、Flash 为 16 MB。确认无误后，从 `0x0` 写入 `v0.5.5` 整片包，不是从应用槽地址 `0x10000` 写入。无需单独下载或烧录 C6 固件。
+2. **等自动升级并核对版本。** 保持供电，通过串口（115200）观察启动日志。过渡包识别出支持的旧协议后，会通过 SDIO 更新板载 C6 并自动重启。期间不要按键、断电或再次烧录，也不用配网或绑定。重启后查找 `firmware 3.0.7-xiaotai.5 verified after activation; no update`，或发 `AT+COMPANION`，确认返回 `project=eh_cp_wifi_sta`、`version=3.0.7-xiaotai.5`、`protocol=3.0.7` 和 `OK`。只看到升级进度或热点不算成功。
+
+   **无法确认版本就停在这一步。** 如果提示 `no update path`、`write result uncertain`、`an earlier update is unconfirmed` 或反复重启，保留脱敏后的完整启动日志，请维护者排查。不要反复刷整片包清除升级记录。
+
+3. **确认 C6 版本后再刷回 3.0。** 关闭串口监视器，从同一个 P4 口、同一地址 `0x0` 写入 `v3.0.0-rc.2` 整片包。重启后确认 P4 运行的是该版本，ESP-Hosted 两端协议均为 `3.0.7`。按[首次使用](#首次使用)用手机连接热点、打开配网页并提交 Wi-Fi 信息。设备重启后发 `AT+NET`，确认 `connected=1`，再断电重启复查。若 C6 版本正确但仍无热点，单独排查配网，不要重刷 C6。
+
+**待实板验证**：已核对两个 Release 制品与校验清单，确认过渡包内嵌目标 C6 固件。新出厂 P4 rev3.2、C6 报 `0.0.0` 的板卡仍需现场验证完整流程。这是临时救援办法，不替代后续的单槽升级工具，也不解决 [#1009](https://github.com/tangeai/xiaotai/issues/1009) 跟踪的启动联网受阻时界面缺少故障提示的问题。
 
 ## 验证状态与已知限制
 
-- 板卡清单 `status` 为 `bring-up`：不进下载页和发布资产。
+- 板卡清单 `status` 仍为 `bring-up`，预发布整片包不代表已完成实板验收。
 - TiRTC：构建时的选库规则见[编译](#编译)，第十四版的记录仅对应当时的构建。
 
 ### 已实板验证
