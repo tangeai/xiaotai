@@ -40,7 +40,7 @@ class BekenSharedBuildToolingTests(unittest.TestCase):
                     flags = re.findall(r"\bXIAOTAI_FEATURE_REMOTE_CONTROL=(\w+)", body)
                     self.assertEqual(flags, expected, name)
 
-    def test_panel_and_keys_use_private_policy_only_when_present(self) -> None:
+    def test_private_policy_is_removed_on_reconfigure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             gen = root / "generated policy"
@@ -53,20 +53,30 @@ class BekenSharedBuildToolingTests(unittest.TestCase):
             # Reuse the SDK stand-in for early expansion and real target creation.
             (root / "CMakeLists.txt").write_text(
                 'cmake_minimum_required(VERSION 3.18)\n'
-                'project(panel_probe C)\n'
+                'project(policy_probe C)\n'
                 f'include("{REPO_DIR}/firmware/esp-idf/app/tests/project.cmake")\n'
                 f'include("{gen}/xiaotai_3_0.cmake")\n'
                 f'include("{APP_DIR}/xiaotai_components.cmake")\n'
                 f'xiaotai_beken_prepare_components("{REPO_DIR}" "{gen}")\n'
-                'set(XIAOTAI_COMPONENTS xiaotai_status_panel xiaotai_hal xiaotai_rtc)\n'
+                'set(products xiaotai_status_panel xiaotai_desk xiaotai_cloud)\n'
+                'set(XIAOTAI_COMPONENTS ${products} xiaotai_hal xiaotai_rtc)\n'
                 'probe_components()\n'
                 'add_library(consumer STATIC consumer.c)\n'
-                'target_link_libraries(consumer PRIVATE xiaotai_status_panel)\n',
+                'target_link_libraries(consumer PRIVATE ${products})\n',
                 encoding="utf-8",
             )
             (root / "consumer.c").touch()
             policy = gen / "xiaotai_product_policy_gen.h"
-            selected = build / "build-xiaotai_status_panel/policy/xiaotai_selected_policy.h"
+            selected = {
+                src: build / f"build-xiaotai_{component}/policy/xiaotai_selected_policy.h"
+                for src, component in (("key_gesture.c", "status_panel"), ("call_ring.c", "desk"),
+                                       ("binding.c", "cloud"))
+            }
+            # The SDK stand-in does not resolve REQUIRES to public include directories.
+            includes = [f"-I{REPO_DIR}/{name}/include" for name in (
+                "common/framework", "port", "port/host", "net/api", "core/media",
+                "core/desk", "core/identity",
+            )]
             # Reconfigure in place to catch accidental reuse of a stale private copy.
             for present in (True, False):
                 if not present:
@@ -78,28 +88,39 @@ class BekenSharedBuildToolingTests(unittest.TestCase):
                 for src in ("hal.c", "rtc_session.c", "consumer.c"):
                     args = shlex.split(commands[src]["command"])
                     self.assertNotIn("XIAOTAI_BRANDING_POLICY_HEADER", commands[src]["command"], src)
-                    self.assertNotIn(f"-I{selected.parent}", args, src)
+                    for header in selected.values():
+                        self.assertNotIn(f"-I{header.parent}", args, src)
                     if src != "hal.c":  # HAL already needs the generated board table.
                         self.assertNotIn(f"-I{gen}", args, src)
-                for src, header in (("live_screen.c", policy), ("key_gesture.c", selected)):
+                for src, header in {"live_screen.c": policy, **selected}.items():
                     with self.subTest(source=src, present=present):
                         flags = shlex.split(commands[src]["command"])
-                        if src == "live_screen.c":
-                            branding = [a for a in flags if a.startswith("-DXIAOTAI_BRANDING_POLICY_HEADER")]
-                            expected = [f'-DXIAOTAI_BRANDING_POLICY_HEADER="{policy}"'] if present else []
-                            self.assertEqual(branding, expected)
-                        else:
-                            self.assertEqual(f"-I{selected.parent}" in flags, present)
-                            self.assertEqual(f"-I{gen}" in flags, present)
-                            if present:
-                                self.assertEqual(selected.read_bytes(), policy.read_bytes())
+                        panel = src in ("live_screen.c", "key_gesture.c")
+                        branding = [a for a in flags if a.startswith("-DXIAOTAI_BRANDING_POLICY_HEADER")]
+                        expected = [f'-DXIAOTAI_BRANDING_POLICY_HEADER="{policy}"'] if panel and present else []
+                        self.assertEqual(branding, expected)
+                        self.assertEqual(f"-I{gen}" in flags, panel and present)
                         # __has_include can silently fall back, so check actual compiler dependencies.
                         deps = root / f"{src}.d"
                         subprocess.run([
-                            *flags, f"-I{REPO_DIR}/common/framework/include", f"-I{REPO_DIR}/port/include",
-                            f"-I{REPO_DIR}/port/host/include", "-std=c11", "-MMD", "-MF", str(deps),
+                            *flags, *includes, "-std=c11", "-MMD", "-MF", str(deps),
                         ], cwd=commands[src]["directory"], check=True)
-                        self.assertEqual(header.name in deps.read_text(encoding="utf-8"), present)
+                        dependencies = deps.read_text(encoding="utf-8").replace("\\ ", " ")
+                        if present:
+                            self.assertIn(str(header), dependencies)
+                        else:
+                            self.assertNotIn(header.name, dependencies)
+                        if not panel:
+                            self.assertNotIn(str(gen), dependencies)
+                            config = header.with_name("xiaotai_product_config.h")
+                            self.assertEqual(config.exists(), present)
+                            if present:
+                                self.assertNotIn("XIAOTAI_BOARD_", config.read_text(encoding="utf-8"))
+                        if src in selected:
+                            self.assertEqual(f"-I{header.parent}" in flags, present)
+                            self.assertEqual(header.exists(), present)
+                            if present:
+                                self.assertEqual(header.read_bytes(), policy.read_bytes())
 
     def test_playout_invalidates_cached_build(self) -> None:
         def signature(mode: str) -> str:
