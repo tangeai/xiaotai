@@ -5,6 +5,11 @@ xiaotai_host_test(port_byle_time
     INCLUDE .. . ../../common)
 target_compile_definitions(port_byle_time PRIVATE XIAOTAI_BYLE_TIME_SDK_HEADER="mock_time.h")
 
+xiaotai_host_test(port_byle_sta
+    SOURCES sta_test.c ../sta.c
+    INCLUDE_ONLY xiaotai_port
+    INCLUDE ..)
+
 xiaotai_host_test(port_byle_uart_tx
     SOURCES uart_tx_test.c ../uart_tx.c
     INCLUDE_ONLY xiaotai_port
