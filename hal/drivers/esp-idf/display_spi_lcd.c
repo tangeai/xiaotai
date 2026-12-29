@@ -169,18 +169,18 @@ static xiaotai_err_t open_panel(spi_lcd_t *d)
     panel_transfer_t *t = &d->tx;
     int err = t->ops->open_panel(&cfg, &t->handle, &t->alignment);
     /* Mode 2 needs clocks, not just a bus acquire, to settle SCLK high.
-     * With CS high the ST7789 ignores SWRESET; keep a full startup window
-     * before init sends SLPOUT, without relying on the port's reset delay. */
+     * The ST7789 ignores this first SWRESET while CS is high. */
     const bool warmup = d->profile == XIAOTAI_SPI_PANEL_ST7789 && c->spi_mode == 2 &&
                         c->cs_pin < 0 && c->reset_pin < 0;
-    const bool reset_before_select = c->reset_pin >= 0 || warmup;
-    if (!err && reset_before_select) err = panel_control(t, XIAOTAI_SPI_PANEL_RESET, 0);
-    if (!err && warmup) xiaotai_delay_ms(120);
+    if (!err && (c->reset_pin >= 0 || warmup)) err = panel_control(t, XIAOTAI_SPI_PANEL_RESET, 0);
     if (!err && c->cs_pin < 0) {
         err = xiaotai_board_spi_lcd_select(true);
         d->ext_cs_selected = !err;
     }
-    if (!err && !reset_before_select) err = panel_control(t, XIAOTAI_SPI_PANEL_RESET, 0);
+    /* Reset even a panel that stayed powered across reboot. Allow the full
+     * SWRESET-to-SLPOUT interval before init, independent of the port delay. */
+    if (!err && c->reset_pin < 0) err = panel_control(t, XIAOTAI_SPI_PANEL_RESET, 0);
+    if (!err && warmup) xiaotai_delay_ms(120);
     if (!err) err = d->init ? d->init(t->ops, t->handle) : t->ops->init(t->handle, NULL, 0, PANEL_TIMEOUT_MS);
     if (!err) err = panel_control(t, XIAOTAI_SPI_PANEL_DISPLAY, 1);
     return err;
