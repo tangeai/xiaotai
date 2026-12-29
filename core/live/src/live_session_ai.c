@@ -221,22 +221,61 @@ static void resolve_call_locked(const xiaotai_cloud_ai_method *msg, live_ai_hand
 }
 #endif
 
+static bool voice_has_prefix(const char *name, const char *lowercase_prefix)
+{
+    while (*lowercase_prefix) {
+        char c = *name++;
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != *lowercase_prefix++) return false;
+    }
+    return true;
+}
+
+/* Product policy applies before parameter errors or dispatch. Check every
+ * selector so a permitted primary cannot hide a denied secondary action.
+ * Permission alone does not install a handler for a custom action. */
+static bool voice_tool_allowed(const xiaotai_cloud_ai_method *msg)
+{
+    static const char *const forbidden_prefixes[] = {
+        "hangup",         "hang_up",            "end_call",          "call_hangup",
+        "stop_call",      "disconnect_call",    "terminate_call",    "close_call",
+        "voip_hangup",    "wechat_hangup",      "device_hangup",
+        "leave_room",     "exit_room",          "room_leave",        "room_exit",
+        "quit_room",      "leave_intercom",     "exit_intercom",
+        "create_room",    "room_create",        "room_ptt",          "start_ptt",
+        "provisioning",   "start_provisioning", "reprovision",
+        "factory_reset",  "reset_device",
+    };
+    if (msg->tool_kind == XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN) return false;
+    for (size_t i = 0; i < msg->action_count; ++i) {
+        const char *name = msg->actions[i];
+        if (voice_has_prefix(name, "ptt") && !name[3]) return false;
+        for (size_t j = 0; j < sizeof forbidden_prefixes / sizeof forbidden_prefixes[0]; ++j) {
+            if (voice_has_prefix(name, forbidden_prefixes[j])) return false;
+        }
+    }
+    return true;
+}
+
 static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *request)
 {
     if (!request) return;
     const xiaotai_cloud_ai_method *msg = &request->u.method;
 
-    switch (msg->tool_kind) {
-    case XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN:
+    if (!voice_tool_allowed(msg)) {
         XIAOTAI_LOGW(LIVE_TAG, "ai tool forbidden rejected: gen=%llu rtc_gen=%llu",
                      (unsigned long long)biz_gen, (unsigned long long)rtc_gen);
         send_ai_tool_error_owner(biz_gen, rtc_gen, request, -32003, "forbidden", "该操作不允许通过语音控制");
         return;
+    }
+
+    switch (msg->tool_kind) {
     case XIAOTAI_CLOUD_AI_TOOL_INVALID:
         XIAOTAI_LOGW(LIVE_TAG, "ai tool invalid params rejected: gen=%llu rtc_gen=%llu",
                      (unsigned long long)biz_gen, (unsigned long long)rtc_gen);
         send_ai_tool_error_owner(biz_gen, rtc_gen, request, -32602, "invalid_params", "语音指令参数无效");
         return;
+    case XIAOTAI_CLOUD_AI_TOOL_ACTION:
     case XIAOTAI_CLOUD_AI_TOOL_UNKNOWN:
         send_ai_tool_error_owner(biz_gen, rtc_gen, request, -32601, "unsupported", "不支持的设备动作");
         return;

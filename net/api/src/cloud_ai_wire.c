@@ -138,6 +138,7 @@ static void secure_wipe(void *data, size_t size)
     while (size--) *p++ = 0U;
 }
 
+#if CLOUD_CONTACTS || XIAOTAI_FEATURE_ROOM
 static char ascii_lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
 
 static bool ascii_ieq(const char *a, const char *b)
@@ -151,18 +152,6 @@ static bool ascii_ieq(const char *a, const char *b)
     return *a == '\0' && *b == '\0';
 }
 
-static bool ascii_istarts_with(const char *s, const char *prefix)
-{
-    if (!s || !prefix) return false;
-    while (*prefix) {
-        if (!*s || ascii_lower(*s) != ascii_lower(*prefix)) return false;
-        ++s;
-        ++prefix;
-    }
-    return true;
-}
-
-#if CLOUD_CONTACTS || XIAOTAI_FEATURE_ROOM
 static bool in_list_ieq(const char *val, const char *const *list, size_t count)
 {
     for (size_t i = 0U; i < count; ++i) {
@@ -209,6 +198,7 @@ static View pick_tool_payload(View params)
     return params;
 }
 
+#if CLOUD_CONTACTS || XIAOTAI_FEATURE_ROOM
 /* Reads first matching field from primary object, then fallback object.
  * Returns: 1 found valid non-empty string, 0 absent or empty string, -1 wrong type or overflow. */
 static int read_first_string(View primary, View fallback,
@@ -233,6 +223,8 @@ static int read_first_string(View primary, View fallback,
     }
     return 0;
 }
+
+#endif
 
 #if CLOUD_CONTACTS
 static int parse_channel_text(const char *text, xiaotai_cloud_ai_channel *out)
@@ -264,30 +256,6 @@ static int parse_channel_text(const char *text, xiaotai_cloud_ai_channel *out)
     return -1;
 }
 #endif
-
-static bool is_forbidden_action(const char *action)
-{
-    /* Security redline (PRODUCT_INTERACTION_PROFILES.md):
-     * NEVER allow voice hangup, voice room leave, voice room create, PTT,
-     * provisioning, or factory reset via AI tool calls, including common
-     * suffix/prefix variants. */
-    static const char *const forbidden_prefixes[] = {
-        "hangup",         "hang_up",            "end_call",          "call_hangup",
-        "stop_call",      "disconnect_call",    "terminate_call",    "close_call",
-        "voip_hangup",    "wechat_hangup",      "device_hangup",
-        "leave_room",     "exit_room",          "room_leave",        "room_exit",
-        "quit_room",      "leave_intercom",     "exit_intercom",
-        "create_room",    "room_create",        "room_ptt",          "start_ptt",
-        "provisioning",   "start_provisioning", "reprovision",
-        "factory_reset",  "reset_device",
-    };
-    if (!action || !action[0]) return false;
-    if (ascii_ieq(action, "ptt")) return true;
-    for (size_t i = 0U; i < sizeof(forbidden_prefixes) / sizeof(forbidden_prefixes[0]); ++i) {
-        if (ascii_istarts_with(action, forbidden_prefixes[i])) return true;
-    }
-    return false;
-}
 
 #if CLOUD_CONTACTS
 static bool is_wechat_call_action(const char *action)
@@ -361,20 +329,36 @@ static int parse_jsonrpc_id(View root, xiaotai_cloud_ai_method *out)
     return -1;
 }
 
-static bool has_forbidden_action_in_object(View obj,
-                                           const char *const *keys, size_t key_count)
+/* Keep selector precedence, but expose secondary names too. A malformed
+ * primary must not promote a fallback selector into an executable command.
+ * Nested "name" is an argument (e.g. a contact), not a tool selector. */
+static bool collect_actions(View params, View payload, xiaotai_cloud_ai_method *out)
 {
-    if (obj.type != XIAOTAI_JSON_OBJECT) return false;
-    for (size_t i = 0U; i < key_count; ++i) {
-        const View idx = field(obj, keys[i]);
-        if (idx.type != XIAOTAI_JSON_STRING) continue;
-        char candidate[48];
-        if (string(idx, candidate, sizeof candidate) == XIAOTAI_OK && candidate[0]) {
-            trim_ascii(candidate);
-            if (is_forbidden_action(candidate)) return true;
+    static const char *const keys[] = {"action", "name", "tool", "function"};
+    const View objects[] = {params, payload};
+    const size_t count = payload.text == params.text ? 1U : 2U;
+    bool valid = true;
+    for (size_t i = 0; i < count; ++i) {
+        for (size_t k = 0; k < sizeof keys / sizeof keys[0]; ++k) {
+            if (i && !strcmp(keys[k], "name")) continue;
+            View value = field(objects[i], keys[k]);
+            if (!value.type || value.type == XIAOTAI_JSON_NULL) continue;
+            if (out->action_count >= XIAOTAI_CLOUD_AI_ACTION_COUNT_MAX) return false;
+            char *name = out->actions[out->action_count];
+            if (value.type != XIAOTAI_JSON_STRING) {
+                if (!out->action_count) valid = false;
+                continue;
+            }
+            /* Never dispatch if a selector could not be inspected in full. */
+            if (string(value, name, XIAOTAI_CLOUD_AI_ACTION_MAX)) {
+                valid = false;
+                continue;
+            }
+            trim_ascii(name);
+            if (name[0]) ++out->action_count;
         }
     }
-    return false;
+    return valid && out->action_count;
 }
 
 #if CLOUD_CONTACTS
@@ -508,36 +492,21 @@ static void parse_method_tool(View root, View method, xiaotai_cloud_ai_method *o
     const int id_rc = parse_jsonrpc_id(root, out);
     out->reply_required = id_rc > 0;
 
-    char method_name[48];
-    if (string(method, method_name, sizeof method_name) || !method_name[0]) return;
-
-#if CLOUD_CONTACTS
-    const bool legacy_call = strcmp(method_name, "call_intent") == 0 ||
-                             strcmp(method_name, "ai_call_intent") == 0;
-#endif
-    const bool envelope = strcmp(method_name, "device_action") == 0 ||
-                          strcmp(method_name, "tools/call") == 0;
-
-
     const View params = field(root, "params");
+    out->raw_params_json = params.text;
+    out->raw_params_size = params.length;
     const View payload = pick_tool_payload(params);
-
-    /* Highest priority: forbidden top-level method or ANY forbidden action key
-     * inside params/payload cannot be bypassed by another action field or bad id. */
-    if (is_forbidden_action(method_name)) {
-        out->tool_kind = XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN;
-        return;
-    }
-    static const char *const params_action_keys[] = {"action", "name", "tool", "function"};
-    static const char *const payload_action_keys[] = {"action", "tool", "function"};
-    if (envelope &&
-        (has_forbidden_action_in_object(params, params_action_keys,
-                                        sizeof(params_action_keys) / sizeof(params_action_keys[0])) ||
-         (payload.type && payload.text != params.text &&
-          has_forbidden_action_in_object(payload, payload_action_keys,
-                                         sizeof(payload_action_keys) / sizeof(payload_action_keys[0]))))) {
-        out->tool_kind = XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN;
-        return;
+    const bool envelope = xiaotai_json_view_equals(&method, "device_action") ||
+                          xiaotai_json_view_equals(&method, "tools/call");
+    bool selected;
+    if (envelope) {
+        selected = collect_actions(params, payload, out);
+    } else {
+        char *name = out->actions[0];
+        if (string(method, name, sizeof out->actions[0])) return;
+        trim_ascii(name);
+        selected = name[0] != '\0';
+        out->action_count = selected ? 1U : 0U;
     }
 
     /* Invalid JSON-RPC id MUST be rejected rather than silently downgraded to a notification. */
@@ -546,39 +515,17 @@ static void parse_method_tool(View root, View method, xiaotai_cloud_ai_method *o
         return;
     }
 
-#if CLOUD_CONTACTS
-    if (legacy_call) {
-        if (params.type != XIAOTAI_JSON_OBJECT) {
-            out->tool_kind = XIAOTAI_CLOUD_AI_TOOL_INVALID;
-            return;
-        }
-        parse_call_tool(params, payload, false, XIAOTAI_CLOUD_AI_CHANNEL_AUTO, out);
-        return;
-    }
+    if (!selected) return;
+    out->tool_kind = XIAOTAI_CLOUD_AI_TOOL_ACTION;
+#if CLOUD_CONTACTS || XIAOTAI_FEATURE_ROOM
+    const char *action = out->actions[0];
+    /* Only envelope selectors historically allow surrounding whitespace. */
+    if (!envelope && !xiaotai_json_view_equals(&method, action)) return;
 #endif
-
-    char action_buf[48] = {0};
-    const char *action = method_name;
-    if (envelope) {
-        if (params.type != XIAOTAI_JSON_OBJECT) return;
-        int got = read_first_string(params, (View){0}, params_action_keys,
-                                    sizeof(params_action_keys) / sizeof(params_action_keys[0]), false,
-                                    action_buf, sizeof action_buf);
-        if (got == 0 && payload.type && payload.text != params.text) {
-            got = read_first_string(payload, (View){0}, payload_action_keys,
-                                    sizeof(payload_action_keys) / sizeof(payload_action_keys[0]), false,
-                                    action_buf, sizeof action_buf);
-        }
-        if (got <= 0) return;
-        action = action_buf;
-    }
-
-    if (is_forbidden_action(action)) {
-        out->tool_kind = XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN;
-        return;
-    }
 #if CLOUD_CONTACTS
-    if (is_call_action(action)) {
+    const bool legacy_call = !envelope && (strcmp(action, "call_intent") == 0 ||
+                                           strcmp(action, "ai_call_intent") == 0);
+    if (legacy_call || is_call_action(action)) {
         if (params.type != XIAOTAI_JSON_OBJECT) {
             out->tool_kind = XIAOTAI_CLOUD_AI_TOOL_INVALID;
             return;

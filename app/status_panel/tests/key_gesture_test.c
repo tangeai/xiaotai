@@ -3,7 +3,7 @@
  * debounce, short/double/long classification, room main >=250ms PTT & <250ms
  * double-click leave, single-key vs multi-key 3s/10s disambiguation, combo
  * suppression & 5s rescue, context-switch guard, uint32_t timestamp wrap,
- * independent ptt/call, and undeclared/aux1/aux2 zero response. */
+ * independent ptt/call, optional auxiliary keys and undeclared-key filtering. */
 #include <assert.h>
 #include <stdio.h>
 
@@ -28,13 +28,50 @@ static void test_filter_and_undeclared(void)
     assert(xiaotai_key_gesture_filter_keys(0U, all_bits) == 0U);
     /* EXPLICIT alone (keys: []): zero response. */
     assert(xiaotai_key_gesture_filter_keys(XIAOTAI_LIVE_KEY_CAPS_EXPLICIT, all_bits) == 0U);
-    /* aux1 / aux2 always stripped even when declared. */
+    /* Auxiliary keys are explicit capabilities, just like the original five. */
     assert(xiaotai_key_gesture_filter_keys(XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_AUX1 |
                                                XIAOTAI_LIVE_KEY_CAP_AUX2,
-                                           all_bits) == 0U);
+                                           all_bits) == (XIAOTAI_LIVE_KEY_AUX1_PRESSED | XIAOTAI_LIVE_KEY_AUX1_RELEASED |
+                                                         XIAOTAI_LIVE_KEY_AUX2_PRESSED | XIAOTAI_LIVE_KEY_AUX2_RELEASED));
     /* Only declared main passes. */
     assert(xiaotai_key_gesture_filter_keys(XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN,
                                            all_bits) == (XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED));
+}
+
+static void test_auxiliary_keys(void)
+{
+    static const struct {
+        uint32_t cap, press, release;
+        xiaotai_key_id_t id;
+    } aux[] = {
+        {XIAOTAI_LIVE_KEY_CAP_AUX1, XIAOTAI_LIVE_KEY_AUX1_PRESSED, XIAOTAI_LIVE_KEY_AUX1_RELEASED, XIAOTAI_KEY_ID_AUX1},
+        {XIAOTAI_LIVE_KEY_CAP_AUX2, XIAOTAI_LIVE_KEY_AUX2_PRESSED, XIAOTAI_LIVE_KEY_AUX2_RELEASED, XIAOTAI_KEY_ID_AUX2},
+    };
+    xiaotai_key_gesture_state_t st;
+    xiaotai_key_gesture_event_t ev[XIAOTAI_KEY_EVENTS_MAX];
+    for (unsigned i = 0; i < 2U; ++i) {
+        xiaotai_key_gesture_init(&st, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | aux[i].cap);
+        assert(step(&st, aux[1U - i].press, 0U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+        assert(xiaotai_key_gesture_idle(&st));
+        assert(step(&st, aux[1U - i].release, 800U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+        assert(step(&st, aux[i].press, 900U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+        assert(step(&st, aux[i].release, 919U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+        assert(step(&st, aux[i].press, 950U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+        assert(step(&st, aux[i].release, 970U, XIAOTAI_KEY_CTX_IDLE, ev) == 1U);
+        assert(ev[0].key == aux[i].id && ev[0].kind == XIAOTAI_KEY_GESTURE_SHORT);
+        assert(step(&st, aux[i].press, 1000U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+        assert(step(&st, 0U, 1699U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+        assert(step(&st, 0U, 1700U, XIAOTAI_KEY_CTX_IDLE, ev) == 1U);
+        assert(ev[0].key == aux[i].id && ev[0].kind == XIAOTAI_KEY_GESTURE_LONG_700);
+        assert(step(&st, aux[i].release, 1800U, XIAOTAI_KEY_CTX_IDLE, ev) == 0U);
+        assert(xiaotai_key_gesture_idle(&st));
+    }
+    xiaotai_key_gesture_init(&st, XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | aux[0].cap | aux[1].cap);
+    assert(step(&st, aux[0].press | aux[1].press, 10U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 0U);
+    assert(step(&st, aux[0].release | aux[1].release, 710U, XIAOTAI_KEY_CTX_ROOM_ACTIVE, ev) == 2U);
+    assert(ev[0].key == aux[0].id && ev[1].key == aux[1].id);
+    assert(ev[0].kind == XIAOTAI_KEY_GESTURE_LONG_700 && ev[1].kind == XIAOTAI_KEY_GESTURE_LONG_700);
+    assert(xiaotai_key_gesture_idle(&st));
 }
 
 static void test_debounce_and_wrap(void)
@@ -341,6 +378,7 @@ static void test_busy_no_edge_preserves_active_combo_timer(void)
 int main(void)
 {
     test_filter_and_undeclared();
+    test_auxiliary_keys();
     test_debounce_and_wrap();
     test_single_vs_multi_3s_10s();
     test_combo_repress_before_all_up();
