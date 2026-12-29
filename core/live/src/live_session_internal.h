@@ -62,6 +62,13 @@ typedef struct {
     bool muted, off, busy, done, failed, sent_muted, sent_off;
 } live_inputs_t;
 
+typedef struct {
+    uint64_t biz, rtc;
+    int64_t limit_us, tail_us;
+    uint32_t timer, token;
+    enum { OPEN_WAIT_END, OPEN_DRAIN, OPEN_TAIL, OPEN_RELEASED } phase;
+} live_opening_t;
+
 /* Only the primary ring may acquire media. Pending offers carry a separate
  * generation and timer, never an RTC handle or a resource lease. */
 #define LIVE_WAITING_CALLS 3U
@@ -89,6 +96,9 @@ typedef struct {
     uint64_t login, revoked_login;
     live_call_notice_t notices[LIVE_CALL_NOTICE_CAP]; /* oldest first */
 #if LIVE_LOCAL_WORKERS
+    /* Private, set before admission. A zero limit leaves all existing sessions unchanged. */
+    uint32_t opening_limit_ms, opening_tail_ms;
+    live_opening_t opening;
     live_inputs_t inputs;
     uint64_t queued_mic, queued_camera;
     uint64_t local_media_next;
@@ -345,6 +355,20 @@ bool live_sess_room_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
 void live_sess_room_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev);
 
 /* AI chat & AI voice intent handoff domain (live_session_ai.c, ai_*.c). */
+typedef enum { OPEN_ACCEPT, OPEN_BEGIN, OPEN_END, OPEN_CUT, OPEN_CHECK } live_open_event_t;
+#if LIVE_LOCAL_WORKERS && XIAOTAI_FEATURE_AI_TALK
+bool live_opening_owner(uint64_t rtc, live_open_event_t event);
+void live_opening_reset_locked(void);
+#else
+static inline bool live_opening_owner(uint64_t rtc, live_open_event_t event)
+{
+    (void)rtc;
+    (void)event;
+    return true;
+}
+static inline void live_opening_reset_locked(void) {}
+#endif
+
 void live_sess_fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const char *stage, xiaotai_err_t err,
                                      bool stop_rtc);
 void live_sess_cancel_ai_connect_timer_locked(void);

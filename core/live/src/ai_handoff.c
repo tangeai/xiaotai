@@ -557,7 +557,7 @@ void live_sess_flush_pending_ai_handoff_owner(void)
     if (!live_sess_enter_operation()) return;
 
     bool has_done = false;
-    bool restore_active = false;
+    uint64_t restored_rtc = 0U;
     bool run_target = false;
     uint64_t old_rtc_gen = 0U;
     live_ai_handoff_t handoff = {0};
@@ -586,7 +586,7 @@ void live_sess_flush_pending_ai_handoff_owner(void)
                                     g_live.cloud_online &&
                                     g_live.online_gen == g_live.ai.handoff.online_gen;
             if (reply_failed && link_alive) {
-                restore_active = true;
+                restored_rtc = g_live.fg_rtc_gen;
                 live_view_set_ai_state_locked(XIAOTAI_UI_SESSION_ACTIVE);
                 live_sess_clear_ai_handoff_locked();
                 live_sess_cancel_rtc_drain_timer_if_idle_locked();
@@ -617,7 +617,9 @@ void live_sess_flush_pending_ai_handoff_owner(void)
     }
     live_lock_release();
 
-    if (!has_done || restore_active) {
+    if (!has_done || restored_rtc) {
+        /* An opening wake may have already expired while the reply was in flight. */
+        if (restored_rtc) (void)live_opening_owner(restored_rtc, OPEN_CHECK);
         xiaotai_live_wipe(&handoff, sizeof handoff);
         live_sess_leave_operation();
         return;

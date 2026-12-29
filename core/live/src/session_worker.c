@@ -48,6 +48,7 @@ bool live_sess_wait_progress(int64_t deadline_us, uint32_t max_ms)
 
 void live_session_reset_timers_locked(void)
 {
+    live_opening_reset_locked();
     live_sess_cancel_waiting_locked();
     live_sess_cancel_call_timers_locked();
     live_sess_cancel_room_timer_locked();
@@ -164,6 +165,7 @@ bool live_session_prepare_reset(void)
     live_local_sound_pause();
     live_sess_drop_call_notices();
     live_lock_acquire();
+    live_opening_reset_locked();
     live_sess_cancel_ai_connect_timer_locked();
     live_sess_cancel_ai_handshake_timer_locked();
     live_sess_cancel_passive_view_timer_locked();
