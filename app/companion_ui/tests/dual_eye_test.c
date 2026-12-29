@@ -22,6 +22,25 @@ static xiaotai_signal_t done;
 static xiaotai_ui_snapshot_t snap;
 static xiaotai_ui_request_t last;
 static unsigned presents, posts;
+static xiaotai_timer_fn_t poll_tick;
+static uint32_t pending_keys;
+static xiaotai_ui_surface_t surface;
+
+/* Observe the actual registered surface without competing for selection. */
+static int observe_surface(const xiaotai_ui_surface_t *display)
+{
+    surface = *display;
+    return 0;
+}
+
+static xiaotai_err_t register_observer(void)
+{
+    static xiaotai_theme_t observer;
+    observer = xiaotai_theme_dual_eye;
+    observer.name = "observer";
+    observer.match = observe_surface;
+    return xiaotai_ui_theme_register(&observer);
+}
 
 xiaotai_err_t replay_snapshot(xiaotai_ui_snapshot_t *out)
 {
@@ -39,13 +58,15 @@ xiaotai_err_t replay_post(const xiaotai_ui_request_t *request)
 xiaotai_err_t replay_timer(uint32_t delay, xiaotai_timer_fn_t fn, void *ctx, uint32_t *id)
 {
     assert(delay && fn && !ctx);
+    poll_tick = fn;
     *id = 1;
     return XIAOTAI_OK;
 }
 
 static xiaotai_err_t poll_keys(xiaotai_live_input_t *input)
 {
-    *input = (xiaotai_live_input_t){0};
+    *input = (xiaotai_live_input_t){.keys = pending_keys};
+    pending_keys = 0;
     return XIAOTAI_OK;
 }
 
@@ -134,8 +155,18 @@ static void press(void *arg)
 {
     const uint32_t *edges = arg;
     static uint32_t now;
-    now += 1500;
-    assert(!xiaotai_companion_ui_poll_keys(edges[0], now, NULL));
+    if (snap.call.state == XIAOTAI_UI_CALL_IDLE) {
+        /* Feed all three home keys through the live poller, then advance
+         * debounce and click deadlines without sleeping on the owner. */
+        pending_keys = edges[0];
+        assert(poll_tick);
+        poll_tick(NULL);
+        assert(!pending_keys);
+        now = (uint32_t)(xiaotai_time_us() / 1000);
+    } else {
+        now += 1500;
+        assert(!xiaotai_companion_ui_poll_keys(edges[0], now, NULL));
+    }
     if (edges[2]) assert(!xiaotai_companion_ui_poll_keys(0, now + 750, NULL));
     assert(!xiaotai_companion_ui_poll_keys(edges[1], now + (edges[2] ? 800 : 60), NULL));
     assert(!xiaotai_companion_ui_poll_keys(0, now + 1200, NULL));
@@ -385,29 +416,42 @@ static void sleeping_capture(void)
     assert(frame() != list);
 }
 
-static void replay(void)
+static void replay(bool no_touch, const xiaotai_companion_ui_config_t *config)
 {
     const uint32_t keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
                           XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN;
     const xiaotai_live_display_t display = {.width = WIDTH, .height = HEIGHT, .strip_rows = ROWS,
-        .declared_keys = keys, .present = present, .poll = poll_keys};
-    assert(!xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
-        .full_ui_capable = true, .has_touch = false, .declared_keys = keys}));
+        .declared_keys = keys, .present = present, .poll = poll_keys, .no_touch = no_touch};
+    if (config) assert(!xiaotai_companion_ui_configure(config));
     assert(!xiaotai_live_ui_install(&display));
     xiaotai_live_ui_provider_t provider;
     assert(!xiaotai_live_ui_companion_bind(NULL, NULL, &provider));
+    const bool touch = !no_touch && (!config || config->has_touch);
+    xiaotai_companion_ui_info_t ui;
+    assert(!xiaotai_companion_ui_inspect(&ui) && ui.has_touch == touch);
     xiaotai_application_t app;
     assert(!provider.options.ui_app(&app));
-    const xiaotai_application_t *apps[] = {&app};
+    const xiaotai_application_t observer = {.name = "observer", .init = register_observer};
+    const xiaotai_application_t *apps[] = {&app, &observer};
     snap = (xiaotai_ui_snapshot_t){.revision = 1, .actions = UINT64_MAX, .volume_percent = 50,
                                    .provisioning = XIAOTAI_UI_SETUP_WAITING};
     memset(panel, 0xff, sizeof panel);
     presents = 0;
+    poll_tick = NULL;
+    surface = (xiaotai_ui_surface_t){0};
     assert(!xiaotai_framework_start(&(xiaotai_framework_config_t){
         .modules = provider.options.modules, .module_count = provider.options.module_count,
-        .applications = apps, .application_count = 1}));
+        .applications = apps, .application_count = 2}));
+    assert(!!(surface.flags & XIAOTAI_UI_SURFACE_HAS_TOUCH) == touch);
+    assert(xiaotai_theme_dual_eye.match(&surface) == (touch ? 0 : 100));
+    assert(!xiaotai_companion_ui_inspect(&ui) && ui.has_touch == touch);
     xiaotai_ui_info_t info;
-    assert(!xiaotai_ui_inspect(0, &info) && info.ready && !strcmp(info.theme, "dual_eye"));
+    assert(!xiaotai_ui_inspect(0, &info));
+    if (touch) {
+        assert(strcmp(info.theme, "dual_eye"));
+        goto cleanup;
+    }
+    assert(info.ready && !strcmp(info.theme, "dual_eye"));
     const uint32_t waiting = frame();
     assert(project("setup.progress") == waiting);
     strcpy(snap.setup_address, "192.168.4.1");
@@ -482,6 +526,7 @@ static void replay(void)
     snap.binding.state = XIAOTAI_UI_BIND_WAITING;
     strcpy(snap.binding.code, "012345");
     assert(project("bind.code") == code);
+cleanup:
     xiaotai_framework_reset();
     provider.cleanup();
     xiaotai_live_ui_reset();
@@ -491,9 +536,11 @@ int main(void)
 {
     assert(!xiaotai_mutex_init(&lock));
     assert(!xiaotai_signal_init(&done));
-    replay();
+    replay(true, NULL);
     const int64_t baseline = xiaotai_mem_host_outstanding();
-    replay();
+    replay(false, NULL);
+    replay(true, &(xiaotai_companion_ui_config_t){.full_ui_capable = true, .has_touch = true});
+    replay(false, &(xiaotai_companion_ui_config_t){.full_ui_capable = true, .has_touch = false});
     assert(xiaotai_mem_host_outstanding() == baseline);
     xiaotai_signal_deinit(&done);
     xiaotai_mutex_deinit(&lock);

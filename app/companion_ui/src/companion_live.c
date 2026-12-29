@@ -101,7 +101,7 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
         (!d->poll && (d->declared_keys & ~XIAOTAI_LIVE_KEY_CAPS_EXPLICIT)) ||
         (video && !!video->acquire != !!video->release)) return XIAOTAI_ERR_INVALID_ARG;
     if (2ULL * d->width * d->height > UINT32_MAX) return XIAOTAI_ERR_INVALID_SIZE;
-    touch = touch && d->poll;
+    touch = touch && d->poll && !d->no_touch;
     /* A full landscape strip must fit in one 4 KiB transfer. */
     uint16_t rows = d->strip_rows;
     if (d->width == 320 && d->height == 240 && rows > 6) rows = 6;

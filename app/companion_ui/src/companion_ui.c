@@ -1375,7 +1375,6 @@ static void configure(const xiaotai_companion_ui_config_t *config)
     }
     st->using_status_panel = xiaotai_companion_ui_should_use_status_panel(&st->cfg);
     st->configured = true;
-    publish_info(st);
 }
 
 xiaotai_err_t xiaotai_companion_ui_configure(const xiaotai_companion_ui_config_t *config)
@@ -1384,6 +1383,7 @@ xiaotai_err_t xiaotai_companion_ui_configure(const xiaotai_companion_ui_config_t
     if (config && config->bind_url && strlen(config->bind_url) >= sizeof s_state.bind_url)
         return XIAOTAI_ERR_INVALID_SIZE;
     configure(config);
+    publish_info(&s_state);
     return XIAOTAI_OK;
 }
 
@@ -1405,6 +1405,8 @@ xiaotai_err_t companion_ui_install(const xiaotai_live_display_t *display,
     if (err) return err;
     if (!s_state.configured) configure(NULL);
     if (display->declared_keys) s_state.cfg.declared_keys = display->declared_keys;
+    if (display->no_touch) s_state.cfg.has_touch = false;
+    publish_info(&s_state);
     return XIAOTAI_OK;
 }
 
