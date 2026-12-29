@@ -144,3 +144,28 @@ if(XIAOTAI_HOST_TESTS)
     set_property(TARGET format_ops_packet_c11 format_ops_packet_cpp17 format_ops_packet_cpp20
                  APPEND PROPERTY COMPILE_DEFINITIONS XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
 endif()
+
+option(XIAOTAI_HOST_LUA_UI "Build the optional Lua UI and its control replay" OFF)
+if(XIAOTAI_HOST_LUA_UI AND XIAOTAI_HOST_TESTS AND XIAOTAI_HOST_SANITIZE)
+    if(NOT TARGET lvgl::lvgl)
+        message(FATAL_ERROR "XIAOTAI_HOST_LUA_UI requires XIAOTAI_HOST_LVGL9")
+    endif()
+    target_compile_definitions(lvgl PUBLIC LV_USE_FLOAT=1 LV_GRADIENT_MAX_STOPS=4
+                               LV_FONT_MONTSERRAT_20=1 LV_FONT_MONTSERRAT_28=1)
+    add_subdirectory("${XIAOTAI_ROOT}/app/lua_ui" "${CMAKE_BINARY_DIR}/components/app/lua_ui")
+    xiaotai_host_test(lua_hw_control_replay SOURCES lua_hw_control_replay.c
+        "${XIAOTAI_ROOT}/assembly/lua_hw_control.c"
+        "${XIAOTAI_ROOT}/app/lua_ui/tests/kit.c"
+        "${XIAOTAI_ROOT}/net/api/src/cloud_rtc.c" "${XIAOTAI_ROOT}/net/api/src/cloud_rtc_bridge.c"
+        INCLUDE "${XIAOTAI_ROOT}/assembly" "${XIAOTAI_ROOT}/app/lua_ui/tests"
+                "${XIAOTAI_ROOT}/net/rtc/include" "${XIAOTAI_ROOT}/net/rtc/tirtc/include"
+                "${XIAOTAI_ROOT}/core/media/include"
+        LINK xiaotai_lua_ui net_api_features_000000_lib)
+    set_target_properties(lua_hw_control_replay PROPERTIES LINKER_LANGUAGE C)
+    target_compile_definitions(lua_hw_control_replay PRIVATE XIAOTAI_CLOUD_TIRTC=1
+        XIAOTAI_RTC_SEPARATE_BRIDGE=1 XIAOTAI_LIVE_PACKET_AUDIO=1
+        XIAOTAI_FEATURE_CALL=0 XIAOTAI_FEATURE_WECHAT=0 XIAOTAI_FEATURE_AI_TALK=0
+        XIAOTAI_FEATURE_ROOM=0 XIAOTAI_FEATURE_VIDEO_CALL=0 XIAOTAI_FEATURE_LIVE_VIEW=0)
+    target_link_options(lua_hw_control_replay PRIVATE LINKER:--wrap=xiaotai_clock_synced
+                        LINKER:--wrap=xiaotai_clock_unix_ms)
+endif()

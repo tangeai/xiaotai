@@ -21,3 +21,4 @@ foreach(std IN ITEMS 17 20)
     add_test(NAME lua_ui_hw_contract_cpp${std}
              COMMAND ${CMAKE_CXX_COMPILER} -std=c++${std} -x c++ ${hw_contract_flags})
 endforeach()
+xiaotai_host_test(lua_ui_hw_control SOURCES hw_control_test.c kit.c LINK xiaotai_lua_ui)

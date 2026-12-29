@@ -5,7 +5,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(xiaotai_assembly C)
 endif()
 
-add_library(xiaotai_assembly OBJECT live_providers.c live_surface.c)
+add_library(xiaotai_assembly OBJECT live_providers.c live_surface.c lua_hw_control.c)
 target_compile_features(xiaotai_assembly PRIVATE c_std_11)
 get_filename_component(XIAOTAI_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 target_include_directories(xiaotai_assembly PRIVATE
