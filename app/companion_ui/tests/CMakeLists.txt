@@ -69,7 +69,8 @@ set(companion_e2e_links
 set(theme_fixtures "${XIAOTAI_ROOT}/app/ui_themes/tests")
 if(TARGET lvgl::lvgl)
     list(APPEND companion_e2e_links
-         xiaotai_theme_lcd_kit xiaotai_theme_lcd320 xiaotai_theme_lcd480 xiaotai_theme_compact lvgl::lvgl m)
+         xiaotai_theme_lcd_kit xiaotai_theme_lcd320 xiaotai_theme_lcd480 xiaotai_theme_compact
+         xiaotai_theme_dual_eye lvgl::lvgl m)
 endif()
 
 xiaotai_host_test(companion_ui_e2e
@@ -160,6 +161,12 @@ if(TARGET lvgl::lvgl)
     # and the periodic owner timer, keeping real pages, input and video.
     set(replay_pages ${companion_ui_sources})
     list(TRANSFORM replay_pages PREPEND "../")
+    xiaotai_host_test(companion_dual_eye
+        SOURCES dual_eye_test.c ../src/companion_start.c ${replay_pages}
+        INCLUDE ../include LINK ${direct_page_links})
+    target_compile_definitions(companion_dual_eye PRIVATE
+        xiaotai_ui_snapshot=replay_snapshot xiaotai_ui_post=replay_post xiaotai_timer_start=replay_timer)
+
     xiaotai_host_test(lcd480_companion
         SOURCES "${XIAOTAI_ROOT}/app/ui_core/tests/lcd480_companion_test.c" ../src/companion_start.c ${replay_pages}
         INCLUDE ../include LINK ${direct_page_links})
