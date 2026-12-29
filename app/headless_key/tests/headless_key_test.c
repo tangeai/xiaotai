@@ -11,6 +11,7 @@
 #define UP XIAOTAI_LIVE_KEY_RELEASED
 
 static headless_key_t key;
+static xiaotai_interaction_policy_t policy;
 static xiaotai_ui_snapshot_t ui;
 static xiaotai_ui_request_t last;
 static xiaotai_err_t read_error, post_error;
@@ -46,6 +47,7 @@ xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *request)
 static void reset(void)
 {
     key = (headless_key_t){0};
+    policy = g_xiaotai_product_policy.interaction;
     ui = (xiaotai_ui_snapshot_t){.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(ui),
                                  .actions = UINT64_MAX};
     posts = polls = 0;
@@ -57,7 +59,7 @@ static xiaotai_err_t step(uint32_t t, uint32_t caps, uint32_t edges, bool wake)
 {
     const xiaotai_live_display_t input = {.declared_keys = caps, .poll = poll_input};
     pending_edges = edges;
-    return headless_key_poll(&key, &g_xiaotai_product_policy.interaction, &input, t, wake);
+    return headless_key_poll(&key, &policy, &input, t, wake);
 }
 
 static void tick(uint32_t t, uint32_t edges)
@@ -283,12 +285,180 @@ static void test_failures(void)
     expect(1, XIAOTAI_UI_ANSWER, ui.call.generation);
 }
 
+static void test_zero_timings(void)
+{
+    ringing();
+    policy.key_timings = (xiaotai_key_timings_t){0};
+    click(4000);
+    tick(4320, 0);
+    assert(!posts);
+    tick(4321, 0);
+    expect(1, XIAOTAI_UI_ANSWER, ui.call.generation);
+
+    ringing();
+    policy.key_timings.double_window_ms = 0;
+    click(4000);
+    click(4320);
+    expect(1, XIAOTAI_UI_REJECT, ui.call.generation);
+
+    reset();
+    policy.key_timings.long_ms = 0;
+    tick(4000, DOWN);
+    tick(4700, UP);
+    tick(5200, 0);
+    assert(!posts);
+    tick(5300, DOWN);
+    tick(5999, UP);
+    tick(6320, 0);
+    expect(1, XIAOTAI_UI_AI_START, 0);
+
+    reset();
+    policy.key_timings.long_ms = 100;
+    policy.key_timings.double_window_ms = 80;
+    tick(4000, DOWN);
+    tick(4100, UP);
+    tick(4500, 0);
+    assert(!posts);
+    click(4600);
+    tick(4680, 0);
+    assert(!posts);
+    tick(4681, 0);
+    expect(1, XIAOTAI_UI_AI_START, 0);
+}
+
+static void test_incomplete_bindings(void)
+{
+    static const xiaotai_key_binding_rule_t rules[] = {
+        {NULL, "main", "short", "ai_start"},
+        {"idle", NULL, "short", "ai_start"},
+        {"idle", "main", NULL, "ai_start"},
+        {"idle", "main", "short", "ai_start"}
+    };
+    reset();
+    policy.key_bindings = rules;
+    policy.key_binding_count = 3;
+    click(4000);
+    tick(4321, 0);
+    assert(!posts);
+    policy.key_binding_count = 4;
+    click(4500);
+    tick(4821, 0);
+    expect(1, XIAOTAI_UI_AI_START, 0);
+}
+
+static void test_expired_click_and_new_press(void)
+{
+    static const unsigned gaps[] = {319, 320, 321, 340};
+    for (size_t i = 0; i < sizeof(gaps) / sizeof(gaps[0]); ++i) {
+        reset();
+        click(4000);
+        uint32_t next = 4000 + gaps[i];
+        if (gaps[i] > 320) tick(4320, 0);
+        tick(next, DOWN);
+        unsigned expired = gaps[i] > 320;
+        assert(posts == expired);
+        tick(next + 40, UP);
+        tick(next + 360, 0);
+        assert(posts == expired);
+        tick(next + 361, 0);
+        expect(expired + 1, XIAOTAI_UI_AI_START, 0);
+    }
+}
+
+static void test_fresh_press_on_transition(void)
+{
+    reset();
+    click(4000);
+    ui.call_is_wechat = 1;
+    ui.call.state = XIAOTAI_UI_CALL_RINGING;
+    ui.call.generation = 22;
+    click(4100);
+    tick(4421, 0);
+    expect(1, XIAOTAI_UI_ANSWER, 22);
+
+    ringing();
+    click(4000);
+    ++ui.call.generation;
+    click(4100);
+    tick(4421, 0);
+    expect(1, XIAOTAI_UI_ANSWER, ui.call.generation);
+
+    ringing();
+    tick(4000, DOWN);
+    ++ui.call.generation;
+    tick(4100, DOWN); /* Old press still held. */
+    tick(4140, UP);
+    tick(4500, 0);
+    assert(!posts);
+    click(4600);
+    tick(4921, 0);
+    expect(1, XIAOTAI_UI_ANSWER, ui.call.generation);
+}
+
+static void test_confirmed_wake_on_transition(void)
+{
+    for (int held = 0; held <= 1; ++held) {
+        reset();
+        ui.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+        ui.ai.generation = 31;
+        tick(4000, DOWN);
+        if (!held) tick(4040, UP);
+        ui.ai.state = XIAOTAI_UI_SESSION_IDLE;
+        xiaotai_err_t err = step(4100, MAIN, held ? UP : 0, true);
+        assert(err == XIAOTAI_OK);
+        tick(4500, 0);
+        expect(1, XIAOTAI_UI_AI_START, 0);
+    }
+}
+
+static void test_voice_only(void)
+{
+    ringing();
+    ui.call.video = 0;
+    ui.call.video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+    click(4000);
+    tick(4321, 0);
+    assert(!posts);
+    ui.call.video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
+    ui.call_video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+    click(4500);
+    tick(4821, 0);
+    assert(!posts);
+}
+
+static void test_binding_busy(void)
+{
+    static const uint8_t states[] = {
+        XIAOTAI_UI_BIND_WAITING, XIAOTAI_UI_BIND_PENDING_CONFIRM, XIAOTAI_UI_BIND_SAVING,
+        XIAOTAI_UI_BIND_SAVE_FAILED, XIAOTAI_UI_BIND_FAILED
+    };
+    for (size_t i = 0; i < sizeof(states) / sizeof(states[0]); ++i) {
+        reset();
+        click(4000);
+        ui.binding.state = states[i];
+        xiaotai_err_t err = step(4100, MAIN, 0, true);
+        assert(err == XIAOTAI_OK);
+        click(4200);
+        tick(4521, 0);
+        ui.binding.state = XIAOTAI_UI_BOUND;
+        tick(4600, 0);
+        assert(!posts);
+    }
+}
+
 int main(void)
 {
     assert(g_xiaotai_product_policy.call_policy.ring_timeout_s == 45);
     assert(g_xiaotai_product_policy.application_count == 1);
     assert(g_xiaotai_product_policy.display_content == XIAOTAI_DISPLAY_CONTENT_NONE);
     assert(g_xiaotai_product_policy.layout == XIAOTAI_LAYOUT_NONE);
+    test_zero_timings();
+    test_incomplete_bindings();
+    test_expired_click_and_new_press();
+    test_fresh_press_on_transition();
+    test_confirmed_wake_on_transition();
+    test_voice_only();
+    test_binding_busy();
     test_input_boundary();
     test_startup();
     test_incoming();

@@ -5,10 +5,12 @@
 
 static bool context(const xiaotai_ui_snapshot_t *ui, xiaotai_key_ctx_t *ctx)
 {
-    if (ui->provisioning != XIAOTAI_UI_SETUP_OFF || ui->binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM ||
+    if (ui->provisioning != XIAOTAI_UI_SETUP_OFF ||
+        (ui->binding.state != XIAOTAI_UI_UNBOUND && ui->binding.state != XIAOTAI_UI_BOUND) ||
         ui->room.state != XIAOTAI_UI_SESSION_IDLE || ui->view.state != XIAOTAI_UI_SESSION_IDLE) return false;
     if (ui->call.state != XIAOTAI_UI_CALL_IDLE) {
         if (!ui->call_is_wechat || ui->call.video || !ui->call.generation ||
+            ui->call_video_dir != XIAOTAI_UI_CALL_VIDEO_NONE ||
             ui->call.video_dir != XIAOTAI_UI_CALL_VIDEO_NONE ||
             ui->call.state > XIAOTAI_UI_CALL_TALKING) return false;
         *ctx = ui->call.state == XIAOTAI_UI_CALL_RINGING ? XIAOTAI_KEY_CTX_RINGING : XIAOTAI_KEY_CTX_IN_CALL;
@@ -54,6 +56,7 @@ static xiaotai_err_t dispatch(const xiaotai_interaction_policy_t *policy, const 
         if (allowed[i].ctx != ctx || allowed[i].twice != twice) continue;
         for (size_t j = 0; j < policy->key_binding_count; ++j) {
             const xiaotai_key_binding_rule_t *r = &policy->key_bindings[j];
+            if (!r->state || !r->key || !r->gesture) continue;
             if (strcmp(r->state, allowed[i].state) || strcmp(r->key, "main") ||
                 strcmp(r->gesture, twice ? "double" : "short")) continue;
             if (!r->action || strcmp(r->action, allowed[i].action)) return XIAOTAI_OK;
@@ -70,27 +73,31 @@ static xiaotai_err_t dispatch(const xiaotai_interaction_policy_t *policy, const 
 static xiaotai_key_gesture_kind_t advance(xiaotai_key_slot_t *slot, const xiaotai_key_timings_t *timing,
                                           uint32_t now, uint32_t edges)
 {
+    const uint32_t long_ms = timing->long_ms ? timing->long_ms : XIAOTAI_KEY_LONG_MS;
+    const uint32_t window = timing->double_window_ms ? timing->double_window_ms : XIAOTAI_KEY_DOUBLE_WINDOW_MS;
+
+    /* A fresh press cannot extend an already expired click. Keep that
+     * press for its own release even when this poll emits the old click. */
+    const bool expired = !slot->down && slot->pending_click && now - slot->released_at_ms > window;
+    if (expired) slot->pending_click = false;
     if (edges == XIAOTAI_LIVE_KEY_PRESSED && !slot->down) {
         slot->down = true;
         slot->pressed_at_ms = now;
     }
     if (slot->down) {
-        if (now - slot->pressed_at_ms >= timing->long_ms) {
+        if (now - slot->pressed_at_ms >= long_ms) {
             *slot = (xiaotai_key_slot_t){0};
         } else if (edges == XIAOTAI_LIVE_KEY_RELEASED) {
             slot->down = false;
-            if (slot->pending_click && now - slot->released_at_ms <= timing->double_window_ms) {
+            if (slot->pending_click && now - slot->released_at_ms <= window) {
                 slot->pending_click = false;
                 return XIAOTAI_KEY_GESTURE_DOUBLE;
             }
             slot->released_at_ms = now;
             slot->pending_click = true;
         }
-    } else if (slot->pending_click && now - slot->released_at_ms > timing->double_window_ms) {
-        slot->pending_click = false;
-        return XIAOTAI_KEY_GESTURE_SHORT;
     }
-    return XIAOTAI_KEY_GESTURE_NONE;
+    return expired ? XIAOTAI_KEY_GESTURE_SHORT : XIAOTAI_KEY_GESTURE_NONE;
 }
 
 xiaotai_err_t headless_key_poll(headless_key_t *key, const xiaotai_interaction_policy_t *policy,
@@ -113,7 +120,7 @@ xiaotai_err_t headless_key_poll(headless_key_t *key, const xiaotai_interaction_p
     }
     const uint32_t declared_keys = input->poll ? input->declared_keys : 0;
     const uint32_t mask = XIAOTAI_LIVE_KEY_PRESSED | XIAOTAI_LIVE_KEY_RELEASED;
-    const uint32_t edges = xiaotai_key_gesture_filter_keys(declared_keys, sample.keys) & mask;
+    uint32_t edges = xiaotai_key_gesture_filter_keys(declared_keys, sample.keys) & mask;
     const uint32_t required = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN;
     if (edges == mask || (declared_keys & required) != required) {
         key->main = (xiaotai_key_slot_t){0};
@@ -131,8 +138,9 @@ xiaotai_err_t headless_key_poll(headless_key_t *key, const xiaotai_interaction_p
     }
     if (pending && (key->context != ctx || key->ai_generation != ui.ai.generation ||
                     key->call_generation != ui.call.generation)) {
+        const bool was_down = key->main.down;
         key->main = (xiaotai_key_slot_t){0};
-        return XIAOTAI_OK;
+        if (was_down) edges = 0;
     }
     if (wake && ctx == XIAOTAI_KEY_CTX_IDLE && !ui.mic_muted &&
         policy->voice.enabled_mode == XIAOTAI_POLICY_ENABLED) {
