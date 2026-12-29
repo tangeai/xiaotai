@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/ui.h"
+#include "xiaotai/key_gesture.h"
+
+_Static_assert(XIAOTAI_KEY_ID_MAIN == 0 && XIAOTAI_KEY_ID_VOL_UP == 1 && XIAOTAI_KEY_ID_VOL_DOWN == 2 &&
+               XIAOTAI_KEY_ID_PTT == 3 && XIAOTAI_KEY_ID_CALL == 4, "existing key ids");
+_Static_assert(XIAOTAI_KEY_ID_AUX1 == 5 && XIAOTAI_KEY_ID_AUX2 == 6 && XIAOTAI_KEY_ID_COUNT == 7,
+               "seven standard keys");
+_Static_assert(sizeof(((xiaotai_key_gesture_state_t *)0)->slots) == 7U * sizeof(xiaotai_key_slot_t),
+               "one slot per key");
+_Static_assert(XIAOTAI_KEY_EVENTS_MAX >= XIAOTAI_KEY_ID_COUNT, "simultaneous key edges");
 
 typedef xiaotai_err_t (*register_fn_t)(const xiaotai_ui_surface_t *, const xiaotai_ui_pointer_ops_t *);
 typedef xiaotai_err_t (*step_fn_t)(size_t);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* [any] Synchronous AI conversation codecs. Inputs borrowed until return.
+/* [any] Synchronous AI conversation codecs. Inputs borrowed until return
+ * except for the optional METHOD view into the caller's text.
  * Concurrent calls require disjoint writable storage. Zero messages are
  * INVALID, zero packets carry no command. String capacities include NUL. */
 #include <stdbool.h>
@@ -22,6 +23,8 @@ extern "C" {
 #define XIAOTAI_CLOUD_AI_NAME_MAX 65U        /* contact name or target id, with terminator */
 #define XIAOTAI_CLOUD_AI_ROOM_CODE_MAX 7U    /* 6 ASCII digits and the terminator */
 #define XIAOTAI_CLOUD_AI_ROOM_PASS_MAX 5U    /* 4 ASCII digits and the terminator */
+#define XIAOTAI_CLOUD_AI_ACTION_MAX 96U      /* decoded tool name including NUL */
+#define XIAOTAI_CLOUD_AI_ACTION_COUNT_MAX 7U /* four envelope and three payload selectors */
 
 /* Mono in both directions. Select per handshake, independently of the
  * library build. The zero value preserves the default audio mode. */
@@ -45,11 +48,12 @@ typedef enum {
 } xiaotai_cloud_ai_kind;
 
 typedef enum {
-    XIAOTAI_CLOUD_AI_TOOL_UNKNOWN = 0,  /* unrecognized method or action */
+    XIAOTAI_CLOUD_AI_TOOL_UNKNOWN = 0,  /* no usable tool name */
     XIAOTAI_CLOUD_AI_TOOL_CALL_CONTACT, /* call WeChat or device contact */
     XIAOTAI_CLOUD_AI_TOOL_JOIN_ROOM,    /* join room by 6-digit code (+ optional 4-digit password) */
-    XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN,    /* forbidden voice action (hangup / leave_room / create_room / etc.) */
-    XIAOTAI_CLOUD_AI_TOOL_INVALID,      /* allowed tool with missing, malformed or out-of-range parameters */
+    XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN,    /* compatibility with earlier decoders only */
+    XIAOTAI_CLOUD_AI_TOOL_INVALID,      /* malformed id or invalid tool parameters */
+    XIAOTAI_CLOUD_AI_TOOL_ACTION,       /* generic action, including product-defined tools */
 } xiaotai_cloud_ai_tool_kind;
 
 typedef enum {
@@ -91,6 +95,18 @@ typedef struct xiaotai_cloud_ai_method {
     char target_id[XIAOTAI_CLOUD_AI_NAME_MAX];
     char room_code[XIAOTAI_CLOUD_AI_ROOM_CODE_MAX];
     char room_password[XIAOTAI_CLOUD_AI_ROOM_PASS_MAX];
+    /* The codec decodes names and parameters. Product policy in layer 2
+     * decides whether to allow them. actions[0] is the selected name for
+     * a valid tool. Check all action_count names before dispatch, including
+     * alternate selectors in an envelope or its nested payload. Names keep
+     * their case and omit surrounding ASCII whitespace. Never truncate. */
+    size_t action_count;
+    char actions[XIAOTAI_CLOUD_AI_ACTION_COUNT_MAX][XIAOTAI_CLOUD_AI_ACTION_MAX];
+    /* Exact params value, including wrappers, or NULL/0 when absent.
+     * Not NUL-terminated. Valid only while the original read input is
+     * alive and unchanged. Copy before deferring work. May contain secrets. */
+    const char *raw_params_json;
+    size_t raw_params_size;
 } xiaotai_cloud_ai_method;
 
 typedef union xiaotai_cloud_ai_payload {
