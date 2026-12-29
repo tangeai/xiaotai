@@ -65,6 +65,30 @@ class S31ProfileTest(unittest.TestCase):
                      ".reset_pin = s_i2c == s_probe_bus ? 42 : 44"):
             self.assertIn(fact, code)
 
+    def test_s31_independent_polling_touch(self):
+        # Exercise a supported display separately from its onboard touch controller.
+        board = build.gen.read_json(BOARD)
+        board.update(id="fixture-s31-touch", vendor="Fixture", model="Independent touch")
+        board.pop("profile_model")
+        wiring = board["wiring"]
+        for field in ("hooks", "launcher_wifi"):
+            del wiring[field]
+        del wiring["buses"]["i2c_probe"]
+        wiring["buses"]["i2c"].update(port=0, sda_pin=2, scl_pin=3)
+        for field in ("touch_address", "touch_hz"):
+            del wiring["devices"]["display"][field]
+        wiring["devices"]["touch"] = {"driver": "gt911", "address": 0x5D, "polling": True}
+        board["peripherals"]["touch"]["part"] = "GT911"
+        manifest = self.work / "board.json"
+        manifest.write_text(json.dumps(board), encoding="ascii")
+        project = self.generate(manifest, "touch")
+        code = (project / "generated/xiaotai_board_gen.c").read_text(encoding="ascii")
+        self.assertIn("xiaotai_touch_gt911_create(&touch, &s_touch)", code)
+        self.assertNotIn(".touch_address =", code)
+        self.assertNotIn(".alternate_address =", code)
+        catalog = build.gen.read_json(ROOT / "hal/drivers/gt911/devices.json")
+        self.assertIn(board["target"], catalog["devices"]["gt911"]["targets"])
+
     def test_external_copy_does_not_inherit_native_boot(self):
         manifest = self.work / "board.json"
         data = build.gen.read_json(BOARD)

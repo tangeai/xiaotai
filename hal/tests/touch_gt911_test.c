@@ -558,6 +558,38 @@ static void test_rotations_and_transforms(void)
     check_point_rotation(90u, true, false, true, 480u, 800u, 10u, 20u, 10u, 20u);
 }
 
+static void test_landscape_primary_only(void)
+{
+    xiaotai_touch_gt911_test_reset();
+    sim_reset();
+    xiaotai_touch_gt911_config_t cfg = base_config();
+    cfg.alternate_address = 0;
+    cfg.native_width = 1024;
+    cfg.native_height = 600;
+    const xiaotai_touch_t *touch = NULL;
+    assert(xiaotai_touch_gt911_create(&cfg, &touch) == XIAOTAI_OK);
+    s_sim.ack_5d = false;
+    s_sim.ack_14 = true;
+    assert(touch->open(touch->self) == XIAOTAI_ERR_NOT_FOUND);
+    assert(s_sim.probe_count == 1 && s_sim.probed[0] == 0x5d);
+
+    s_sim.ack_5d = true;
+    const uint8_t span[] = {0x00, 0x04, 0x58, 0x02}; /* 1024 x 600, little endian */
+    memcpy(s_sim.info_5d + 6, span, sizeof(span));
+    assert(touch->open(touch->self) == XIAOTAI_OK);
+    set_point(0, 0, 0, 0, 5);
+    set_point(1, 1, 1023, 599, 5);
+    s_sim.status = 0x82;
+    xiaotai_touch_point_t pts[2] = {0};
+    size_t count = 0;
+    assert(touch->read(touch->self, pts, 2, &count) == XIAOTAI_OK);
+    assert(count == 2 && pts[0].x == 0 && pts[0].y == 0);
+    assert(pts[1].x == 1023 && pts[1].y == 599 && s_sim.status == 0);
+    assert(touch->close(touch->self) == XIAOTAI_OK);
+    assert(s_sim.add_count == s_sim.rm_count);
+    xiaotai_touch_gt911_test_reset();
+}
+
 int main(void)
 {
     const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_I2C);
@@ -573,6 +605,7 @@ int main(void)
     test_probe_primary_and_alternate_fallback();
     test_polling_errors_and_no_ghost_touch();
     test_rotations_and_transforms();
+    test_landscape_primary_only();
 
     assert(s_bus.i2c_ops->base.close(s_bus.l7_bus) == XIAOTAI_OK);
     return 0;
