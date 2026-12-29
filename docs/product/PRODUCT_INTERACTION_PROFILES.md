@@ -267,6 +267,21 @@
 
 > 官方参考产品「小钛」的首页绿色电话图标 0/1/多人分流、首个微信联系人规则、三类对讲具体标注文案与共享鱼缸交互见 [`products/companion/INTERACTION_SPEC.md`](../../products/companion/INTERACTION_SPEC.md#5-首页电话入口三类对讲展示与共享鱼缸)。
 
+### 5.1 实时查看（`live_view`）与远程硬件控制（`remote_control`）正交特性
+
+框架将实时视频查看与 P2P 远程硬件控制拆分为两项相互正交的产品特性，二者在 `product.json` 的 `required_features` / `optional_features` 中独立声明：
+
+- **`live_view`（实时查看）**：依赖 `camera` + `network` 能力，用于在 H5/Web 端实时查看设备画面并进行远程对讲；无摄像头硬件在构建期自动裁剪该可选特性。
+- **`remote_control`（远程硬件控制）**：**仅依赖 `network` 能力，不依赖 `camera`**，用于通过 P2P 数据通道接收控制端下发的 `0x18004` 硬件控制指令并回传 `0x18005` 执行结果回执。
+
+两项特性按产品需求与板卡能力自由正交组合：
+
+| 特性组合 | 依赖硬件能力 | 运行时行为与典型场景 |
+|---|---|---|
+| **仅 `remote_control`** | 仅 `network`（无需摄像头） | 支持无画面、无摄像头的纯 P2P 连接收发 `0x18004` / `0x18005` 硬件控制指令与回执，不申请摄像头与视频缓冲；适用于无摄门锁/门铃开锁、灯光、继电器或看护外设远程控制 |
+| **`live_view` + `remote_control`** | `camera` + `network` | 在同一 P2P 连接上同时承载实时视频画面查看与 `0x18004` / `0x18005` 硬件控制及回执；适用于带摄像头智能门铃边看画面边开锁、看护设备联动控制等场景 |
+| **仅 `live_view`** | `camera` + `network` | 仅 `live_view` 在具备摄像头能力时建立实时查看与远程对讲连接（无摄像头硬件构建期自动裁剪，不建无画面纯 P2P 监听）；已建连的实时查看 P2P 会话上底层仍按通用机制解码 `0x18004` 并按需回发 `0x18005`（未注册处理器时仅回默认收到回执、不执行硬件控制动作） |
+
 ---
 
 ## 6. 多人对讲框架状态分层与刷新机制
@@ -338,7 +353,7 @@
 本指南确立的 **4 + 1 独立维度解耦模型、三通道正交模型、`board.json` 硬件事实声明与 `product.json` 产品策略配置** 为 3.0 框架演进契约。当前仓库处于平滑过渡期：
 
 - [`product/interaction/profiles.json`](../../product/interaction/profiles.json) 保持 3 档过渡期交互形态：`touch-full`（有屏 + 有触摸）、`display-key`（有屏 + 无触摸）、`headless-key`（无屏），布局沿用 `compact` / `large` / `none`。双眼动画仅属于 UI 层 `display_content` 选择，不再作为交互档名。
-- `products/*/product.json` 当前仍执行 `schema_version: 2` 校验规则；第 4 节定义的扩展策略字段随清单 Schema 演进与校验工具升级后逐步启用。
+- 产品清单校验同时兼容 `schema_version: 2` 与 `schema_version: 3`；第 4 节定义的通话、仲裁、交互、绑定、升级与品牌本地化策略字段已在 `schema_version: 3` 中启用，仓库内 `companion`、`doorbell` 与 `elderly-care` 三套参考产品均已使用 `schema_version: 3` 清单。
 
 过渡期 3 档 `profile` 与 4 + 1 模型的对应关系：
 

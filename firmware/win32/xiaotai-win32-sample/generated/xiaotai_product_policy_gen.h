@@ -4,6 +4,7 @@
 #include "xiaotai_product_config.h"
 
 static const char *const xiaotai_policy_apps[] = {"companion"};
+static const char *const xiaotai_policy_ntp[] = {"ntp.aliyun.com", "pool.ntp.org"};
 
 static const xiaotai_product_policy_t g_xiaotai_product_policy = {
     sizeof(xiaotai_product_policy_t), XIAOTAI_PRODUCT_POLICY_VERSION,
@@ -20,14 +21,14 @@ static const xiaotai_product_policy_t g_xiaotai_product_policy = {
         {20U, 700U, 320U, 250U, 3000U}, NULL, 0U,
         {XIAOTAI_POLICY_ENABLED, 10000U, XIAOTAI_POLICY_ENABLED},
         {XIAOTAI_POLICY_ENABLED, XIAOTAI_POLICY_ENABLED,
-         0U, 0U,
+         XIAOTAI_VOICE_INTENT_AI_TALK | XIAOTAI_VOICE_INTENT_CALL_CONTACT | XIAOTAI_VOICE_INTENT_CALL_ANSWER | XIAOTAI_VOICE_INTENT_CALL_REJECT | XIAOTAI_VOICE_INTENT_ROOM_JOIN, XIAOTAI_VOICE_INTENT_CALL_HANGUP | XIAOTAI_VOICE_INTENT_ROOM_LEAVE | XIAOTAI_VOICE_INTENT_ROOM_CREATE | XIAOTAI_VOICE_INTENT_ROOM_PTT | XIAOTAI_VOICE_INTENT_PROVISIONING | XIAOTAI_VOICE_INTENT_FACTORY_RESET,
          0}
     },
-    {0, 0, 35U},
+    {0, 1, 35U},
     {XIAOTAI_OTA_HEADLESS_CLOUD_CONFIRMED},
     { /* branding */
-        NULL, NULL, NULL,
-        {NULL, NULL, NULL},
-        {0, 0, NULL, 0U, NULL, 0U}
+        "\345\260\217\351\222\233", "XiaoTai-", "https://xiaotai.chat",
+        {"\345\260\217\351\222\233 Wi-Fi \351\205\215\347\275\221", "\350\277\236\346\216\245\347\275\221\347\273\234\357\274\214\350\256\251\345\260\217\351\222\233\344\270\212\347\272\277", "\346\224\257\346\214\201 2.4 GHz Wi-Fi"},
+        {1, 480, NULL, 0U, xiaotai_policy_ntp, 2U}
     }
 };

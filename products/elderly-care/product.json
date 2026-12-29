@@ -1,0 +1,63 @@
+{
+  "schema_version": 3,
+  "id": "elderly-care",
+  "applications": ["elderly-care"],
+  "home": "elderly-care",
+  "required_features": ["call"],
+  "optional_features": ["wechat", "ai_talk", "room", "live_view", "video_call", "remote_control"],
+  "call_policy": {
+    "answer_mode": "whitelist_auto",
+    "auto_answer_delay_s": 3,
+    "camera_permit": "whitelist_auto",
+    "video_mismatch": "fallback_audio",
+    "busy_policy": "preempt_by_priority",
+    "resume_room_after_call": false,
+    "ring_timeout_s": 45
+  },
+  "arbitration": {
+    "policy": "care",
+    "priorities": ["emergency", "call", "live_view", "room", "ai_talk"]
+  },
+  "interaction": {
+    "profile": "touch-full",
+    "layout": "large",
+    "key_bindings": {
+      "idle.aux1.short": "custom:emergency_call",
+      "idle.aux2.short": "custom:care_assist"
+    },
+    "rescue_key": {
+      "enabled": false,
+      "hold_ms": 10000,
+      "combo_enabled": true
+    },
+    "voice": {
+      "enabled": true,
+      "force_wake_headless": true,
+      "allowed_intents": ["ai_talk", "call_contact", "call_answer", "call_reject", "call_hangup", "volume"],
+      "forbidden_intents": ["provisioning", "factory_reset"],
+      "custom_skills_passthrough": true
+    }
+  },
+  "binding": {
+    "require_local_confirm": false,
+    "headless_min_volume_pct": 90
+  },
+  "ota": {
+    "headless_policy": "auto_idle"
+  },
+  "branding": {
+    "display_name": "暖心看护",
+    "ap_ssid_prefix": "CareHub-",
+    "bind_base_url": "https://xiaotai.chat",
+    "portal": {
+      "title": "暖心看护 Wi-Fi 配网",
+      "subtitle": "连接网络，开启远程看护服务",
+      "footer": "支持 2.4 GHz Wi-Fi"
+    },
+    "network_defaults": {
+      "timezone_offset_min": 480,
+      "ntp_servers": ["ntp.aliyun.com", "pool.ntp.org"]
+    }
+  },
+  "plugins": []
+}

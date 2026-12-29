@@ -189,34 +189,82 @@ class PolicyGenerationTest(unittest.TestCase):
                 out = Path(tmp)
                 with mock.patch.object(gen, "read_json", side_effect=[gen.read_json(P4_BOARD), data]):
                     files = gen.render(REPO, P4_BOARD, REPO / "products" / data["id"] / "product.json")
-                for name in (gen.HEADER_NAME, "xiaotai_product_policy_gen.h"):
-                    (out / name).write_bytes(files[name])
-                probe = """
-                    #include <assert.h>
-                    #include <string.h>
-                    #include "xiaotai/product_policy.h"
-                    #include "xiaotai_product_policy_gen.h"
-                    int main(void) {
-                        const xiaotai_product_policy_t p = g_xiaotai_product_policy;
-                        const xiaotai_call_policy_t c = p.call_policy;
-                        const xiaotai_interaction_policy_t i = p.interaction;
-                        const xiaotai_branding_policy_t b = p.branding;
-                        const xiaotai_network_defaults_t n = b.network_defaults;
-                        assert(p.struct_size == sizeof(p) && p.policy_version == 1);
-                        assert(c.has_ring_timeout_s == %d);
-                        assert(!strcmp(p.product_id, "%s") && !strcmp(p.home_app, p.product_id));
-                        assert(p.application_count == 1 && !strcmp(p.applications[0], p.product_id));
-                        %s
-                        return 0;
-                    }
-                """ % (int("ring_timeout_s" in data.get("call_policy", data.get("arbitration", {}))),
-                       data["id"], assertions)
-                for compiler, std, ext in (("cc", "c11", "c"), ("c++", "c++17", "cpp")):
-                    source = out / ("policy." + ext)
-                    source.write_text(probe, encoding="utf-8")
-                    subprocess.run([compiler, "-std=" + std, "-Wall", "-Wextra", "-Werror",
-                                    "-I", REPO / "common/framework/include", source, "-o", out / "probe"], check=True)
-                    subprocess.run([out / "probe"], check=True)
+                self.check_policy(out, files, data, assertions)
+
+    def test_reference_product_policies(self):
+        checks = {
+            "companion": """
+                assert(c.answer_mode == XIAOTAI_ANSWER_MANUAL && c.ring_timeout_s == 30);
+                assert(c.video_mismatch == XIAOTAI_VIDEO_MISMATCH_REJECT);
+                assert(i.voice.enabled_mode == XIAOTAI_POLICY_ENABLED && XIAOTAI_PRODUCT_VOICE_CONTROL);
+                assert(i.rescue_key.mode == XIAOTAI_POLICY_ENABLED && !i.key_binding_count);
+                assert(!strcmp(b.display_name, "小钛") && !strcmp(b.ap_ssid_prefix, "XiaoTai-"));
+            """,
+            "doorbell": """
+                assert(c.answer_mode == XIAOTAI_ANSWER_ALWAYS_AUTO && c.ring_timeout_s == 60);
+                assert(c.video_mismatch == XIAOTAI_VIDEO_MISMATCH_FALLBACK_AUDIO);
+                assert(i.voice.enabled_mode == XIAOTAI_POLICY_DISABLED && !XIAOTAI_PRODUCT_VOICE_CONTROL);
+                assert(i.rescue_key.mode == XIAOTAI_POLICY_ENABLED && i.key_binding_count == 3);
+                assert(!strcmp(b.display_name, "智能门铃") && !strcmp(b.ap_ssid_prefix, "Doorbell-"));
+                CHECK_KEY(0, "idle", "aux1", "custom:unlock_door");
+                CHECK_KEY(1, "in_call", "aux1", "custom:unlock_door");
+                CHECK_KEY(2, "idle", "aux2", "custom:trigger_alarm");
+            """,
+            "elderly-care": """
+                assert(c.answer_mode == XIAOTAI_ANSWER_WHITELIST_AUTO && c.auto_answer_delay_s == 3);
+                assert(c.video_mismatch == XIAOTAI_VIDEO_MISMATCH_FALLBACK_AUDIO && c.ring_timeout_s == 45);
+                assert(i.voice.enabled_mode == XIAOTAI_POLICY_ENABLED && XIAOTAI_PRODUCT_VOICE_CONTROL);
+                assert(i.rescue_key.mode == XIAOTAI_POLICY_DISABLED && i.key_binding_count == 2);
+                assert(!strcmp(b.display_name, "暖心看护") && !strcmp(b.ap_ssid_prefix, "CareHub-"));
+                CHECK_KEY(0, "idle", "aux1", "custom:emergency_call");
+                CHECK_KEY(1, "idle", "aux2", "custom:care_assist");
+            """,
+        }
+        common = r"""
+            assert(c.has_ring_timeout_s && !n.dns_servers && !n.dns_server_count);
+            assert(i.rescue_key.hold_ms == 10000);
+            #define CHECK_KEY(idx, s, k, a) do { \
+                const xiaotai_key_binding_rule_t rule = i.key_bindings[idx]; \
+                assert(!strcmp(rule.state, s) && !strcmp(rule.key, k)); \
+                assert(!strcmp(rule.gesture, "short") && !strcmp(rule.action, a)); \
+            } while (0)
+        """
+        for board in (P4_BOARD, C3_BOARD):
+            for name, assertions in checks.items():
+                with self.subTest(board=board.parent.name, product=name), tempfile.TemporaryDirectory() as tmp:
+                    path = REPO / "products" / name / "product.json"
+                    files = gen.render(REPO, board, path)
+                    self.check_policy(Path(tmp), files, gen.read_json(path), common + assertions)
+
+    def check_policy(self, out, files, data, assertions):
+        for name in (gen.HEADER_NAME, gen.POLICY_NAME):
+            (out / name).write_bytes(files[name])
+        probe = """
+            #include <assert.h>
+            #include <string.h>
+            #include "xiaotai/product_policy.h"
+            #include "xiaotai_product_policy_gen.h"
+            int main(void) {
+                const xiaotai_product_policy_t p = g_xiaotai_product_policy;
+                const xiaotai_call_policy_t c = p.call_policy;
+                const xiaotai_interaction_policy_t i = p.interaction;
+                const xiaotai_branding_policy_t b = p.branding;
+                const xiaotai_network_defaults_t n = b.network_defaults;
+                assert(p.struct_size == sizeof(p) && p.policy_version == 1);
+                assert(c.has_ring_timeout_s == %d);
+                assert(!strcmp(p.product_id, "%s") && !strcmp(p.home_app, p.product_id));
+                assert(p.application_count == 1 && !strcmp(p.applications[0], p.product_id));
+                %s
+                return 0;
+            }
+        """ % (int("ring_timeout_s" in data.get("call_policy", data.get("arbitration", {}))),
+               data["id"], assertions)
+        for compiler, std, ext in (("cc", "c11", "c"), ("c++", "c++17", "cpp")):
+            source = out / ("policy." + ext)
+            source.write_text(probe, encoding="utf-8")
+            subprocess.run([compiler, "-std=" + std, "-Wall", "-Wextra", "-Werror",
+                            "-I", REPO / "common/framework/include", source, "-o", out / "probe"], check=True)
+            subprocess.run([out / "probe"], check=True)
 
 
 def quiet_main(argv):

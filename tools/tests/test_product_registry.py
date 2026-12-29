@@ -14,6 +14,12 @@ from firmware.product_registry import load_interaction_registry, resolve_product
 REPO = Path(__file__).resolve().parents[2]
 REGISTRY = load_interaction_registry(REPO)
 
+REFERENCE_PRODUCTS = {
+    "companion": ("phone", "manual", 30),
+    "doorbell": ("doorbell", "always_auto", 60),
+    "elderly-care": ("care", "whitelist_auto", 45),
+}
+
 SCREEN_BOARD = {
     "schema_version": 2, "id": "screen-board", "tier": "T2",
     "capabilities": ["audio", "buttons", "camera-mjpeg", "display", "touch"],
@@ -74,15 +80,27 @@ class ProductRegistryTest(unittest.TestCase):
         self.assertEqual(brand["network_defaults"], dict(timezone_offset_min=0, dns_servers=[], ntp_servers=[]))
 
     def test_reference_manifests(self):
-        for name in ("companion", "doorbell"):
+        for name, (policy, answer, timeout) in REFERENCE_PRODUCTS.items():
             with self.subTest(product=name):
                 data = json.loads((REPO / f"products/{name}/product.json").read_text(encoding="utf-8"))
-                self.assertIn(data["schema_version"], (2, 3))
+                self.assertEqual(data["schema_version"], 3)
                 self.assertEqual(validate_product(data, name, REGISTRY), [])
-                resolved = resolve_product(data, SCREEN_BOARD, REGISTRY)
+                board = dict(SCREEN_BOARD, capabilities=[*SCREEN_BOARD["capabilities"], "wifi"])
+                resolved = resolve_product(data, board, REGISTRY)
+                self.assertEqual(resolved["arbitration"]["policy"], policy)
+                self.assertEqual(resolved["call_policy"]["answer_mode"], answer)
+                self.assertEqual(resolved["call_policy"]["ring_timeout_s"], timeout)
                 self.assertEqual(resolved["home"], name)
                 self.assertIn(name, resolved["applications"])
-                self.assertIn("call", resolved["features"])
+                features = {"call", "wechat", "ai_talk", "room", "live_view", "video_call"}
+                if name != "companion":
+                    features.add("remote_control")
+                self.assertCountEqual(resolved["features"], features)
+                if name == "elderly-care":
+                    self.assertEqual(data["required_features"], ["call"])
+                    self.assertEqual(resolved["call_policy"]["auto_answer_delay_s"], 3)
+                    self.assertEqual(resolved["binding"]["headless_min_volume_pct"], 90)
+                    self.assertEqual(resolved["ota"]["headless_policy"], "auto_idle")
 
     def test_v3_validation(self):
         base = dict(PRODUCT, schema_version=3, interaction={}, arbitration={})
@@ -151,7 +169,7 @@ class ProductRegistryTest(unittest.TestCase):
 
     def test_pure_products(self):
         paths = sorted((REPO / "products").glob("*/product.json"))
-        references = {"companion", "doorbell"}
+        references = REFERENCE_PRODUCTS.keys()
         self.assertTrue(references <= {p.parent.name for p in paths})
         findings = []
         boards = boundaries.load_board_manifests(REPO, [])

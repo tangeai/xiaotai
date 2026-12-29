@@ -20,6 +20,8 @@ PROJECT = ROOT / "tests/host/feature_pruning"
 BOARD = ROOT / "boards/lckfb/szpi-esp32s3/board.json"
 COMPANION = ROOT / "products/companion/product.json"
 DOORBELL = ROOT / "products/doorbell/product.json"
+ELDERLY_CARE = ROOT / "products/elderly-care/product.json"
+C3_BOARD = ROOT / "boards/xmini/c3-v3/board.json"
 FEATURES = ("call", "wechat", "ai_talk", "room", "live_view", "video_call")
 SMOKE = ("111111", "001000")
 MATRIX = (*SMOKE, "100010", "111100", "100000", "010000", "000100", "000010", "000001", "000000")
@@ -68,7 +70,7 @@ class FeaturePruning(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
-    def config(self, out, expected_features):
+    def config(self, out, expected_features, board_id="lckfb-szpi-esp32s3"):
         header = (out / "xiaotai_product_config.h").read_text(encoding="utf-8")
         cmake = (out / "xiaotai_3_0.cmake").read_text(encoding="utf-8")
         macros = dict(re.findall(r"^#define XIAOTAI_(\w+)[ \t]+(.+)$", header, re.M))
@@ -84,7 +86,7 @@ class FeaturePruning(unittest.TestCase):
         self.assertCountEqual(listed.split(",") if listed else [], expected_features)
         self.assertEqual(macros["PRODUCT_ID"], variables["PRODUCT_ID"])
         self.assertEqual(macros["UI_STACK"], variables["UI_STACK"])
-        self.assertEqual(json.loads(variables["BOARD_ID"]), "lckfb-szpi-esp32s3")
+        self.assertEqual(json.loads(variables["BOARD_ID"]), board_id)
         return macros, variables, set(variables["COMPONENTS"].split())
 
     def test_same_board_products(self):
@@ -136,6 +138,18 @@ class FeaturePruning(unittest.TestCase):
         error = generate(out, COMPANION, path, success=False)
         self.assertRegex(error, r"P4 .*ai_talk.*\baudio\b")
         self.assertFalse((out / "xiaotai_3_0.cmake").exists())
+
+    def test_reference_products_without_camera(self):
+        for product in (COMPANION, DOORBELL, ELDERLY_CARE):
+            with self.subTest(product=product.parent.name):
+                out = self.root / product.parent.name
+                generate(out, product, C3_BOARD)
+                expected = ["call", "wechat", "ai_talk", "room"]
+                if product != COMPANION:
+                    expected.append("remote_control")
+                _, variables, components = self.config(out, expected, board_id="xmini-c3-v3")
+                self.assertNotIn("xiaotai_hal_camera", components)
+                self.assertNotIn("CAMERA", variables["PRODUCT_NEEDS"].split())
 
     def test_optional_camera(self):
         board = json.loads(BOARD.read_text(encoding="utf-8"))
