@@ -444,8 +444,8 @@ xiaotai_err_t xiaotai_cloud_service_call_info(
     const char *peer,
     const char *room,
     xiaotai_cloud_service_access *out);
-/* video 只表达呼叫意图。显式语音不开视频，显式视频须有匹配方向，
- * 不可用时拒绝请求，禁止静默改拨语音。 */
+/* video 表示本次外呼意图。④a 保持原意图，显式语音不开视频。显式视频无匹配方向时，
+ * ④a 向 ② 返回明确错误，由 ② 按产品策略决定是否另发纯语音请求。 */
 xiaotai_err_t xiaotai_cloud_service_call_request(
     xiaotai_cloud_service_session *s,
     const char *peer,
@@ -662,10 +662,10 @@ typedef enum {
     XIAOTAI_CLOUD_SERVICE_VOIP_REJECTED,
     XIAOTAI_CLOUD_SERVICE_VOIP_ENDED
 } xiaotai_cloud_service_voip_kind;
-/* 设备与微信来电、呼出回推均用本端视角。仅 video 为真且 video_dir
- * 为以下三种视频方向之一时才可按匹配能力启用相应方向。零或越界值
- * 不授权视频。旧 video 为真但方向未定时不可推断双向或误标语音。
- * 显式视频与双方能力不匹配时拒绝，不可静默降级为语音。 */
+/* 设备与微信来电、呼出回推均用本端视角。④a 如实上报双方能力与请求方向。
+ * 仅 video 为真且 video_dir 为以下三种视频方向之一时才可按匹配能力启用
+ * 相应方向。零或越界值不授权视频，旧 video 为真但方向未定时保留未定状态。
+ * 能力不匹配时，是否降级为语音由 ② 按产品策略决定。 */
 typedef enum {
     XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO = 0,
     XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY,
@@ -733,8 +733,8 @@ xiaotai_err_t xiaotai_cloud_service_voip_reject(
 xiaotai_err_t xiaotai_cloud_service_voip_cancel(
     xiaotai_cloud_service_session *s, uint64_t attempt);
 
-/* 微信视频上行的一次性启动裁决。仅此调用允许业务 owner 在业务锁外、
- * 持有会话生命周期且已核对本次本机同意和期限时，于媒体 start 前尝试。
+/* VoIP 视频上行的一次性启动裁决。④a 在撤销同步域内只核验邀请、档案和连接，
+ * 产品准入由 ② 决定。业务 owner 持会话引用并核对期限，在业务锁外、媒体 start 前调用。
  * 不等待、不自旋、不分配、不联网、不回调、不改访问槽，返回前解除保护。
  * permit 指向本代独占的自然对齐 32 位许可字，已绑定媒体。空或错位 INVALID_ARG，
  * 不支持有界原子操作 NOT_SUPPORTED。仅 OK 原子地从待定 0 置为开放 1 并借至
