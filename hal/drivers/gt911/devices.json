@@ -10,7 +10,7 @@
       "optional_parameters": ["mirror_x", "mirror_y", "swap_xy"],
       "capabilities": ["five_points", "poll"],
       "sdk_components": [],
-      "targets": ["esp32p4", "host"]
+      "targets": ["esp32p4", "esp32s31", "host"]
     }
   }
 }
