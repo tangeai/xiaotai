@@ -2,7 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
-#include <stdatomic.h>
+#include "xiaotai/port/atomic.h"
 #include "xiaotai/port/ble_provision.h"
 
 /* Private, opt-in exchange for a verified, keep-running BLE method. The

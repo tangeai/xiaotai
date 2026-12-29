@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include <stdatomic.h>
+#include "xiaotai/port/atomic.h"
 #include <stdio.h>
 #include <string.h>
 #include "ble_exchange.h"
@@ -476,7 +476,7 @@ static xiaotai_err_t submit(net_call_t *call)
     memcpy(&request, call->data, sizeof(request));
     net_store_wipe(call->data, call->size);
     call->size = 0;
-    net_portal_submit_result_t receipt = {0};
+    net_portal_submit_result_t receipt = {.reason = NET_PORTAL_SUBMIT_NONE};
     const xiaotai_err_t err = admit(&request, &receipt);
     net_store_wipe(&request, sizeof(request));
     memcpy(call->data, &receipt, sizeof(receipt));
@@ -553,7 +553,7 @@ xiaotai_err_t net_ble_receive(net_ble_exchange_t *exchange)
 xiaotai_err_t net_provision_submit_checked(const xiaotai_net_submission_t *submission, uint32_t token,
                                            bool (*active)(uint32_t), net_portal_submit_result_t *receipt)
 {
-    if (receipt) *receipt = (net_portal_submit_result_t){0};
+    if (receipt) *receipt = (net_portal_submit_result_t){.reason = NET_PORTAL_SUBMIT_NONE};
     if (!submission || !one_bit(submission->method) ||
         !net_credentials_valid_for(&submission->credentials, submission->method) ||
         (submission->use_saved && submission->credentials.password[0]))
