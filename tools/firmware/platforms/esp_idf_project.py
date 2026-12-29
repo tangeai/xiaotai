@@ -79,7 +79,7 @@ def write_declared_partitions(project, board):
     for section, tables in (("p4", P4_PARTITIONS), ("s3", S3_PARTITIONS)):
         layout = board.get("wiring", {}).get(section, {}).get("partition_layout")
         if layout:
-            (project / "partitions.csv").write_text(tables[layout], encoding="ascii", newline="\n")
+            (project / "partitions.csv").write_bytes(tables[layout].encode("ascii"))
             return True
     return False
 
