@@ -151,10 +151,35 @@ static void verify_faces(void)
     sync_page();
 }
 
+static void verify_provisioning(void)
+{
+    /* OPENING and OPEN share the same snapshot state. Only OPEN has an address. */
+    snap.provisioning = XIAOTAI_UI_SETUP_WAITING;
+    sync_page();
+    CHECK(page.kind == XIAOTAI_VIEW_PROGRESS && !strcmp(page.id, "setup.progress"));
+    CHECK(!strcmp(payload, "正在等待热点就绪…"));
+    CHECK(!(page.flags & XIAOTAI_VIEW_QR) && !page.item_count);
+
+    strcpy(snap.setup_name, "Test-AP");
+    strcpy(snap.setup_address, "http://10.42.0.1/setup");
+    sync_page();
+    CHECK(page.kind == XIAOTAI_VIEW_CODE && !strcmp(page.id, "setup.ap"));
+    CHECK((page.flags & XIAOTAI_VIEW_QR) && !strcmp(payload, snap.setup_address));
+    CHECK(page.item_count == 2 && !strcmp(page.items[0].detail, snap.setup_name) &&
+          !strcmp(page.items[1].detail, snap.setup_address));
+
+    snap.setup_address[0] = '\0';
+    sync_page();
+    CHECK(!strcmp(payload, "正在等待热点就绪…") && !(page.flags & XIAOTAI_VIEW_QR) && !page.item_count);
+    snap.setup_name[0] = '\0';
+    snap.provisioning = XIAOTAI_UI_SETUP_OFF;
+}
+
 static void verify(void *arg)
 {
     (void)arg;
     xiaotai_view_set_sink(capture, NULL);
+    verify_provisioning();
     sync_page();
     CHECK(!strcmp(page.title, "小钛"));
     snap.binding.generation = 4;

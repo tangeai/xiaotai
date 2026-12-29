@@ -197,8 +197,10 @@ void live_call_connect_owner(uint64_t gen)
     live_view_call_step_locked(CALL_CONNECT);
     memcpy(peer_id, g_live.call.peer_id, sizeof peer_id);
     memcpy(room_id, g_live.call_room, sizeof room_id);
-    const bool wechat = live_snap_locked()->call_is_wechat;
+    const bool wechat = XIAOTAI_FEATURE_WECHAT && live_snap_locked()->call_is_wechat;
+#if XIAOTAI_FEATURE_WECHAT
     const xiaotai_cloud_service_voip_ref ref = g_live.call.voip_ref;
+#endif
     const uint64_t online = g_live.online_gen;
     /* Already there when only rtc_start was busy last time. */
     const bool has_access = g_live.call.access != CALL_ACCESS_NONE;
@@ -220,14 +222,16 @@ void live_call_connect_owner(uint64_t gen)
     }
     xiaotai_cloud_service_access acc = {.ref = access};
     xiaotai_err_t err = XIAOTAI_OK;
+#if XIAOTAI_FEATURE_WECHAT
     if (!has_access && wechat) err = cops.voip_access ? cops.voip_access(cs, ref, &acc) : XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
     start_call_rtc_owner(gen, rtc_gen, err, acc.ref);
 }
 #endif
 
 void live_sess_retry_voip_access_owner(void)
 {
-#if XIAOTAI_FEATURE_WECHAT
+#if CORE_ANY_CALL
     uint64_t gen = 0U;
     bool run = false;
     live_lock_acquire();
