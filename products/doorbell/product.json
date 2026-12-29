@@ -1,11 +1,61 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "doorbell",
-  "applications": ["doorbell", "companion"],
+  "applications": ["doorbell"],
   "home": "doorbell",
   "required_features": ["call"],
-  "optional_features": ["wechat", "ai_talk", "room", "live_view", "video_call"],
-  "interaction": {"profile": "touch-full", "layout": "compact", "voice_control": true},
-  "arbitration": {"policy": "phone", "ring_timeout_s": 30},
+  "optional_features": ["wechat", "ai_talk", "room", "live_view", "video_call", "remote_control"],
+  "call_policy": {
+    "answer_mode": "always_auto",
+    "auto_answer_delay_s": 0,
+    "camera_permit": "auto",
+    "video_mismatch": "fallback_audio",
+    "busy_policy": "preempt_by_priority",
+    "resume_room_after_call": false,
+    "ring_timeout_s": 60
+  },
+  "arbitration": {
+    "policy": "doorbell",
+    "priorities": ["alarm", "call", "live_view", "room", "ai_talk"]
+  },
+  "interaction": {
+    "profile": "touch-full",
+    "layout": "compact",
+    "key_bindings": {
+      "idle.aux1.short": "custom:unlock_door",
+      "in_call.aux1.short": "custom:unlock_door",
+      "idle.aux2.short": "custom:trigger_alarm"
+    },
+    "rescue_key": {
+      "enabled": true,
+      "hold_ms": 10000,
+      "combo_enabled": true
+    },
+    "voice": {
+      "enabled": false,
+      "force_wake_headless": false
+    }
+  },
+  "binding": {
+    "require_local_confirm": false,
+    "headless_min_volume_pct": 35
+  },
+  "ota": {
+    "headless_policy": "cloud_confirmed"
+  },
+  "branding": {
+    "display_name": "智能门铃",
+    "ap_ssid_prefix": "Doorbell-",
+    "bind_base_url": "https://xiaotai.chat",
+    "portal": {
+      "title": "智能门铃 Wi-Fi 配网",
+      "subtitle": "连接网络，让门铃上线",
+      "footer": "支持 2.4 GHz Wi-Fi"
+    },
+    "network_defaults": {
+      "timezone_offset_min": 480,
+      "ntp_servers": ["ntp.aliyun.com", "pool.ntp.org"]
+    }
+  },
   "plugins": []
 }
