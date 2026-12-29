@@ -24,6 +24,8 @@
   RTC        net/rtc/ 二进制库来源与 SHA-256 清单核验
   BOARD      board.json 只写硬件事实
   PRODUCT    product.json 只写产品选择
+  M-PROD-1   共享底座不得新增单产品分支和品牌常量
+  M-PROD-2   产品与特性宏必须有生产消费者
   SKILL      skills/*/SKILL.md 结构齐全，并在 Skill 清单登记负责层、输入、输出
   DOCS       公开 3.0 文档不含本机路径、内部链接与非规范占位
   LEDGER     存量例外台账（tools/3_0_boundary_exceptions.json）受信基线与只减不增校验
@@ -160,6 +162,8 @@ VALID_LEDGER_RULES = frozenset({"CR-01", "CR-02", "CR-03", "CR-04", "CR-05", "CR
 
 COMMON_PORT_SERVICES = {"xiaotai/port/kv.h", "xiaotai/port/console.h", "xiaotai/port/sleep.h"}
 POLICY_FILE = "tools/3_0_policy.json"
+PRODUCT_LEDGER = "tools/3_0_product_policy.json"
+PRODUCT_BOOTSTRAP_SHA256 = "de2ee1f4fc993353cb0dc79219d580a76d9b81db4a6957bc8ffb794b9db89dc0"
 PORT_BASE = frozenset(
     f"xiaotai/{stem}.h" for stem in (
         "port/mem", "port/os", "port/err", "port/log", "port/atomic", "port/clock", "port/sys",
@@ -1974,6 +1978,136 @@ def check_products(root: Path, boards: dict[str, dict], found: list[Finding]) ->
             found.append(Finding("PRODUCT", "① 产品清单", name, 0, message))
 
 
+GENERATOR = "tools/generate_3_0_config.py"
+SHARED_PRODUCT_PATHS = ("common/", "core/", "net/", "app/ui_core/", "app/status_panel/",
+                        "app/lua_ui/", "assembly/", "firmware/", "hal/", "port/", "tools/firmware/")
+PRODUCT_MACRO = re.compile(r"\bXIAOTAI_(?:PRODUCT|FEATURE)_[A-Z0-9_]+\b")
+PRODUCT_BRAND = re.compile(r"""(?i:xiaotai\.chat|ep-open\.tangeopen\.com)|XiaoTai-|["']小钛["']|小钛""" + "伴侣")
+PRODUCT_FIELD = (r"""(?:\b(?:home|home_app|product_id|XIAOTAI_PRODUCT_(?:ID|HOME))\b|\[['"](?:id|home)['"]\]|"""
+                 r"""\.get\(\s*['"](?:id|home)['"]\s*\)|"\$\{XIAOTAI_PRODUCT_(?:ID|HOME)\}")""")
+PRODUCT_NAME = r"""['"][a-z][a-z0-9_-]*['"]"""
+PRODUCT_COMPARISON = re.compile(
+    rf"{PRODUCT_FIELD}\s*(?:==|!=|~=|STREQUAL)\s*{PRODUCT_NAME}|"
+    rf"{PRODUCT_NAME}\s*(?:==|!=|~=|STREQUAL)\s*[\w.>\-]*{PRODUCT_FIELD}|"
+    rf"\b(?:str(?:case)?cmp|strcmpi)\s*\(\s*(?:[\w.>\-]*{PRODUCT_FIELD}\s*,\s*{PRODUCT_NAME}|"
+    rf"{PRODUCT_NAME}\s*,\s*[\w.>\-]*{PRODUCT_FIELD})", re.I)
+
+
+def generated_product_macros(root):
+    """Union actual emitted names and literal keys from optional/standalone branches."""
+    macros = set()
+    for name in (GENERATOR, "tools/firmware/product_build.py"):
+        if not (root / name).is_file():
+            continue
+        source = read_text(root / name)
+        macros.update("XIAOTAI_" + key for key in re.findall(
+            r"""\(\s*["']((?:PRODUCT|FEATURE)_[A-Z0-9_]+)["']\s*,""", source))
+        macros.update(re.findall(r"(?:#define\s+|set\()(XIAOTAI_(?:PRODUCT|FEATURE)_[A-Z0-9_]+)\b", source))
+    if (root / GENERATOR).is_file() and (root / "VERSION").is_file():
+        import generate_3_0_config as gen
+
+        for _, board, product, _ in gen.all_jobs(root, check=True):
+            files = gen.render(root, board, product)
+            for key in (gen.HEADER_NAME, gen.CMAKE_NAME):
+                macros.update(re.findall(r"(?:#define\s+|set\()(XIAOTAI_(?:PRODUCT|FEATURE)_[A-Z0-9_]+)\b",
+                                         files[key].decode()))
+    return macros - {"XIAOTAI_PRODUCT_CONFIG_H"}
+
+
+CMAKE_TOKENS = re.compile(
+    r'"(?:\\.|[^"\\])*"|#?\[(=*)\[.*?\]\1\]|#[^\n]*|(?i:\bset\s*\(\s*XIAOTAI_\w+)', re.S)
+
+
+def cmake_token_reads(match):
+    # Quoted strings may contain both '#' and variable references. Bracket
+    # arguments, comments and set() destinations contribute no reads.
+    if not match[0].startswith('"'):
+        return " "
+    return " " + " ".join(re.findall(r"\\.|\$\{(XIAOTAI_\w+)\}", match[0])) + " "
+
+
+def product_consumers(source, cmake):
+    if cmake:
+        code = CMAKE_TOKENS.sub(cmake_token_reads, source)
+    else:
+        code = "\n".join(line for _, line in strip_c_comments(source))
+        code = re.sub(r'(?m)"(?:\\.|[^"\\])*"|^\s*#\s*(?:define|undef)\s+\w+', "", code)
+    return PRODUCT_MACRO.findall(code)
+
+
+def product_violations(root):
+    import generate_3_0_config as gen
+
+    # These checked-in files are product data, verified byte for byte by --all --check.
+    generated_policy = {root / out / gen.POLICY_NAME for _, _, out in gen.TARGETS}
+    used = set()
+    paths = [root / GENERATOR]
+    for top in (*LAYERS, "tools/firmware"):
+        paths.extend((root / top).rglob("*"))
+    for path in sorted(paths):
+        name = rel(root, path)
+        is_c = path.suffix.lower() in SOURCE_SUFFIXES
+        cmake = path.name == "CMakeLists.txt" or path.suffix == ".cmake"
+        if not (is_c or cmake or path.suffix in {".py", ".lua"} or path.name.startswith("Kconfig")):
+            continue
+        parts = path.relative_to(root).parts
+        if (not path.is_file() or path in generated_policy or is_module_test_file(name)
+                or (parts[0] in ("assembly", "firmware", "tools") and "tests" in parts)
+                or path.stem.endswith("_test") or path.stem.startswith("test_")):
+            continue
+        source = read_text(path)
+        shared = name == GENERATOR or name.startswith(SHARED_PRODUCT_PATHS)
+        if shared and (PRODUCT_BRAND.search(source) or PRODUCT_COMPARISON.search(source)):
+            if is_c:
+                source = "\n".join(line for _, line in strip_c_comments(source))
+            lines = source.splitlines()
+            for regex in (PRODUCT_BRAND, PRODUCT_COMPARISON):
+                for match in regex.finditer(source):
+                    index = source.count("\n", 0, match.start())
+                    code = " ".join(lines[index:index + 1 + match.group().count("\n")])
+                    yield Finding("M-PROD-1", "共享底座", name, index + 1, code.strip())
+        if (is_c or cmake) and "generated" not in parts and PRODUCT_MACRO.search(source):
+            used.update(product_consumers(source, cmake))
+    for macro in sorted(generated_product_macros(root) - used):
+        yield Finding("M-PROD-2", "产品生成器", GENERATOR, 0, macro)
+
+
+def check_product_policy(root, baseline_ref):
+    """Match each legacy line or macro once. Moving, duplicating or retiring a hit requires review."""
+    path = root / PRODUCT_LEDGER
+    issues = []
+    grants = Counter()
+    try:
+        if path.exists():
+            raw = path.read_bytes()
+            trusted, _, error = _load_trusted_baseline(root, raw, baseline_ref, ledger=PRODUCT_LEDGER,
+                                                       bootstrap=PRODUCT_BOOTSTRAP_SHA256)
+            if error:
+                raise ValueError(error)
+            rows = json.loads(raw)
+            if not isinstance(rows, list):
+                raise ValueError("产品台账必须是数组")
+            for row in rows:
+                if row not in trusted or type(row["issue"]) is not int or row["issue"] <= 0:
+                    raise ValueError(f"产品台账只允许删除，禁止新增、替换或重复登记：{row}")
+                trusted.remove(row)
+                grants[row["rule"], row["path"], row["match"]] += 1
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        issues.append(Finding("POLICY", "产品台账", PRODUCT_LEDGER, 0, str(exc)))
+    try:
+        for hit in product_violations(root):
+            key = (hit.rule, hit.path, hit.message)
+            if grants[key]:
+                grants[key] -= 1
+            else:
+                issues.append(hit)
+    except (ValueError, OSError) as exc:
+        issues.append(Finding("M-PROD-2", "产品生成器", GENERATOR, 0, str(exc)))
+    for rule, name, match in grants.elements():
+        issues.append(Finding(rule, "产品台账", PRODUCT_LEDGER, 0, f"请删除已清理的存量：{name} {match}"))
+    return issues
+
+
 def frontmatter(text: str) -> dict[str, str]:
     if not text.startswith("---"):
         return {}
@@ -2170,6 +2304,9 @@ def _load_trusted_baseline(
     root: Path,
     ledger_bytes: bytes,
     baseline_ref: str = LEDGER_BASELINE_REF,
+    *,
+    ledger: str = EXCEPTION_LEDGER,
+    bootstrap: str = BOOTSTRAP_LEDGER_SHA256,
 ) -> tuple[list[dict] | None, bool, str | None]:
     """读取目标分支（origin/3.0）上的受信台账基线。
 
@@ -2183,24 +2320,26 @@ def _load_trusted_baseline(
     if ref is None:
         return None, False, f"无法解析受信基线 {baseline_ref}，拒绝信任工作区台账"
 
-    shown = _git_run(root, "show", f"{ref}:{EXCEPTION_LEDGER}")
+    shown = _git_run(root, "show", f"{ref}:{ledger}")
     if shown.returncode == 0:
         try:
             data = json.loads(shown.stdout)
         except ValueError as exc:
-            return None, False, f"受信基线 {ref}:{EXCEPTION_LEDGER} 不是合法 JSON：{exc}"
+            return None, False, f"受信基线 {ref}:{ledger} 不是合法 JSON：{exc}"
         if not isinstance(data, list):
-            return None, False, f"受信基线 {ref}:{EXCEPTION_LEDGER} 根节点必须是列表"
+            return None, False, f"受信基线 {ref}:{ledger} 根节点必须是列表"
         return data, False, None
 
     # 目标分支当前没有台账：核对历史上是否曾存在（防止全量退役删除后借首次引导漏洞重新引入）
-    hist = _git_run(root, "log", "-n", "1", "--format=%H", ref, "--", EXCEPTION_LEDGER)
-    if hist.returncode == 0 and hist.stdout.strip():
+    hist = _git_run(root, "log", "-n", "1", "--format=%H", ref, "--", ledger)
+    if hist.returncode:
+        return None, False, f"无法检查 {ref}:{ledger} 的退役记录"
+    if hist.stdout.strip():
         return [], False, None
 
     # 目标分支从未存在台账：仅放行 SHA-256 与受保护代码常量精确一致的首个引导台账
     actual_sha = hashlib.sha256(ledger_bytes).hexdigest()
-    if BOOTSTRAP_LEDGER_SHA256 and actual_sha == BOOTSTRAP_LEDGER_SHA256:
+    if bootstrap and actual_sha == bootstrap:
         try:
             data = json.loads(ledger_bytes.decode("utf-8"))
         except ValueError as exc:
@@ -2210,7 +2349,7 @@ def _load_trusted_baseline(
         return data, True, None
 
     return None, False, (
-        f"受信基线 {baseline_ref} 上不存在 {EXCEPTION_LEDGER}，"
+        f"受信基线 {baseline_ref} 上不存在 {ledger}，"
         "不允许私自新增例外台账（仅受保护的首个基线 PR 可建立初始台账）"
     )
 
@@ -2361,6 +2500,7 @@ def run_checks(root: Path, *, use_exceptions: bool = True, baseline_ref: str = L
     found += check_rtc_package(root, root / "net" / "rtc", "RTC", "④a 云服务与传输")
     boards = load_board_manifests(root, found)
     check_products(root, boards, found)
+    found += check_product_policy(root, baseline_ref)
     try:
         for anchor in static_gates.protected_anchors(root):
             found.append(Finding("RETIREMENT-HEADER", "规则", "tools/3_0_dual_track_ledger.json", 0,

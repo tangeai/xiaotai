@@ -11,9 +11,11 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import board_registry
+from . import board_registry, product_policy
 
+# The first-use wizard still emits v2 manifests.
 SCHEMA_VERSION = 2
+SCHEMA_VERSIONS = (SCHEMA_VERSION, 3)
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:[_-][a-z0-9]+)*$")
 ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 TIER_ORDER = {"T1": 1, "T2": 2, "T3": 3}
@@ -33,9 +35,12 @@ HARDWARE_KEYS = {
 }
 HARDWARE_KEY_RE = re.compile(r"(_pin|_pins|_gpio|_port_num)$|^(gpio|pin)_")
 CHIP_VALUE_RE = re.compile(
-    r"(?<![a-z0-9])(?:esp32[a-z0-9]*|esp-idf|bk7\d{3}[a-z]?|rv11\d\d|es8311|es7210|st7789|"
+    r"(?<![a-z0-9])(?:esp32[a-z0-9]*|esp-idf|bk7\d{3}[a-z]?|rv11\d\d|es8311|es7210|st7789(?:v2)?|"
     r"ili9\d{3}[a-z]?|aw88298|gc0308|gc2145|ov5640|ov5647|esp-mosaico|mosaico|szpi|xmini|"
-    r"espressif|beken|waveshare|lckfb|m5stack|cores3|win32|linux|s31|p4|s3|c3|c6)(?![a-z0-9])"
+    r"(?:gpio|pin)[ _-]*\d+|pca9557|axp2101|inmp441|max98357a|st7796|st7701|co5300|ssd1306|"
+    r"ft6336|ft5x06|gt911|cst816|cst820|cst92\d+|gc9d01|freertos|armino|esp_heap_caps|heap_caps|"
+    r"mgkfb|luckfox|mis5001|lf40-720720-ark|goodix capacitive touchscreen|"
+    r"esp_lcd|sf32[a-z0-9]*|espressif|beken|waveshare|lckfb|m5stack|cores3|win32|linux|s31|p4|s3|c3|c6)(?![a-z0-9])"
     r"|乐鑫|微雪|立创|实战派",
     re.IGNORECASE,
 )
@@ -47,7 +52,8 @@ FEATURE_CAPABILITIES = {
     "wechat": ("audio",),
     "ai_talk": ("audio",),
     "room": ("audio",),
-    "live_view": ("camera",),
+    "live_view": ("camera", "network"),
+    "remote_control": ("network",),
     "video_call": ("audio", "camera"),
 }
 # P6：可选插件与条件；T1 产品一律不带插件。
@@ -55,7 +61,7 @@ PLUGIN_RULES = {"lua": {"capabilities": ("display",), "min_tier": "T2"}}
 # P5：大布局需在两个方向都能容纳大号控件。
 LARGE_MIN_EDGE = 400
 # P7：缺省为手机式；改用其他策略先在这里登记并经评审。
-ARBITRATION_POLICIES = {"phone"}
+ARBITRATION_POLICIES = product_policy.ARBITRATION_POLICIES
 
 
 def walk(value: Any, trail: str = ""):
@@ -81,6 +87,8 @@ def load_interaction_registry(root: Path) -> dict[str, Any] | None:
 
 
 def has_capability(capabilities: set[str], need: str) -> bool:
+    if need == "network":
+        return any(item == "network" or item.startswith(("wifi", "ethernet")) for item in capabilities)
     if need == "camera":
         return any(item.startswith("camera-") for item in capabilities)
     return need in capabilities
@@ -106,19 +114,20 @@ def validate_product(
 
     # P1 格式
     missing = sorted(REQUIRED - data.keys())
-    unknown = sorted(data.keys() - REQUIRED - OPTIONAL)
+    version = data.get("schema_version")
+    unknown = sorted(data.keys() - REQUIRED - OPTIONAL - (product_policy.SCHEMA.keys() if version == 3 else set()))
     if missing:
         errors.append(f"P1 缺少字段：{'、'.join(missing)}")
     if unknown:
         errors.append(f"P1 不认识的字段：{'、'.join(unknown)}")
-    if type(data.get("schema_version")) is not int or data["schema_version"] != SCHEMA_VERSION:
-        errors.append(f"P1 schema_version 必须是 {SCHEMA_VERSION}")
+    if type(version) is not int or version not in SCHEMA_VERSIONS:
+        errors.append("P1 schema_version 必须是 2 或 3")
     product_id = data.get("id")
     if not isinstance(product_id, str) or not ID_PATTERN.fullmatch(product_id):
         errors.append("P1 id 必须是小写连字符")
     elif product_id != directory_name:
         errors.append(f"P1 id {product_id} 与目录名 {directory_name} 不一致")
-    if missing or unknown:
+    if errors:
         return errors
 
     applications = data["applications"]
@@ -134,17 +143,26 @@ def validate_product(
     if data["home"] not in (applications if isinstance(applications, list) else []):
         errors.append("P1 home 必须是 applications 里的一项")
     interaction = data["interaction"]
-    if not isinstance(interaction, dict) or set(interaction) - INTERACTION_FIELDS or not {"profile", "layout"} <= set(interaction):
-        errors.append("P1 interaction 只写 profile、layout 和可选的 voice_control、display_content")
-        return errors
-    if "display_content" in interaction and interaction["display_content"] not in DISPLAY_CONTENT:
-        errors.append(f"P1 interaction.display_content 必须是 {'、'.join(DISPLAY_CONTENT)} 之一")
-    if "voice_control" in interaction and not isinstance(interaction["voice_control"], bool):
-        errors.append("P1 interaction.voice_control 必须是 true 或 false")
-    arbitration = data.get("arbitration", {"policy": "phone"})
-    if not isinstance(arbitration, dict) or set(arbitration) - ARBITRATION_FIELDS:
-        errors.append("P1 arbitration 只写 policy 和可选的 ring_timeout_s")
-        arbitration = {}
+    arbitration = data.get("arbitration", {})
+    if version == 3:
+        errors.extend(product_policy.validate(data))
+    else:
+        if (not isinstance(interaction, dict) or set(interaction) - INTERACTION_FIELDS
+                or not {"profile", "layout"} <= set(interaction)):
+            errors.append("P1 interaction 只写 profile、layout 和可选的 voice_control、display_content")
+            return errors
+        if "display_content" in interaction and interaction["display_content"] not in DISPLAY_CONTENT:
+            errors.append(f"P1 interaction.display_content 必须是 {'、'.join(DISPLAY_CONTENT)} 之一")
+        if "voice_control" in interaction and not isinstance(interaction["voice_control"], bool):
+            errors.append("P1 interaction.voice_control 必须是 true 或 false")
+        if not isinstance(arbitration, dict) or set(arbitration) - ARBITRATION_FIELDS:
+            errors.append("P1 arbitration 只写 policy 和可选的 ring_timeout_s")
+        elif arbitration.get("policy", "phone") != "phone":
+            errors.append("P7 schema_version 2 的仲裁策略必须是 phone")
+        elif "ring_timeout_s" in arbitration:
+            timeout = arbitration["ring_timeout_s"]
+            if type(timeout) is not int or not 5 <= timeout <= 180:
+                errors.append("P7 ring_timeout_s 必须是 5..180 的整数")
     if errors:
         return errors
 
@@ -158,6 +176,8 @@ def validate_product(
         errors.append("P4 读不到交互与布局登记表")
     else:
         for field, table in (("profile", "profiles"), ("layout", "layouts")):
+            if version == 3 and (field not in interaction or (field == "layout" and interaction[field] == "auto")):
+                continue
             name = interaction[field]
             if not isinstance(name, str) or name not in registry.get(table, {}):
                 errors.append(f"P4 未登记的 {field} {name!r}")
@@ -165,13 +185,6 @@ def validate_product(
         if plugin not in PLUGIN_RULES:
             errors.append(f"P6 未登记的插件 {plugin!r}")
 
-    # P7 仲裁策略
-    policy = arbitration.get("policy", "phone")
-    if not isinstance(policy, str) or policy not in ARBITRATION_POLICIES:
-        errors.append(f"P7 仲裁策略 {policy!r} 未登记；缺省为手机式，改用其他策略要先经评审登记")
-    timeout = arbitration.get("ring_timeout_s")
-    if timeout is not None and (type(timeout) is not int or timeout <= 0):
-        errors.append("P7 ring_timeout_s 必须是正整数")
     return errors
 
 
@@ -191,12 +204,24 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
         elif name in data["required_features"]:
             raise ValueError(f"P4 功能 {name} 需要板子具备：{'、'.join(missing)}")
 
-    ui = dict(data["interaction"])
+    policy = product_policy.normalize(data)
+    policy_ui = policy.pop("interaction")
+    # The first-use catalog probes capabilities without a complete manifest.
+    # validate_product still requires an explicit version on disk.
+    legacy = data.get("schema_version", 2) == 2
+    ui = dict(data["interaction"] if legacy else policy_ui)
     display = board.get("peripherals", {}).get("display", {})
     board_registry.validate_display(display)
     # Legacy profiles are preferences. Explicit content requirements precede fallback.
     content = ui.get("display_content")
     capable = display.get("full_ui_capable")
+    if not legacy:
+        ui.setdefault("profile", "headless-key" if content == "none" else
+                      "touch-full" if content == "full" or ("touch" in caps and capable is True) else "display-key")
+        if ui.get("layout", "auto") == "auto":
+            ui["layout"] = "large"
+        if "display" in caps and ui["profile"] != "headless-key" and ui["layout"] == "none":
+            raise ValueError("P5 有屏交互档不能使用 interaction.layout=none")
     if content == "full":
         if ui["layout"] == "none":
             raise ValueError("P5 interaction.display_content=full 不能使用 layout=none")
@@ -227,8 +252,10 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
         has_keys = any(key["software_readable"] for key in board["keys"])
     # Only touch-full retains the touch input in the assembled product.
     has_touch = ui["profile"] == "touch-full" and "touch" in caps
-    needs_voice = not has_touch and not has_keys
-    ui.setdefault("voice_control", "display" not in caps or needs_voice)
+    voice = policy_ui["voice"]
+    needs_voice = not has_touch and not has_keys and voice["force_wake_headless"]
+    ui.setdefault("voice_control", voice.get("enabled", (legacy and "display" not in caps) or needs_voice))
+    voice["enabled"] = ui["voice_control"]
     if needs_voice and not ui["voice_control"]:
         raise ValueError("P5 无触摸无按键时必须启用 voice_control")
     if ui["voice_control"] and "audio" not in caps:
@@ -238,4 +265,16 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
         rule = PLUGIN_RULES[name]
         if TIER_ORDER[tier] >= TIER_ORDER[rule["min_tier"]] and set(rule["capabilities"]) <= caps:
             plugins.append(name)
-    return {**data, "tier": tier, "features": features, "plugins": plugins, "interaction": ui}
+    # Keep the compact v2 interaction view and resolved layout used by build clients.
+    policy_ui.update(ui)
+    if legacy:
+        policy["arbitration"].update(data.get("arbitration", {}))
+    elif ui["layout"] != "none" and data["interaction"].get("layout", "auto") == "auto":
+        policy_ui["layout"] = "auto"
+    policy_ui.setdefault("display_content", {"headless-key": "none", "display-key": "status",
+                                             "touch-full": "full"}[ui["profile"]])
+    supplied = data.get("branding", {}).get("network_defaults", {})
+    return {**data, **policy, "tier": tier, "features": features, "plugins": plugins, "interaction": ui,
+            "interaction_policy": policy_ui, "network_fields": tuple(supplied),
+            "has_ring_timeout_s": "ring_timeout_s" in data.get("arbitration" if legacy else "call_policy", {}),
+            "has_headless_min_volume_pct": "headless_min_volume_pct" in data.get("binding", {})}

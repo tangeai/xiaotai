@@ -57,6 +57,161 @@ HOST_PRODUCT = {
 }
 
 
+class PolicyGenerationTest(unittest.TestCase):
+    def test_generated_policy_checkout_keeps_lf(self):
+        for _, _, directory in gen.TARGETS:
+            path = (Path(directory) / gen.POLICY_NAME).as_posix()
+            with self.subTest(path=path):
+                attr = subprocess.check_output(["git", "check-attr", "eol", "--", path], cwd=REPO, text=True)
+                self.assertEqual(attr.strip(), f"{path}: eol: lf")
+                self.assertNotIn(b"\r", (REPO / path).read_bytes())
+
+    def test_camera_free_control(self):
+        data = dict(HOST_PRODUCT, schema_version=3, required_features=["remote_control"],
+                    optional_features=["live_view"], interaction={"display_content": "none"}, arbitration={})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "product.json"
+            path.write_text(json.dumps(data))
+            files = gen.render(REPO, C3_BOARD, path)
+            header = files[gen.HEADER_NAME].decode()
+            self.assertRegex(header, r"XIAOTAI_FEATURE_REMOTE_CONTROL\s+1\b")
+            self.assertRegex(header, r"XIAOTAI_FEATURE_LIVE_VIEW\s+0\b")
+            self.assertNotIn("XIAOTAI_NEED_CAMERA", header)
+            self.assertIn("XIAOTAI_NEED_NETWORK", header)
+            self.assertNotIn("ENABLE_REMOTE_CONTROL", header)
+            self.assertIn(b"set(XIAOTAI_FEATURE_REMOTE_CONTROL 1)", files[gen.CMAKE_NAME])
+            self.assertIn("remote_control", json.loads(files["budget.json"])["components"])
+
+    def test_policy_c_and_cpp(self):
+        shared = dict(schema_version=3, required_features=["call"], optional_features=[])
+        automatic = dict(video_mismatch="fallback_audio", busy_policy="preempt_by_priority")
+        door = dict(shared, id="doorbell", home="doorbell", applications=["doorbell"],
+                    call_policy=dict(automatic, answer_mode="always_auto", camera_permit="auto", ring_timeout_s=60),
+                    arbitration=dict(policy="doorbell", priorities=["alarm", "live_view", "call"]),
+                    interaction=dict(display_content="status", layout="compact", voice={"enabled": False},
+                                     key_bindings={"idle.aux1.short": "custom:unlock_door",
+                                                   "idle.aux2.short": "custom:trigger_alarm", "idle.main.double": None}),
+                    branding=dict(display_name="门铃", ap_ssid_prefix="Doorbell-", bind_base_url="https://bell.example",
+                                  portal=dict(title='Door "A"', subtitle="Please ring", footer="Thanks"),
+                                  network_defaults=dict(timezone_offset_min=0, dns_servers=["1.1.1.1"], ntp_servers=[])),
+                    binding=dict(headless_min_volume_pct=0, require_local_confirm=True))
+        care = dict(shared, id="elderly-care", home="elderly-care", applications=["elderly-care"],
+                    call_policy=dict(automatic, answer_mode="whitelist_auto", camera_permit="whitelist_auto",
+                                     auto_answer_delay_s=3, ring_timeout_s=45, resume_room_after_call=True),
+                    arbitration=dict(policy="care", priorities=["emergency", "call", "room", "ai_talk"]),
+                    interaction=dict(display_content="eyes", key_timings=dict(long_ms=800, debounce_ms=25),
+                                     rescue_key=dict(enabled=False, combo_enabled=True, hold_ms=15000),
+                                     voice=dict(enabled=True, force_wake_headless=False, custom_skills_passthrough=True,
+                                                allowed_intents=["call_hangup", "volume"], forbidden_intents=["factory_reset"])),
+                    binding=dict(headless_min_volume_pct=90), ota=dict(headless_policy="auto_idle"),
+                    branding=dict(ap_ssid_prefix="CareHub-"))
+        checks = [
+            (dict(shared, id="neutral", home="neutral", applications=["neutral"], interaction={}), """
+                assert(!c.has_ring_timeout_s && c.ring_timeout_s == XIAOTAI_DEFAULT_RING_TIMEOUT_S);
+                assert(!i.key_binding_count && !i.key_bindings);
+                assert(!b.display_name && !b.ap_ssid_prefix && !b.bind_base_url);
+                assert(!b.portal.title && !b.portal.subtitle && !b.portal.footer);
+                assert(!n.has_timezone_offset && !n.timezone_offset_min);
+                assert(!n.dns_servers && !n.dns_server_count && !n.ntp_servers && !n.ntp_server_count);
+            """),
+            (dict(care, arbitration=dict(policy="custom", priorities=["room", "alarm", "emergency"]),
+                  interaction=dict(layout="auto", key_bindings={"incoming.main.short": "answer"}),
+                  branding=dict(network_defaults=dict(dns_servers=[], ntp_servers=["time.example"]))), """
+                assert(p.arbitration.policy == XIAOTAI_ARB_POLICY_CUSTOM && c.ring_timeout_s == 45);
+                assert(p.layout == XIAOTAI_LAYOUT_AUTO);
+                assert(p.arbitration.priority_rank[XIAOTAI_ARB_DOMAIN_ROOM] == 3);
+                assert(p.arbitration.priority_rank[XIAOTAI_ARB_DOMAIN_ALARM] == 2);
+                assert(p.arbitration.priority_rank[XIAOTAI_ARB_DOMAIN_EMERGENCY] == 1);
+                assert(!p.arbitration.priority_rank[XIAOTAI_ARB_DOMAIN_AI_TALK]);
+                assert(!strcmp(i.key_bindings[0].state, "incoming") && !strcmp(i.key_bindings[0].action, "answer"));
+                assert(n.dns_servers && n.dns_server_count == 0 && n.ntp_server_count == 1);
+                assert(!strcmp(n.ntp_servers[0], "time.example"));
+            """),
+            (gen.read_json(P4_PRODUCT), """
+                assert(c.answer_mode == XIAOTAI_ANSWER_MANUAL && c.camera_permit == XIAOTAI_CAMERA_PERMIT_MANUAL_CONFIRM);
+                assert(c.video_mismatch == XIAOTAI_VIDEO_MISMATCH_REJECT && c.busy_policy == XIAOTAI_BUSY_REJECT);
+                assert(!c.resume_room_after_call && c.ring_timeout_s == 30 && !c.auto_answer_delay_s);
+                assert(p.arbitration.policy == XIAOTAI_ARB_POLICY_PHONE && !p.arbitration.priority_rank[0]);
+                assert(!p.binding.require_local_confirm && p.binding.headless_min_volume_pct == 35);
+                assert(p.ota.headless_policy == XIAOTAI_OTA_HEADLESS_CLOUD_CONFIRMED);
+                assert(c.has_ring_timeout_s && !b.display_name && !b.ap_ssid_prefix && !b.bind_base_url);
+                assert(!b.portal.title && !b.portal.subtitle && !b.portal.footer);
+                assert(!n.has_timezone_offset && !n.timezone_offset_min);
+                assert(!n.dns_servers && !n.dns_server_count && !n.ntp_servers && !n.ntp_server_count);
+                assert(!i.key_bindings && !i.key_binding_count && i.rescue_key.hold_ms == 10000);
+                assert(i.voice.enabled_mode == XIAOTAI_POLICY_ENABLED && !i.voice.allowed_intents_mask);
+                assert(i.key_timings.long_ms == 700 && i.key_timings.double_window_ms == 320);
+                assert(i.key_timings.room_ptt_ms == 250 && i.key_timings.reprovision_ms == 3000);
+            """),
+            (door, r"""
+                assert(c.answer_mode == XIAOTAI_ANSWER_ALWAYS_AUTO && c.camera_permit == XIAOTAI_CAMERA_PERMIT_AUTO);
+                assert(c.ring_timeout_s == 60 && c.video_mismatch == XIAOTAI_VIDEO_MISMATCH_FALLBACK_AUDIO);
+                assert(p.display_content == XIAOTAI_DISPLAY_CONTENT_STATUS && p.layout == XIAOTAI_LAYOUT_COMPACT);
+                assert(p.arbitration.policy == XIAOTAI_ARB_POLICY_DOORBELL);
+                assert(p.arbitration.priority_rank[XIAOTAI_ARB_DOMAIN_LIVE_VIEW] == 2);
+                assert(p.arbitration.priority_rank[XIAOTAI_ARB_DOMAIN_CALL] == 1);
+                assert(i.voice.enabled_mode == XIAOTAI_POLICY_DISABLED && i.key_binding_count == 3);
+                assert(!strcmp(i.key_bindings[0].key, "aux1") && !strcmp(i.key_bindings[0].action, "custom:unlock_door"));
+                assert(!strcmp(i.key_bindings[1].action, "custom:trigger_alarm") && !i.key_bindings[2].action);
+                assert(p.binding.require_local_confirm && p.binding.has_headless_min_volume_pct && !p.binding.headless_min_volume_pct);
+                assert(!strcmp(b.ap_ssid_prefix, "Doorbell-") && !strcmp(b.portal.title, "Door \"A\""));
+                assert(!strcmp(b.display_name, "门铃") && !strcmp(b.bind_base_url, "https://bell.example"));
+                assert(!strcmp(b.portal.subtitle, "Please ring") && !strcmp(b.portal.footer, "Thanks"));
+                assert(n.has_timezone_offset && !n.timezone_offset_min && n.ntp_servers && !n.ntp_server_count);
+                assert(n.dns_server_count == 1 && !strcmp(n.dns_servers[0], "1.1.1.1"));
+            """),
+            (care, """
+                assert(c.answer_mode == XIAOTAI_ANSWER_WHITELIST_AUTO && c.auto_answer_delay_s == 3);
+                assert(c.camera_permit == XIAOTAI_CAMERA_PERMIT_WHITELIST_AUTO && c.ring_timeout_s == 45);
+                assert(c.resume_room_after_call && c.busy_policy == XIAOTAI_BUSY_PREEMPT_BY_PRIORITY);
+                assert(p.arbitration.policy == XIAOTAI_ARB_POLICY_CARE);
+                assert(p.arbitration.priority_rank[XIAOTAI_ARB_DOMAIN_EMERGENCY] == 4);
+                assert(i.key_timings.long_ms == 800 && i.key_timings.debounce_ms == 25);
+                assert(i.rescue_key.mode == XIAOTAI_POLICY_DISABLED && i.rescue_key.hold_ms == 15000);
+                assert(i.rescue_key.combo_mode == XIAOTAI_POLICY_ENABLED && i.voice.custom_skills_passthrough);
+                assert(i.voice.force_wake_headless_mode == XIAOTAI_POLICY_DISABLED);
+                assert(i.voice.allowed_intents_mask == (XIAOTAI_VOICE_INTENT_CALL_HANGUP | XIAOTAI_VOICE_INTENT_VOLUME));
+                assert(i.voice.forbidden_intents_mask == XIAOTAI_VOICE_INTENT_FACTORY_RESET);
+                assert(p.binding.headless_min_volume_pct == 90 && p.ota.headless_policy == XIAOTAI_OTA_HEADLESS_AUTO_IDLE);
+                assert(!strcmp(b.ap_ssid_prefix, "CareHub-") && !n.has_timezone_offset);
+                assert(!b.bind_base_url && !b.display_name && !n.ntp_servers && !n.ntp_server_count);
+            """),
+        ]
+        for data, assertions in checks:
+            with self.subTest(product=data["id"]), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                with mock.patch.object(gen, "read_json", side_effect=[gen.read_json(P4_BOARD), data]):
+                    files = gen.render(REPO, P4_BOARD, REPO / "products" / data["id"] / "product.json")
+                for name in (gen.HEADER_NAME, "xiaotai_product_policy_gen.h"):
+                    (out / name).write_bytes(files[name])
+                probe = """
+                    #include <assert.h>
+                    #include <string.h>
+                    #include "xiaotai/product_policy.h"
+                    #include "xiaotai_product_policy_gen.h"
+                    int main(void) {
+                        const xiaotai_product_policy_t p = g_xiaotai_product_policy;
+                        const xiaotai_call_policy_t c = p.call_policy;
+                        const xiaotai_interaction_policy_t i = p.interaction;
+                        const xiaotai_branding_policy_t b = p.branding;
+                        const xiaotai_network_defaults_t n = b.network_defaults;
+                        assert(p.struct_size == sizeof(p) && p.policy_version == 1);
+                        assert(c.has_ring_timeout_s == %d);
+                        assert(!strcmp(p.product_id, "%s") && !strcmp(p.home_app, p.product_id));
+                        assert(p.application_count == 1 && !strcmp(p.applications[0], p.product_id));
+                        %s
+                        return 0;
+                    }
+                """ % (int("ring_timeout_s" in data.get("call_policy", data.get("arbitration", {}))),
+                       data["id"], assertions)
+                for compiler, std, ext in (("cc", "c11", "c"), ("c++", "c++17", "cpp")):
+                    source = out / ("policy." + ext)
+                    source.write_text(probe, encoding="utf-8")
+                    subprocess.run([compiler, "-std=" + std, "-Wall", "-Wextra", "-Werror",
+                                    "-I", REPO / "common/framework/include", source, "-o", out / "probe"], check=True)
+                    subprocess.run([out / "probe"], check=True)
+
+
 def quiet_main(argv):
     with contextlib.redirect_stdout(io.StringIO()) as out:
         code = gen.main(argv)

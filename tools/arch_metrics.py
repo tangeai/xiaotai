@@ -25,7 +25,7 @@ import tokenize
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_3_0_boundaries import (
-    CR02_SOURCE_RE, HEADER_SUFFIXES, LAYERS, PLUGIN_ROOT, SOURCE_SUFFIXES,
+    CR02_SOURCE_RE, HEADER_SUFFIXES, LAYERS, PLUGIN_ROOT, PRODUCT_LEDGER, SOURCE_SUFFIXES,
     VENDOR_RE, classify_repo_path, is_module_test_file,
 )
 from github_guardrails import is_protected_path
@@ -110,7 +110,7 @@ def git(*args, data=None):
 def relevant(path):
     if re.search(r"/(?:shards/\w+_font_\w+\.inc|ui_font_cn_\d+\.c)$", path):
         return False
-    return (path in (TABLE, POLICY, DUAL, EXCEPTIONS)
+    return (path in (TABLE, POLICY, PRODUCT_LEDGER, DUAL, EXCEPTIONS)
             or path.lower().endswith(C_FILES + (".py",))
             or path.endswith(BUILD + (".lua", ".sh"))
             or path.startswith("products/") and path.endswith("/product.json"))
@@ -865,7 +865,7 @@ def issue_numbers(value):
 
 
 def issue_states(files):
-    numbers = {n for path in (POLICY, EXCEPTIONS, DUAL)
+    numbers = {n for path in (POLICY, PRODUCT_LEDGER, EXCEPTIONS, DUAL)
                for n in issue_numbers(json.loads(files.get(path, "[]")))}
     states = {}
     for number in sorted(numbers):
@@ -882,7 +882,7 @@ def issue_states(files):
 
 def check_orphan_issues(files):
     states = issue_states(files)
-    for path in (POLICY, EXCEPTIONS, DUAL):
+    for path in (POLICY, PRODUCT_LEDGER, EXCEPTIONS, DUAL):
         field = "owner_issue" if path == DUAL else "issue"
         for index, row in enumerate(json.loads(files.get(path, "[]")), 1):
             number = row.get(field)
@@ -968,15 +968,17 @@ def main():
                         help="Onboarding history window in days (default 30)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--diff", metavar="REF")
-    mode.add_argument("--check-orphan-issues", action="store_true",
-                      help="Require open GitHub issues (online, exit 2 on lookup failure)")
+    parser.add_argument("--check-orphan-issues", action="store_true",
+                        help="Require open GitHub issues (online, exit 2 on lookup failure)")
     mode.add_argument("--weekly-dir", type=Path, help="Write metrics.json and metrics.md with issue status")
     args = parser.parse_args()
     if args.friction_days < 1:
         parser.error("--friction-days must be positive")
     files = worktree()
     if args.check_orphan_issues:
-        return check_orphan_issues(files)
+        status = check_orphan_issues(files)
+        if status or not args.diff:
+            return status
     if args.diff:
         old = baseline(merge_base(args.diff))
         # Policy changes can affect weak symbols even in untouched files.

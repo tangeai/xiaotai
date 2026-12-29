@@ -9,7 +9,7 @@ import sys
 from typing import Any, Mapping, TextIO
 
 # Features in product_registry.FEATURE_CAPABILITIES that require a live RTC backend.
-RTC_FEATURES = ("ai_talk", "call", "live_view", "room", "video_call", "wechat")
+RTC_FEATURES = ("ai_talk", "call", "live_view", "remote_control", "room", "video_call", "wechat")
 DEFAULT_REQUIRED_FILES = ("lib/libTiRTC.a", "include/tirtc/tiRTC.h")
 
 
@@ -162,7 +162,7 @@ def check_tirtc_policy(
             "========================================================================\n"
             f"WARNING: 未找到目标 {target} 的 TiRTC SDK（预期路径 tirtc-sdk/{entry['id']}），\n"
             "本次开发构建未链接 TiRTC（XIAOTAI_CLOUD_TIRTC 未启用）。\n"
-            f"当前产品 {product_id} 的以下功能将全部不可用：[{feat_list}]（AI 对讲/通话/实时查看不可用）。\n"
+            f"当前产品 {product_id} 的以下功能将全部不可用：[{feat_list}]。\n"
             "请执行以下命令拉取官方 TiRTC SDK 后重新构建：\n"
             f"  {fetch_cmd}\n"
             "========================================================================",

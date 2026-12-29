@@ -104,8 +104,8 @@ class P4TiRtcStackTest(unittest.TestCase):
         self.assertIsNotNone(entry)
         self.assertEqual(entry["id"], "esp32p4-idf6.1")
 
-        # Product requiring RTC features (ai_talk / call / live_view / room).
-        for feature in ("ai_talk", "call", "live_view", "room"):
+        # Control-only P2P still uses the same transport without a camera.
+        for feature in ("ai_talk", "call", "live_view", "remote_control", "room"):
             with self.subTest(feature=feature):
                 product = {"id": "test-rtc", "features": [feature]}
                 with self.assertRaisesRegex(ValueError, "python3 tools/tirtc_sources.py fetch esp32p4-idf6.1"):

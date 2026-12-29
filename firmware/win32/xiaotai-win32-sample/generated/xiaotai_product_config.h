@@ -25,6 +25,7 @@
 #define XIAOTAI_PRODUCT_LAYOUT         "compact"
 #define XIAOTAI_PRODUCT_VOICE_CONTROL  1
 #define XIAOTAI_PRODUCT_RING_TIMEOUT_S 30
+#define XIAOTAI_FEATURE_REMOTE_CONTROL 0
 #define XIAOTAI_PRODUCT_NEEDS_MASK     0x0000003Du
 /* The same bits by name from xiaotai/needs.h: */
 #define XIAOTAI_PRODUCT_NEEDS ( \
