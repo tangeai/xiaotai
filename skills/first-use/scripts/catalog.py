@@ -353,7 +353,9 @@ def read_boards(reader: Reader, gen, copy: dict[str, Any], registry: dict[str, A
             problem = str(exc)
             reader.gap("板表不合格", manifest, problem)
         board_id = data.get("id", manifest)
-        caps = data.get("capabilities") or []
+        caps = list(data.get("capabilities") or [])
+        if "network" not in caps and rules.has_capability(set(caps), "network"):
+            caps.append("network")
         variants = data.get("variants") or []
         chosen = next((v for v in variants if v.get("default")), variants[0] if variants else {})
         parts = data.get("peripherals") or chosen.get("peripherals") or {}
@@ -771,7 +773,7 @@ def build(root: Path) -> dict[str, Any]:
         "layouts": noted("layouts", registry["layouts"], needs=lambda k: registry["layouts"][k].get("required_capabilities", []),
                          font=lambda k: registry["layouts"][k].get("font_size_px")),
         "contents": noted("contents", display_contents(gen)),
-        "policies": sorted(rules.ARBITRATION_POLICIES),
+        "policies": ["phone"],  # 向导导出 v2 清单，只支持 phone。
         "schemes": read_schemes(reader, copy, tracked),
         "components": noted("components", [name for name, _ in gen.COMPONENTS]),
         "apps": read_apps(reader, copy, tracked),

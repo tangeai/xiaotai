@@ -1,0 +1,80 @@
+[
+  {
+    "rule": "M-PROD-1",
+    "path": "app/lua_ui/examples/hello.lua",
+    "match": "say(\"打开 https://xiaotai.chat\\n首次使用先注册，已有账号直接登录\\n选择「添加设备」，输入下方验证码\")",
+    "issue": 977
+  },
+  {
+    "rule": "M-PROD-1",
+    "path": "app/status_panel/src/binding_qr.h",
+    "match": "static const char prefix[] = \"https://xiaotai.chat/bind/\";",
+    "issue": 977
+  },
+  {
+    "rule": "M-PROD-1",
+    "path": "firmware/beken/app/main/main.c",
+    "match": "#define XIAOTAI_DISCOVERY_URL \"http://ep-open.tangeopen.com/services\"",
+    "issue": 977
+  },
+  {
+    "rule": "M-PROD-1",
+    "path": "firmware/esp-idf/common/chips/esp32c3/main/Kconfig.projbuild",
+    "match": "default \"http://ep-open.tangeopen.com/services\"",
+    "issue": 977
+  },
+  {
+    "rule": "M-PROD-1",
+    "path": "firmware/esp-idf/common/chips/esp32c6/main/Kconfig.projbuild",
+    "match": "default \"http://ep-open.tangeopen.com/services\"",
+    "issue": 977
+  },
+  {
+    "rule": "M-PROD-1",
+    "path": "firmware/esp-idf/common/chips/esp32p4/main/Kconfig.projbuild",
+    "match": "default \"http://ep-open.tangeopen.com/services\"",
+    "issue": 977
+  },
+  {
+    "rule": "M-PROD-1",
+    "path": "firmware/esp-idf/common/chips/esp32s3/main/Kconfig.projbuild",
+    "match": "default \"http://ep-open.tangeopen.com/services\"",
+    "issue": 977
+  },
+  {
+    "rule": "M-PROD-1",
+    "path": "firmware/esp-idf/common/chips/esp32s31/main/Kconfig.projbuild",
+    "match": "default \"http://ep-open.tangeopen.com/services\"",
+    "issue": 977
+  },
+  {
+    "rule": "M-PROD-1",
+    "path": "firmware/linux/app/main.c",
+    "match": ".url = \"https://ep-open.tangeopen.com/services\",",
+    "issue": 977
+  },
+  {
+    "rule": "M-PROD-1",
+    "path": "net/src/config.c",
+    "match": "#define DEFAULT_AP_PREFIX \"XiaoTai-\"",
+    "issue": 977
+  },
+  {
+    "rule": "M-PROD-2",
+    "path": "tools/generate_3_0_config.py",
+    "match": "XIAOTAI_PRODUCT_DISPLAY_CONTENT",
+    "issue": 977
+  },
+  {
+    "rule": "M-PROD-2",
+    "path": "tools/generate_3_0_config.py",
+    "match": "XIAOTAI_PRODUCT_LAYOUT",
+    "issue": 977
+  },
+  {
+    "rule": "M-PROD-2",
+    "path": "tools/generate_3_0_config.py",
+    "match": "XIAOTAI_PRODUCT_PLUGINS",
+    "issue": 977
+  }
+]

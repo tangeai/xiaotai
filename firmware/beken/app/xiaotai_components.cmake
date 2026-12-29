@@ -52,7 +52,16 @@ function(xiaotai_beken_prepare_components repo_root gen_dir)
 
     # The AP compiles these layers directly, bypassing their own CMake targets.
     set(_feature_defs "")
-    foreach(feature CALL WECHAT AI_TALK ROOM LIVE_VIEW VIDEO_CALL)
+    set(_features CALL WECHAT AI_TALK ROOM LIVE_VIEW VIDEO_CALL)
+    # Older generated files omit this opt-in feature. Keep their exact compile flags.
+    if(DEFINED XIAOTAI_FEATURE_REMOTE_CONTROL)
+        list(FIND XIAOTAI_PRODUCT_NEEDS "NETWORK" _network_index)
+        if(XIAOTAI_FEATURE_REMOTE_CONTROL AND _network_index EQUAL -1)
+            message(FATAL_ERROR "remote_control requires NETWORK")
+        endif()
+        list(APPEND _features REMOTE_CONTROL)
+    endif()
+    foreach(feature IN LISTS _features)
         if(NOT DEFINED XIAOTAI_FEATURE_${feature})
             set(XIAOTAI_FEATURE_${feature} 1)
         elseif(XIAOTAI_FEATURE_${feature})

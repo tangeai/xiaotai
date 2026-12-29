@@ -44,6 +44,94 @@ PRODUCT = {
 
 
 class ProductRegistryTest(unittest.TestCase):
+    def test_versionless_probe_only_uses_v2_during_resolution(self):
+        probe = dict(required_features=[], optional_features=[], plugins=[],
+                     interaction={"profile": "touch-full", "layout": "large", "voice_control": True})
+        self.assertEqual(resolve_product(probe, SCREEN_BOARD, REGISTRY)["interaction"]["profile"], "touch-full")
+        manifest = dict(PRODUCT)
+        del manifest["schema_version"]
+        self.assertIn("schema_version", validate_product(manifest, "doorbell", REGISTRY)[0])
+
+    def test_v2_preserves_interaction_and_normalizes_policy(self):
+        for name in ("companion", "doorbell"):
+            data = json.loads((REPO / f"products/{name}/product.json").read_text())
+            original = copy.deepcopy(data)
+            resolved = resolve_product(data, SCREEN_BOARD, REGISTRY)
+            self.assertEqual(data, original)
+            self.assertEqual(resolved["call_policy"], dict(
+                answer_mode="manual", auto_answer_delay_s=0, camera_permit="manual_confirm",
+                video_mismatch="reject", busy_policy="busy_reject", resume_room_after_call=False,
+                ring_timeout_s=30))
+            self.assertEqual(resolved["binding"], dict(require_local_confirm=False, headless_min_volume_pct=35))
+            self.assertEqual(resolved["ota"]["headless_policy"], "cloud_confirmed")
+            self.assertEqual(resolved["arbitration"]["policy"], "phone")
+            brand = resolved["branding"]
+            self.assertEqual([brand[k] for k in ("display_name", "ap_ssid_prefix", "bind_base_url")], [None] * 3)
+            self.assertEqual(brand["portal"], dict(title=None, subtitle=None, footer=None))
+            self.assertEqual(brand["network_defaults"], dict(timezone_offset_min=0, dns_servers=[], ntp_servers=[]))
+
+    def test_v3_validation(self):
+        base = dict(PRODUCT, schema_version=3, interaction={}, arbitration={})
+        self.assertEqual(validate_product(base, "doorbell", REGISTRY), [])
+        for field, bad in (
+            ("call_policy.answer_mode", "yes"), ("call_policy.camera_permit", True),
+            ("call_policy.busy_policy", "preempt"), ("call_policy.video_mismatch", []),
+            ("call_policy.auto_answer_delay_s", 31), ("call_policy.resume_room_after_call", 1),
+            ("call_policy.ring_timeout_s", 4), ("call_policy.ring_timeout_s", 181),
+            ("arbitration", {"policy": "custom"}), ("arbitration", {"policy": "custom", "priorities": []}),
+            ("arbitration.priorities", ["room", "room"]), ("arbitration.priorities", ["invalid"]),
+            ("interaction.layout", "small"), ("interaction.key_timings.long_ms", -1),
+            ("interaction.key_timings.debounce_ms", 2**32), ("interaction.key_bindings", {"idle.aux3.short": None}),
+            ("interaction.key_bindings", {"idle.main.short": "custom:"}),
+            ("interaction.key_bindings", {"idle.main.invalid": "custom:ok"}),
+            ("interaction.rescue_key.enabled", 0), ("interaction.rescue_key.hold_ms", 4999),
+            ("interaction.rescue_key.hold_ms", 30001), ("interaction.voice.allowed_intents", ["unknown"]),
+            ("interaction.voice", {"allowed_intents": ["call_hangup"], "forbidden_intents": ["call_hangup"]}),
+            ("interaction.voice.custom_skills_passthrough", 1), ("binding.require_local_confirm", None),
+            ("binding.headless_min_volume_pct", True), ("binding.headless_min_volume_pct", 101),
+            ("ota.headless_policy", "yes"), ("branding.display_name", "汉" * 11),
+            ("branding.ap_ssid_prefix", "中"), ("branding.ap_ssid_prefix", "x" * 17),
+            ("branding.bind_base_url", "http://example.org"), ("branding.bind_base_url", "https://"),
+            ("branding.portal.title", "x\0y"), ("branding.portal.extra", "unknown"),
+            ("branding.network_defaults.timezone_offset_min", -721),
+            ("branding.network_defaults.timezone_offset_min", 841),
+            ("branding.network_defaults.ntp_servers", [None]), ("branding.network_defaults.dns_servers", "x"),
+        ):
+            with self.subTest(field=field, bad=bad):
+                value = bad
+                for part in reversed(field.split(".")):
+                    value = {part: value}
+                self.assertTrue(validate_product({**base, **value}, "doorbell", REGISTRY))
+        for text in ("esp32s3", "GPIO_12", "SSD1306", "waveshare-esp32-p4", "luckfox-pico-ultra-w",
+                     "ST7789V2", "CST820", "MIS5001"):
+            data = dict(base, branding={"portal": {"footer": text}})
+            self.assertIn("P2", validate_product(data, "doorbell", REGISTRY)[0])
+
+    def test_v3_capabilities_and_voice(self):
+        with self.assertRaisesRegex(ValueError, "layout"):
+            resolve_product(dict(PRODUCT, schema_version=3, arbitration={}, interaction={"layout": "none"}),
+                            SCREEN_BOARD, REGISTRY)
+        data = dict(PRODUCT, schema_version=3, interaction={}, arbitration={}, required_features=["remote_control"],
+                    optional_features=["live_view"])
+        for caps, expected in ((["wifi"], ["remote_control"]), (["ethernet", "camera-h264"],
+                                                               ["remote_control", "live_view"])):
+            board = dict(HEADLESS_BOARD, capabilities=caps + ["buttons"])
+            self.assertEqual(resolve_product(data, board, REGISTRY)["features"], expected)
+        with self.assertRaisesRegex(ValueError, "network"):
+            resolve_product(data, SCREEN_BOARD, REGISTRY)
+        with self.assertRaisesRegex(ValueError, "network"):
+            resolve_product(dict(data, required_features=["live_view"]), SCREEN_BOARD, REGISTRY)
+        data.update(required_features=[])
+        self.assertTrue(resolve_product(data, HEADLESS_BOARD, REGISTRY)["interaction"]["voice_control"])
+        data["interaction"]["voice"] = {"enabled": False}
+        with self.assertRaisesRegex(ValueError, "voice"):
+            resolve_product(data, HEADLESS_BOARD, REGISTRY)
+        data["interaction"]["voice"]["force_wake_headless"] = False
+        self.assertFalse(resolve_product(data, HEADLESS_BOARD, REGISTRY)["interaction"]["voice_control"])
+        data["required_features"] = ["remote_control"]
+        only_network = dict(HEADLESS_BOARD, capabilities=["network"])
+        self.assertEqual(resolve_product(data, only_network, REGISTRY)["features"], ["remote_control"])
+
     def test_registered_interaction_profiles(self):
         self.assertEqual(set(REGISTRY["profiles"]), {"touch-full", "display-key", "headless-key"})
 

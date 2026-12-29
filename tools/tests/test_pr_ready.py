@@ -383,6 +383,20 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
         self.assertEqual(chk["status"], "FAIL")
         self.assertTrue(any("docs/guide.md" in line for line in chk["details"]))
 
+    def test_product_policy_advisory(self):
+        for path in ("tools/generate_3_0_config.py", "tools/firmware/product_registry.py",
+                     "common/framework/include/xiaotai/framework.h"):
+            with self.subTest(path=path):
+                self.write(path, "\n")
+                self.git("add", path)
+                _, report = self.run_pr_ready("--base", "baseline", "--quick")
+                check = self.find_check(report, "product_policy")
+                self.assertEqual(check["status"], "PASS")
+                for word in ("单产品", "零值", "异构"):
+                    self.assertIn(word, check["summary"])
+                self.git("reset", "-q", "HEAD", "--", path)
+                (self.root / path).unlink()
+
     def test_protected_path_label_and_mixed_change_warning(self):
         self.write("skills/pre-pr-check/SKILL.md", "# test\n")
         self.commit_all("docs(skills): 更新预检技能\n\nRefs #944")

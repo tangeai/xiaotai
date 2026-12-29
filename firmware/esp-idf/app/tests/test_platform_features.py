@@ -20,7 +20,7 @@ COMPONENTS = ("api identity media call ai_chat intercom protocol contacts desk b
 
 
 class PlatformFeatures(unittest.TestCase):
-    def configure(self, sdk, bits, zero="0", board=""):
+    def configure(self, sdk, bits, zero="0", board="", remote=None, network=True):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()
             gen = work / "generated"
@@ -29,6 +29,10 @@ class PlatformFeatures(unittest.TestCase):
             config = ["set(XIAOTAI_GENERATED_BOARD ON)", "set(XIAOTAI_UI_STACK lvgl)",
                       "set(XIAOTAI_COMPONENTS " + " ".join("xiaotai_" + c for c in COMPONENTS) + ")"]
             config.append(f'set(XIAOTAI_BOARD_ID "{board}")')
+            if remote is not None:
+                config.append(f"set(XIAOTAI_FEATURE_REMOTE_CONTROL {remote})")
+                if network:
+                    config.append("set(XIAOTAI_PRODUCT_NEEDS NETWORK)")
             for name, bit in zip(FEATURES, bits):
                 config.append(f"set(XIAOTAI_FEATURE_{name} {zero if bit == '0' else bit})")
             (gen / "xiaotai_3_0.cmake").write_text("\n".join(config) + "\n")
@@ -49,9 +53,15 @@ class PlatformFeatures(unittest.TestCase):
                  f"-DXIAOTAI_ROOT={ROOT}", f"-DXIAOTAI_GENERATED_DIR={gen}",
                  f"-DFETCHCONTENT_SOURCE_DIR_LVGL={work}", f"-DEXPECTED_BITS={bits or '111111'}"],
                 env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if remote and not network:
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("remote_control requires NETWORK", result.stdout)
+                return
             self.assertEqual(result.returncode, 0, result.stdout)
             commands = json.loads((build / "compile_commands.json").read_text())
             expected = {f"-DXIAOTAI_FEATURE_{name}={bit}" for name, bit in zip(FEATURES, bits or "111111")}
+            if remote is not None:
+                expected.add(f"-DXIAOTAI_FEATURE_REMOTE_CONTROL={remote}")
             sources = set()
             for item in commands:
                 path = Path(item["file"])
@@ -92,6 +102,15 @@ class PlatformFeatures(unittest.TestCase):
             else:
                 self.assertEqual("net/rtc/src/rtc_loopback.c" in sources, "1" in (call, wechat, video))
             return sources
+
+    def test_remote_control_is_independent_of_video(self):
+        for sdk in ("esp-idf", "beken"):
+            with self.subTest(sdk=sdk, network=False):
+                self.configure(sdk, "000000", remote=1, network=False)
+            for bits in ("000000", "000010"):
+                for remote in (0, 1):
+                    with self.subTest(sdk=sdk, bits=bits, remote=remote):
+                        self.configure(sdk, bits, remote=remote)
 
     def test_view_budget(self):
         for board in ("lckfb-szpi-esp32s3", "m5stack-cores3-lite", "waveshare-esp32p4-touch-lcd-43c-v10"):

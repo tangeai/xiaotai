@@ -20,6 +20,7 @@ ALLOWANCES = {
     "display": (24, 8, 0), "touch": (8, 2, 0), "camera": (320, 32, 0),
     "call": (64, 12, 0), "wechat": (24, 4, 0), "ai_talk": (64, 16, 0),
     "room": (48, 12, 0), "video_call": (96, 8, 0), "live_view": (64, 8, 0),
+    "remote_control": (64, 8, 0),  # Reserve the same P2P allowance as live_view, without camera buffers.
     "lua": (256, 8, 256), "tirtc": (1024, 48, 512),
 }
 
@@ -60,7 +61,7 @@ def runtime_defaults(product):
     """Use the same numeric tokens in the generated header and component builds."""
     return (
         ("PRODUCT_VOICE_CONTROL", str(int(product["interaction"]["voice_control"]))),
-        ("PRODUCT_RING_TIMEOUT_S", str(product.get("arbitration", {}).get("ring_timeout_s", 0))),
+        ("PRODUCT_RING_TIMEOUT_S", str(product["call_policy"]["ring_timeout_s"])),
     )
 
 

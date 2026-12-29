@@ -213,6 +213,82 @@ class FixedViolationAndCleanupTest(unittest.TestCase):
 
 
 class ViolationTest(unittest.TestCase):
+    def test_product_neutrality(self):
+        for path, code in (("core/a.c", 'const char *url = "https://xiaotai.chat/";'),
+                           ("tools/firmware/policy.py", 'prefix = "XiaoTai-"'),
+                           ("tools/firmware/product_policy.py", 'display_name = "小钛"'),
+                           ("common/storage/a.c", 'const char *url = "https://xiaotai.chat";'),
+                           ("hal/adapter.c", 'const char *prefix = "XiaoTai-";'),
+                           ("port/platform/a.c", 'const char *host = "ep-open.tangeopen.com";'),
+                           ("assembly/a.c", 'if (strcmp(p->product_id, "doorbell")) {}'),
+                           ("net/new.c", 'if (strcmp(\n    home, "companion")) {}'),
+                           ("firmware/app.cmake", 'if("${XIAOTAI_PRODUCT_ID}" STREQUAL "companion")'),
+                           ("tools/generate_3_0_config.py", 'if product.get("home") == "companion": pass'),
+                           ("tools/generate_3_0_config.py", 'if home != "companion": pass'),
+                           ("tools/generate_3_0_config.py", 'if p["id"] == "companion": pass')):
+            with self.subTest(path=path):
+                file = write(self.root, path, code)
+                self.assertIn("[M-PROD-1]", run(self.root)[1])
+                file.unlink()
+        write(self.root, "core/a.c", 'if (home != product_id) {}')
+        write(self.root, "tools/firmware/policy.py", 'prefix = branding.get("ap_ssid_prefix")')
+        for directory in ("common/storage", "hal", "port/platform"):
+            write(self.root, directory + "/sample.c", "const char *prefix = 0;")
+        self.assertEqual(run(self.root)[0], 0)
+
+    def test_cmake_hash_inside_quoted_string(self):
+        write(self.root, "tools/generate_3_0_config.py", 'values = (("PRODUCT_UNUSED", "1"),)')
+        for code, consumed in (
+            ('message("# literal")\nmessage("XIAOTAI_PRODUCT_UNUSED")', False),
+            ('message("# literal")\nif(XIAOTAI_PRODUCT_UNUSED)\n  message("active")\nendif()', True),
+            ('message("# value = ${XIAOTAI_PRODUCT_UNUSED}")', True),
+            ('message("title # 1") # ${XIAOTAI_PRODUCT_UNUSED}', False),
+            (r'message("# escaped \${XIAOTAI_PRODUCT_UNUSED}")', False),
+            ('#[=[\nif(XIAOTAI_PRODUCT_UNUSED)\n]=]', False),
+            ('message([=[# ${XIAOTAI_PRODUCT_UNUSED}]=])', False),
+            ('message("escaped \\"#\\" literal")\nset(XIAOTAI_PRODUCT_UNUSED 1)', False),
+        ):
+            with self.subTest(code=code):
+                write(self.root, "core/demo.cmake", code)
+                status, output = run(self.root)
+                self.assertEqual(status, 0 if consumed else 1, output)
+                self.assertEqual("[M-PROD-2]" in output, not consumed)
+
+    def test_dead_product_macro_needs_production_consumer(self):
+        write(self.root, "tools/generate_3_0_config.py", 'values = (("PRODUCT_UNUSED", "1"),)')
+        write(self.root, "core/tests/probe.c", "int value = XIAOTAI_PRODUCT_UNUSED;")
+        write(self.root, "firmware/demo/tests/probe.c", "int value = XIAOTAI_PRODUCT_UNUSED;")
+        write(self.root, "assembly/tests/probe.cmake", "if(XIAOTAI_PRODUCT_UNUSED)\nendif()")
+        write(self.root, "core/demo.cmake", 'message("XIAOTAI_PRODUCT_UNUSED")')
+        write(self.root, "core/a.c", '/* XIAOTAI_PRODUCT_UNUSED */\n#define XIAOTAI_PRODUCT_UNUSED 1\n'
+              'const char *name = "XIAOTAI_PRODUCT_UNUSED";')
+        self.assertIn("[M-PROD-2]", run(self.root)[1])
+        write(self.root, "core/a.c", "#if XIAOTAI_PRODUCT_UNUSED\n#endif")
+        self.assertEqual(run(self.root)[0], 0)
+        write(self.root, "core/a.c", "")
+        write(self.root, "core/demo.cmake", 'if(XIAOTAI_PRODUCT_UNUSED)\nendif()')
+        self.assertEqual(run(self.root)[0], 0)
+
+    def test_product_ledger_only_shrinks(self):
+        path = "tools/3_0_product_policy.json"
+        row = {"rule": "M-PROD-1", "path": "core/a.c", "match": 'char *url = "xiaotai.chat";', "issue": 977}
+        write(self.root, path, json.dumps([row]))
+        write(self.root, "core/a.c", row["match"])
+        self.assertIn("[M-PROD-1]", run(self.root)[1])
+        for args in (("add", path), ("commit", "-qm", "trusted"), ("update-ref", "refs/remotes/origin/3.0", "HEAD")):
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "-c", "commit.gpgSign=false", *args], cwd=self.root, check=True)
+        self.assertEqual(run(self.root)[0], 0)
+        write(self.root, "core/a.c", (row["match"] + "\n") * 2)
+        self.assertIn("[M-PROD-1]", run(self.root)[1])
+        write(self.root, path, json.dumps([row, row]))
+        self.assertIn("[POLICY]", run(self.root)[1])
+        write(self.root, path, json.dumps([row]))
+        write(self.root, "core/a.c", "")
+        self.assertIn("[M-PROD-1]", run(self.root)[1])
+        write(self.root, path, "[]")
+        self.assertEqual(run(self.root)[0], 0)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)

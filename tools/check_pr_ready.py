@@ -1559,6 +1559,14 @@ def run_pr_ready(
 
     protected_res, protected_files = check_protected_paths(root, base, all_changed, wt_files)
     checks.append(protected_res)
+    if any(gates.is_public_header(path) or path in {
+        "tools/firmware/product_registry.py", "tools/generate_3_0_config.py",
+        "tools/firmware/product_policy.py", "tools/firmware/product_policy_codegen.py",
+    } for path in all_changed):
+        checks.append(CheckResult(
+            "product_policy", "机制与产品策略自检", STATUS_PASS,
+            "请人工核对共享机制是否引入单产品交互假设、零值默认是否保守、是否覆盖异构产品验证。",
+        ))
 
     checks.append(check_docs_redlines_gate(root, base))
     checks.append(check_c_memory_guardrails(root, base, wt_files))

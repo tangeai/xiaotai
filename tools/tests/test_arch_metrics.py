@@ -277,17 +277,23 @@ class MetricsTest(MetricsRepo):
         self.assertIn("ERROR R3 hal/src/a.c weak", self.cli("--diff", "HEAD", expected=1))
 
     def test_orphan_gate(self):
+        self.write("tools/3_0_product_policy.json", '[{"path":"core/b.c","issue":977}]')
         self.write("tools/3_0_policy.json", '[{"id":"grant","issue":1}]')
         self.write("tools/3_0_boundary_exceptions.json", '[{"path":"core/a.c","issue":2}]')
         self.ledger(self.track(3))
+        self.commit("fix: establish baseline for combined checks")
         with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
             for response, status in (("echo open", 0), ("echo closed", 1), ("exit 1", 2),
                                      ("echo pull_request", 1)):
                 self.write("gh", f"#!/bin/sh\n{response}\n")
                 (self.root / "gh").chmod(0o755)
                 out = self.cli("--check-orphan-issues", expected=status)
+                if status == 0:
+                    combined = self.cli("--diff", "HEAD", "--check-orphan-issues")
+                    self.assertIn("Verified 4 open issues", combined)
+                    self.assertIn("0 regression(s)", combined)
                 if status == 1:
-                    for label in ("#1", "grant", "#2", "core/a.c", "#3", "old-3"):
+                    for label in ("#1", "grant", "#2", "core/a.c", "#3", "old-3", "#977", "core/b.c"):
                         self.assertIn(label, out)
                 if status == 2:
                     self.assertIn("unknown", out)

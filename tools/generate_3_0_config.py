@@ -3,6 +3,7 @@
 P1–P7 规则查兼容，再生成构建输入：
 
   xiaotai_product_config.h  纯 C11 头文件：产品、板、级别、需求位、首页、语音、响铃超时
+  xiaotai_product_policy_gen.h  只读策略，消费方先包含 xiaotai/product_policy.h
   xiaotai_3_0.cmake         CMake 片段：同样的值，加上要编进来的 3.0 组件列表和板目录
   xiaotai_board_gen.c       wiring、sdk_managed 或系统集成板的 C11 板表与驱动工厂接线
   xiaotai_sdk_managed.h     BK7258 共享工程的 SDK 外设配置
@@ -34,12 +35,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from firmware import board_codegen, board_registry, board_wiring, product_registry, product_build  # noqa: E402
+from firmware import product_policy_codegen  # noqa: E402
 from firmware.platforms._common import ConfigError, PlatformConfig  # noqa: E402
 from firmware.platforms.config import CONFIG_PLUGINS  # noqa: E402
 # Keep the profile table and version parsers available to existing build tools.
 from firmware.platforms.esp_idf_config import ESP_IDF_PROFILES, parse_esp_hosted_version, parse_major_minor  # noqa: E402
 
 HEADER_NAME = "xiaotai_product_config.h"
+POLICY_NAME = "xiaotai_product_policy_gen.h"
 CMAKE_NAME = "xiaotai_3_0.cmake"
 NEEDS_HEADER = Path("port/include/xiaotai/needs.h")
 VERSION_FILE = Path("VERSION")
@@ -138,7 +141,7 @@ class BoardFacts:
         self.caps = set(data["capabilities"])
         self.device = data["platform"] != "host"
         self.camera = any(item.startswith("camera-") for item in self.caps)
-        self.network = any(item.startswith("wifi") or item.startswith("ethernet") for item in self.caps)
+        self.network = product_registry.has_capability(self.caps, "network")
 
         self.plugin = CONFIG_PLUGINS.get(data["platform"])
 
@@ -326,9 +329,6 @@ def _validate_assembly(root, board_path, product_path, *, variant, tirtc=False):
     physical, product, plugin = _resolve_pair(root, board_path, product_path, variant=variant)
     if plugin is not None and plugin.validate is not None:
         plugin.validate(root, physical)
-    timeout = product.get("arbitration", {}).get("ring_timeout_s", 0)
-    if timeout is None or timeout > 0xFFFFFFFF // 1000:
-        raise ConfigError("P7 ring_timeout_s 必须能转换为 uint32 毫秒数")
     isolated = standalone(physical, board_path, product_path, root)
     board = product_build.select(physical, product) if isolated else physical
     report = None
@@ -469,6 +469,17 @@ def _dvp_route(board: dict, files: dict[str, bytes]) -> None:
         )
 
 
+def feature_routing(board, product, isolated, legacy):
+    flags = {name: name in product["features"] for name in product_registry.FEATURE_CAPABILITIES}
+    if legacy:
+        return [("FEATURE_REMOTE_CONTROL", str(int(flags["remote_control"])))], {}
+    routing = [("UI_STACK", c_string(ui_stack(board, product, isolated=isolated)))]
+    routing.extend(("FEATURE_" + name.upper(), str(int(value))) for name, value in flags.items())
+    # Managed project compatibility. Do not create new ENABLE aliases.
+    aliases = {name: flags[name] for name in ("call", "wechat", "ai_talk", "room", "live_view", "video_call")}
+    return routing, aliases
+
+
 def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
            variant: str | None = None, ota_identity: tuple[str, int] | None = None) -> dict[str, bytes]:
     physical_board, product, board, report, isolated, plugin = _validate_assembly(
@@ -543,7 +554,6 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         if "app_project" in fw:
             values += (("COPROCESSOR_APP_PROJECT", c_string(fw["app_project"])),)
         values += (("COPROCESSOR_PROVISIONING", c_string(fw["provisioning"])),)
-    flags = {}
     legacy = (board_rel, product_rel) in {(b, p) for b, p, _ in LEGACY_TARGETS}
     display = physical_board["peripherals"].get("display", {})
     if (not legacy or "keys" in physical_board or "display_content" in interaction
@@ -551,12 +561,8 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         values += tuple(board_codegen.capability_values(physical_board))
     if "display_content" in interaction:
         values += (("PRODUCT_DISPLAY_CONTENT", c_string(interaction["display_content"])),)
-    routing = []
-    if not legacy:
-        flags = {name: name in product["features"] for name in product_registry.FEATURE_CAPABILITIES}
-        routing = [("UI_STACK", c_string(ui_stack(board, product, isolated=isolated)))]
-        routing.extend(("FEATURE_" + name.upper(), str(int(enabled))) for name, enabled in flags.items())
-        values += tuple(routing)
+    routing, flags = feature_routing(board, product, isolated, legacy)
+    values += tuple(routing)
     if isolated:
         shared = product_build.components(product)
         selected = {"xiaotai_port", "xiaotai_hal", "xiaotai_hal_hosted", "xiaotai_hal_camera", *shared}
@@ -623,7 +629,8 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
             # The profile field cuts off after 47 bytes; CMake drops a definition with # and expands $<...>.
             raise ConfigError(f'profile_model 最长 47 字节，不能含 " \\ # $：{model}')
         cmake.insert(-1, f"set(XIAOTAI_PROFILE_MODEL {cmake_string(model)})")
-    files = {HEADER_NAME: "\n".join(header).encode("utf-8")}
+    files = {HEADER_NAME: "\n".join(header).encode("utf-8"),
+             POLICY_NAME: product_policy_codegen.render(product, c_string)}
     if isolated:
         if flags["display"]:
             files["xiaotai_frame_sink.h"] = product_build.FRAME_SINK_HEADER
@@ -699,6 +706,7 @@ def run(root: Path, board: Path, product: Path, out: Path, check: bool, *, tirtc
         else:
             out.mkdir(parents=True, exist_ok=True)
             if not target.is_file() or target.read_bytes() != content:
+                # Renderers encode UTF-8 with LF. Binary I/O preserves LF even on Windows.
                 target.write_bytes(content)
     return drift
 
@@ -707,7 +715,7 @@ def check_shared(root: Path, board: Path, product: Path) -> list[str]:
     """共享工程没有可供比对的固定生成目录，逐板验证生成结果，不写入工程。"""
     files = render(root, board, product)
     drift = main_component_drift(root, board)
-    for name in (HEADER_NAME, CMAKE_NAME, "xiaotai_board_gen.c"):
+    for name in (HEADER_NAME, POLICY_NAME, CMAKE_NAME, "xiaotai_board_gen.c"):
         if not files.get(name):
             drift.append(f"{name}: 共享工程缺少生成内容")
     return drift
@@ -720,6 +728,15 @@ def utf8_output() -> None:
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
+def all_jobs(root: Path, *, check: bool):
+    jobs = [(Path(b).parent.name, root / b, root / p, root / o) for b, p, o in TARGETS]
+    if check:
+        boards = board_registry.load_boards(root)
+        jobs.extend((b.id, b.manifest_path, root / COMPANION, None) for b in boards
+                    if b.data["schema_version"] == 2 and b.project_dir not in board_registry.LEGACY_PROJECTS.values())
+    return jobs
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="小钛 3.0 清单驱动生成器")
     parser.add_argument("--board", type=Path)
@@ -727,23 +744,20 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--product", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--all", action="store_true", help="处理已提交的生成目标，检查时还包含共享工程板")
-    parser.add_argument("--check", action="store_true", help="只检查，不写文件")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="只检查，不写文件")
+    mode.add_argument("--write", action="store_false", dest="check", help="写入生成文件（默认）")
     parser.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     root = args.root.resolve()
     if args.all:
         if args.variant is not None:
             parser.error("--variant 只能用于单板生成")
-        jobs = [(Path(b).parent.name, root / b, root / p, root / o) for b, p, o in TARGETS]
-        if args.check:
-            try:
-                boards = board_registry.load_boards(root)
-            except board_registry.ManifestError as exc:
-                print(f"FAIL 板卡登记表: {exc}")
-                return 1
-            # The registry admits only shared projects and the native owners already in TARGETS.
-            jobs.extend((b.id, b.manifest_path, root / COMPANION, None) for b in boards
-                        if b.data["schema_version"] == 2 and b.project_dir not in board_registry.LEGACY_PROJECTS.values())
+        try:
+            jobs = all_jobs(root, check=args.check)
+        except board_registry.ManifestError as exc:
+            print(f"FAIL 板卡登记表: {exc}")
+            return 1
     elif args.board and args.product and args.out:
         jobs = [(args.board.parent.name, args.board, args.product, args.out)]
     else:
