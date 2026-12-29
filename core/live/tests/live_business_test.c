@@ -10823,6 +10823,7 @@ int main(int argc, char **argv)
     if (only && !strcmp(only, "unbind_wechat")) test_unbind_during_dial(true);
     if (!only || !strcmp(only, "call_caps")) test_contact_video_directions();
     if (!only || !strcmp(only, "wx_receive")) test_wechat_receive_only();
+    if (!only || !strcmp(only, "wx_incoming_video")) test_wechat_incoming_video();
     if (!only || !strcmp(only, "view_enqueue")) test_view_enqueue();
     if (!only || !strcmp(only, "p0_2_vol")) test_issue_160_p0_2_default_volume_60();
     if (!only || !strcmp(only, "p0_3_passive")) test_issue_160_p0_3_passive_view_listen();

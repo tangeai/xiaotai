@@ -43,6 +43,24 @@ static void policy_ring(const char *peer, bool video)
 
 static void test_policy_calls(void)
 {
+    static const xiaotai_product_policy_t fallback = {
+        .call_policy.video_mismatch = XIAOTAI_VIDEO_MISMATCH_FALLBACK_AUDIO};
+    policy_boot(&fallback, false);
+    test_caps = (xiaotai_media_video_capabilities_t){0};
+    install_extensions(&g_cloud);
+    valid_invite = 91;
+    xiaotai_cloud_service_voip_signal video = {
+        .online_gen = 1, .kind = XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, .ref = {{1, valid_invite}},
+        .video = true, .video_dir = XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY, .bridge_up = XIAOTAI_CLOUD_SERVICE_CODEC_H264};
+    assert(!xiaotai_run(wx_job, &video));
+    settle();
+    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+    assert(!wx_reject_count && g_cloud.last_rtc_gen);
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && !snap_now().call.video);
+    assert(!g_media.prepared && !g_media.down && !sub_video);
+    closed_event(g_cloud.last_rtc_gen);
+
     const unsigned invalid_seconds[] = {0, 4, 181};
     xiaotai_product_policy_t invalid = companion;
     for (size_t i = 0; i < sizeof invalid_seconds / sizeof *invalid_seconds; ++i) {

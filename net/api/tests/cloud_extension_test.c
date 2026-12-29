@@ -14,6 +14,7 @@
 #include <assert.h>
 #include <unistd.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -132,6 +133,7 @@ static void stale_ring(xiaotai_mqtt_t *client)
 }
 xiaotai_mqtt_t *online_client;
 static xiaotai_err_t reject_fault;
+static int reject_status = 200;
 static unsigned reject_posts;
 static bool replace_invitation;
 static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
@@ -148,7 +150,11 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
         assert(auth && q->body_size < sizeof json);
         memcpy(json, q->body, q->body_size);
         assert(strstr(json, "\"wx_room_id\":\"domain-") && !strstr(json, "secret"));
-        assert(strstr(json, "\"hangup_reason\":7") || strstr(json, "\"hangup_reason\":8"));
+        assert(strstr(json, strstr(json, "\"domain-0\"") ? "\"hangup_reason\":5" : "\"hangup_reason\":7"));
+        if (strstr(json, "domain-log")) {
+            assert(strstr(json, "\"wx_app_id\":\"app\"") && strstr(json, "\"wx_model_id\":\"model\""));
+            assert(strstr(json, "\"wx_session_token\":\"server\"") && strstr(json, "\"wx_payload\":\"payload\""));
+        }
         ++reject_posts;
         if (replace_invitation) {
             replace_invitation = false;
@@ -243,7 +249,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
     }
     r->body = (const uint8_t *)body;
     r->body_size = strlen(body);
-    r->status = 200;
+    r->status = strstr(q->url, "/v1/wxvoip/reject") ? reject_status : 200;
 }
 
 static xiaotai_signal_t delivered, stopped, frame;
@@ -1990,6 +1996,139 @@ static void domain_room_cases(Session *s)
     domain_room = false;
 }
 
+static void incoming_bridge_cases(Session *s, unsigned *arrivals)
+{
+    static const struct {
+        const char *fields;
+        uint8_t dir, bridge_up, bridge_down, peer_up, peer_down;
+    } cases[] = {
+        {"", VOIP(SENDONLY), CODEC(H264), CODEC(NONE), 0, 0},
+        {"\"wx_caller_camera_status\":1,", VOIP(SENDONLY), CODEC(H264), CODEC(NONE), 0, 0},
+        {"\"wx_listener_camera_status\":1,", VOIP(AUDIO), CODEC(H264), CODEC(NONE), 0, 0},
+        {"\"wx_listener_camera_status\":0,\"wx_listener_camera_status\":1,",
+         VOIP(AUDIO), CODEC(H264), CODEC(NONE), 0, 0},
+        {"\"down_video_mt\":\"h264\",", VOIP(SENDONLY), 0, 0, 0, CODEC(H264)},
+        {"\"up_video_mt\":\"mjpeg\",", VOIP(RECVONLY), 0, 0, CODEC(MJPEG), 0},
+        {"\"profiles\":{\"voip\":{\"down_video_mt\":\"h264\",\"up_video_mt\":\"mjpeg\"}},",
+         VOIP(SENDRECV), 0, 0, CODEC(MJPEG), CODEC(H264)},
+        {"\"down_video_mt\":\"none\",", VOIP(AUDIO), 0, 0, 0, CODEC(NONE)},
+        {"\"down_video_mt\":\"future\",", VOIP(AUDIO), 0, 0, 0, 0},
+        {"\"down_video_mt\":\"h264\",\"down_video_mt\":\"none\",", VOIP(AUDIO), 0, 0, 0, 0},
+        {"\"profiles\":{\"voip\":{}},", VOIP(AUDIO), 0, 0, 0, 0},
+        {"\"profiles\":null,", VOIP(AUDIO), 0, 0, 0, 0},
+    };
+    CS(profile_fields) profile = {.version = "3.0.0", .chip = "model", .board = "board",
+        .voip = {.op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE, .up_video = CODEC(H264), .down_video = CODEC(NONE)}};
+    expected_profiles = "\"voip\":{";
+    response = "{\"code\":200}";
+    assert(!CS(profile)(s, &profile));
+    message(online_client, false,
+            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"audio\","
+            "\"wx_room_type\":\"voice\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
+    wait_count(&wx_count, ++*arrivals);
+    assert(!wx.video && wx.video_dir == VOIP(AUDIO) && !wx.bridge_up && !wx.bridge_down);
+    message(online_client, false,
+            "{\"channel\":\"wx\",\"type\":\"room_cancel\",\"payload\":{\"wx_room_id\":\"audio\"}}");
+    wait_count(&wx_count, ++*arrivals);
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        char frame_text[384];
+        int n = snprintf(frame_text, sizeof frame_text,
+                         "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{%s"
+                         "\"wx_room_type\":\"video\",\"wx_room_id\":\"bridge\",\"peer_id\":\"agent\",\"token\":\"access\"}}",
+                         cases[i].fields);
+        assert(n > 0 && (size_t)n < sizeof frame_text);
+        message(online_client, false, frame_text);
+        wait_count(&wx_count, ++*arrivals);
+        assert(wx.kind == VOIP(INCOMING) && wx.video && wx.video_dir == cases[i].dir);
+        assert(wx.bridge_up == cases[i].bridge_up && wx.bridge_down == cases[i].bridge_down);
+        assert(wx.peer_video.up_video == cases[i].peer_up && wx.peer_video.down_video == cases[i].peer_down);
+        if (!i) {
+            Access access;
+            assert(!CS(voip_access)(s, wx.ref, &access));
+            assert(!CS(profile)(s, &profile));
+            assert(CS(voip_access)(s, wx.ref, &access) == XIAOTAI_ERR_INVALID_STATE);
+        }
+        message(online_client, false,
+                "{\"channel\":\"wx\",\"type\":\"room_cancel\",\"payload\":{\"wx_room_id\":\"bridge\"}}");
+        wait_count(&wx_count, ++*arrivals);
+    }
+    profile.voip.down_video = CODEC(MJPEG);
+    assert(!CS(profile)(s, &profile));
+    const char *incoming = "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"clear\","
+                           "\"wx_room_type\":\"video\",\"peer_id\":\"agent\",\"token\":\"access\"}}";
+    const char *cancel = "{\"channel\":\"wx\",\"type\":\"room_cancel\",\"payload\":{\"wx_room_id\":\"clear\"}}";
+    message(online_client, false, incoming);
+    wait_count(&wx_count, ++*arrivals);
+    assert(wx.video_dir == VOIP(SENDRECV) && wx.bridge_up == CODEC(H264) && wx.bridge_down == CODEC(MJPEG));
+    profile.voip = (CS(profile_scene)){.op = XIAOTAI_CLOUD_SERVICE_PROFILE_CLEAR};
+    assert(!CS(profile)(s, &profile));
+    Access stale;
+    assert(CS(voip_access)(s, wx.ref, &stale) == XIAOTAI_ERR_INVALID_STATE);
+    message(online_client, false, cancel);
+    wait_count(&wx_count, ++*arrivals);
+    message(online_client, false, incoming);
+    wait_count(&wx_count, ++*arrivals);
+    assert(wx.video && wx.video_dir == VOIP(AUDIO) && !wx.bridge_up && !wx.bridge_down);
+    message(online_client, false, cancel);
+    wait_count(&wx_count, ++*arrivals);
+    expected_profiles = response = NULL;
+}
+
+static void reject_log_cases(Session *s, unsigned *arrivals)
+{
+    static const struct {
+        int status;
+        const char *body, *result, *message;
+        xiaotai_err_t error, transport;
+    } cases[] = {
+        {403, "{\"code\":40301,\"msg\":\"forbidden\"}", "403 has_code=1 code=40301", "forbidden", XIAOTAI_FAIL, 0},
+        {200, "{\"code\":40000,\"message\":\"invalid parameter\"}", "200 has_code=1 code=40000",
+         "invalid parameter", XIAOTAI_FAIL, 0},
+        {503, "{\"code\":0,\"message\":\"secret\"}", "503 has_code=1 code=0", "redacted", XIAOTAI_FAIL, 0},
+        {410, "{\"code\":6006}", "410 has_code=1 code=6006", "redacted", XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND, 0},
+        {200, "{}", "200 has_code=0 code=0", "redacted", XIAOTAI_ERR_INVALID_RESPONSE, 0},
+        {200, "{}", "0 has_code=0 code=0", "unavailable", XIAOTAI_ERR_INVALID_RESPONSE, XIAOTAI_ERR_INVALID_SIZE},
+        {200, "{}", "0 has_code=0 code=0", "unavailable", XIAOTAI_ERR_NO_MEM, XIAOTAI_ERR_NO_MEM},
+        {200, "{}", "0 has_code=0 code=0", "unavailable", XIAOTAI_ERR_TIMEOUT, XIAOTAI_ERR_TIMEOUT},
+        {200, "{\"code\":200,\"msg\":\"secret\"}", "200 has_code=1 code=200", "redacted", XIAOTAI_OK, 0},
+        {200, "{\"code\":0,\"msg\":\"ok\"}", "200 has_code=1 code=0", "ok", XIAOTAI_OK, 0},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        message(online_client, false,
+                "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"domain-log\","
+                "\"wx_app_id\":\"app\",\"wx_model_id\":\"model\",\"wx_server_token\":\"server\","
+                "\"wx_payload\":\"payload\",\"peer_id\":\"agent\",\"token\":\"secret\"}}");
+        wait_count(&wx_count, ++*arrivals);
+        const CS(reject_request) q = {wx.ref, VOIP(DECLINED)};
+        reject_status = cases[i].status;
+        reject_fault = cases[i].transport;
+        response = cases[i].body;
+        FILE *log = tmpfile();
+        int saved = dup(STDERR_FILENO);
+        assert(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+        xiaotai_err_t err = CS(reject_invitation)(s, &q);
+        fflush(stderr);
+        assert(dup2(saved, STDERR_FILENO) >= 0);
+        close(saved);
+        assert(err == cases[i].error);
+        rewind(log);
+        char line[512], expected[256];
+        snprintf(expected, sizeof expected, "/v1/wxvoip/reject http_status=%s transport=%d err=%d msg=%s",
+                 cases[i].result, (int)cases[i].transport, (int)err, cases[i].message);
+        bool found = false;
+        while (fgets(line, sizeof line, log)) {
+            assert(!strstr(line, "secret") && !strstr(line, "no-http") && !strstr(line, "payload"));
+            if (strstr(line, expected)) found = true;
+        }
+        fclose(log);
+        assert(found || (!err && getenv("XIAOTAI_HOST_LOG_QUIET")));
+        assert(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_INVALID_STATE);
+    }
+    reject_status = 200;
+    reject_fault = 0;
+    response = NULL;
+}
+
 static void reject_cases(Session *s, unsigned *arrivals)
 {
     CS(reject_request) q = {.reason = XIAOTAI_CLOUD_SERVICE_VOIP_BUSY};
@@ -2048,7 +2187,7 @@ static void reject_cases(Session *s, unsigned *arrivals)
     s->data->token[0] = saved;
     assert(CS(voip_access)(s, q.invitation, &access) == XIAOTAI_ERR_INVALID_STATE);
     assert(reject_posts == 7);
-    response = NULL;
+    reject_log_cases(s, arrivals);
 }
 
 static void room_roster_cases(Session *s, uint64_t revision)
@@ -3108,6 +3247,7 @@ void cloud_extension_test(const char *only)
     CS(reject_request) outgoing = {wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY};
     assert(CS(reject_invitation)(s, &outgoing) == XIAOTAI_ERR_INVALID_STATE);
     assert(wx.attempt == 50 && !CS(voip_cancel)(s, 50));
+    incoming_bridge_cases(s, &arrivals);
     reject_cases(s, &arrivals);
     response = NULL;
     message(online_client, false,

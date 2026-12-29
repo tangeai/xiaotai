@@ -53,6 +53,20 @@ static inline live_call_video_t live_match_video_locked(xiaotai_cloud_service_pe
 #endif
 }
 
+static inline live_call_video_t live_incoming_voip_video_locked(const xiaotai_cloud_service_voip_signal *sig)
+{
+    if (!sig->video) return (live_call_video_t){0};
+    xiaotai_cloud_service_peer_video peer = sig->peer_video;
+    /* Gateway codecs describe the local directions. Normalize them once and
+     * never fill a gap in an explicit peer offer with a bridge direction. */
+    if (!peer.up_video && !peer.down_video) {
+        if (sig->bridge_up == XIAOTAI_CLOUD_SERVICE_CODEC_H264 || sig->bridge_up == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG)
+            peer.down_video = sig->bridge_up;
+        if (sig->bridge_down == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG) peer.up_video = sig->bridge_down;
+    }
+    return live_match_video_locked(peer, sig->video_dir);
+}
+
 static inline live_call_video_t live_dial_video_locked(uint8_t action, uint16_t index)
 {
     const bool wx = action == XIAOTAI_UI_WECHAT_VIDEO_DIAL;

@@ -28,7 +28,7 @@ typedef struct {
 typedef struct {
     uint64_t id, attempt;
     bool strict_call_id_only;
-    uint8_t video_dir;
+    uint8_t video_dir; /* Outgoing request, or incoming direction tied to a bridge profile. */
     char call[65], openid[65], room[129], app[65], model[65];
     InvitationData *data;
 } Invitation;
@@ -54,6 +54,7 @@ typedef struct {
     xiaotai_cloud_service_room room;
     int64_t version;
     bool version_known;
+    uint8_t bridge_up, bridge_down; /* Published for this online generation, under signal_lock. */
 } Signals;
 typedef struct {
     int64_t until;

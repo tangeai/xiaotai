@@ -52,6 +52,61 @@ static void test_contact_video_directions(void)
     }
 }
 
+static void test_wechat_incoming_video(void)
+{
+    const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
+    const uint8_t h264 = XIAOTAI_CLOUD_SERVICE_CODEC_H264, jpeg = XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG;
+    const uint8_t send = XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY, both = XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV;
+    const struct {
+        uint8_t dir, bridge_up, bridge_down;
+        xiaotai_cloud_service_peer_video peer;
+        bool camera, screen;
+        uint8_t expected;
+    } cases[] = {
+        {send, h264, XIAOTAI_CLOUD_SERVICE_CODEC_NONE, {0, 0}, true, false, XIAOTAI_UI_CALL_VIDEO_SENDONLY},
+        {both, 0, 0, {jpeg, h264}, true, false, XIAOTAI_UI_CALL_VIDEO_SENDONLY},
+        {send, 0, 0, {0, h264}, true, false, XIAOTAI_UI_CALL_VIDEO_SENDONLY},
+        {both, h264, jpeg, {0, 0}, true, true, XIAOTAI_UI_CALL_VIDEO_SENDRECV},
+        {both, 0, 0, {jpeg, h264}, true, true, XIAOTAI_UI_CALL_VIDEO_SENDRECV},
+        {send, h264, 0, {0, 0}, false, false, XIAOTAI_UI_CALL_VIDEO_NONE},
+        {send, 0, 0, {0, jpeg}, true, false, XIAOTAI_UI_CALL_VIDEO_NONE},
+        {send, jpeg, 0, {0, 0}, true, false, XIAOTAI_UI_CALL_VIDEO_NONE},
+        {send, h264, 0, {jpeg, 0}, true, false, XIAOTAI_UI_CALL_VIDEO_NONE},
+        {XIAOTAI_CLOUD_SERVICE_VOIP_RECVONLY, h264, 0, {0, 0}, true, false, XIAOTAI_UI_CALL_VIDEO_NONE},
+        {0, h264, 0, {0, 0}, true, false, XIAOTAI_UI_CALL_VIDEO_NONE},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        boot_with_pump(1000, 1000, &pump);
+        test_caps = (xiaotai_media_video_capabilities_t){
+            .up_mask = cases[i].camera ? 1U << XIAOTAI_VIDEO_H264 : 0,
+            .down_mask = cases[i].screen ? 1U << XIAOTAI_VIDEO_MJPEG : 0,
+            .screen_width = 320, .screen_height = 240, .duplex_mask = 2};
+        install_extensions(&g_cloud);
+        valid_invite = 90 + i;
+        xiaotai_cloud_service_voip_signal sig = {
+            .online_gen = 1, .kind = XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, .ref = {{1, valid_invite}},
+            .video = true, .video_dir = cases[i].dir, .peer_video = cases[i].peer,
+            .bridge_up = cases[i].bridge_up, .bridge_down = cases[i].bridge_down};
+        assert(!xiaotai_run(wx_job, &sig));
+        settle();
+        const xiaotai_ui_snapshot_t ring = snap_now();
+        assert(ring.call.state == XIAOTAI_UI_CALL_RINGING && ring.call.video);
+        view_post(XIAOTAI_UI_ANSWER, ring.call.generation);
+        if (!cases[i].expected) {
+            assert(call_idle() && wx_reject_count == 1 && !g_media.prepare_calls);
+            continue;
+        }
+        assert(!wx_reject_count && g_cloud.last_rtc_gen);
+        assert(ring.call.video_dir == cases[i].expected);
+        feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && snap_now().call.video_dir == cases[i].expected);
+        assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.last_profile == XIAOTAI_H264_VOIP);
+        assert(g_media.down == (cases[i].screen ? XIAOTAI_VIDEO_MJPEG : XIAOTAI_VIDEO_OFF));
+        assert(sub_video == cases[i].screen && g_cloud.rtc_cmd_calls == cases[i].screen);
+        closed_event(g_cloud.last_rtc_gen);
+    }
+}
+
 static void test_wechat_receive_only(void)
 {
     const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};

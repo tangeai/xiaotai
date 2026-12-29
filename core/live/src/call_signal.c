@@ -53,7 +53,7 @@ static void voip_incoming_locked(const xiaotai_cloud_service_voip_signal *sig)
     g_live.call.last_incoming = sig->ref;
     live_sess_voip_rejection_t invitation = {g_live.cloud_session, g_live.cloud_ops.voip_reject, sig->ref,
                                              XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED};
-    const live_call_video_t pair = live_match_video_locked(sig->peer_video, sig->video ? sig->video_dir : 0);
+    const live_call_video_t pair = live_incoming_voip_video_locked(sig);
     if (live_sess_system_busy_locked()) {
         live_lock_release();
         invitation.reason = XIAOTAI_CLOUD_SERVICE_VOIP_BUSY;
