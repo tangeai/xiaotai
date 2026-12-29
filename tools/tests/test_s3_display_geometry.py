@@ -126,7 +126,7 @@ int main(void) {
 #include <stddef.h>
 #include <string.h>
 typedef int xiaotai_err_t;
-enum {XIAOTAI_OK, XIAOTAI_ERR_INVALID_ARG, XIAOTAI_ERR_INVALID_STATE};
+enum {XIAOTAI_OK, XIAOTAI_ERR_INVALID_ARG, XIAOTAI_ERR_INVALID_STATE, XIAOTAI_ERR_INVALID_RESPONSE};
 typedef struct {uint16_t x,y;} xiaotai_touch_point_t;
 typedef struct {int native_width,native_height,touch_mirror_x,touch_mirror_y,touch_swap_xy;} xiaotai_display_spi_lcd_config_t;
 typedef struct {int open,touch,touch_errors; xiaotai_display_spi_lcd_config_t config;} spi_lcd_t;
@@ -139,16 +139,22 @@ static int touch_read(spi_lcd_t *d,int reg,uint8_t *raw,size_t n){
 ''' + function(source, "display_read_touch") + r'''
 int main(void){
     spi_lcd_t d={1,1,0,{WIDTH,HEIGHT,1,1,0}};
-    const unsigned raw_x[]={0,319,319,0,160,4095};
-    const unsigned raw_y[]={0,0,239,239,120,4095};
-    for(unsigned i=0;i<6;++i){
-        x=raw_x[i]; y=raw_y[i];
+    const xiaotai_touch_point_t valid[]={{0,0},{319,0},{319,239},{0,239},{160,120}};
+    for(size_t i=0;i<sizeof(valid)/sizeof(valid[0]);++i){
+        x=valid[i].x; y=valid[i].y;
         xiaotai_touch_point_t p;
         size_t count=0;
-        assert(display_read_touch(&d,&p,1,&count)==0 && count==1);
-        assert(p.x==(x>319?0:319-x) && p.y==(y>239?0:239-y));
+        assert(display_read_touch(&d,&p,1,&count)==XIAOTAI_OK && count==1);
+        assert(p.x==319-x && p.y==239-y);
         assert(p.x<WIDTH && p.y<HEIGHT);
     }
+    assert(d.touch_errors==0);
+    x=4095; y=4095;
+    xiaotai_touch_point_t p={42,73};
+    size_t count=1;
+    assert(display_read_touch(&d,&p,1,&count)==XIAOTAI_ERR_INVALID_RESPONSE);
+    assert(count==0 && d.touch_errors==1);
+    assert(p.x==42 && p.y==73);
 }
 ''')
 
