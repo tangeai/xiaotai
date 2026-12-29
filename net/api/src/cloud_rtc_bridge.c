@@ -111,6 +111,9 @@ static Run *pin_run(CloudRunGate *gate)
     return run_gate_pin(gate, &g_lock);
 }
 
+Run *cloud_rtc_pin_live(void) { return pin_run(&live); }
+void cloud_rtc_unpin_live(void) { run_gate_unpin(&live, &g_lock); }
+
 /* Caller holds r->lock. Generations cannot be reused across sessions.
  * Unlike frame admission, a hold may precede connection. */
 static bool audio_control_open(Run *r, uint64_t generation)

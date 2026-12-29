@@ -2,6 +2,7 @@
 #pragma once
 #include "feature_defaults.h"
 #include "xiaotai/cloud_service.h"
+#include "xiaotai/cloud_hw_ctrl.h"
 #include "xiaotai/api.h"
 #include "../../discovery/include/xiaotai/discovery.h"
 #include "../../signaling/internal/presence_frame.h"
@@ -123,6 +124,10 @@ struct xiaotai_cloud_service_session {
     bool ota_trusted;
     atomic_uint bind_close_epoch;
     struct CloudRtc *rtc;
+    /* Framework owner only. Queued jobs never borrow the handler or its context. */
+    xiaotai_cloud_hw_ctrl_handler_fn_t hw_handler;
+    void *hw_ctx;
+    bool hw_dispatching;
     uint64_t login_generation, room_generation;
     uint64_t contacts_generation, wechat_cache_gen;
     struct Renewal *renewal;

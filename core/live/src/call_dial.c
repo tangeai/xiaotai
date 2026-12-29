@@ -81,7 +81,7 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
 
     live_lock_acquire();
     if (g_live.ai.io_stopping || live_sess_system_busy_locked() ||
-        live_snap_locked()->ai.state || live_snap_locked()->room.state || live_snap_locked()->view.state || g_live.view.role == VIEW_STANDBY ||
+        live_snap_locked()->ai.state || live_snap_locked()->room.state || live_snap_locked()->view.state || view_is_standby(g_live.view.role) ||
         g_live.view.close != VIEW_OPEN ||
         live_snap_locked()->contacts_generation == 0U || book_gen != live_snap_locked()->contacts_generation ||
         (!wechat && index >= live_snap_locked()->device_count) || live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE) {

@@ -13,6 +13,16 @@
 
 static atomic_uint sequence;
 
+xiaotai_err_t xiaotai_cloud_service_set_hw_ctrl_handler(Session *s, xiaotai_cloud_hw_ctrl_handler_fn_t handler,
+                                                        void *ctx)
+{
+    if (!s) return XIAOTAI_ERR_INVALID_ARG;
+    if (s->hw_dispatching) return XIAOTAI_ERR_BUSY;
+    s->hw_handler = handler;
+    s->hw_ctx = handler ? ctx : NULL;
+    return XIAOTAI_OK;
+}
+
 static void ticket_lock(CloudTicket *ticket)
 {
     (void)xiaotai_mutex_lock(&ticket->mutex, XIAOTAI_WAIT_FOREVER);

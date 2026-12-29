@@ -56,6 +56,18 @@ typedef struct {
 
 enum { CALL_WORD = 0x2000, PULL_WORD = 0x1105, ROOM_WORD = 0x2200 };
 
+typedef struct HwDelivery {
+    struct HwDelivery *next;
+    struct CloudRtc *run; /* live pin held from event admission through owner dispatch */
+    xiaotai_hw_ctrl_cmd_t cmd;
+    xiaotai_err_t error;
+} HwDelivery;
+
+typedef struct {
+    HwDelivery *head, *tail;
+    unsigned count;
+} HwQueue;
+
 /* Pure-data payload in XIAOTAI_MEM_BULK (no kernel sync primitives or atomics). */
 typedef struct {
     uint16_t pull_sequence;
@@ -63,6 +75,7 @@ typedef struct {
     xiaotai_api_ai_t access;
     Command control_command;
     Notification early[4];
+    HwQueue hw_early; /* RTC owner, before CONNECTED */
     CloudAudioSlot audio_slots[CLOUD_RTC_AUDIO_SLOTS];
 } RunData;
 
@@ -90,6 +103,7 @@ typedef struct CloudRtc {
     bool device;
     uint64_t invitation, invitation_epoch;
     Request control;
+    HwQueue hw_acks; /* framework owner -> RTC owner, under lock */
     int bridge_state;
     Options bridge;
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
@@ -169,6 +183,8 @@ static inline bool current(Run *r, xiaotai_rtc_conn_t conn)
 }
 
 /* Only the owner controls publication, sealing and frame transmission. */
+Run *cloud_rtc_pin_live(void);
+void cloud_rtc_unpin_live(void);
 bool cloud_rtc_acquire(void);
 void cloud_rtc_release(void);
 void cloud_rtc_frame_publish(Run *r);

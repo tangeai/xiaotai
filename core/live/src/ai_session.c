@@ -255,7 +255,7 @@ void live_sess_continue_ai_with_lease_owner(uint64_t gen)
     if (g_live.ai.io_stopping || live_sess_system_busy_locked() ||
         live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
         live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE ||
-        live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY ||
+        live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || view_is_standby(g_live.view.role) ||
         g_live.view.close != VIEW_OPEN ||
         (live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE && live_snap_locked()->call.state != XIAOTAI_UI_CALL_RINGING)) {
         live_lock_release();

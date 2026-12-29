@@ -212,7 +212,7 @@ static void close_view_for_reset(void *ctx)
     live_lock_acquire();
     /* An AI dial awaiting READY owns the backend needed to reject a ringing call. */
     const bool close_view = g_live.ai.io_stopping &&
-        (live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY ||
+        (live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || view_is_standby(g_live.view.role) ||
          g_live.view.close != VIEW_OPEN);
     const bool close_other = g_live.ai.io_stopping && !close_view && live_sess_foreground_open_locked();
     const uint64_t call = g_live.ai.io_stopping && live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE
