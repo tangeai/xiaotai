@@ -53,3 +53,32 @@ static inline xiaotai_cloud_service_peer_video peer_profile(xiaotai_json_view_t 
         .up_video = peer_codecs(peer_field(item, "up_video_mt"), wechat),
         .down_video = peer_codecs(peer_field(item, "down_video_mt"), wechat)};
 }
+
+static inline bool sends_video(uint8_t dir)
+{
+    return dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY || dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV;
+}
+
+static inline bool receives_video(uint8_t dir)
+{
+    return dir == XIAOTAI_CLOUD_SERVICE_VOIP_RECVONLY || dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV;
+}
+
+/* Presence, not successful decoding, excludes a gateway offer. Even an empty,
+ * malformed or duplicate profile must not silently turn the camera on. */
+static inline bool peer_offer_absent(xiaotai_json_view_t item)
+{
+    xiaotai_json_view_t field;
+    return item.type == XIAOTAI_JSON_OBJECT && !xiaotai_json_view_get(&item, "profiles", &field) &&
+           !xiaotai_json_view_get(&item, "up_video_mt", &field) &&
+           !xiaotai_json_view_get(&item, "down_video_mt", &field);
+}
+
+static inline bool camera_allowed(xiaotai_json_view_t item, const char *key)
+{
+    xiaotai_json_view_t field;
+    if (!xiaotai_json_view_get(&item, key, &field)) return true;
+    field = peer_field(item, key);
+    int64_t status;
+    return !xiaotai_json_view_int(&field, &status) && status == 0;
+}
