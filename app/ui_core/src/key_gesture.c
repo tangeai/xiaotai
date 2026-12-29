@@ -20,6 +20,10 @@ static const key_bit_map_t k_key_map[XIAOTAI_KEY_ID_COUNT] = {
     [XIAOTAI_KEY_ID_PTT] = {XIAOTAI_LIVE_KEY_CAP_PTT, XIAOTAI_LIVE_KEY_PTT_PRESSED, XIAOTAI_LIVE_KEY_PTT_RELEASED},
     [XIAOTAI_KEY_ID_CALL] = {XIAOTAI_LIVE_KEY_CAP_CALL, XIAOTAI_LIVE_KEY_CALL_PRESSED,
                              XIAOTAI_LIVE_KEY_CALL_RELEASED},
+    [XIAOTAI_KEY_ID_AUX1] = {XIAOTAI_LIVE_KEY_CAP_AUX1, XIAOTAI_LIVE_KEY_AUX1_PRESSED,
+                             XIAOTAI_LIVE_KEY_AUX1_RELEASED},
+    [XIAOTAI_KEY_ID_AUX2] = {XIAOTAI_LIVE_KEY_CAP_AUX2, XIAOTAI_LIVE_KEY_AUX2_PRESSED,
+                             XIAOTAI_LIVE_KEY_AUX2_RELEASED},
 };
 
 static bool key_declared(uint32_t declared_keys, xiaotai_key_id_t id)
@@ -62,6 +66,7 @@ static bool needs_double_window(xiaotai_key_id_t id, xiaotai_key_ctx_t ctx)
 
 static bool allows_700ms_long(xiaotai_key_id_t id, xiaotai_key_ctx_t ctx)
 {
+    if (id == XIAOTAI_KEY_ID_AUX1 || id == XIAOTAI_KEY_ID_AUX2) return true;
     if (id == XIAOTAI_KEY_ID_MAIN) {
         return ctx == XIAOTAI_KEY_CTX_AI || ctx == XIAOTAI_KEY_CTX_RINGING;
     }
@@ -92,7 +97,6 @@ uint32_t xiaotai_key_gesture_filter_keys(uint32_t declared_keys, uint32_t raw_ke
             allowed |= k_key_map[i].pressed_bit | k_key_map[i].released_bit;
         }
     }
-    /* aux1 / aux2 and undeclared keys are intentionally excluded (zero response). */
     return raw_keys & allowed;
 }
 
@@ -464,7 +468,7 @@ static void evaluate_hold_timers(xiaotai_key_gesture_state_t *st, xiaotai_key_id
         return;
     }
 
-    /* Regular 700ms long press (AI end / ringing reject). */
+    /* Regular 700ms long press, including product-defined auxiliary gestures. */
     if (allows_700ms_long(id, ctx) && held_ms >= XIAOTAI_KEY_LONG_MS) {
         s->long_fired = true;
         s->pending_click = false;

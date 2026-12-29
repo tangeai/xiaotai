@@ -7309,15 +7309,49 @@ static void test_issue_313_ai_voice_control(void)
         "{\"jsonrpc\":\"2.0\",\"id\":\"sec-8\",\"method\":\"leave_room\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"id\":\"sec-9\",\"method\":\"device_action\",\"params\":{\"name\":\"create_room\",\"arguments\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"id\":\"sec-10\",\"method\":\"device_action\",\"params\":{\"name\":\"factory_reset\",\"arguments\":{}}}",
+        "{\"id\":\"sec-11\",\"method\":\"tools/call\",\"params\":{\"name\":\"room_ptt\"}}",
+        "{\"id\":\"sec-12\",\"method\":\"ReProvision_WiFi\"}",
+        "{\"id\":\"sec-13\",\"method\":\" PTT \"}",
+        "{\"id\":\"sec-14\",\"method\":\"device_action\",\"params\":{\"action\":\"call_contact\","
+        "\"name\":\"hangup\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
+        "{\"id\":\"sec-15\",\"method\":\"tools/call\",\"params\":{\"name\":\"call_contact\","
+        "\"arguments\":{\"function\":\" ExIt_RoOm_all \",\"contact_name\":\"客厅\"}}}",
+        "{\"id\":\"sec-16\",\"method\":\"tools/call\",\"params\":{\"action\":false,\"tool\":\"reset_device\"}}",
+        "{\"id\":\"sec-17\",\"method\":\"tools/call\",\"params\":{\"name\":\"join_room\","
+        "\"args\":{\"action\":\"start_ptt\",\"code\":\"bad\"}}}",
     };
     for (size_t i = 0U; i < sizeof(forbidden_cmds) / sizeof(forbidden_cmds[0]); ++i) {
+        char expected_id[32];
+        snprintf(expected_id, sizeof expected_id, "\"id\":\"sec-%zu\"", i + 1U);
         feed_ai(ai_rtc, forbidden_cmds[i]);
         settle();
         assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+        assert(strstr(g_cloud.last_cmd_payload, expected_id));
         assert(strstr(g_cloud.last_cmd_payload, "\"code\":-32003") != NULL &&
                strstr(g_cloud.last_cmd_payload, "\"status\":\"forbidden\"") != NULL &&
                strstr(g_cloud.last_cmd_payload, "\"ok\":false") != NULL);
     }
+    static const char *const other_denied[] = {
+        "hang_up", "stop_call", "disconnect_call", "terminate_call", "close_call",
+        "voip_hangup", "wechat_hangup", "device_hangup", "quit_room", "leave_intercom",
+        "exit_intercom", "room_create", "provisioning", "start_provisioning",
+    };
+    for (size_t i = 0; i < sizeof other_denied / sizeof other_denied[0]; ++i) {
+        char cmd[128], expected_id[32];
+        snprintf(expected_id, sizeof expected_id, "\"id\":\"alias-%zu\"", i);
+        snprintf(cmd, sizeof cmd, "{%s,\"method\":\"%s_now\"}", expected_id, other_denied[i]);
+        feed_ai(ai_rtc, cmd);
+        settle();
+        assert(strstr(g_cloud.last_cmd_payload, expected_id) && strstr(g_cloud.last_cmd_payload, "\"code\":-32003"));
+    }
+    /* Allowed through policy, but no custom handler in the default product.
+     * The name inside arguments is ordinary data, not a tool selector. */
+    feed_ai(ai_rtc, "{\"id\":\"relay\",\"method\":\"tools/call\",\"params\":{\"name\":\"lock_relay\","
+                    "\"arguments\":{\"name\":\"hangup\",\"pin\":17}}}");
+    settle();
+    assert(strstr(g_cloud.last_cmd_payload, "\"id\":\"relay\"") &&
+           strstr(g_cloud.last_cmd_payload, "\"code\":-32601") &&
+           !strstr(g_cloud.last_cmd_payload, "\"pin\""));
     feed_ai(ai_rtc,
                 "{\"jsonrpc\":\"2.0\",\"id\":\"sec-unk\",\"method\":\"device_action\","
                 "\"params\":{\"name\":\"reboot_now\",\"arguments\":{}}}");
@@ -7328,7 +7362,16 @@ static void test_issue_313_ai_voice_control(void)
     assert(g_cloud.call_hangup_calls == 0U && g_cloud.call_cancel_calls == 0U &&
            g_cloud.room_leave_calls == 0U && g_cloud.room_create_calls == 0U);
 
+    /* Permitted selectors still reach the real dispatcher. The nested name
+     * is data and must not veto a permitted structured tool. */
+    feed_ai(ai_rtc, "{\"id\":\"permitted\",\"method\":\"tools/call\",\"params\":{\"name\":\"call_contact\","
+                    "\"arguments\":{\"name\":\"hangup\",\"contact_name\":\"客厅\"}}}");
+    settle();
+    assert(snap_now().call.state == XIAOTAI_UI_CALL_DIALING && !strcmp(g_cloud.last_dial_peer, "dev-living"));
+
     /* 5b. Incoming call RINGING during ACTIVE AI: voice call/room rejected as busy AND voice hangup forbidden. */
+    ai313_setup(false);
+    ai_rtc = ai313_start_active_ai();
     const xiaotai_cloud_service_call_signal inc = {
         .online_generation = 1U,
         .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,

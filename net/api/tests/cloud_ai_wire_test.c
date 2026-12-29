@@ -233,7 +233,7 @@ int main(void)
         CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_INVALID);
     }
 
-    /* Security redline: voice hangup, voice leave_room, create_room, ptt, reset strictly FORBIDDEN. */
+    /* Policy-sensitive names are ordinary actions at the wire boundary. */
     const char *forbidden_actions[] = {
         "hangup", "end_call", "call_hangup", "hangup_call", "voip_hangup",
         "leave_room", "exit_room", "room_leave", "room_exit", "create_room",
@@ -246,11 +246,13 @@ int main(void)
                  "\"params\":{\"name\":\"%s\",\"arguments\":{}}}",
                  i, forbidden_actions[i]);
         read_text(buf, NULL);
-        CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN && m.u.method.reply_required);
+        CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION && m.u.method.reply_required);
+        CHECK(m.u.method.action_count == 1U && !strcmp(m.u.method.actions[0], forbidden_actions[i]));
         snprintf(buf, sizeof buf, "{\"jsonrpc\":\"2.0\",\"id\":\"d-%zu\",\"method\":\"%s\",\"params\":{}}",
                  i, forbidden_actions[i]);
         read_text(buf, NULL);
-        CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN && m.u.method.reply_required);
+        CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION && m.u.method.reply_required);
+        CHECK(m.u.method.action_count == 1U && !strcmp(m.u.method.actions[0], forbidden_actions[i]));
     }
     CHECK(xiaotai_cloud_ai_tool_reply(&m, false, -32003, "forbidden", "不允许语音挂断",
                                      0, NULL, NULL, &packet) == XIAOTAI_OK);
@@ -261,9 +263,47 @@ int main(void)
     CHECK(xiaotai_json_bool(&doc, xiaotai_json_find(&doc, 0, "error.data.ok"), &eok) == XIAOTAI_OK && !eok);
     CHECK(xiaotai_json_equals(&doc, xiaotai_json_find(&doc, 0, "error.data.status"), "forbidden"));
 
-    /* Unknown tool action stays UNKNOWN. */
+    /* Keep the original params slice verbatim, even for nested product tools. */
+    static const char custom[] = "{\"id\":8,\"method\":\"tools/call\",\"params\": "
+                                 "{ \"name\":\"lock_relay\", \"arguments\":{\"pins\":[3,1],\"on\":true} } }";
+    read_text(custom, NULL);
+    CHECK(m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION && m.u.method.reply_required);
+    CHECK(m.u.method.action_count == 1U && !strcmp(m.u.method.actions[0], "lock_relay"));
+    CHECK(m.u.method.raw_params_json == strstr(custom, "{ \"name\""));
+    CHECK(m.u.method.raw_params_size == strlen(m.u.method.raw_params_json) - 2U);
+
+    read_text("{\"method\":\"hangup\",\"params\":{\"why\":\"remote\"}}", NULL);
+    CHECK(m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION && !m.u.method.reply_required);
+    CHECK(!strcmp(m.u.method.actions[0], "hangup"));
+    CHECK(m.u.method.raw_params_size == strlen("{\"why\":\"remote\"}") &&
+          !memcmp(m.u.method.raw_params_json, "{\"why\":\"remote\"}", m.u.method.raw_params_size));
+
+    read_text("{\"method\":\"lock_relay\"}", NULL);
+    CHECK(m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION && !m.u.method.raw_params_json &&
+          !m.u.method.raw_params_size && !strcmp(m.u.method.actions[0], "lock_relay"));
+    read_text("{\"method\":\"device_action\",\"params\":{\"data\":{\"tool\":\" LoCk_Relay \"}}}", NULL);
+    CHECK(m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION && !strcmp(m.u.method.actions[0], "LoCk_Relay"));
+
+    /* Never silently truncate a tool into a different valid action. */
+    snprintf(oversized, sizeof oversized, "{\"method\":\"tools/call\",\"params\":{\"name\":\"%0*d\"}}",
+             (int)XIAOTAI_CLOUD_AI_ACTION_MAX, 1);
+    read_text(oversized, NULL);
+    CHECK(m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_UNKNOWN && !m.u.method.action_count);
+    snprintf(oversized, sizeof oversized, "{\"method\":\"tools/call\",\"params\":{\"name\":\"call_contact\","
+             "\"arguments\":{\"contact_name\":\"客厅\",\"tool\":\"hangup_%0*d\"}}}",
+             (int)XIAOTAI_CLOUD_AI_ACTION_MAX, 1);
+    read_text(oversized, NULL);
+    CHECK(m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_UNKNOWN);
+    read_text("{\"method\":\" call_contact \",\"params\":{\"contact_name\":\"客厅\"}}", NULL);
+    CHECK(m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION); /* never promote a padded method to a call */
+    read_text("{\"method\":\"device_action\",\"params\":{\"action\":false,\"tool\":\"call_contact\","
+              "\"contact_name\":\"客厅\"}}", NULL);
+    CHECK(m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_UNKNOWN);
+
+    /* Other product actions also reach the caller. */
     read_text("{\"jsonrpc\":\"2.0\",\"id\":\"u1\",\"method\":\"device_action\",\"params\":{\"name\":\"dance\"}}", NULL);
-    CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_UNKNOWN && m.u.method.reply_required);
+    CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION && m.u.method.reply_required);
+    CHECK(!strcmp(m.u.method.actions[0], "dance"));
 
     /* P1: call_device strictly restricts to DEVICE channel; conflicting channel rejected. */
     read_text("{\"jsonrpc\":\"2.0\",\"id\":\"cd-1\",\"method\":\"device_action\","
@@ -280,17 +320,25 @@ int main(void)
               NULL);
     CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_INVALID);
 
-    /* P1: Forbidden action has highest priority (cannot be bypassed by another action key). */
+    /* Structured calls retain alternate selectors for the product policy. */
     read_text("{\"jsonrpc\":\"2.0\",\"id\":\"fb-1\",\"method\":\"device_action\","
               "\"params\":{\"action\":\"call_contact\",\"name\":\"hangup\",\"arguments\":{\"contact_name\":\"客厅\"}}}",
               NULL);
-    CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN);
+    CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_CALL_CONTACT);
+    CHECK(m.u.method.action_count == 2U && !strcmp(m.u.method.actions[0], "call_contact") &&
+          !strcmp(m.u.method.actions[1], "hangup"));
     read_text("{\"jsonrpc\":\"2.0\",\"id\":\"fb-2\",\"method\":\"device_action\","
               "\"params\":{\"name\":\"call_contact\",\"arguments\":{\"action\":\"leave_room\",\"contact_name\":\"客厅\"}}}",
               NULL);
-    CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN);
+    CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_CALL_CONTACT);
+    CHECK(m.u.method.action_count == 2U && !strcmp(m.u.method.actions[1], "leave_room"));
+    read_text("{\"method\":\"tools/call\",\"params\":{\"action\":\"one\",\"name\":\"two\","
+              "\"tool\":\"three\",\"function\":\"four\",\"args\":{\"action\":\"five\","
+              "\"tool\":\"six\",\"function\":\"seven\"}}}", NULL);
+    CHECK(m.u.method.action_count == 7U && !strcmp(m.u.method.actions[0], "one") &&
+          !strcmp(m.u.method.actions[6], "seven"));
 
-    /* P1: Forbidden prefix variants return FORBIDDEN (not UNKNOWN). */
+    /* Prefix variants are passed through without normalization. */
     const char *forbidden_variants[] = {
         "hangup_wechat", "hang_up_now", "end_call_active", "call_hangup_force",
         "leave_room_now", "exit_room_all", "room_leave_force", "room_exit_now", "quit_room_123",
@@ -302,7 +350,8 @@ int main(void)
                  "\"params\":{\"name\":\"%s\",\"arguments\":{}}}",
                  i, forbidden_variants[i]);
         read_text(buf, NULL);
-        CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN && m.u.method.reply_required);
+        CHECK(m.kind == XIAOTAI_CLOUD_AI_METHOD && m.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION && m.u.method.reply_required);
+        CHECK(m.u.method.action_count == 1U && !strcmp(m.u.method.actions[0], forbidden_variants[i]));
     }
 
     /* P1: Invalid JSON-RPC id types (bool/object/array/float/empty/oversized) MUST be rejected,
