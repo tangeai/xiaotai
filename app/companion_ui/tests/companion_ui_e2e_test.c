@@ -478,9 +478,11 @@ static xiaotai_err_t mock_pump_stop(uint64_t gen)
     (void)gen;
     return XIAOTAI_OK;
 }
+static uint8_t net_fault;
+
 static xiaotai_err_t mock_net_snap(struct xiaotai_live_network *out)
 {
-    if (out) memset(out, 0, sizeof(*out));
+    if (out) *out = (xiaotai_live_network_t){.net_fault = net_fault};
     return XIAOTAI_OK;
 }
 
@@ -1256,6 +1258,16 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     const size_t min_lit = total_px >= 200000U ? 1200U : total_px / 120U;
     uint32_t hashes[8] = {0};
     unsigned h_idx = 0U;
+
+    net_fault = XIAOTAI_LIVE_NET_FAULT_UNSUPPORTED;
+    assert(!xiaotai_live_refresh_net_snapshot());
+    sync_and_fence(&surf, lvgl_theme, "net.fault");
+    net_fault = XIAOTAI_LIVE_NET_FAULT_NO_LINK;
+    assert(!xiaotai_live_refresh_net_snapshot());
+    sync_and_fence(&surf, lvgl_theme, "net.fault");
+    net_fault = XIAOTAI_LIVE_NET_FAULT_NONE;
+    assert(!xiaotai_live_refresh_net_snapshot());
+    sync_and_fence(&surf, lvgl_theme, "startup");
 
     /* Group 1: Binding with server exp countdown + BIND_REPLAY_CODE + Home Idle. */
     const xiaotai_ui_binding_t bwait = {.generation = 10U, .state = XIAOTAI_UI_BIND_WAITING, .code = "369258"};

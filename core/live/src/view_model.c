@@ -417,6 +417,10 @@ xiaotai_err_t xiaotai_live_set_network_info(const xiaotai_ui_network_view_t *net
 {
     if (!net) return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
+    if (!memcmp(&s_view.network_view, net, sizeof *net)) {
+        live_lock_release();
+        return XIAOTAI_OK;
+    }
     s_view.network_view = *net;
     s_view.network_view.ssid[sizeof s_view.network_view.ssid - 1U] = '\0';
     s_view.network_view.ipv4[sizeof s_view.network_view.ipv4 - 1U] = '\0';
@@ -735,16 +739,18 @@ void live_view_cloud_locked(bool cloud_ok)
     }
 }
 
-void live_view_setup_locked(uint8_t state, const char *ap_name, const char *address)
+bool live_view_setup_locked(uint8_t state, const char *ap_name, const char *address, uint8_t fault)
 {
+    const char *name = state != XIAOTAI_UI_SETUP_OFF && ap_name ? ap_name : "";
+    const char *url = state != XIAOTAI_UI_SETUP_OFF && address ? address : "";
+    if (s_view.snap.provisioning == state && s_view.snap.net_fault == fault &&
+        !strcmp(s_view.snap.setup_name, name) && !strcmp(s_view.snap.setup_address, url)) return false;
+
     s_view.snap.provisioning = state;
-    if (state == XIAOTAI_UI_SETUP_OFF) {
-        s_view.snap.setup_name[0] = '\0';
-        s_view.snap.setup_address[0] = '\0';
-    } else {
-        live_copy_utf8(s_view.snap.setup_name, sizeof(s_view.snap.setup_name), ap_name ? ap_name : "");
-        live_copy_utf8(s_view.snap.setup_address, sizeof(s_view.snap.setup_address), address ? address : "");
-    }
+    s_view.snap.net_fault = fault;
+    live_copy_utf8(s_view.snap.setup_name, sizeof s_view.snap.setup_name, name);
+    live_copy_utf8(s_view.snap.setup_address, sizeof s_view.snap.setup_address, url);
+    return true;
 }
 
 void live_view_record_locked(const xiaotai_ui_recent_call_t *entry, const char *id)

@@ -157,6 +157,7 @@ void cloud_refresh_diagnostics(void)
 }
 
 static uint32_t s_link_timer;
+static int32_t s_diag_net_state; /* Owner only. Never used to infer connectivity or faults. */
 
 static void refresh_link(void *ctx)
 {
@@ -198,7 +199,19 @@ void cloud_refresh_views(void *ctx)
 
 static void on_link_event(const xiaotai_event_t *event, void *ctx)
 {
-    (void)event;
+    if (!strcmp(event->name, "net.state")) {
+        /* Always read the current snapshot, with the same BUSY retry as
+         * provisioning. The event value alone cannot identify fault changes. */
+        cloud_on_net_provision_event(event, ctx);
+        if (s_diag_net_state == event->args.value) {
+            /* Still check for late address/MAC changes, but do not publish
+             * a fresh memory sample on every duplicate notification. */
+            xiaotai_timer_cancel(s_link_timer);
+            refresh_link(NULL);
+            return;
+        }
+        s_diag_net_state = event->args.value;
+    }
     cloud_refresh_views(ctx);
 }
 
@@ -589,6 +602,7 @@ static xiaotai_err_t live_module_init(void)
 static void live_module_start(void)
 {
     s_link_timer = 0;
+    s_diag_net_state = INT32_MIN;
     s_last_cloud = (xiaotai_cloud_service_online_stats){0};
     cloud_refresh_views(NULL);
     const xiaotai_err_t snapshot = xiaotai_live_refresh_net_snapshot();

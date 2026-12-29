@@ -178,6 +178,7 @@ static xiaotai_err_t boot_store_error;
 static atomic_uint fallback_source;
 static atomic_uint g_http_contacts;
 static atomic_bool g_link_down;
+static atomic_uchar g_net_fault, g_provisioning;
 static atomic_bool g_snapshot_busy, g_no_ipv4;
 static atomic_uint g_busy_reads, g_snapshot_reads;
 #ifdef LIVE_CONTACT_TEST
@@ -1474,7 +1475,8 @@ xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
         .generation = 1U,
         .up = !g_link_down,
         .ipv4 = !g_link_down && !g_no_ipv4,
-        .provisioning = XIAOTAI_UI_SETUP_OFF,
+        .provisioning = g_provisioning,
+        .net_fault = g_net_fault,
     };
     return XIAOTAI_OK;
 }
@@ -1998,6 +2000,51 @@ static void expect_memory_sample(size_t bytes, uint32_t expected)
     assert(0 && "heartbeat did not refresh diagnostics");
 }
 
+static void wait_owner_settled(void);
+
+static uint64_t emit_net_state(uint8_t fault, uint8_t setup)
+{
+    g_net_fault = fault;
+    g_provisioning = setup;
+    assert(!xiaotai_event_emit("net.state", NULL, NULL, 0));
+    wait_owner_settled();
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    assert(!xiaotai_ui_snapshot(&snap));
+    assert(snap.net_fault == fault && snap.provisioning == setup);
+    return snap.revision;
+}
+
+static void test_late_net_fault(void)
+{
+    /* After ordinary link loss the only notification is net.state. The
+     * provider has already projected BLOCKED / UNSUPPORTED / error 263. */
+    const uint64_t blocked = emit_net_state(XIAOTAI_LIVE_NET_FAULT_UNSUPPORTED, XIAOTAI_UI_SETUP_OFF);
+    assert(emit_net_state(XIAOTAI_LIVE_NET_FAULT_UNSUPPORTED, XIAOTAI_UI_SETUP_OFF) == blocked);
+    assert(emit_net_state(XIAOTAI_LIVE_NET_FAULT_NO_LINK, XIAOTAI_UI_SETUP_OFF) != blocked);
+    const uint64_t down = emit_net_state(XIAOTAI_LIVE_NET_FAULT_NONE, XIAOTAI_UI_SETUP_OFF);
+    assert(emit_net_state(XIAOTAI_LIVE_NET_FAULT_NONE, XIAOTAI_UI_SETUP_OFF) == down);
+    emit_net_state(XIAOTAI_LIVE_NET_FAULT_START, XIAOTAI_UI_SETUP_OFF);
+    emit_net_state(XIAOTAI_LIVE_NET_FAULT_NONE, XIAOTAI_UI_SETUP_WAITING);
+
+    /* The last state notification can race a writer. No second event follows. */
+    const unsigned before = g_busy_reads;
+    g_snapshot_busy = true;
+    g_net_fault = XIAOTAI_LIVE_NET_FAULT_UNSUPPORTED;
+    g_provisioning = XIAOTAI_UI_SETUP_OFF;
+    assert(!xiaotai_event_emit("net.state", NULL, NULL, 0));
+    wait_owner_settled();
+    assert(g_busy_reads > before);
+    g_snapshot_busy = false;
+    const int64_t deadline = xiaotai_time_us() + 2000000;
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    do {
+        if (!xiaotai_ui_snapshot(&snap) && snap.net_fault == XIAOTAI_LIVE_NET_FAULT_UNSUPPORTED &&
+            snap.provisioning == XIAOTAI_UI_SETUP_OFF) return;
+        xiaotai_delay_ms(5);
+    } while (xiaotai_time_us() < deadline);
+    assert(0 && "busy net.state did not converge");
+}
+
 static void test_real_framework_mount_and_cleanup_on_failure(void)
 {
     xiaotai_mem_host_set_free(65536, 12345);
@@ -2049,10 +2096,15 @@ static void test_real_framework_mount_and_cleanup_on_failure(void)
     g_link_down = true;
     assert(!xiaotai_event_emit("net.down", NULL, NULL, 0));
     expect_link(false, 0, false);
+    test_late_net_fault();
     g_link_down = false;
+    g_net_fault = XIAOTAI_LIVE_NET_FAULT_NONE;
     link_signal = -56;
     assert(!xiaotai_event_emit("net.up", NULL, NULL, 0));
     expect_link(true, -56, false);
+
+    wait_owner_settled();
+    assert(!xiaotai_ui_snapshot(&snap) && snap.net_fault == XIAOTAI_LIVE_NET_FAULT_NONE);
 
     /* Real #152 production binding fingerprint wiring succeeds once MAC is known */
     const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};

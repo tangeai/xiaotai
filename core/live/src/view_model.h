@@ -53,7 +53,7 @@ void live_view_output_locked(xiaotai_media_status_t status, unsigned volume, boo
 void live_view_clear_book_locked(void);
 void live_view_refresh_book_locked(void);
 void live_view_cloud_locked(bool cloud_ok);
-void live_view_setup_locked(uint8_t state, const char *ap_name, const char *address);
+bool live_view_setup_locked(uint8_t state, const char *ap_name, const char *address, uint8_t fault);
 void live_view_rebind_recent_locked(void);
 void live_view_record_locked(const xiaotai_ui_recent_call_t *entry, const char *id);
 void live_view_finish_caption_locked(void);

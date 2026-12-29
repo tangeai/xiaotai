@@ -2609,9 +2609,29 @@ static void test_reg_wifi_ip_does_not_forge_cloud_online(void)
     };
     assert(xiaotai_live_register(&cfg) == XIAOTAI_OK);
 
+    for (uint8_t fault = XIAOTAI_LIVE_NET_FAULT_NO_LINK; fault <= XIAOTAI_LIVE_NET_FAULT_ERROR; ++fault) {
+        g_live_asm.net = (xiaotai_live_network_t){.net_fault = fault};
+        assert(!xiaotai_live_refresh_net_snapshot());
+        const xiaotai_ui_snapshot_t blocked = snap_now();
+        assert(blocked.net_fault == fault && !blocked.online);
+        assert(!xiaotai_live_refresh_net_snapshot());
+        assert(snap_now().revision == blocked.revision);
+    }
+
+    /* OPENING and OPEN both mean WAITING. The QR address may arrive later. */
+    g_live_asm.net = (xiaotai_live_network_t){.provisioning = XIAOTAI_UI_SETUP_WAITING};
+    assert(!xiaotai_live_refresh_net_snapshot());
+    const xiaotai_ui_snapshot_t opening = snap_now();
+    assert(!opening.net_fault && !opening.setup_address[0]);
+    strcpy(g_live_asm.net.setup_address, "setup");
+    assert(!xiaotai_live_refresh_net_snapshot());
+    const xiaotai_ui_snapshot_t open = snap_now();
+    assert(open.revision != opening.revision && !strcmp(open.setup_address, "setup"));
+
     /* Wi-Fi up + IPv4 ready WITHOUT cloud MQTT online MUST keep snap.online == 0. */
     g_live_asm.net = (xiaotai_live_network_t){.generation = 1U, .up = true, .ipv4 = true, .provisioning = XIAOTAI_UI_SETUP_OFF};
     assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+    assert(snap_now().net_fault == XIAOTAI_LIVE_NET_FAULT_NONE);
     assert(xiaotai_live_net_connected());
     assert(!xiaotai_live_cloud_online());
     assert(snap_now().online == 0U);
