@@ -20,6 +20,12 @@ if(_xt_have_lvgl9)
     target_include_directories(ui_lvgl_step_async_present PRIVATE "../src")
     target_compile_definitions(ui_lvgl_step_async_present PRIVATE
                                CONFIG_XIAOTAI_UI_PRESENT_TASK=1 XIAOTAI_UI_HOST_PREVIEW=1)
+    foreach(target ui_lvgl_step ui_lvgl_step_async_present)
+        target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_mem_has_external LINKER:--wrap=ui_alloc_aligned)
+        if(APPLE)
+            set_target_properties(${target} PROPERTIES LINKER_LANGUAGE C)
+        endif()
+    endforeach()
 endif()
 
 if(XIAOTAI_HOST_SANITIZE)
