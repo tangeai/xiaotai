@@ -363,6 +363,82 @@ static void camera_loss(void)
     puts("stream: a consumed camera error drops dependent pictures until a fresh key");
 }
 
+static void fixed_audio(void)
+{
+    const xiaotai_media_audio_pair_t fixed = {XIAOTAI_AUDIO_UP_ALAW_16K, XIAOTAI_AUDIO_DOWN_OPUS_16K};
+    assert(!xiaotai_media_set_output(40, false));
+    assert(!xiaotai_media_prepare_audio_profile(49, &duplex, XIAOTAI_PLAYBACK_BURST, XIAOTAI_H264_LIVE, fixed));
+    assert(!xiaotai_media_start(49));
+    expected_generation = 49;
+    xiaotai_media_frame_t up = take(false);
+    assert(up.format == XIAOTAI_FRAME_ALAW_16K && up.size == 320);
+    /* pcm() supplies eight complete periods at any capture phase. Check
+     * both G.711 codes (+/-17000) and the duty cycle, including the tail. */
+    unsigned positive = 0;
+    for (size_t i = 0; i < up.size; ++i) {
+        assert(up.data[i] == 0xa5 || up.data[i] == 0x25);
+        positive += up.data[i] == 0xa5;
+    }
+    assert(positive == 8 * 19);
+    assert(xiaotai_media_submit(49, &up) == XIAOTAI_FRAME_INVALID);
+    up.format = XIAOTAI_FRAME_PCMA;
+    assert(xiaotai_media_submit(49, &up) == XIAOTAI_FRAME_INVALID);
+
+    /* Use a real, non-silent packet as well as a short DTX packet.
+     * Both must decode to one 20 ms period, unlike the two-frame packet. */
+    int error;
+    OpusEncoder *encoder = opus_encoder_create(16000, 1, OPUS_APPLICATION_VOIP, &error);
+    assert(encoder && error == OPUS_OK);
+    int16_t samples[320];
+    for (unsigned i = 0; i < 320; ++i) samples[i] = (i % 40 < 20) ? 8000 : -8000;
+    uint8_t encoded[320];
+    int size = opus_encode(encoder, samples, 320, encoded, sizeof encoded);
+    opus_encoder_destroy(encoder);
+    /* A valid Opus packet can have exactly the same length as the uplink. */
+    assert(size > 0 && opus_packet_pad(encoded, size, sizeof encoded) == OPUS_OK);
+    const uint8_t dtx[] = {0xf8, 0xff, 0xfe};
+    const uint8_t two[] = {0xf9, 0xff, 0xfe, 0xff, 0xfe};
+    const uint8_t short_frame[] = {0xf0, 0xff, 0xfe}; /* 10 ms */
+    const uint8_t stereo[] = {0xfc, 0xff, 0xfe};
+    xiaotai_media_frame_t down = {.format = XIAOTAI_FRAME_OPUS_16K, .data = short_frame, .size = sizeof short_frame};
+    int before = writes;
+    assert(xiaotai_media_submit(49, &down) == XIAOTAI_FRAME_INVALID);
+    down.data = stereo;
+    down.size = sizeof stereo;
+    assert(xiaotai_media_submit(49, &down) == XIAOTAI_FRAME_INVALID);
+    down.data = two;
+    down.size = sizeof two;
+    assert(xiaotai_media_submit(49, &down) == XIAOTAI_FRAME_INVALID);
+    down.data = dtx;
+    down.size = sizeof dtx;
+    assert(xiaotai_media_submit(49, &down) == XIAOTAI_FRAME_OK);
+    down.data = encoded;
+    down.size = sizeof encoded;
+    down.timestamp_ms = 20;
+    assert(xiaotai_media_submit(49, &down) == XIAOTAI_FRAME_OK);
+    (void)progress(49, true);
+    for (int i = 0; i < 500 && !progress(49, false); ++i) xiaotai_delay_ms(4);
+    assert(progress(49, false) && writes == before + 2 && sink_peak > 0);
+    xiaotai_media_diagnostics_t diag;
+    assert(!xiaotai_media_get_diagnostics(49, &diag) && diag.decoded_samples == 640);
+    assert(!xiaotai_media_stop(49, 0));
+
+    assert(!reserve(50, &duplex));
+    assert(!xiaotai_media_start(50));
+    expected_generation = 50;
+    up = take(false);
+    assert(up.format == XIAOTAI_FRAME_PCMA && up.size == 160);
+    assert(xiaotai_media_submit(49, &down) == XIAOTAI_FRAME_INACTIVE);
+    assert(xiaotai_media_submit(50, &down) == XIAOTAI_FRAME_INVALID);
+    assert(xiaotai_media_submit(50, &up) == XIAOTAI_FRAME_OK);
+    (void)progress(50, true);
+    for (int i = 0; i < 500 && !progress(50, false); ++i) xiaotai_delay_ms(4);
+    assert(progress(50, false));
+    assert(!xiaotai_media_get_diagnostics(50, &diag) && diag.decoded_samples == 320);
+    assert(!xiaotai_media_stop(50, 0));
+    puts("stream: fixed A-law/Opus periods drain and reopen with default PCMA");
+}
+
 static void tagged_audio(void)
 {
     const xiaotai_media_audio_pair_t tagged = {XIAOTAI_AUDIO_UP_PCMA_8K, XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS};
@@ -1004,6 +1080,7 @@ int main(int argc, char **argv)
     camera_loss();
     sender_pauses();
     tagged_audio();
+    fixed_audio();
     /* The last PCM close failed after hardware teardown. Its diagnostic
      * lasts through IDLE, and the next generation must still reach READY. */
     for (unsigned i = 0; i < 2; ++i) {
