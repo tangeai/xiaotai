@@ -131,6 +131,7 @@
     "xiaotai/port_config.h": "port_public",
     "xiaotai/preferences.h": "core",
     "xiaotai/presence.h": "net",
+    "xiaotai/product_policy.h": "common",
     "xiaotai/protocol.h": "core",
     "xiaotai/resource_lease.h": "arb",
     "xiaotai/rtc_backend.h": "net_rtc",

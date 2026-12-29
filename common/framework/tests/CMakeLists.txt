@@ -17,6 +17,11 @@ if(XIAOTAI_HOST_SANITIZE)
                 "-I${XIAOTAI_ROOT}/net/api/include" "-I${XIAOTAI_ROOT}/core/media/include"
                 "${CMAKE_CURRENT_SOURCE_DIR}/event_abi_contract.c")
         set_tests_properties(framework_event_abi_${suffix} PROPERTIES LABELS xiaotai_framework TIMEOUT 30)
+        add_test(NAME framework_product_policy_${suffix}
+            COMMAND ${compiler} -std=${std} -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+                "-I${XIAOTAI_ROOT}/common/framework/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/product_policy_contract_test.c")
+        set_tests_properties(framework_product_policy_${suffix} PROPERTIES LABELS xiaotai_framework TIMEOUT 30)
     endforeach()
 
     set(framework_call_modes_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
@@ -60,6 +65,7 @@ if(XIAOTAI_HOST_SANITIZE)
     set_tests_properties(framework_ui_surface_contract_c11 framework_ui_surface_contract_cpp17
                          PROPERTIES LABELS "xiaotai_framework" TIMEOUT 30)
 endif()
+xiaotai_host_test(framework_product_policy SOURCES product_policy_contract_test.c INCLUDE ../include)
 xiaotai_host_test(framework_stack_measure STACK SOURCES stack_measure_test.c LINK xiaotai_framework)
 xiaotai_host_test(framework_command_completion SOURCES command_completion_test.c LINK xiaotai_framework)
 target_link_options(framework_command_completion PRIVATE "LINKER:--wrap=xiaotai_signal_give")
