@@ -253,8 +253,17 @@ int main(void)
     assert(!OPEN());
     external = false;
     ready = true;
-    assert(POLL() == XIAOTAI_FAIL && POLL() == XIAOTAI_ERR_INVALID_STATE);
-    assert(!io->close(s, UINT32_MAX));
+    assert(POLL() == XIAOTAI_FAIL && returns == 4);
+    assert(POLL() == XIAOTAI_ERR_INVALID_STATE);
+    assert(!io->close(s, UINT32_MAX) && returns == 4);
+    external = true;
+    assert(!OPEN());
+    fb.buf = NULL;
+    ready = true;
+    assert(POLL() == XIAOTAI_FAIL && returns == 5);
+    assert(POLL() == XIAOTAI_ERR_INVALID_STATE);
+    assert(!io->close(s, UINT32_MAX) && returns == 5);
+    fb.buf = pixels;
 #ifdef EXTERNAL_XCLK
     assert(!bus_pwm.base.close(wave));
 #endif

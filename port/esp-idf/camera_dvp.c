@@ -82,7 +82,10 @@ int dvp_device_poll(dvp_frame_t *frame)
     if (!esp_camera_available_frames()) return XIAOTAI_ERR_TIMEOUT;
     camera_fb_t *fb = esp_camera_fb_get();
     if (!fb) return XIAOTAI_ERR_TIMEOUT;
-    if (!fb->buf || !xiaotai_mem_is_external(fb->buf)) return XIAOTAI_FAIL;
+    if (!fb->buf || !xiaotai_mem_is_external(fb->buf)) {
+        esp_camera_fb_return(fb);
+        return XIAOTAI_FAIL;
+    }
     held = fb;
     struct timeval t = fb->timestamp;
     *frame = (dvp_frame_t){
