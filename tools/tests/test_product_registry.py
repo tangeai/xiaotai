@@ -75,6 +75,7 @@ class ProductRegistryTest(unittest.TestCase):
         self.assertEqual(resolved["ota"]["headless_policy"], "cloud_confirmed")
         self.assertEqual(resolved["arbitration"]["policy"], "phone")
         brand = resolved["branding"]
+        self.assertIsNone(brand["discovery_url"])
         self.assertEqual([brand[k] for k in ("display_name", "ap_ssid_prefix", "bind_base_url")], [None] * 3)
         self.assertEqual(brand["portal"], dict(title=None, subtitle=None, footer=None))
         self.assertEqual(brand["network_defaults"], dict(timezone_offset_min=0, dns_servers=[], ntp_servers=[]))
@@ -101,6 +102,30 @@ class ProductRegistryTest(unittest.TestCase):
                     self.assertEqual(resolved["call_policy"]["auto_answer_delay_s"], 3)
                     self.assertEqual(resolved["binding"]["headless_min_volume_pct"], 90)
                     self.assertEqual(resolved["ota"]["headless_policy"], "auto_idle")
+
+    def test_discovery_url(self):
+        base = dict(PRODUCT, schema_version=3, interaction={}, arbitration={})
+        prefix = "https://service.example/"
+        limit = prefix.ljust(255, "a")
+        legacy = dict(PRODUCT, branding={"discovery_url": prefix})
+        self.assertIn("branding", "\n".join(validate_product(legacy, "doorbell", REGISTRY)))
+        for value in (None, limit, "http://localhost:8080/discover", "https://[::1]:065535/services",
+                      "http://[fe80::1%eth0]/services", "http://a-b.example/services%3Fv%23"):
+            with self.subTest(value=value):
+                data = dict(base, branding={"discovery_url": value})
+                self.assertEqual(validate_product(data, "doorbell", REGISTRY), [])
+                resolved = resolve_product(data, SCREEN_BOARD, REGISTRY)
+                self.assertEqual(resolved["branding"]["discovery_url"], value)
+        for value in ("", 1, False, "ftp://service.example", "//service.example", "http:///path",
+                      "HTTP://host", "HTTPS://host", "http://host:0", "http://host:/services",
+                      "http://[::1]:/services", "http://ho_st/services", "http://ho%20st/services",
+                      prefix + "services?v=1", prefix + "services#frag", prefix + "?", prefix + "#",
+                      "https://[", "http://host:65536", limit + "a", prefix + "a b", prefix + "\n",
+                      prefix + "\t", prefix + "\x7f", prefix + "中", prefix + "\\path",
+                      prefix + "%zz", 'https://bad"host', "https://host:bad", "https://user@host"):
+            with self.subTest(value=value):
+                data = dict(base, branding={"discovery_url": value})
+                self.assertIn("branding.discovery_url", "\n".join(validate_product(data, "doorbell", REGISTRY)))
 
     def test_v3_validation(self):
         base = dict(PRODUCT, schema_version=3, interaction={}, arbitration={})

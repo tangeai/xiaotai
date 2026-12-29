@@ -99,6 +99,7 @@ class PolicyGenerationTest(unittest.TestCase):
                                      key_bindings={"idle.aux1.short": "custom:unlock_door",
                                                    "idle.aux2.short": "custom:trigger_alarm", "idle.main.double": None}),
                     branding=dict(display_name="门铃", ap_ssid_prefix="Doorbell-", bind_base_url="https://bell.example",
+                                  discovery_url="https://service.example/tenant/services",
                                   portal=dict(title='Door "A"', subtitle="Please ring", footer="Thanks"),
                                   network_defaults=dict(timezone_offset_min=0, dns_servers=["1.1.1.1"], ntp_servers=[])),
                     binding=dict(headless_min_volume_pct=0, require_local_confirm=True))
@@ -111,19 +112,22 @@ class PolicyGenerationTest(unittest.TestCase):
                                      voice=dict(enabled=True, force_wake_headless=False, custom_skills_passthrough=True,
                                                 allowed_intents=["call_hangup", "volume"], forbidden_intents=["factory_reset"])),
                     binding=dict(headless_min_volume_pct=90), ota=dict(headless_policy="auto_idle"),
-                    branding=dict(ap_ssid_prefix="CareHub-"))
+                    branding=dict(ap_ssid_prefix="CareHub-", discovery_url="http://localhost:8080/discover"))
         checks = [
             (dict(shared, id="neutral", home="neutral", applications=["neutral"], interaction={}), """
                 assert(!c.has_ring_timeout_s && c.ring_timeout_s == XIAOTAI_DEFAULT_RING_TIMEOUT_S);
                 assert(!i.key_binding_count && !i.key_bindings);
                 assert(!b.display_name && !b.ap_ssid_prefix && !b.bind_base_url);
+                assert(b.discovery_url == NULL);
                 assert(!b.portal.title && !b.portal.subtitle && !b.portal.footer);
                 assert(!n.has_timezone_offset && !n.timezone_offset_min);
                 assert(!n.dns_servers && !n.dns_server_count && !n.ntp_servers && !n.ntp_server_count);
             """),
             (dict(care, arbitration=dict(policy="custom", priorities=["room", "alarm", "emergency"]),
                   interaction=dict(layout="auto", key_bindings={"incoming.main.short": "answer"}),
-                  branding=dict(network_defaults=dict(dns_servers=[], ntp_servers=["time.example"]))), """
+                  branding=dict(discovery_url=None,
+                                network_defaults=dict(dns_servers=[], ntp_servers=["time.example"]))), """
+                assert(b.discovery_url == NULL);
                 assert(p.arbitration.policy == XIAOTAI_ARB_POLICY_CUSTOM && c.ring_timeout_s == 45);
                 assert(p.layout == XIAOTAI_LAYOUT_AUTO);
                 assert(p.arbitration.priority_rank[XIAOTAI_ARB_DOMAIN_ROOM] == 3);
@@ -142,6 +146,7 @@ class PolicyGenerationTest(unittest.TestCase):
                 assert(!p.binding.require_local_confirm && p.binding.headless_min_volume_pct == 35);
                 assert(p.ota.headless_policy == XIAOTAI_OTA_HEADLESS_CLOUD_CONFIRMED);
                 assert(c.has_ring_timeout_s && !b.display_name && !b.ap_ssid_prefix && !b.bind_base_url);
+                assert(b.discovery_url == NULL);
                 assert(!b.portal.title && !b.portal.subtitle && !b.portal.footer);
                 assert(!n.has_timezone_offset && !n.timezone_offset_min);
                 assert(!n.dns_servers && !n.dns_server_count && !n.ntp_servers && !n.ntp_server_count);
@@ -163,6 +168,7 @@ class PolicyGenerationTest(unittest.TestCase):
                 assert(p.binding.require_local_confirm && p.binding.has_headless_min_volume_pct && !p.binding.headless_min_volume_pct);
                 assert(!strcmp(b.ap_ssid_prefix, "Doorbell-") && !strcmp(b.portal.title, "Door \"A\""));
                 assert(!strcmp(b.display_name, "门铃") && !strcmp(b.bind_base_url, "https://bell.example"));
+                assert(b.discovery_url && !strcmp(b.discovery_url, "https://service.example/tenant/services"));
                 assert(!strcmp(b.portal.subtitle, "Please ring") && !strcmp(b.portal.footer, "Thanks"));
                 assert(n.has_timezone_offset && !n.timezone_offset_min && n.ntp_servers && !n.ntp_server_count);
                 assert(n.dns_server_count == 1 && !strcmp(n.dns_servers[0], "1.1.1.1"));
@@ -181,6 +187,7 @@ class PolicyGenerationTest(unittest.TestCase):
                 assert(i.voice.forbidden_intents_mask == XIAOTAI_VOICE_INTENT_FACTORY_RESET);
                 assert(p.binding.headless_min_volume_pct == 90 && p.ota.headless_policy == XIAOTAI_OTA_HEADLESS_AUTO_IDLE);
                 assert(!strcmp(b.ap_ssid_prefix, "CareHub-") && !n.has_timezone_offset);
+                assert(b.discovery_url && !strcmp(b.discovery_url, "http://localhost:8080/discover"));
                 assert(!b.bind_base_url && !b.display_name && !n.ntp_servers && !n.ntp_server_count);
             """),
         ]
@@ -237,6 +244,7 @@ class PolicyGenerationTest(unittest.TestCase):
             """,
         }
         common = r"""
+            assert(b.discovery_url == NULL);
             assert(c.has_ring_timeout_s && !n.dns_servers && !n.dns_server_count);
             assert(i.rescue_key.hold_ms == 10000);
             #define CHECK_KEY(idx, s, k, a) do { \

@@ -23,7 +23,7 @@ DEFAULTS = {
                                    custom_skills_passthrough=False)),
     "binding": dict(require_local_confirm=False, headless_min_volume_pct=35),
     "ota": dict(headless_policy="cloud_confirmed"),
-    "branding": dict(display_name=None, ap_ssid_prefix=None, bind_base_url=None,
+    "branding": dict(display_name=None, ap_ssid_prefix=None, bind_base_url=None, discovery_url=None,
                      portal=dict(title=None, subtitle=None, footer=None),
                      network_defaults=dict(timezone_offset_min=0, dns_servers=[], ntp_servers=[])),
 }
@@ -33,14 +33,30 @@ def _text(value):
     return isinstance(value, str) and not re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", value)
 
 
-def _https(value):
+def _web_url(value, schemes):
     if not _text(value) or re.search(r"[\s\\]", value):
         return False
     try:
         url = urlsplit(value)
-        return url.scheme == "https" and bool(url.hostname) and url.username is None and url.port != 0
+        return url.scheme in schemes and bool(url.hostname) and url.username is None and url.port != 0
     except ValueError:
         return False
+
+
+def _discovery_url(value):
+    if value is None:
+        return True
+    if not isinstance(value, str) or not 1 <= len(value) <= 255 or not value.isascii():
+        return False
+    # Check raw delimiters before urlsplit loses empty queries, fragments and ports.
+    if not value.startswith(("http://", "https://")) or re.search(r'[?#"<>^`{|}]', value):
+        return False
+    authority, _, path = value.split("://", 1)[1].partition("/")
+    # Match endpoint_url.c host characters, including the optional IPv6 zone.
+    host = r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+(?:%[A-Za-z0-9%._~-]+)?\])"
+    if not re.fullmatch(host + r"(?::[0-9]+)?", authority) or re.search(r"%(?![0-9a-fA-F]{2})", path):
+        return False
+    return _web_url(value, ("http", "https"))
 
 
 def _names(value, choices):
@@ -101,7 +117,8 @@ SCHEMA = {
     "branding": {
         "display_name": lambda s: _text(s) and 1 <= len(s.encode("utf-8")) <= 32,
         "ap_ssid_prefix": lambda s: _text(s) and s.isascii() and 1 <= len(s) <= 16,
-        "bind_base_url": _https,
+        "bind_base_url": lambda s: _web_url(s, ("https",)),
+        "discovery_url": _discovery_url,
         "portal": {"title": _text, "subtitle": _text, "footer": _text},
         "network_defaults": {"timezone_offset_min": _integer(-720, 840), "dns_servers": _servers,
                              "ntp_servers": _servers},

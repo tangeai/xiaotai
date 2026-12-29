@@ -89,7 +89,8 @@ def render(product, quote):
         f'        {optional(brand["display_name"])}, {optional(brand["ap_ssid_prefix"])}, {optional(brand["bind_base_url"])},',
         f'        {{{optional(portal["title"])}, {optional(portal["subtitle"])}, {optional(portal["footer"])}}},',
         f'        {{{int("timezone_offset_min" in product["network_fields"])}, {network["timezone_offset_min"]}, '
-        f'{dns}, {ntp}}}',
+        f'{dns}, {ntp}}},',
+        f'        {optional(brand["discovery_url"])}',
         "    }",
         "};",
         "#if defined(__GNUC__) || defined(__clang__)",
