@@ -77,11 +77,11 @@ ES8311 编解码器，16 kHz，I2S1（MCLK 13、BCLK 12、WS 10、DIN 11、DOUT 
 
 摄像头 OV5647 走 MIPI CSI（2 线 RAW10，1280×960 合并像素 45 帧），配置走同一条 I2C 总线（地址 0x36，100 kHz），读 0x300A/0x300B 应得 0x5647。P4 的 ISP 把它转成 YUV420 交给软件，每帧 1843200 字节，缓冲放 PSRAM。开流时写 3 个防闪烁寄存器（与 2.x 相同）。主按键在 GPIO35，低电平按下，用内部上拉，去抖 50 ms。
 
-摄像头 OV5647 走 MIPI CSI（2 线 RAW10，1280×960 合并像素 45 帧），配置走同一条 I2C 总线（地址 0x36，100 kHz），读 0x300A/0x300B 应得 0x5647。P4 的 ISP 把它转成 YUV420 交给软件，每帧 1843200 字节，缓冲放 PSRAM。开流时写 3 个防闪烁寄存器（与 2.x 相同）。主按键在 GPIO35，低电平按下，用内部上拉，去抖 50 ms。
-
 ## 环境与依赖
 
-ESP-IDF 6.1。端口的 ESP-IDF 实现必须带上 `cache_arbiter.c`：6.1 把 P4 共享的 L1 数据缓存仲裁设成会活锁的模式，不改回轮询，开机可能停在访问异常。基础版不含 TiRTC。
+板表 `sdk.version` 声明的是 ESP-IDF 6.1 系列，当前验证环境使用 [ESP-IDF v6.1.1](../../../firmware/esp-idf/common/chips/README.md#单板构建与验证包)。
+
+端口的 ESP-IDF 实现必须带上 `cache_arbiter.c`：6.1 把 P4 共享的 L1 数据缓存仲裁设成会活锁的模式，不改回轮询，开机可能停在访问异常。基础版不含 TiRTC。
 
 Wi-Fi 走板上 ESP32-C6 协处理器：ESP-Hosted 3.0.7 经 SDIO（4 线，40 MHz；CLK 18、CMD 19、D0～D3 14～17，协处理器复位 GPIO54 低有效），主机侧用 `esp_wifi_remote` 1.6.5 调 Wi-Fi。ESP-Hosted 在编译时打两个补丁（读协处理器真实应用描述；P4 SDIO 流式接收的缓冲），补丁打在构建目录里的副本上，组件库原样不动。协处理器上要跑与 ESP-Hosted 3.0.7 协议一致的固件；这一版只读它的身份，不写它。
 
