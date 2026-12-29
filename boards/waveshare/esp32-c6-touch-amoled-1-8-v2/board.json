@@ -57,7 +57,7 @@
         "driver": "co5300",
         "cs_pin": 5,
         "reset_pin": -1,
-        "transfer_pixels": 5888,
+        "transfer_pixels": 1472,
         "gap_x": 16,
         "switch_only": true,
         "touch_address": 21,
