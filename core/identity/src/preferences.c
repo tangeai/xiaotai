@@ -4,6 +4,7 @@
 #include <string.h>
 #include "preferences_record.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/resource_lease.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
@@ -12,6 +13,7 @@
 #define PREF_RECORD_SLOTS PREF_RECORDS_MAX
 #define PREF_DELAY_MS 1000U
 #define PREF_FLUSH_POLL_MS 5U
+#define PREF_AUDIO_RECHECK_US INT64_C(250000)
 #define SNAPSHOT_ENQUEUE_US INT64_C(2000000)
 #define SNAPSHOT_RETRY_US INT64_C(100000)
 
@@ -1008,15 +1010,49 @@ static bool retry_snapshot(xiaotai_err_t result, int64_t now)
     return true;
 }
 
+/* Owner only, with pump admission held. A key can become due after its
+ * session starts. Keep edits in the ordinary queue so flush can always drain
+ * them. Native snapshots have their own indivisible admission deadline. */
+static slots_t blocked_controls(int64_t now)
+{
+    if (xiaotai_lease_idle()) return 0;
+    slots_t controls = 0;
+    enter();
+    for (unsigned i = 0; i < PREF_SLOTS; ++i) {
+        if (!(s.waiting & SLOT(i)) || s.text_slot[i] || s.changes[i].due > now) continue;
+        const char *key = s.changes[i].key;
+        if (!strcmp(key, "volume") || !strcmp(key, "muted") || !strcmp(key, "brightness"))
+            controls |= SLOT(i);
+    }
+    leave();
+    if (!controls) return 0;
+
+    /* AI, calls and duplex viewing reserve output through teardown. A
+     * passive listener can hold link, camera and input indefinitely. As in
+     * the session idle check, test admission without preemption and return
+     * the bit in the same owner turn, outside the preferences lock. */
+    const xiaotai_lease_request_t request = {
+        .name = "idle", .generation = xiaotai_generation_next(), .resources = XIAOTAI_RESOURCE_AUDIO_OUT,
+        .may_preempt = false, .deadline_us = xiaotai_time_us() + PREF_AUDIO_RECHECK_US,
+    };
+    xiaotai_lease_key_t key;
+    if (xiaotai_lease_request(&request, &key)) return controls;
+    return xiaotai_lease_confirm_return(key, request.resources) ? controls : 0;
+}
+
 /* A flush may submit on another task, but cannot race the owner's commit
  * order. Not even the state lock is held across async admission. */
 static xiaotai_err_t pump(bool force, int64_t deadline)
 {
     if (atomic_exchange(&s_pumping, true)) return XIAOTAI_ERR_BUSY;
+    /* Use one due cutoff for the entire timer pass. An edit becoming due
+     * during admission must go through the next pass's audio check. */
+    const int64_t tick = force ? 0 : xiaotai_time_us();
+    const slots_t blocked = force ? 0 : blocked_controls(tick);
     xiaotai_err_t err = XIAOTAI_OK;
     for (unsigned groups = 0; groups < PREF_SLOTS; ++groups) {
         batch_t batch = {0};
-        const int64_t now = xiaotai_time_us();
+        const int64_t now = force ? xiaotai_time_us() : tick;
         if (force && now >= deadline) { err = XIAOTAI_ERR_TIMEOUT; break; }
         enter();
         bool due = s.snapshot && s.snapshot->edits.mask && !s.snapshot->in_flight &&
@@ -1026,6 +1062,10 @@ static xiaotai_err_t pump(bool force, int64_t deadline)
         } else {
             for (unsigned i = 0; i < PREF_SLOTS; ++i) {
                 if (!(s.waiting & SLOT(i)) || (!force && s.changes[i].due > now)) continue;
+                if (blocked & SLOT(i)) {
+                    s.changes[i].due = now + PREF_AUDIO_RECHECK_US;
+                    continue;
+                }
                 due = true;
                 (void)batch_add(&batch, i);
             }

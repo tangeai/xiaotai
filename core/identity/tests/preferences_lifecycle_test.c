@@ -8,6 +8,7 @@
 #include "preferences_test.h"
 #include "xiaotai_os_host.h"
 #include "xiaotai/framework_config.h"
+#include "xiaotai/resource_lease.h"
 #include "xiaotai/port_config.h"
 
 static atomic_uint s_tasks;
@@ -33,6 +34,112 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
 static void expect_number(const char *key, int32_t desired)
 {
     expect_pref_int(key, -1, desired);
+}
+
+typedef struct {
+    const char *name;
+    uint32_t resources;
+    xiaotai_lease_key_t key;
+} test_lease_t;
+
+static void acquire_lease(void *ctx)
+{
+    test_lease_t *lease = ctx;
+    const xiaotai_lease_request_t request = {
+        .name = lease->name, .generation = xiaotai_generation_next(), .resources = lease->resources,
+        .deadline_us = xiaotai_time_us() + 1000000,
+    };
+    CHECK(!xiaotai_lease_request(&request, &lease->key));
+}
+
+static void return_lease(void *ctx)
+{
+    const test_lease_t *lease = ctx;
+    CHECK(!xiaotai_lease_confirm_return(lease->key, lease->resources));
+}
+
+static void edit_before_call(void *ctx)
+{
+    CHECK(!xiaotai_preferences_store_int("volume", 40));
+    acquire_lease(ctx);
+}
+
+static xiaotai_signal_t s_due;
+
+static void after_delay(void *ctx)
+{
+    (void)ctx;
+    xiaotai_signal_give(&s_due);
+}
+
+static void mark_due(void *ctx)
+{
+    (void)ctx;
+    uint32_t timer;
+    CHECK(!xiaotai_timer_start(40, after_delay, NULL, &timer));
+}
+
+static void wait_for_batch(void)
+{
+    owner_call(mark_due, NULL);
+    CHECK(xiaotai_signal_take(&s_due, WAIT_MS));
+    CHECK(!xiaotai_kv_flush(WAIT_MS));
+}
+
+static void audio_window(void)
+{
+    const uint32_t duplex = XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_AUDIO_OUT;
+    test_lease_t ai = {.name = "ai", .resources = duplex | XIAOTAI_RESOURCE_LINK};
+    test_lease_t call = {.name = "call", .resources = duplex | XIAOTAI_RESOURCE_LINK};
+    test_lease_t standby = {.name = "standby", .resources = XIAOTAI_RESOURCE_LINK};
+    test_lease_t observe = {.name = "observe", .resources = XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_CAMERA};
+    test_lease_t view = {.name = "view", .resources = duplex | XIAOTAI_RESOURCE_CAMERA};
+    CHECK(!xiaotai_signal_init(&s_due));
+    boot(NULL, 0, 15, NULL);
+    owner_call(acquire_lease, &ai);
+    set_int("volume", 12, XIAOTAI_OK);
+    set_int("muted", 1, XIAOTAI_OK);
+    wait_for_batch();
+    CHECK(!kv_counts().writes && pref_stats().pending == 2);
+    for (int i = 1; i <= 20; ++i) set_int("volume", 12 + i, XIAOTAI_OK);
+    set_int("muted", 0, XIAOTAI_OK);
+    set_int("brightness", 75, XIAOTAI_OK);
+    set_int("consent", 0, XIAOTAI_OK);
+    wait_for_batch();
+    CHECK(kv_counts().writes == 1 && pref_stats().pending == 3 && pref_stats().coalesced == 21);
+    expect_number("consent", 0);
+    owner_call(return_lease, &ai);
+    await_idle();
+    CHECK(kv_counts().writes == 4);
+    expect_number("volume", 32);
+    expect_number("muted", 0);
+    expect_number("brightness", 75);
+
+    owner_call(edit_before_call, &call);
+    wait_for_batch();
+    CHECK(kv_counts().writes == 4 && xiaotai_preferences_pending());
+    CHECK(xiaotai_preferences_flush(0) == XIAOTAI_ERR_TIMEOUT && xiaotai_preferences_pending());
+    CHECK(!xiaotai_preferences_flush(WAIT_MS));
+    expect_number("volume", 40);
+    set_int("volume", 41, XIAOTAI_OK);
+    CHECK(!xiaotai_preferences_maintenance_flush(WAIT_MS));
+    expect_number("volume", 41);
+    owner_call(return_lease, &call);
+
+    owner_call(acquire_lease, &standby);
+    owner_call(acquire_lease, &view);
+    set_int("volume", 50, XIAOTAI_OK);
+    wait_for_batch();
+    CHECK(xiaotai_preferences_pending());
+    owner_call(return_lease, &view);
+    owner_call(acquire_lease, &observe);
+    await_idle();
+    CHECK(!xiaotai_lease_idle());
+    expect_number("volume", 50);
+    owner_call(return_lease, &observe);
+    owner_call(return_lease, &standby);
+    CHECK(xiaotai_lease_idle());
+    xiaotai_signal_deinit(&s_due);
 }
 
 static void pending(void)
@@ -495,7 +602,7 @@ int main(int argc, char **argv)
     static const struct {const char *name; void (*run)(void);} cases[] = {
         {"pending", pending}, {"coalesce", coalesce}, {"no_task", no_task}, {"owner_only", owner_only},
         {"fast_completion", fast_completion}, {"flush", flush}, {"listener", listener}, {"setting_store", setting_store},
-        {"maintenance_failure", maintenance_failure},
+        {"maintenance_failure", maintenance_failure}, {"audio_window", audio_window},
     };
     const char *name = argc == 2 ? argv[1] : "pending";
     for (size_t i = 0; i < COUNT(cases); ++i) {

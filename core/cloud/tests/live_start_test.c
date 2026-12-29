@@ -18,9 +18,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "xiaotai/resource_lease.h"
+
 #ifdef TEST_PRODUCT_POLICY
 #include "clock_defaults.h"
-#include "xiaotai/resource_lease.h"
 static const char *const servers[] = {"time.test", "backup.test"};
 static const xiaotai_product_policy_t doorbell = {
     .binding = {.has_headless_min_volume_pct = true, .headless_min_volume_pct = 90},
@@ -87,6 +88,7 @@ static void test_network_defaults(void)
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/sys.h"
+#include "xiaotai/port_config.h"
 #include "xiaotai/preferences.h"
 #include "xiaotai/presence.h"
 #include "xiaotai/ui_contract.h"
@@ -5202,6 +5204,26 @@ static void store_invalid_tone(void *ctx)
     assert(!xiaotai_preferences_store_int("ack_tone", 258));
 }
 
+static void start_duplex_view(void *ctx)
+{
+    (void)ctx;
+    const xiaotai_lease_request_t req = {
+        .name = "view", .generation = xiaotai_generation_next(),
+        .resources = XIAOTAI_RESOURCE_LINK | XIAOTAI_RESOURCE_CAMERA |
+                     XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_AUDIO_OUT,
+        .deadline_us = xiaotai_time_us() + 1000000,
+    };
+    xiaotai_lease_key_t key;
+    assert(!xiaotai_lease_request(&req, &key));
+}
+
+static void after_preference_delay(void *ctx)
+{
+    (void)ctx;
+    uint32_t timer;
+    assert(!xiaotai_timer_start(1050, owner_sync_barrier_cb, NULL, &timer));
+}
+
 static void test_live_preferences(void)
 {
     reset_harness();
@@ -5218,6 +5240,7 @@ static void test_live_preferences(void)
         assert(!xiaotai_ui_snapshot(&snap));
         assert(!xiaotai_ui_settings_view(snap.settings_revision, &settings));
         if (!boot) {
+            assert(!xiaotai_run(start_duplex_view, NULL));
             xiaotai_ui_request_t req = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof req,
                 .action = XIAOTAI_UI_SET_OUTPUT, .value = 33, .muted = 1};
             assert(!xiaotai_ui_post(&req));
@@ -5234,12 +5257,26 @@ static void test_live_preferences(void)
             assert(!xiaotai_ui_snapshot(&snap));
             assert(!xiaotai_ui_settings_view(snap.settings_revision, &settings));
             assert(settings.auto_sleep_s == 600 && snap.volume_percent == 47 && snap.muted);
+            /* The UI is live, but shutdown must still drain both output keys. */
+            assert(!xiaotai_run(after_preference_delay, NULL) && xiaotai_signal_take(&g_sync_sig, 3000));
+            xiaotai_preferences_stats_t stats;
+            xiaotai_preferences_stats(&stats);
+            assert(stats.pending == 2 && stats.writes == 1);
             /* An out-of-domain value in storage cannot leak into the UI. */
             assert(!xiaotai_run(store_invalid_tone, NULL));
             wait_owner_settled();
             xiaotai_framework_reset();
+            /* A full queue can time out the drain before any edit has
+             * reached storage. The next reset must retry the same edits. */
+            const xiaotai_kv_op_t op = {.kind = XIAOTAI_KV_OP_ERASE, .key = "filler"};
+            xiaotai_kv_host_gate(false);
+            for (unsigned i = 0; i < XIAOTAI_KV_SLOTS; ++i)
+                assert(!xiaotai_kv_commit_async("busy", &op, 1, NULL, NULL));
+            assert(xiaotai_kv_host_wait_held(1000));
+            assert(xiaotai_cloud_live_reset() == XIAOTAI_ERR_BUSY);
+            assert(xiaotai_preferences_pending());
+            xiaotai_kv_host_gate(true);
             xiaotai_live_start_reset();
-            xiaotai_preferences_stats_t stats;
             xiaotai_preferences_stats(&stats);
             assert(!stats.stores && !xiaotai_preferences_pending());
         } else {

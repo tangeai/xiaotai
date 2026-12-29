@@ -748,6 +748,21 @@ xiaotai_err_t xiaotai_live_start_online_stats(xiaotai_cloud_service_online_stats
 bool cloud_surface_window(void) { return attempt == BEGUN; }
 #endif
 
+/* Serialized with reset and begin. If storage admission timed out, the
+ * stopped owner can no longer run the timer. Keep the queue and its
+ * configuration until a later reset or begin finishes the drain. */
+static bool preferences_retained;
+
+static xiaotai_err_t drain_preferences(void)
+{
+    const xiaotai_err_t err = xiaotai_preferences_flush(3000);
+    if (err) XIAOTAI_LOGW(TAG, "preference drain failed: err=%d", (int)err);
+    preferences_retained = xiaotai_preferences_pending();
+    if (preferences_retained) return XIAOTAI_ERR_BUSY;
+    xiaotai_preferences_reset();
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_cloud_live_begin(const xiaotai_station_service_t *defaults)
 {
     if (attempt != IDLE || xiaotai_framework_active()) return s_last_err = XIAOTAI_ERR_INVALID_STATE;
@@ -757,6 +772,7 @@ xiaotai_err_t xiaotai_cloud_live_begin(const xiaotai_station_service_t *defaults
     if (!defaults && !live_station_bound()) return s_last_err = XIAOTAI_ERR_INVALID_ARG;
 #endif
     if (live_start_cleanup_session()) return s_last_err = XIAOTAI_ERR_BUSY;
+    if (preferences_retained && drain_preferences()) return s_last_err = XIAOTAI_ERR_BUSY;
     live_station_start(defaults);
     resources = SELECTED;
     attempt = BEGUN;
@@ -858,13 +874,10 @@ xiaotai_err_t xiaotai_cloud_live_reset(void)
 #if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
     if (cloud_surface_held()) return XIAOTAI_ERR_INVALID_STATE;
 #endif
-    const xiaotai_err_t cleanup = live_start_cleanup_session();
+    xiaotai_err_t cleanup = live_start_cleanup_session();
     atomic_store(&cloud_boot_health, 0U);
     /* Finalize settings after the last session writer has stopped. */
-    if (!xiaotai_framework_active()) {
-        (void)xiaotai_preferences_flush(3000);
-        xiaotai_preferences_reset();
-    }
+    if (!xiaotai_framework_active() && drain_preferences()) cleanup = XIAOTAI_ERR_BUSY;
     xiaotai_live_start_set_contacts_retry_base_ms(0U);
     xiaotai_live_start_set_factory_reset_timeout_ms(0U);
     xiaotai_live_start_set_bind_local_confirm(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM != 0);
