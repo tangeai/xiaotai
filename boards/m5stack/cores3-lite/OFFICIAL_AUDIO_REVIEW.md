@@ -61,10 +61,10 @@ M5Stack 官方 CoreS3 页面 FAQ Q4 明确说明支持本地 AEC，ES7210 MIC3 �
 | M5CoreS3 `Basic/mic` | 录音前 Speaker.end；回放前 Mic.end；播完再 Mic.begin | 普通录放音、电源/引脚；是轮流录放，不能作为双工 AEC 通过证据 |
 | M5Unified CoreS3 Mic 初始化 | 0x4C MIC34_PDN=0xFF，MIC3/4 关闭；只开普通双麦输入 | 普通麦克风初始化；不能覆盖当前 MIC3 回采需求 |
 | M5Stack ESPHome CoreS3 配置 | 麦克风 16k，播放 48k；等待 announcement 和 speaker 结束、I2S 总线空闲再启动语音/唤醒 | UI/录放时序；配置中没有 MR AEC 链路，不应照搬其中 36 dB/AGC 作为打断参数 |
-| 官方小智、OpenAI Voice Assistant 教程 | M5Burner 烧录及交互说明，未给出可复核的 MIC3/AEC 配置或双讲指标 | 证明存在该产品演示；不能据此声称当前驱动/算法参数已验证 |
+| M5Stack 官方 OpenAI Voice Assistant 教程 | M5Burner 烧录及交互说明，未给出可复核的 MIC3/AEC 配置或双讲指标 | 证明存在该产品演示；不能据此声称当前驱动/算法参数已验证 |
 | Espressif CoreS3 BSP | 初始化同一 I2S TX/RX、麦克风/功放；普通默认 STD 音频 | 板级功放补偿有价值；没有为本产品证明 MR TDM、削顶余量、实时预算和自然打断 |
 
-来源：[M5CoreS3 mic](https://github.com/m5stack/M5CoreS3/blob/625d80bd8172be492114b8e8b6233b6c2e8974a8/examples/Basic/mic/mic.ino)、[M5Unified](https://github.com/m5stack/M5Unified/blob/35903583211e1f39ca88920714525fbcd1eb714a/src/M5Unified.inl)、[M5Stack ESPHome](https://github.com/m5stack/esphome-yaml/blob/da9c772e53885ffa68023fabd162f4f277a9ab80/common/cores3-satellite-base.yaml)、[小智教程](https://docs.m5stack.com/en/guide/cores3/xiaozhi_voice_assistant)、[OpenAI 教程](https://docs.m5stack.com/en/guide/cores3/openai_voice_assistant)、[CoreS3 BSP](https://github.com/espressif/esp-bsp/blob/f259a6abd5808019b1903a422092a4234ca95a51/bsp/m5stack_core_s3/src/bsp_audio.c)。
+来源：[M5CoreS3 mic](https://github.com/m5stack/M5CoreS3/blob/625d80bd8172be492114b8e8b6233b6c2e8974a8/examples/Basic/mic/mic.ino)、[M5Unified](https://github.com/m5stack/M5Unified/blob/35903583211e1f39ca88920714525fbcd1eb714a/src/M5Unified.inl)、[M5Stack ESPHome](https://github.com/m5stack/esphome-yaml/blob/da9c772e53885ffa68023fabd162f4f277a9ab80/common/cores3-satellite-base.yaml)、[OpenAI 教程](https://docs.m5stack.com/en/guide/cores3/openai_voice_assistant)、[CoreS3 BSP](https://github.com/espressif/esp-bsp/blob/f259a6abd5808019b1903a422092a4234ca95a51/bsp/m5stack_core_s3/src/bsp_audio.c)。
 
 M5 FAQ 引用的 ADF 示例确实同时播放和录音，把 AEC 后 WAV 写到 SD 便于比较。它使用 Espressif 音频开发板的兼容表；该表没有 CoreS3 项，不能把链接理解为“已有可直接烧录的 CoreS3-Lite 全套配置”。文档区分 AEC-only 与完整 algorithm，AEC-only 不带 AGC/NS，并提示 SR 双麦配置的 AEC 不应等同 VC。[AEC 示例](https://github.com/espressif/esp-adf/blob/d6e1ef5ccf29ca52dcb8332a3232505366755012/examples/advanced_examples/aec/README.md)、[板型表](https://github.com/espressif/esp-adf/blob/d6e1ef5ccf29ca52dcb8332a3232505366755012/examples/README.md)
 
