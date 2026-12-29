@@ -7,6 +7,7 @@
  * book-generation 64B device lookup, 48B provisioning persistence states,
  * A0 callback slots, and #144 playback failure rollback with independent
  * cleanup error retention. */
+#undef NDEBUG
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -3536,7 +3537,7 @@ static uint64_t wx_attempt, occupied_attempt, valid_invite;
 static xiaotai_cloud_service_session *attempt_owner;
 static unsigned cancel_busy, wx_calls;
 static atomic_uint wx_cancel_count;
-static atomic_uint wx_reject_count;
+static atomic_uint wx_reject_count, wx_accesses;
 static unsigned reject_busy;
 static atomic_uint rejected_refs;
 static xiaotai_media_video_capabilities_t test_caps;
@@ -3566,6 +3567,7 @@ static xiaotai_err_t wx_call(xiaotai_cloud_service_session *cs, const xiaotai_cl
 static xiaotai_err_t wx_access(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_voip_ref ref,
                                xiaotai_cloud_service_access *access)
 {
+    ++wx_accesses;
     if (g_cloud.simulate_business_slot && atomic_load(&g_cloud.business_held)) return XIAOTAI_ERR_BUSY;
     if (!cs || !valid_invite || ref.opaque[1] != valid_invite) return XIAOTAI_ERR_INVALID_STATE;
     *access = (xiaotai_cloud_service_access){.ref = {{1, 99}}};
@@ -10787,6 +10789,7 @@ static void test_failed_handoff_signal(xiaotai_cloud_service_signal_kind kind)
 
 #ifdef TEST_PRODUCT_POLICY
 #include "product_policy_test.inc"
+#include "policy_ai_ring.inc"
 #endif
 
 int main(int argc, char **argv)
@@ -10803,6 +10806,7 @@ int main(int argc, char **argv)
     assert(xiaotai_signal_init(&s_settled) == XIAOTAI_OK);
 #ifdef TEST_PRODUCT_POLICY
     if (!only) only = "policy_calls";
+    if (!strcmp(only, "ai_ring")) test_policy_ai_ring();
     if (!strcmp(only, "policy_calls")) test_policy_calls();
     if (!strcmp(only, "policy_room")) test_policy_room(RESUME_READY);
     if (!strcmp(only, "resume_abort")) {
