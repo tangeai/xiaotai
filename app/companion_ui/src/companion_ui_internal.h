@@ -273,6 +273,7 @@ void companion_dismiss_overlay(companion_ui_state_t *st);
 /* Page-group projectors (zero heap, owner-serialized static staging). */
 void companion_project_provisioning(companion_ui_state_t *st);
 void companion_project_binding(companion_ui_state_t *st);
+void companion_apply_clock_policy(void);
 void companion_project_home(companion_ui_state_t *st);
 void companion_project_menu(companion_ui_state_t *st);
 void companion_project_ai_talk(companion_ui_state_t *st);

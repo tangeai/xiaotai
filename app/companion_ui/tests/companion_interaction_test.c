@@ -856,6 +856,9 @@ static void verify_about(void)
 
 static const xiaotai_product_policy_t omitted;
 const xiaotai_product_policy_t *fixture_policy = &omitted;
+static int16_t timezone_minutes;
+
+void fixture_timezone(int16_t minutes) { timezone_minutes = minutes; }
 
 static void verify_brand(const xiaotai_product_policy_t *policy, const char *override,
                          const char *name, const char *url)
@@ -863,6 +866,7 @@ static void verify_brand(const xiaotai_product_policy_t *policy, const char *ove
     xiaotai_application_t app;
     const xiaotai_application_t *apps[] = {&app};
     fixture_policy = policy;
+    timezone_minutes = INT16_MIN;
     snap = (xiaotai_ui_snapshot_t){0};
     if (override) assert(!xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
         .full_ui_capable = true, .bind_url = override}));
@@ -872,6 +876,8 @@ static void verify_brand(const xiaotai_product_policy_t *policy, const char *ove
     assert(xiaotai_signal_take(&done, 5000));
     operate(NULL, 0);
     CHECK(!strcmp(page.title, name));
+    const xiaotai_network_defaults_t *net = &policy->branding.network_defaults;
+    CHECK(timezone_minutes == (net->has_timezone_offset ? net->timezone_offset_min : INT16_MIN));
     snap.binding = (xiaotai_ui_binding_t){.state = XIAOTAI_UI_BIND_WAITING, .generation = 4, .code = "004219"};
     operate(NULL, 0);
     const xiaotai_view_action_t *toggle = action("companion.bind.qr_toggle");
@@ -902,11 +908,14 @@ int main(void)
     const xiaotai_application_t *apps[] = {&app};
     assert(xiaotai_signal_init(&done) == XIAOTAI_OK);
     static const xiaotai_product_policy_t door = {.branding = {
+        .network_defaults = {.has_timezone_offset = true, .timezone_offset_min = -210},
         .display_name = "智能门铃", .bind_base_url = "https://doorbell.example.org///"}};
     static const xiaotai_product_policy_t empty = {.branding = {.display_name = "", .bind_base_url = ""}};
     static const xiaotai_product_policy_t companion = {.branding = {
+        .network_defaults = {.has_timezone_offset = true, .timezone_offset_min = 480},
         .display_name = "小钛", .bind_base_url = "https://xiaotai.chat"}};
     static const xiaotai_product_policy_t invalid = {.branding = {
+        .network_defaults = {.has_timezone_offset = true, .timezone_offset_min = 0},
         .display_name = "Care", .bind_base_url = "https://care.example.org/"
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}};

@@ -1159,6 +1159,7 @@ static const uint32_t k_default_declared_keys =
 static xiaotai_err_t companion_app_init(void)
 {
     companion_ui_state_t *st = &s_state;
+    companion_apply_clock_policy();
     if (!st->configured) {
         st->cfg = (xiaotai_companion_ui_config_t){
             .display = 0U,

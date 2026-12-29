@@ -18,6 +18,12 @@ static const xiaotai_product_policy_t g_xiaotai_product_policy = {0};
 #include <stdio.h>
 #include <string.h>
 
+void companion_apply_clock_policy(void)
+{
+    const xiaotai_network_defaults_t *net = &g_xiaotai_product_policy.branding.network_defaults;
+    if (net->has_timezone_offset) xiaotai_ui_set_tz_offset_min(net->timezone_offset_min);
+}
+
 #if XIAOTAI_FEATURE_AI_TALK
 static uint8_t map_talk_phase(uint8_t p)
 {
