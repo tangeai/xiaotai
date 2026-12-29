@@ -5,6 +5,15 @@ if(NOT _gen_dir AND DEFINED ENV{XIAOTAI_GENERATED_DIR})
     set(_gen_dir "$ENV{XIAOTAI_GENERATED_DIR}")
 endif()
 
+# Early dependency expansion runs outside the project variable scope.
+if(NOT DEFINED XIAOTAI_UI_STACK)
+    include("${_gen_dir}/xiaotai_3_0.cmake")
+endif()
+set(_ui_deps)
+if(XIAOTAI_UI_STACK STREQUAL "lvgl")
+    list(APPEND _ui_deps xiaotai_companion_ui)
+endif()
+
 armino_component_register(
     SRCS
         ../main/main.c
@@ -55,6 +64,7 @@ armino_component_register(
         xiaotai_desk
         xiaotai_bridge
         xiaotai_cloud
+        ${_ui_deps}
         xiaotai_status_panel
         xiaotai_desk_console
 )

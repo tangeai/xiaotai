@@ -12,6 +12,7 @@ Usage:
   tools/build.sh --board PATH --product PATH --variant NAME --out DIR --generated-dir DIR [--dry-run]
 
 Environment overrides:
+  LVGL_SOURCE            Optional local LVGL 9.5.0 source directory or archive
   SDK_DIR                Pinned bk_avdk_smp checkout (release/v3.1.1.10 @ 398cab28b938e69ba2071a597daf00845dd080b6)
   XIAOTAI_TOOLCHAIN_DIR  Directory containing arm-none-eabi-gcc (gcc-arm-none-eabi-10.3-2021.10)
   XIAOTAI_PYTHON_BIN     Directory containing Python 3 with BK-AVDK build packages
@@ -204,6 +205,19 @@ fi
 
 work_build_dir="$out_dir/.build"
 mkdir -p "$work_build_dir"
+
+# Only the full UI needs LVGL. Keep the verified source cache outside the
+# SDK build tree so a clean rebuild can also run offline.
+if grep -Fxq 'set(XIAOTAI_UI_STACK "lvgl")' "$generated_dir/xiaotai_3_0.cmake"; then
+    export XT_LVGL_DIR="$out_dir/.deps/lvgl-9.5.0"
+    python3 -B -c '
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from linux_inputs import prepare_lvgl
+prepare_lvgl(Path(sys.argv[2]), Path(sys.argv[3]).expanduser().resolve() if sys.argv[3] else None)
+' "$repo_dir/tools" "$XT_LVGL_DIR" "${LVGL_SOURCE:-}"
+fi
 
 make -C "$sdk_dir" bk7258 \
     PROJECT=app \
