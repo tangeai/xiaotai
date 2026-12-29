@@ -167,6 +167,23 @@ if(TARGET lvgl::lvgl)
     target_compile_definitions(companion_dual_eye PRIVATE
         xiaotai_ui_snapshot=replay_snapshot xiaotai_ui_post=replay_post xiaotai_timer_start=replay_timer)
 
+    # Compile without any LCD headers or archives. The full replay above
+    # still checks coexistence with all the default themes.
+    set(pruned_links xiaotai_desk xiaotai_ui_core xiaotai_status_panel xiaotai_framework xiaotai_port)
+    set(no_lcd XIAOTAI_UI_THEME_LCD320=0 XIAOTAI_UI_THEME_LCD480=0 XIAOTAI_UI_THEME_COMPACT=0)
+    xiaotai_host_test(companion_dual_eye_only
+        SOURCES dual_eye_test.c ../src/companion_start.c ${replay_pages}
+        INCLUDE ../include LINK ${pruned_links} xiaotai_theme_dual_eye)
+    target_compile_definitions(companion_dual_eye_only PRIVATE ${no_lcd} XIAOTAI_UI_THEME_DUAL_EYE=1
+        xiaotai_ui_snapshot=replay_snapshot xiaotai_ui_post=replay_post xiaotai_timer_start=replay_timer)
+
+    xiaotai_host_test(companion_no_themes
+        SOURCES theme_selection_test.c ../src/companion_start.c ${replay_pages}
+        INCLUDE ../include LINK ${pruned_links})
+    target_compile_definitions(companion_no_themes PRIVATE ${no_lcd} XIAOTAI_UI_THEME_DUAL_EYE=0
+        TEST_NO_THEMES=1)
+    set_target_properties(companion_dual_eye_only companion_no_themes PROPERTIES C_EXTENSIONS OFF)
+
     xiaotai_host_test(lcd480_companion
         SOURCES "${XIAOTAI_ROOT}/app/ui_core/tests/lcd480_companion_test.c" ../src/companion_start.c ${replay_pages}
         INCLUDE ../include LINK ${direct_page_links})

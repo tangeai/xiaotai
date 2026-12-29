@@ -2,7 +2,7 @@
 #include "xiaotai/ui_live.h"
 #include "xiaotai/ui_theme.h"
 #include <assert.h>
-#if XIAOTAI_UI_LVGL
+#if XIAOTAI_UI_LVGL && !defined(TEST_NO_THEMES)
 #include "theme_routes.h"
 
 static void check_dual_eye(void)
@@ -47,7 +47,7 @@ static void check_themes(xiaotai_live_options_t selection)
     for (size_t i = 0; i < selection.module_count; ++i)
         assert(selection.modules[i]->init() == XIAOTAI_OK);
     xiaotai_ui_surface_t surface = {.width=320, .height=240, .pixel_format=XIAOTAI_UI_SURFACE_PIXEL_RGB565};
-#if XIAOTAI_UI_LVGL
+#if XIAOTAI_UI_LVGL && !defined(TEST_NO_THEMES)
     assert(xiaotai_ui_theme_select(&surface) == &xiaotai_theme_lcd320);
     surface.width = 368;
     surface.height = 448;
@@ -79,7 +79,7 @@ static void check_panel(uint16_t width, uint16_t height)
     xiaotai_live_ui_provider_t ui;
     assert(!xiaotai_live_ui_companion_bind(NULL, NULL, &ui));
     check_themes(ui.options);
-#if XIAOTAI_UI_LVGL
+#if XIAOTAI_UI_LVGL && !defined(TEST_NO_THEMES)
     if (height == 160) check_dual_eye();
 #endif
     ui.cleanup();

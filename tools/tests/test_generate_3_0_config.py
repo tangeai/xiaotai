@@ -589,6 +589,34 @@ class UiRoutingTests(unittest.TestCase):
                 for feature in ("room", "live_view"):
                     self.assertEqual(f"companion_pages_{feature}.c" in sources, feature in expected)
 
+    def test_companion_theme_switches_prune_sources_and_dependencies(self):
+        fixture = REPO / "app/companion_ui/tests/feature_build"
+        themes = ("LCD320", "LCD480", "COMPACT", "DUAL_EYE")
+        for bits in (None, "0001", "0000", "0010", "1000", "0100"):
+            with self.subTest(bits=bits), tempfile.TemporaryDirectory() as tmp:
+                build = Path(tmp)
+                generated = build / "generated"
+                generated.mkdir()
+                config = "set(CONFIG_XIAOTAI_UI_LVGL ON)\n"
+                if bits:
+                    config += "".join(f"set(XIAOTAI_UI_THEME_{key} {bit})\n" for key, bit in zip(themes, bits))
+                (generated / gen.CMAKE_NAME).write_text(config)
+                self.build_companion_fixture(fixture, tmp, False)
+                sources = {Path(name).name for name in (build / "sources.txt").read_text().split(";")}
+                deps = (build / "private_deps.txt").read_text().split(";")
+                includes = {Path(name).resolve() for name in (build / "private_includes.txt").read_text().split(";")}
+                enabled = {key for key, bit in zip(themes, bits or "1111") if bit == "1"}
+                self.assertEqual((REPO / "app/ui_themes/compact/include") in includes, "COMPACT" in enabled)
+                self.assertEqual("dual_eye.c" in sources, "DUAL_EYE" in enabled)
+                self.assertEqual("compact_theme.c" in sources, "COMPACT" in enabled)
+                self.assertEqual("xiaotai_theme_lcd_kit" in deps, bool(enabled - {"DUAL_EYE"}))
+                for key in ("LCD320", "LCD480"):
+                    self.assertEqual(f"xiaotai_theme_{key.lower()}" in deps, key in enabled)
+                if bits:
+                    definitions = (build / "definitions.txt").read_text().split(";")
+                    for key, bit in zip(themes, bits):
+                        self.assertIn(f"XIAOTAI_UI_THEME_{key}={bit}", definitions)
+
     def test_capabilities_drive_stack_and_resolved_feature_flags(self):
         for board, stack, video in (
             (SZPI_BOARD, "lvgl", 1), (P4_BOARD, "lvgl", 1),
@@ -616,6 +644,39 @@ class UiRoutingTests(unittest.TestCase):
                 self.assertEqual("CONFIG_XIAOTAI_THEME_LCD_FACE=y" in defaults, animated)
                 if animated:
                     self.assertIn("CONFIG_SPIRAM=y", defaults)
+
+    def test_non_touch_lvgl_requires_exact_dual_eye_surface(self):
+        path = REPO / "boards/mgkfb/bk7258/board.json"
+        for capable, content, bits, expected in (
+            (True, None, 16, "lvgl"), (True, "eyes", 16, "lvgl"), (True, "custom", 16, "lvgl"),
+            (True, "status", 16, "status"), (False, "eyes", 16, "status"), (True, "eyes", 24, "status"),
+        ):
+            with self.subTest(capable=capable, content=content, bits=bits):
+                board = gen.read_json(path)
+                board["peripherals"]["display"].update(full_ui_capable=capable, color_bits=bits)
+                product = gen.read_json(P4_PRODUCT)
+                if content is not None:
+                    product["interaction"]["display_content"] = content
+                with mock.patch.object(gen, "read_json", side_effect=[board, product]):
+                    files = gen.render(REPO, path, P4_PRODUCT)
+                header = files[gen.HEADER_NAME].decode()
+                self.assertRegex(header, r'XIAOTAI_PRODUCT_INTERACTION\s+"display-key"')
+                self.assertRegex(header, rf'XIAOTAI_UI_STACK\s+"{expected}"')
+                self.assertIn(f'set(XIAOTAI_UI_STACK "{expected}")', files[gen.CMAKE_NAME].decode())
+
+    def test_non_touch_landscape_keeps_status_panel(self):
+        # The dual-panel driver fixes its logical size. Use a valid 320x240
+        # display with touch removed from both the capability and wiring tables.
+        path = REPO / "boards/lckfb/bk7258/board.json"
+        board = gen.read_json(path)
+        board["capabilities"].remove("touch")
+        del board["sdk_managed"]["touch"]
+        board["peripherals"]["touch"] = {"presence": "absent"}
+        board["peripherals"]["display"]["full_ui_capable"] = True
+        with mock.patch.object(gen, "read_json", side_effect=[board, gen.read_json(P4_PRODUCT)]):
+            files = gen.render(REPO, path, P4_PRODUCT)
+        self.assertRegex(files[gen.HEADER_NAME].decode(), r'XIAOTAI_PRODUCT_INTERACTION\s+"display-key"')
+        self.assertIn('set(XIAOTAI_UI_STACK "status")', files[gen.CMAKE_NAME].decode())
 
     def test_compact_route_respects_surface_limits_and_full_ui_capability(self):
         product = {"interaction": {"profile": "touch-full"}, "features": ["ai_talk", "call"]}
