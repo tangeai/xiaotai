@@ -1,5 +1,18 @@
 # SPDX-License-Identifier: MIT
+xiaotai_host_test(net_cloud_hw_ctrl_contract SOURCES cloud_hw_ctrl_contract_test.c
+    INCLUDE_ONLY xiaotai_api xiaotai_framework xiaotai_port)
+set_target_properties(net_cloud_hw_ctrl_contract PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_compile_options(net_cloud_hw_ctrl_contract PRIVATE -pedantic-errors -Wall -Wextra -Werror)
 if(XIAOTAI_HOST_SANITIZE)
+    foreach(std IN ITEMS 17 20)
+        add_test(NAME net_cloud_hw_ctrl_contract_cpp${std}
+            COMMAND ${CMAKE_CXX_COMPILER} -std=c++${std} -x c++ -pedantic-errors -Wall -Wextra -Werror
+                -fsyntax-only "-I${XIAOTAI_ROOT}/net/api/include" "-I${XIAOTAI_ROOT}/port/include"
+                "-I${XIAOTAI_ROOT}/common/framework/include" "-I${XIAOTAI_ROOT}/port/host/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/cloud_hw_ctrl_contract_test.c")
+        set_tests_properties(net_cloud_hw_ctrl_contract_cpp${std} PROPERTIES LABELS xiaotai_api TIMEOUT 30)
+    endforeach()
+
     set(net_call_modes_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
         "-I${XIAOTAI_ROOT}/net/api/include" "-I${XIAOTAI_ROOT}/port/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/call_modes_contract_test.c")
