@@ -191,6 +191,22 @@ class PolicyGenerationTest(unittest.TestCase):
                     files = gen.render(REPO, P4_BOARD, REPO / "products" / data["id"] / "product.json")
                 self.check_policy(out, files, data, assertions)
 
+    def test_policy_zero_initializes_future_branding_field(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            header = Path("xiaotai/product_policy.h")
+            contract = (REPO / "common/framework/include" / header).read_text(encoding="utf-8")
+            end = "} xiaotai_branding_policy_t;"
+            (out / header).parent.mkdir()
+            (out / header).write_text(contract.replace(end, "    const char *future_optional;\n" + end),
+                                      encoding="utf-8")
+            files = gen.render(REPO, P4_BOARD, P4_PRODUCT)
+            self.check_policy(out, files, gen.read_json(P4_PRODUCT), """
+                (void)i;
+                (void)n;
+                assert(b.future_optional == NULL);
+            """)
+
     def test_reference_product_policies(self):
         checks = {
             "companion": """
@@ -260,11 +276,12 @@ class PolicyGenerationTest(unittest.TestCase):
         """ % (int("ring_timeout_s" in data.get("call_policy", data.get("arbitration", {}))),
                data["id"], assertions)
         for compiler, std, ext in (("cc", "c11", "c"), ("c++", "c++17", "cpp")):
-            source = out / ("policy." + ext)
-            source.write_text(probe, encoding="utf-8")
-            subprocess.run([compiler, "-std=" + std, "-Wall", "-Wextra", "-Werror",
-                            "-I", REPO / "common/framework/include", source, "-o", out / "probe"], check=True)
-            subprocess.run([out / "probe"], check=True)
+            with self.subTest(std=std):
+                source = out / ("policy." + ext)
+                source.write_text(probe, encoding="utf-8")
+                subprocess.run([compiler, "-std=" + std, "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+                                "-I", REPO / "common/framework/include", source, "-o", out / "probe"], check=True)
+                subprocess.run([out / "probe"], check=True)
 
 
 def quiet_main(argv):

@@ -59,6 +59,11 @@ def render(product, quote):
     busy = "REJECT" if call["busy_policy"] == "busy_reject" else "PREEMPT_BY_PRIORITY"
     lines += [
         "",
+        "/* New trailing policy fields may rely on implicit zero initialization. */",
+        "#if defined(__GNUC__) || defined(__clang__)",
+        "#pragma GCC diagnostic push",
+        '#pragma GCC diagnostic ignored "-Wmissing-field-initializers"',
+        "#endif",
         "static const xiaotai_product_policy_t g_xiaotai_product_policy = {",
         "    sizeof(xiaotai_product_policy_t), XIAOTAI_PRODUCT_POLICY_VERSION,",
         f"    XIAOTAI_PRODUCT_ID, XIAOTAI_PRODUCT_HOME, {apps},",
@@ -87,6 +92,9 @@ def render(product, quote):
         f'{dns}, {ntp}}}',
         "    }",
         "};",
+        "#if defined(__GNUC__) || defined(__clang__)",
+        "#pragma GCC diagnostic pop",
+        "#endif",
         "",
     ]
     return "\n".join(lines).encode("utf-8")
