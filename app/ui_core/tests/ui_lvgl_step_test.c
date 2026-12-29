@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "ui_internal.h"
 #include "lvgl.h"
+#include "lvgl/ui_draw_config.h"
 #include "lvgl/ui_lvgl_draw.h"
 #include "xiaotai/framework.h"
 #include "xiaotai_mem_host.h"
@@ -309,6 +310,15 @@ static unsigned strips;
 
 bool __wrap_xiaotai_mem_has_external(void) { return external_ram; }
 
+static xiaotai_mem_stats_t heap;
+
+void __real_xiaotai_mem_stats(xiaotai_mem_kind_t kind, xiaotai_mem_stats_t *stats);
+void __wrap_xiaotai_mem_stats(xiaotai_mem_kind_t kind, xiaotai_mem_stats_t *stats)
+{
+    if (heap.total && kind == XIAOTAI_MEM_INTERNAL) *stats = heap;
+    else __real_xiaotai_mem_stats(kind, stats);
+}
+
 void *__real_ui_alloc_aligned(xiaotai_mem_kind_t kind, size_t alignment, size_t size);
 void *__wrap_ui_alloc_aligned(xiaotai_mem_kind_t kind, size_t alignment, size_t size)
 {
@@ -351,12 +361,39 @@ static void landscape_replay(bool external, bool fail)
     assert(!xiaotai_engine_ui_init() && !register_theme());
     xiaotai_engine_ui_start();
     ui_display_t *display = ui_display_at(0);
-    color(panels, 0xff0000);
     strips = 0;
+    heap = (xiaotai_mem_stats_t){.total = 65536, .free = 24576, .largest_block = 1664};
+    color(panels, 0xff0000);
+#if XIAOTAI_UI_DRAW_GUARD
+    if (!external) {
+        ui_driver_step(display, ui_now_ms());
+        assert(!strips && ui_lvgl_busy(display));
+        heap.free = heap.largest_block = 6144;
+        ui_driver_step(display, ui_now_ms());
+        assert(!strips && ui_lvgl_busy(display));
+        heap.free = 24576;
+    }
+#endif
     ui_driver_step(display, ui_now_ms());
+    heap = (xiaotai_mem_stats_t){0};
     assert(strips == 40 && display->flush_pixels == 320U * 240U);
+    assert(!ui_lvgl_busy(display));
     if (external && !fail) assert(display->flushes <= 8);
     else assert(display->flushes == 40);
+#if XIAOTAI_UI_DRAW_GUARD
+    if (!external) {
+        /* A port may report total and free bytes without a largest-block metric. */
+        heap = (xiaotai_mem_stats_t){.total = 65536, .free = 16383, .largest_block = 0};
+        strips = 0;
+        lv_obj_invalidate(panels[0].screen);
+        ui_driver_step(display, ui_now_ms());
+        assert(!strips && ui_lvgl_busy(display));
+        heap.free = 16384;
+        ui_driver_step(display, ui_now_ms());
+        assert(strips == 40 && !ui_lvgl_busy(display));
+        heap = (xiaotai_mem_stats_t){0};
+    }
+#endif
     strips = 0;
     busy = 1;
     lv_obj_invalidate(panels[0].screen);

@@ -3,10 +3,3 @@ config XIAOTAI_COMPANION_START
     bool
     default y
     select XIAOTAI_UI_LVGL
-
-config XIAOTAI_UI_LVGL
-    bool
-
-config XIAOTAI_UI_PRESENT_TASK
-    bool "Overlap UI rendering with an async display presentation task"
-    default n
