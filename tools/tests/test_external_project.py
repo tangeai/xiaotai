@@ -238,7 +238,7 @@ class ExternalProject(unittest.TestCase):
             updater.write_bytes(b"\xe9")
             output = self.cli("build", self.directory, "--generate-only")
         made, = temporary.iterdir()
-        self.assertEqual(output.count(f"Output: {made}"), 1, output)
+        self.assertEqual(output.count(f"Output: {made.resolve()}"), 1, output)
         self.assertEqual((made / "project/factory/c6-updater.img").read_bytes(), b"\xe9")
 
     def test_linked_simulator_prunes_modules_and_ui(self):

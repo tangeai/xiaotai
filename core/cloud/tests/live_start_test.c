@@ -1337,6 +1337,19 @@ xiaotai_err_t __wrap_xiaotai_net_live_pump_get(xiaotai_live_pump_t *out)
     return XIAOTAI_OK;
 }
 
+#ifdef TEST_STABLE_VERSION
+xiaotai_err_t __real_xiaotai_live_register(const xiaotai_live_config_t *);
+xiaotai_err_t __wrap_xiaotai_live_register(const xiaotai_live_config_t *cfg)
+{
+#if defined(XIAOTAI_PRODUCT_RING_TIMEOUT_S) && XIAOTAI_PRODUCT_RING_TIMEOUT_S > 0
+    assert(cfg->ring_timeout_ms == XIAOTAI_PRODUCT_RING_TIMEOUT_S * 1000U);
+#else
+    assert(cfg->ring_timeout_ms == 30000U);
+#endif
+    return __real_xiaotai_live_register(cfg);
+}
+#endif
+
 xiaotai_err_t __real_xiaotai_live_business_install(xiaotai_live_snapshot_fn snapshot, const xiaotai_live_pump_t *pump);
 xiaotai_err_t __wrap_xiaotai_live_business_install(xiaotai_live_snapshot_fn snapshot, const xiaotai_live_pump_t *pump)
 {
@@ -3506,6 +3519,28 @@ static void test_issue_160_build_profile_fields_end_to_end_json(void)
 }
 
 #ifdef XIAOTAI_LIVE_OTA_BUILD
+static xiaotai_err_t panel_ota_query(xiaotai_ota_writer_caps_t *caps)
+{
+    *caps = (xiaotai_ota_writer_caps_t){.max_image_bytes = 8192, .max_chunk_bytes = 512};
+    return XIAOTAI_OK;
+}
+
+const xiaotai_ota_writer_t *__real_xiaotai_hal_ota_writer(void);
+const xiaotai_ota_writer_t *__wrap_xiaotai_hal_ota_writer(void)
+{
+    static xiaotai_ota_writer_t writer;
+    writer = *__real_xiaotai_hal_ota_writer();
+    writer.query = panel_ota_query;
+    return &writer;
+}
+
+static bool ota_ready(const xiaotai_ui_snapshot_t *snap)
+{
+    (void)snap;
+    xiaotai_ui_ota_snapshot_t ota = {.version = XIAOTAI_UI_OTA_SNAPSHOT_VERSION, .size = sizeof ota};
+    return !xiaotai_ui_ota_snapshot(&ota) && ota.current_build_number == XIAOTAI_LIVE_OTA_BUILD;
+}
+
 static bool video_view_ready(const xiaotai_ui_snapshot_t *snap)
 {
     xiaotai_ui_video_view_t video;
@@ -3514,6 +3549,11 @@ static bool video_view_ready(const xiaotai_ui_snapshot_t *snap)
     xiaotai_ui_settings_view_t settings;
     if (xiaotai_ui_settings_view(snap->settings_revision, &settings)) return false;
     assert(settings.supported_mask & (1U << XIAOTAI_UI_SETTING_AI_VISION));
+#ifdef XIAOTAI_PRODUCT_VOICE_CONTROL
+    assert(settings.voice_wake == XIAOTAI_PRODUCT_VOICE_CONTROL);
+#else
+    assert(settings.voice_wake == 1U);
+#endif
     if (g_prepare_needs & XIAOTAI_NEED_DISPLAY) {
         assert(video.down_mask && video.duplex_mask);
     } else {
@@ -3586,7 +3626,8 @@ static void test_panel_caps(uint32_t panel)
     assert(!xiaotai_live_start_last_error());
     assert(g_net_init_calls == 1 && g_console_init_calls == 1 && g_installed_display.poll == fake_poll);
     assert(!!g_installed_display.present == !!(panel & XIAOTAI_NEED_DISPLAY));
-    assert(atomic_load(&g_ota_probes) == (panel == (XIAOTAI_NEED_DISPLAY | XIAOTAI_NEED_TOUCH)));
+    assert(atomic_load(&g_ota_probes) == 1U);
+    assert(wait_snap(ota_ready, NULL, 1000U));
     assert(wait_snap(video_view_ready, NULL, 1000U));
     install_bound_identity();
     const uint8_t mac[] = {2, 3, 4, 5, 6, 7};

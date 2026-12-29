@@ -18,6 +18,15 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#if defined(XIAOTAI_PRODUCT_RING_TIMEOUT_S) && XIAOTAI_PRODUCT_RING_TIMEOUT_S > 0
+#define EXPECT_RING_S XIAOTAI_PRODUCT_RING_TIMEOUT_S
+#else
+#define EXPECT_RING_S 30
+#endif
+#define STRINGIFY_VALUE(x) #x
+#define STRINGIFY_RING(x) STRINGIFY_VALUE(x)
+#define EXPECT_TIMEOUT "\"calling_timeout_sec\":" STRINGIFY_RING(EXPECT_RING_S)
+
 typedef xiaotai_cloud_service_session Session;
 typedef xiaotai_cloud_service_access Access;
 typedef xiaotai_cloud_service_rtc_event Event;
@@ -169,7 +178,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
                 assert(early_to_free);
             }
             strcpy(http_voip_call, json);
-            assert(strstr(json, "\"calling_timeout_sec\":30"));
+            assert(strstr(json, EXPECT_TIMEOUT));
         }
         if (strstr(q->url, "/device/profile")) {
             assert(!strstr(json, "\"type\"") && !strstr(json, "\"build_number\":0"));
@@ -1080,7 +1089,8 @@ void __wrap_xiaotai_presence_stats(const xiaotai_presence_t *p, xiaotai_presence
 }
 static void heartbeat(Session *s, unsigned count)
 {
-    xiaotai_os_host_advance_us(31000000);
+    /* The first retry also needs the previous target guard to have expired. */
+    xiaotai_os_host_advance_us(count == 1 && EXPECT_RING_S > 30 ? (EXPECT_RING_S + 1) * 1000000LL : 31000000);
     for (unsigned i = 0; i < 3000; i++) {
         CS(online_stats) st;
         assert(!CS(online_snapshot)(s, &st));
@@ -1375,7 +1385,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     response = "{\"code\":200}";
     expected_profiles = "\"profiles\":{\"stream\":{\"up_audio_mt\":[\"alaw\"],\"audio_rate\":8000,\"audio_channels\":1,"
                         "\"up_audio_streamid\":10,\"down_audio_streamid\":14},\"call\":{},"
-                        "\"voip\":{\"up_video_mt\":\"h264\",\"down_video_mt\":\"none\",\"calling_timeout_sec\":30}}";
+                        "\"voip\":{\"up_video_mt\":\"h264\",\"down_video_mt\":\"none\"," EXPECT_TIMEOUT "}}";
     assert(!CS(profile)(s, &profile));
     profile.stream = (CS(profile_scene)){2, 2, 2, 3, 0};
     profile.call = (CS(profile_scene)){2, 2, 2, 0, 0};
@@ -1385,7 +1395,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
                         "\"down_audio_streamid\":14,\"up_video_streamid\":11},\"call\":{\"up_audio_mt\":[\"alaw\"],"
                         "\"down_audio_mt\":[\"alaw\"],\"audio_rate\":8000,\"audio_channels\":1},"
                         "\"voip\":{\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\",\"up_video_mt\":\"none\","
-                        "\"down_video_mt\":\"none\",\"audio_rate\":8000,\"audio_channels\":1,\"calling_timeout_sec\":30}}";
+                        "\"down_video_mt\":\"none\",\"audio_rate\":8000,\"audio_channels\":1," EXPECT_TIMEOUT "}}";
     assert(!CS(profile)(s, &profile));
     CS(profile_fields) withdraw = profile;
     withdraw.stream = withdraw.call = (CS(profile_scene)){2, 0, 0, 1, 1};
@@ -1584,7 +1594,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     early_ring = one;
     assert(!CS(voip_call)(s, &target, 2, 42));
     assert(strstr(http_voip_call, "\"wx_room_type\":\"video\"") &&
-           strstr(http_voip_call, "\"calling_timeout_sec\":30") &&
+           strstr(http_voip_call, EXPECT_TIMEOUT) &&
            strstr(http_voip_call, "\"wx_caller_camera_status\":0") &&
            strstr(http_voip_call, "\"wx_listener_camera_status\":0"));
     early_ring = NULL;
@@ -3074,7 +3084,7 @@ void cloud_extension_test(const char *only)
     }
     uint64_t before, after;
     assert(!CS(online_generation)(s, &before));
-    heartbeat(s, 1); /* advances monotonic time by 31 seconds */
+    heartbeat(s, 1);
     unsigned arrivals = wx_count;
     CS(voip_contact) retry = {.wx_user_openid = "fallback"};
     response = "{\"code\":200,\"data\":{}}";
@@ -3148,7 +3158,8 @@ void cloud_extension_test(const char *only)
     assert(!CS(voip_call)(s, &retry, 0, 56));
     message(online_client, false, late_ring);
     assert(wx_emitted == arrivals && !CS(voip_cancel)(s, 56));
-    /* Cache at 29s, replay at 30.1s. Only an exact HTTP ID can release it. */
+    /* Cache one second before expiry and replay 100 ms after it. */
+    const int64_t guard_us = EXPECT_RING_S * 1000000LL;
     char rejected_delayed[256] = {0};
     for (unsigned attempt = 57; attempt <= 59; ++attempt) {
         /* 57 uses overflow, 58 a target slot, 59 a matching server ID. */
@@ -3159,7 +3170,7 @@ void cloud_extension_test(const char *only)
                  "\"wx_user_openid\":\"fallback\",\"wx_room_id\":\"delayed-%u\",\"call_id\":\"cached-%u\","
                  "\"peer_id\":\"agent\",\"token\":\"access\"}}",
                  attempt, attempt);
-        xiaotai_os_host_advance_us(29000000);
+        xiaotai_os_host_advance_us(guard_us - 1000000);
         early_ring = online_client;
         cross_deadline = delayed;
         response = exact ? "{\"code\":200,\"data\":{\"call_id\":\"cached-59\"}}" : "{\"code\":200,\"data\":{}}";
@@ -3171,7 +3182,7 @@ void cloud_extension_test(const char *only)
             assert(wx.attempt == attempt && !CS(voip_access)(s, wx.ref, &incoming_access));
         } else {
             /* MQTT QoS 1 redelivery of the rejected frame and any other
-             * uncorrelated frame after the 30s window expires stay blocked. */
+             * uncorrelated frame after the window expires stay blocked. */
             message(online_client, false, delayed);
             char uncached[256];
             snprintf(uncached, sizeof uncached,
@@ -3185,7 +3196,7 @@ void cloud_extension_test(const char *only)
         assert(wx_emitted == arrivals);
         assert(!CS(voip_cancel)(s, attempt));
     }
-    /* After the 30s guard expires, a rejected ambiguous ring stays blocked by
+    /* After the guard expires, a rejected ambiguous ring stays blocked by
      * the ring buffer while a normal unambiguous call still binds by target. */
     response = "{\"code\":200,\"data\":{}}";
     assert(!CS(voip_call)(s, &retry, 0, 60));
@@ -3216,7 +3227,7 @@ void cloud_extension_test(const char *only)
         response = "{\"code\":200,\"data\":{}}";
         assert(!CS(voip_call)(s, &retry, 0, base));
         assert(!CS(voip_cancel)(s, base));
-        xiaotai_os_host_advance_us(29000000);
+        xiaotai_os_host_advance_us(guard_us - 1000000);
         early_ring = online_client;
         cross_deadline = stale;
         response = reply_b;
@@ -3288,7 +3299,7 @@ void cloud_extension_test(const char *only)
         message(online_client, false, newer);
         assert(wx_emitted == arrivals);
     }
-    xiaotai_os_host_advance_us(31000000);
+    xiaotai_os_host_advance_us(guard_us + 1000000);
     FILE *errors = tmpfile();
     int saved_err = dup(STDERR_FILENO);
     assert(errors && saved_err >= 0 && dup2(fileno(errors), STDERR_FILENO) >= 0);
@@ -3344,7 +3355,7 @@ void cloud_extension_test(const char *only)
             "\"wx_call_id\":\"peer-b\",\"wx_room_id\":\"peer-valid\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
     wait_count(&wx_count, ++arrivals);
     assert(wx.attempt == 76 && !CS(voip_cancel)(s, 76));
-    xiaotai_os_host_advance_us(31000000);
+    xiaotai_os_host_advance_us(guard_us + 1000000);
     const char *optional[] = {"\"wx_from\":\"fixture\",", "\"wx_call_id\":\"match-1\",", "null", "123", "true",
         "\"0123456789012345678901234567890123456789012345678901234567890123456789\""};
     for (unsigned i = 0; i < sizeof optional / sizeof *optional; ++i) {
@@ -3430,10 +3441,10 @@ void cloud_extension_test(const char *only)
             "\"wx_call_id\":\"active-b\",\"wx_room_id\":\"valid-b\",\"peer_id\":\"agent\",\"token\":\"access\"}}");
     wait_count(&wx_count, ++arrivals);
     assert(wx.attempt == 91 && !CS(voip_cancel)(s, 91));
-    xiaotai_os_host_advance_us(31000000);
+    xiaotai_os_host_advance_us(guard_us + 1000000);
     /* 1. Concurrent MQTT cancel during replay & under held signal_lock: must queue
      * cleanly, never return failure/drop, never invoke event_emit under lock, and
-     * activate the 30s ambiguous guard. */
+     * activate the ambiguous guard. */
     voip_lock_check_session = s;
     {
         char early_stale[2602];
@@ -3476,7 +3487,7 @@ void cloud_extension_test(const char *only)
         wait_count(&wx_count, ++arrivals);
         assert(wx.attempt == 93 && !CS(voip_cancel)(s, 93));
     }
-    xiaotai_os_host_advance_us(31000000);
+    xiaotai_os_host_advance_us(guard_us + 1000000);
     {
         response = "{\"code\":200,\"data\":{\"call_id\":\"lock-a\"}}";
         assert(!CS(voip_call)(s, &retry, 0, 94));
@@ -3504,7 +3515,7 @@ void cloud_extension_test(const char *only)
         wait_count(&wx_count, ++arrivals);
         assert(wx.attempt == 95 && !CS(voip_cancel)(s, 95));
     }
-    xiaotai_os_host_advance_us(31000000);
+    xiaotai_os_host_advance_us(guard_us + 1000000);
     /* 2. 2.1 real-packet compatibility: HTTP omits data.call_id, MQTT carries native
      * wx_call_id + local wx_from without wx_user_openid. Allowed when unambiguous and
      * unretired; strictly rejected when cancelled, contradictory openid, or ambiguous. */
@@ -3536,7 +3547,7 @@ void cloud_extension_test(const char *only)
             "\"peer_id\":\"agent\",\"token\":\"access\"}}");
     assert(wx_emitted == arrivals && !CS(voip_cancel)(s, 98));
     /* HTTP has no ID. A cancel arriving at replay must see the newly bound ID. */
-    xiaotai_os_host_advance_us(31000000);
+    xiaotai_os_host_advance_us(guard_us + 1000000);
     ConcurrentSignal race = {
         .session = s,
         .frame = "{\"channel\":\"wx\",\"type\":\"call_cancel\",\"payload\":{\"wx_call_id\":\"race\"}}",
@@ -3620,11 +3631,11 @@ void cloud_extension_test(const char *only)
     cross_deadline = second_ring = NULL;
 
     /* Legacy business success, followed by the two observed MQTT frame lengths. */
-    xiaotai_os_host_advance_us(31000000);
+    xiaotai_os_host_advance_us(guard_us + 1000000);
     for (unsigned i = 0; i < 2; ++i) {
         response = i ? "{\"code\":0,\"data\":{}}" : "{\"code\":0,\"data\":{\"call_id\":\"legacy-0\"}}";
         assert(!CS(voip_call)(s, &retry, i, 109 + i));
-        assert(strstr(http_voip_call, "\"calling_timeout_sec\":30"));
+        assert(strstr(http_voip_call, EXPECT_TIMEOUT));
         if (i == 0) {
             assert(strstr(http_voip_call, "\"wx_room_type\":\"voice\"") &&
                    strstr(http_voip_call, "\"wx_caller_camera_status\":1") &&

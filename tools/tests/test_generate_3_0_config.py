@@ -183,7 +183,7 @@ class PlatformConfigTests(unittest.TestCase):
         product["optional_features"] = []
         with mock.patch.dict(gen.CONFIG_PLUGINS, {"esp-idf": plugin}), \
                 mock.patch.object(gen, "read_json", side_effect=[gen.read_json(P4_BOARD), product]):
-            files = gen.render(REPO, P4_BOARD, REPO / "products/doorbell/product.json")
+            files = gen.render(REPO, P4_BOARD, REPO / "external/doorbell/product.json")
         plugin.validate.assert_called_once()
         plugin.render.assert_called_once()
         self.assertIn("camera", plugin.validate.call_args.args[1]["wiring"]["devices"])
@@ -229,7 +229,9 @@ class PlatformProjectTests(unittest.TestCase):
         with mock.patch.dict(platforms.PROJECT_PLUGINS, clear=True), tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
             with self.assertRaisesRegex(gen.ConfigError, "esp-idf"):
-                stage(P4_BOARD, REPO / "products/doorbell/product.json", out, None)
+                product = Path(tmp) / "product.json"
+                product.write_bytes((REPO / "products/doorbell/product.json").read_bytes())
+                stage(P4_BOARD, product, out, None)
             self.assertFalse(out.exists())
             # The shared application does not use standalone device pruning.
             self.assertIn("xiaotai_board_gen.c", gen.render(REPO, P4_BOARD, P4_PRODUCT))
@@ -284,7 +286,7 @@ class PlatformBudgetTests(unittest.TestCase):
         with mock.patch.dict(platforms.BUDGET_PLUGINS, {"esp-idf": charge}), \
                 mock.patch.object(gen, "read_json", side_effect=[gen.read_json(P4_BOARD), product]), \
                 self.assertRaises(gen.BudgetError) as failure:
-            gen.render(REPO, P4_BOARD, product_path, tirtc=True)
+            gen.render(REPO, P4_BOARD, REPO / "external/doorbell/product.json", tirtc=True)
         error, = failure.exception.errors
         self.assertEqual(error["path"], "/resources/flash_bytes")
         self.assertIn("fixture=", error["message"])
@@ -368,6 +370,53 @@ class UiRoutingTests(unittest.TestCase):
                                       ("FEATURE_AI_TALK", 1), ("FEATURE_CALL", 1)):
                     self.assertIn(f"set(XIAOTAI_{key} {expected})", cmake)
                     self.assertRegex(header, rf"(?m)^#define XIAOTAI_{key}\s+{expected}$")
+
+    def test_registered_headless_board_keeps_live_dependencies(self):
+        board = gen.read_json(C3_BOARD)
+        board["capabilities"].remove("display")
+        del board["peripherals"]["display"], board["wiring"]["devices"]["display"]
+        for product in (P4_PRODUCT, REPO / "products/doorbell/product.json"):
+            with self.subTest(product=product), mock.patch.object(
+                    gen, "read_json", side_effect=[board, gen.read_json(product)]):
+                files = gen.render(REPO, C3_BOARD, product)
+                cmake = files[gen.CMAKE_NAME].decode()
+                self.assertIn('set(XIAOTAI_UI_STACK "none")', cmake)
+                self.assertNotIn("XIAOTAI_SHARED_COMPONENTS", cmake)
+                components = re.search(r"set\(XIAOTAI_COMPONENTS\n([^)]*)\)", cmake).group(1).split()
+                # The shared entry links the status provider even without a display sink.
+                self.assertLessEqual({"xiaotai_esp_app", "xiaotai_status_panel", "xiaotai_net",
+                                      "xiaotai_cloud", "xiaotai_api", "xiaotai_media", "xiaotai_call",
+                                      "xiaotai_ai_chat", "xiaotai_intercom"}, set(components))
+                self.assertNotIn("xiaotai_home.c", files)
+
+    @unittest.skipUnless(os.name == "posix", "host assembly tests require POSIX")
+    def test_product_defaults_reach_compiled_sources(self):
+        doorbell = REPO / "products/doorbell/product.json"
+        for path, voice, ring in ((P4_PRODUCT, True, 30), (doorbell, False, 60)):
+            with self.subTest(product=path), tempfile.TemporaryDirectory() as tmp:
+                product = gen.read_json(path)
+                if path == doorbell:
+                    product["interaction"]["voice_control"] = voice
+                    product["arbitration"]["ring_timeout_s"] = ring
+                with mock.patch.object(gen, "read_json", side_effect=[gen.read_json(SZPI_BOARD), product]):
+                    files = gen.render(REPO, SZPI_BOARD, path)
+                config = Path(tmp) / gen.CMAKE_NAME
+                config.write_bytes(files[gen.CMAKE_NAME])
+                for key, value in (("VOICE_CONTROL", int(voice)), ("RING_TIMEOUT_S", ring)):
+                    self.assertIn(f"XIAOTAI_PRODUCT_{key}={value}", config.read_text())
+                    self.assertRegex(files[gen.HEADER_NAME].decode(), rf"XIAOTAI_PRODUCT_{key}\s+{value}\b")
+                build_dir = Path(tmp) / "build"
+                generator = ["-G", "Ninja"] if shutil.which("ninja") and not os.getenv("CMAKE_GENERATOR") else []
+                for command in (
+                    ["cmake", "-S", REPO / "tests/host", "-B", build_dir, *generator,
+                     f"-DCMAKE_PROJECT_INCLUDE={config}", "-DXIAOTAI_HOST_SANITIZE=ON"],
+                    ["cmake", "--build", build_dir, "--parallel", "4", "--target",
+                     "cloud_live_start_ota_profile", "core_call", "cloud_service"],
+                    ["ctest", "--test-dir", build_dir, "--output-on-failure", "--no-tests=error",
+                     "-R", "^(cloud_live_start_panel_caps|core_call|cloud_service)$"],
+                ):
+                    result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    self.assertEqual(result.returncode, 0, result.stdout[-4000:])
 
     def test_product_can_disable_full_ui_on_the_same_display(self):
         # Keep the live project path. External product paths select the standalone home.
@@ -2198,6 +2247,10 @@ class Negatives(unittest.TestCase):
         data.update(fields)
         return data
 
+    def test_ring_timeout_must_fit_millisecond_timer(self):
+        product = self.changed(HOST_PRODUCT, arbitration={"ring_timeout_s": 4294968})
+        self.assertIn("ring_timeout_s", self.rejected(product=product))
+
     def test_positive_generate_then_check(self):
         self.assertEqual(gen.run(self.root, self.board, self.product, self.out, check=False), [])
         self.assertEqual(gen.run(self.root, self.board, self.product, self.out, check=True), [])
@@ -2359,7 +2412,8 @@ class Negatives(unittest.TestCase):
         gen.run(self.root, self.board, self.product, self.out, check=False)
         self.write(HOST_BOARD, self.changed(HOST_PRODUCT, arbitration={"policy": "phone", "ring_timeout_s": 45}))
         drift = gen.run(self.root, self.board, self.product, self.out, check=True)
-        self.assertEqual([item.split(":")[0].rsplit("/", 1)[-1] for item in drift], [gen.HEADER_NAME])
+        self.assertEqual([item.split(":")[0].rsplit("/", 1)[-1] for item in drift],
+                         [gen.HEADER_NAME, gen.CMAKE_NAME])
 
     def test_crlf_checkout_counts_as_drift(self):
         """生成文件按字节比：被检出成 CRLF 也算不一致（.gitattributes 把它们钉成 LF）。"""

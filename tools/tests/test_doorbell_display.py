@@ -19,10 +19,15 @@ class DoorbellDisplay(unittest.TestCase):
             if board["schema_version"] != 2 or "display" not in board["capabilities"]:
                 continue
             with self.subTest(board=board["id"]), tempfile.TemporaryDirectory() as tmp:
-                files = render(ROOT, path, ROOT / "products/doorbell/product.json")
+                product = ROOT / "products/doorbell/product.json"
+                files = render(ROOT, path, product)
+                self.assertNotIn("xiaotai_home.c", files)
                 if board["platform"] != "esp-idf":
-                    self.assertNotIn("xiaotai_home.c", files)
                     continue
+                self.assertIn(b"xiaotai_esp_app", files["xiaotai_3_0.cmake"])
+                external = Path(tmp) / "product.json"
+                external.write_bytes(product.read_bytes())
+                files = render(ROOT, path, external)
                 for name, data in files.items():
                     (Path(tmp) / name).write_bytes(data)
                 spec = board["wiring"]["devices"]["display"]

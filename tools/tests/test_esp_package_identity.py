@@ -216,7 +216,7 @@ class GeneratedEspValidation(unittest.TestCase):
         subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
                         "-c", "core.autocrlf=false", *args], cwd=self.root, check=True)
 
-    def fixture(self, chip="esp32c3", version="3.0.1", folder=None, *, internal=False, standalone=False,
+    def fixture(self, chip="esp32c3", version="3.0.1", folder=None, *, internal=False, doorbell=False,
                 updater=False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -228,7 +228,7 @@ class GeneratedEspValidation(unittest.TestCase):
         self.project = self.out / "project"
         self.receipt = self.build / builder.RECEIPT
         self.desc = self.build / "project_description.json"
-        self.product = self.root / ("products/doorbell/product.json" if standalone else builder.gen.COMPANION)
+        self.product = self.root / ("products/doorbell/product.json" if doorbell else builder.gen.COMPANION)
         self.header = self.project / "generated/xiaotai_product_config.h"
         self.table = self.build / "partition_table/partition-table.bin"
         self.app = self.build / "xiaotai_app.bin"
@@ -246,13 +246,7 @@ class GeneratedEspValidation(unittest.TestCase):
         product = json.loads(self.product.read_bytes())
         (self.root / "VERSION").write_bytes((version + "\n").encode())
         csv = self.project / "partitions.csv"
-        if standalone:
-            for name in ("sdkconfig.defaults", "main/idf_component.yml"):
-                stage = self.project / name
-                stage.parent.mkdir(exist_ok=True)
-                shutil.copyfile(self.copy(Path("firmware/esp-idf") / builder.PROFILES[chip] / name), stage)
-            product_build.configure(self.project, self.selected.data)
-        elif not product_build.write_declared_partitions(self.project, self.selected.data):
+        if not product_build.write_declared_partitions(self.project, self.selected.data):
             profile = self.copy(Path("firmware/esp-idf") / builder.PROFILES[chip] / "partitions.csv")
             shutil.copyfile(profile, csv)
         self.git("init", "-q")
@@ -432,7 +426,7 @@ class GeneratedEspValidation(unittest.TestCase):
         self.assertIn("--build-dir", log.getvalue())
 
     def test_isolated_output_does_not_mask_new_source(self):
-        self.fixture("esp32p4", internal=True, standalone=True)
+        self.fixture("esp32p4", internal=True, doorbell=True)
         extra = self.project / "local.cmake"
         extra.touch()
         self.cli("--product", str(self.product), error="dirty")

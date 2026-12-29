@@ -914,7 +914,7 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
     const int listener_camera_status = !receives_video(dir);
     xiaotai_json_put_string(&w, "wx_room_type", dir ? "video" : "voice");
     xiaotai_json_put_int(&w, "wx_version_type", 0);
-    xiaotai_json_put_int(&w, "calling_timeout_sec", 30);
+    xiaotai_json_put_int(&w, "calling_timeout_sec", CLOUD_RING_TIMEOUT_S);
     xiaotai_json_put_int(&w, "wx_caller_camera_status", caller_camera_status);
     xiaotai_json_put_int(&w, "wx_listener_camera_status", listener_camera_status);
     xiaotai_json_object_end(&w);
@@ -1066,7 +1066,7 @@ xiaotai_err_t xiaotai_cloud_service_voip_call_by_ref(Session *s, xiaotai_cloud_s
 static void remember_cancel(Session *s, const char *openid)
 {
     const int64_t now = xiaotai_time_us();
-    const int64_t until = now + 30000000LL;
+    const int64_t until = now + CLOUD_RING_TIMEOUT_S * 1000000LL;
     PendingCancel *slot = NULL;
     for (size_t i = 0; i < sizeof s->data->ambiguous / sizeof s->data->ambiguous[0]; ++i) {
         PendingCancel *p = &s->data->ambiguous[i];

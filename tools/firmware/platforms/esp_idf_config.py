@@ -302,7 +302,8 @@ def board_title(board):
 
 
 def shared_components(caps, network):
-    return ("xiaotai_esp_app",) if "display" in caps and network else ()
+    # The live entry links the status provider for key input even without a screen.
+    return ("xiaotai_status_panel", "xiaotai_esp_app") if network else ()
 
 
 def standalone_requires(selected):

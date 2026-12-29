@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 xiaotai_host_test(core_call SOURCES call_test.c LINK xiaotai_call xiaotai_signaling)
+target_link_options(core_call PRIVATE LINKER:--wrap=xiaotai_timer_start)
 
 xiaotai_host_test(core_cloud_link_wake SOURCES cloud_link_wake_test.c cloud_stub.c
     INCLUDE ../src LINK xiaotai_call xiaotai_identity TIMEOUT 15)
