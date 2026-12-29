@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "lvgl.h"
+#include "xiaotai/hw_ctrl_types.h"
 #include "xiaotai/ui_contract.h"
 
 #ifdef __cplusplus
@@ -152,6 +153,17 @@ bool lua_ui_is_news(const xiaotai_ui_snapshot_t *then, const xiaotai_ui_snapshot
 typedef enum { LUA_UI_KEY_TAP, LUA_UI_KEY_DOUBLE, LUA_UI_KEY_LONG, LUA_UI_KEY_PRESS, LUA_UI_KEY_RELEASE } lua_ui_key_event_t;
 /* Physical key by the local user. A long main key is never delivered. */
 void lua_ui_key(lua_ui_t *ui, lua_ui_key_t key, lua_ui_key_event_t event);
+
+/* LVGL task only. Query the mounted script before opting into delivery.
+ * The injected callback takes a lua_ui_t as ctx and borrows a validated
+ * current event for one synchronous call under the callback budget.
+ * Remote input never grants a local gesture. True only for an explicit,
+ * valid hw_control(ui, cmd) reply, correlated with the original command.
+ * Otherwise (including paused, busy, absent or failed script) zero a
+ * non-NULL reply and let the host acknowledge receipt. The host rechecks
+ * generation and sends once on a worker. */
+bool lua_ui_has_hw_control(const lua_ui_t *ui);
+bool lua_ui_hw_control(void *ctx, const xiaotai_hw_ctrl_cmd_t *cmd, xiaotai_hw_ctrl_ack_t *reply);
 
 /* Freeze timers and animations and end a press in progress. Pages stay as they
  * are, also one that is half built: it is finished after resuming. An open

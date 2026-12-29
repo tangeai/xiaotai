@@ -11,3 +11,13 @@ if(NOT APPLE)
     xiaotai_host_test(lua_ui_turn SOURCES lua_ui_turn_test.c kit.c LINK xiaotai_lua_ui TIMEOUT 120)
     target_link_options(lua_ui_turn PRIVATE "LINKER:--wrap=lv_obj_create,--wrap=lv_timer_create,--wrap=lv_obj_class_create_obj,--wrap=lv_label_set_text,--wrap=lv_obj_update_layout,--wrap=lv_anim_timeline_create,--wrap=lv_image_decoder_create")
 endif()
+
+set(hw_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+    "-I${CMAKE_CURRENT_SOURCE_DIR}/../include" "-I${XIAOTAI_ROOT}/common/framework/include"
+    "-I${XIAOTAI_ROOT}/port/include" -isystem "$<TARGET_PROPERTY:lvgl,SOURCE_DIR>" -DLV_CONF_SKIP
+    "${CMAKE_CURRENT_SOURCE_DIR}/hw_control_contract_test.c")
+add_test(NAME lua_ui_hw_contract_c11 COMMAND ${CMAKE_C_COMPILER} -std=c11 ${hw_contract_flags})
+foreach(std IN ITEMS 17 20)
+    add_test(NAME lua_ui_hw_contract_cpp${std}
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++${std} -x c++ ${hw_contract_flags})
+endforeach()

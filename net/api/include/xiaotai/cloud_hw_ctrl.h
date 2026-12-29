@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "xiaotai/hw_ctrl_types.h"
 #include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
@@ -18,68 +19,11 @@ typedef struct xiaotai_cloud_service_session xiaotai_cloud_service_session;
 #define XIAOTAI_HW_CTRL_ACK_ID 0x18005U
 #define XIAOTAI_HW_CTRL_ACK_JSON_MAX 4096U /* 线上字节数，不含 NUL */
 
-/* 字符按 Unicode 标量计。下列 CAP 为 UTF-8 数组容量，含末尾 NUL。
- * 拒绝嵌入 NUL、非法 UTF-8 及超限内容，不截断。 */
-#define XIAOTAI_HW_CTRL_FIELD_CHARS_MAX 32U
-#define XIAOTAI_HW_CTRL_MESSAGE_CHARS_MAX 160U
-#define XIAOTAI_HW_CTRL_CONTROL_CAP 16U
-#define XIAOTAI_HW_CTRL_FIELD_CAP (4U * XIAOTAI_HW_CTRL_FIELD_CHARS_MAX + 1U)
-#define XIAOTAI_HW_CTRL_VALUE_CAP 65U
-#define XIAOTAI_HW_CTRL_REQ_ID_CAP 65U
-#define XIAOTAI_HW_CTRL_MESSAGE_CAP (4U * XIAOTAI_HW_CTRL_MESSAGE_CHARS_MAX + 1U)
-
-typedef enum {
-    XIAOTAI_HW_CTRL_SLOT_UNKNOWN = 0,
-    XIAOTAI_HW_CTRL_SLOT_DPAD_UP,
-    XIAOTAI_HW_CTRL_SLOT_DPAD_RIGHT,
-    XIAOTAI_HW_CTRL_SLOT_DPAD_DOWN,
-    XIAOTAI_HW_CTRL_SLOT_DPAD_LEFT,
-    XIAOTAI_HW_CTRL_SLOT_CENTER,
-    XIAOTAI_HW_CTRL_SLOT_K1,
-    XIAOTAI_HW_CTRL_SLOT_K2,
-    XIAOTAI_HW_CTRL_SLOT_K3,
-    XIAOTAI_HW_CTRL_SLOT_K4,
-    XIAOTAI_HW_CTRL_SLOT_K5,
-    XIAOTAI_HW_CTRL_SLOT_K6,
-    XIAOTAI_HW_CTRL_SLOT_K7
-} xiaotai_hw_ctrl_slot_t;
-
-typedef enum {
-    XIAOTAI_HW_CTRL_ACTION_UNKNOWN = 0,
-    XIAOTAI_HW_CTRL_ACTION_CLICK,
-    XIAOTAI_HW_CTRL_ACTION_HOLD_START,
-    XIAOTAI_HW_CTRL_ACTION_HOLD_PING,
-    XIAOTAI_HW_CTRL_ACTION_HOLD_STOP
-} xiaotai_hw_ctrl_action_t;
-
 /* 事件载荷为 xiaotai_hw_ctrl_cmd_t。只在当前 RTC 代 CONNECTED 至 ENDED 之间按接收
  * 顺序投递，与 AI_TALK 无关。订阅者须过滤迟到代次，普通订阅不接管回执。
  * ④a 在非实时路径逐包 DEBUG 记录七字段及连接代次，含每 250 ms 的 hold_ping，
  * 不限频、不合并。非法包丢弃并 WARN。日志只含安全字段，不输出凭证或原包。 */
 #define XIAOTAI_EVENT_CLOUD_SERVICE_RTC_HW_CTRL "cloud.service.rtc.hw_ctrl"
-
-/* 两种结构均从全零初始化，零代次无效，UNKNOWN 不投递。 */
-typedef struct {
-    uint64_t generation; /* 本地连接代次，不上行 */
-    xiaotai_hw_ctrl_slot_t slot;
-    xiaotai_hw_ctrl_action_t action;
-    char control[XIAOTAI_HW_CTRL_CONTROL_CAP]; /* 与 slot 对应的小写槽位名 */
-    char field[XIAOTAI_HW_CTRL_FIELD_CAP];     /* 1 至 32 字符 */
-    char value[XIAOTAI_HW_CTRL_VALUE_CAP];     /* hold_stop 由发送端填入停止值，默认 "stop" */
-    char req_id[XIAOTAI_HW_CTRL_REQ_ID_CAP];
-    uint64_t seq;   /* 客户端递增序号 */
-    uint64_t ts_ms; /* ts，客户端 Unix 毫秒 */
-} xiaotai_hw_ctrl_cmd_t;
-
-/* generation、control、req_id 均复制自同一条命令。 */
-typedef struct {
-    uint64_t generation;
-    char control[XIAOTAI_HW_CTRL_CONTROL_CAP];
-    char req_id[XIAOTAI_HW_CTRL_REQ_ID_CAP];
-    bool active;
-    bool ok;
-    char message[XIAOTAI_HW_CTRL_MESSAGE_CAP]; /* 空串省略，最多 160 字符 */
-} xiaotai_hw_ctrl_ack_t;
 
 /* [any] 两个纯编解码接口均同步、非阻塞，无 I/O。输入借至返回，读写区不重叠。
  * 空指针或零代次返回 INVALID_ARG，长度超限返回 INVALID_SIZE，分配失败 NO_MEM。
