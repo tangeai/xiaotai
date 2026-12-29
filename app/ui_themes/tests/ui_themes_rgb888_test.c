@@ -32,6 +32,9 @@ typedef struct {
     xiaotai_ui_surface_pixel_format_t pixel_format;
     xiaotai_mutex_t lock;
     uint8_t *rgb888; /* packed width * height * 3 */
+    bool check_clock;
+    char clock_text[6];
+    lv_area_t clock_box;
     atomic_bool check_settings, check_incoming_call, watch_ring;
     atomic_uint settings_seen, incoming_call_checked, ringing_frames;
     atomic_int incoming_card_height;
@@ -196,6 +199,20 @@ static void slow_frame(lv_event_t *event)
     xiaotai_delay_ms(80);
 }
 
+static void capture_clock(capture_surface_t *s, lv_obj_t *obj)
+{
+    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return;
+    if (lv_obj_check_type(obj, &lv_label_class)) {
+        const char *text = lv_label_get_text(obj);
+        if (strlen(text) == 5 && text[2] == ':') {
+            memcpy(s->clock_text, text, sizeof(s->clock_text));
+            lv_obj_get_coords(obj, &s->clock_box);
+        }
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); ++i)
+        capture_clock(s, lv_obj_get_child(obj, i));
+}
+
 static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
                         const xiaotai_ui_surface_buffer_t *src)
 {
@@ -215,6 +232,7 @@ static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
         atomic_fetch_add(&s->incoming_call_checked, 1U);
 
     (void)xiaotai_mutex_lock(&s->lock, XIAOTAI_WAIT_FOREVER);
+    if (s->check_clock) capture_clock(s, lv_screen_active());
     if (s->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_RGB565) {
         const uint8_t *rows = src->pixels;
         for (uint16_t y = 0; y < rect->height; ++y) {
@@ -329,6 +347,66 @@ static void show_and_settle(capture_surface_t *surf, const xiaotai_view_t *view,
     assert(atomic_load(&surf->out_of_bounds) == 0U);
 }
 
+/* Wait for the periodic sample without posting another view or waking the UI.
+ * Fence the last strip before hashing only the label, not the animated face. */
+static uint32_t wait_home_clock(capture_surface_t *s, const char *expected)
+{
+    const int64_t deadline = xiaotai_time_us() + 3000000;
+    for (;;) {
+        (void)xiaotai_mutex_lock(&s->lock, XIAOTAI_WAIT_FOREVER);
+        const bool matched = !strcmp(s->clock_text, expected);
+        if (!matched && xiaotai_time_us() >= deadline) {
+            fprintf(stderr, "home clock: expected %s, got %s\n", expected, s->clock_text);
+            assert(matched);
+        }
+        xiaotai_mutex_unlock(&s->lock);
+        if (matched) break;
+        xiaotai_delay_ms(10);
+    }
+    xiaotai_ui_control_t controls[16];
+    size_t count = 0;
+    assert(xiaotai_ui_controls(0, controls, 16, &count, 5000U) == XIAOTAI_OK);
+    (void)xiaotai_mutex_lock(&s->lock, XIAOTAI_WAIT_FOREVER);
+    const lv_area_t box = s->clock_box;
+    assert(box.x1 >= 0 && box.x2 < s->width && box.y1 >= 0 && box.y2 < s->height / 5);
+    uint32_t hash = UINT32_C(2166136261);
+    for (int y = box.y1; y <= box.y2; ++y) {
+        const uint8_t *row = s->rgb888 + ((size_t)y * s->width + box.x1) * 3U;
+        for (int i = 0; i < lv_area_get_width(&box) * 3; ++i)
+            hash = (hash ^ row[i]) * UINT32_C(16777619);
+    }
+    xiaotai_mutex_unlock(&s->lock);
+    return hash;
+}
+
+static void verify_home_clock(capture_surface_t *s)
+{
+    xiaotai_ui_info_t info;
+    assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
+    const uint32_t shown = info.shown;
+    assert(!xiaotai_clock_synced());
+    wait_home_clock(s, "--:--");
+    const int64_t epoch = 1767270845000LL; /* 12:34 UTC, display at UTC+8 */
+    assert(xiaotai_clock_set_unix_ms(epoch) == XIAOTAI_OK);
+    const uint32_t first = wait_home_clock(s, "20:34");
+    assert(xiaotai_clock_set_unix_ms(epoch + 60000) == XIAOTAI_OK);
+    assert(wait_home_clock(s, "20:35") != first);
+    assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK && info.shown == shown);
+
+    xiaotai_view_t overlay = {.kind = XIAOTAI_VIEW_NOTICE, .layer = XIAOTAI_LAYER_OVERLAY,
+                              .id = "cover", .title = "Notice"};
+    show_and_settle(s, &overlay, true);
+    assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK && !strcmp(info.overlay, overlay.id));
+    assert(xiaotai_clock_set_unix_ms(epoch + 120000) == XIAOTAI_OK);
+    overlay.flags = XIAOTAI_VIEW_DISMISS;
+    show_and_settle(s, &overlay, true);
+    assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK && !info.overlay[0] && !strcmp(info.page, "home"));
+    wait_home_clock(s, "20:36");
+    (void)xiaotai_mutex_lock(&s->lock, XIAOTAI_WAIT_FOREVER);
+    s->check_clock = false;
+    xiaotai_mutex_unlock(&s->lock);
+}
+
 static xiaotai_err_t register_all_themes(void)
 {
     assert(xiaotai_engine_theme_lcd320_init() == XIAOTAI_OK);
@@ -350,6 +428,7 @@ static void verify_resolution(uint16_t width, uint16_t height,
         .width = width,
         .height = height,
         .pixel_format = pixel_format,
+        .check_clock = width == 320 && height == 240,
     };
     assert(xiaotai_mutex_init(&surf.lock) == XIAOTAI_OK);
     surf.rgb888 = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, (size_t)width * height, 3U);
@@ -462,6 +541,7 @@ static void verify_resolution(uint16_t width, uint16_t height,
     unsigned hash_changes = 0;
     for (size_t i = 0; i < sizeof(views) / sizeof(views[0]); ++i) {
         show_and_settle(&surf, &views[i], lvgl_theme);
+        if (i == 0 && surf.check_clock) verify_home_clock(&surf);
 
         (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
         const rgb888_metrics_t m = analyze_rgb888(surf.rgb888, width, height);
@@ -780,7 +860,6 @@ int main(void)
 {
     static const char *const servers[] = {"clock.fixture.invalid"};
     assert(xiaotai_clock_init(&(xiaotai_clock_config_t){.servers = servers, .server_count = 1}) == XIAOTAI_OK);
-    assert(xiaotai_clock_set_unix_ms(1767270845000LL) == XIAOTAI_OK);
     xiaotai_ui_set_tz_offset_min(480);
 
     verify_resolution(320, 240, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD320_NAME, true);
