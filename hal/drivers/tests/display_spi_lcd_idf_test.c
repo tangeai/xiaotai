@@ -62,6 +62,7 @@ static struct {
     unsigned panel_resets, fail_reset_at;
     bool fail_ext_cs;
     bool fail_touch, fail_remove, fail_io_del, fail_reset_high;
+    uint8_t touch_frame[7];
     unsigned adds, reads, removes, warnings;
     bool fail_light;
     bool fail_dma;
@@ -296,7 +297,12 @@ xiaotai_err_t xiaotai_i2c_bus_esp_transmit_receive(xiaotai_i2c_bus_t *bus, void 
     assert((uintptr_t)dev == 0x4001u && tx_size == 1 && timeout_ms > 0);
     ++s_hw.reads;
     if (s_hw.fail_touch && tx[0] == 0xa8) return XIAOTAI_ERR_TIMEOUT;
-    memset(rx, 0x11, rx_size);
+    if (tx[0] == 0x02) {
+        assert(rx_size == sizeof(s_hw.touch_frame));
+        memcpy(rx, s_hw.touch_frame, rx_size);
+    } else {
+        memset(rx, 0x11, rx_size);
+    }
     return XIAOTAI_OK;
 }
 
@@ -728,6 +734,10 @@ static void test_ili9342c_degraded_bind(void)
 static const xiaotai_display_t *new_touch_panel(void)
 {
     xiaotai_display_spi_lcd_config_t cfg = base_config();
+    cfg.native_width = 320;
+    cfg.native_height = 480;
+    cfg.touch_mirror_y = true;
+    cfg.touch_swap_xy = true;
     cfg.cs_pin = 23;
     cfg.backlight_pin = 28;
     cfg.backlight_hz = 5000;
@@ -737,6 +747,81 @@ static const xiaotai_display_t *new_touch_panel(void)
     assert(xiaotai_display_st7796_create(&cfg, &d) == XIAOTAI_OK);
     assert(d->open_bound && d->read_touch);
     return d;
+}
+
+static void set_contact(uint16_t x, uint16_t y)
+{
+    s_hw.touch_frame[0] = 1;
+    s_hw.touch_frame[1] = (uint8_t)(x >> 8);
+    s_hw.touch_frame[2] = (uint8_t)x;
+    s_hw.touch_frame[3] = (uint8_t)(y >> 8);
+    s_hw.touch_frame[4] = (uint8_t)y;
+}
+
+static void expect_contact(const xiaotai_display_t *d, uint16_t x, uint16_t y, uint16_t out_x, uint16_t out_y)
+{
+    set_contact(x, y);
+    size_t count = 0;
+    xiaotai_touch_point_t pt;
+    assert(d->read_touch(d->self, &pt, 1, &count) == XIAOTAI_OK && count == 1);
+    assert(pt.x == out_x && pt.y == out_y);
+}
+
+static void expect_bad_contact(const xiaotai_display_t *d, uint16_t x, uint16_t y)
+{
+    set_contact(x, y);
+    size_t count = 1;
+    xiaotai_touch_point_t pt = {.x = 42, .y = 73};
+    /* Mid-press, OK with zero points would commit a release, not cancel. */
+    assert(d->read_touch(d->self, &pt, 1, &count) == XIAOTAI_ERR_INVALID_RESPONSE);
+    assert(count == 0 && pt.x == 42 && pt.y == 73);
+}
+
+static void test_ft5x06_native_bounds(void)
+{
+    /* Waveshare P4 3.5: mirror Y, then swap. */
+    reset_hw();
+    const xiaotai_display_t *d = new_touch_panel();
+    assert(d->open(d->self, NULL) == XIAOTAI_OK);
+    expect_contact(d, 319, 479, 0, 319);
+    expect_bad_contact(d, 320, 479);
+    expect_bad_contact(d, 4095, 100);
+    expect_bad_contact(d, 100, 480);
+    s_hw.touch_frame[0] = 0; /* A real lift ignores stale coordinates. */
+    size_t count = 1;
+    xiaotai_touch_point_t pt;
+    assert(d->read_touch(d->self, &pt, 1, &count) == XIAOTAI_OK && count == 0);
+    expect_contact(d, 0, 0, 479, 0);
+    free(d->self);
+
+    /* LCKFB S3: mirror X, then swap. */
+    reset_hw();
+    xiaotai_display_spi_lcd_config_t cfg = base_config();
+    cfg.touch_bus = (xiaotai_i2c_bus_t *)&s_hw;
+    cfg.touch_reset_pin = -1;
+    cfg.touch_mirror_x = true;
+    cfg.touch_swap_xy = true;
+    assert(xiaotai_display_st7789_create(&cfg, &d) == XIAOTAI_OK);
+    assert(d->open(d->self, NULL) == XIAOTAI_OK);
+    expect_contact(d, 239, 319, 319, 0);
+    expect_bad_contact(d, 240, 10);
+    expect_bad_contact(d, 10, 320);
+    free(d->self);
+
+    /* CoreS3 Lite: mirror both axes without swapping. */
+    reset_hw();
+    cfg.native_width = 320;
+    cfg.native_height = 240;
+    cfg.bgr = true;
+    cfg.swap_xy = false;
+    cfg.touch_swap_xy = false;
+    cfg.touch_mirror_y = true;
+    assert(xiaotai_display_ili9342c_create(&cfg, &d) == XIAOTAI_OK);
+    assert(d->open(d->self, NULL) == XIAOTAI_OK);
+    expect_contact(d, 10, 20, 309, 219);
+    expect_bad_contact(d, 320, 20);
+    expect_bad_contact(d, 10, 240);
+    free(d->self);
 }
 
 static void test_bound_retry(void)
@@ -764,9 +849,7 @@ static void test_bound_retry(void)
     assert(d->set_backlight(d->self, 70) == XIAOTAI_ERR_TIMEOUT && find_event(EV_PWM_SET) < 0);
     xiaotai_display_handles_t h;
     assert(d->open(d->self, &h) == XIAOTAI_OK && !h.touch && h.touch_error == XIAOTAI_OK);
-    size_t count = 0;
-    xiaotai_touch_point_t pt;
-    assert(d->read_touch(d->self, &pt, 1, &count) == XIAOTAI_OK && count == 1);
+    expect_contact(d, 123, 234, 245, 123);
     xiaotai_mem_free(s_hw.strip);
     free(d->self);
 }
@@ -865,6 +948,7 @@ int main(void)
     free(display->self);
     test_board_switch();
     test_ili9342c_degraded_bind();
+    test_ft5x06_native_bounds();
     test_bound_retry();
     test_failed_bind_quarantine();
     test_deferred_rollback_failure(false);

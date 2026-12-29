@@ -327,8 +327,13 @@ static xiaotai_err_t display_read_touch(void *self, xiaotai_touch_point_t *point
     const xiaotai_display_spi_lcd_config_t *c = &d->config;
     uint16_t x = (uint16_t)(((raw[1] & 0x0f) << 8) | raw[2]);
     uint16_t y = (uint16_t)(((raw[3] & 0x0f) << 8) | raw[4]);
-    if (c->touch_mirror_x) x = (uint16_t)(c->native_width - 1u - (x < c->native_width ? x : c->native_width - 1u));
-    if (c->touch_mirror_y) y = (uint16_t)(c->native_height - 1u - (y < c->native_height ? y : c->native_height - 1u));
+    /* A bad contact is a failed sample, not a screen edge or a lift. */
+    if (x >= c->native_width || y >= c->native_height) {
+        ++d->touch_errors;
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    }
+    if (c->touch_mirror_x) x = (uint16_t)(c->native_width - 1u - x);
+    if (c->touch_mirror_y) y = (uint16_t)(c->native_height - 1u - y);
     points[0] = c->touch_swap_xy ? (xiaotai_touch_point_t){.x = y, .y = x} : (xiaotai_touch_point_t){.x = x, .y = y};
     *count = 1;
     return XIAOTAI_OK;
