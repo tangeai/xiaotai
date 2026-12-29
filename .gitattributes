@@ -1,6 +1,12 @@
 # Shell scripts run under bash on Linux and WSL; keep LF even in Windows checkouts.
 *.sh text eol=lf
 *.patch -whitespace
+# Beken SDK hashes cover the exact checkout bytes. tgtrp.h has mixed line endings.
+platforms/beken/third_party/tirtc/manifest/*.env text eol=lf
+platforms/beken/third_party/tirtc/README.md text eol=lf
+platforms/beken/third_party/tirtc/include/**/*.h text eol=lf
+platforms/beken/third_party/tirtc/include/tirtc/tgtrp.h -text !eol
+platforms/beken/third_party/tirtc/lib/*.a binary
 # Preserve vendor SDK headers and their checksum identity after relocation.
 platforms/esp-idf/third_party/tirtc/esp32s3/include/**/*.h whitespace=-blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 # Preserve supplied P4 SDK header bytes, including vendor CRLF endings.

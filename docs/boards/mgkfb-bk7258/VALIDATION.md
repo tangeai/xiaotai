@@ -114,7 +114,7 @@ OTA、长期运行、弱网恢复、双讲 AEC、音量边界与重启保存、�
 
 应用户要求发布为 GitHub pre-release（历史标签名 `mgkfb-bk7258-v1.0.3-build.34`），
 正式下载入口不变。本次 AI 下行增加轻量自适应缓冲，以及单包短回复、400 ms 缓冲等待上限、
-轮次结束释放和旧会话清理保护。具体策略见[媒体处理合同](../../product/MEDIA_CONTRACT.md#bk7258-ai-下行自适应缓冲)。
+轮次结束释放和旧会话清理保护。具体策略见[媒体处理合同](../../product/MEDIA_CONTRACT.md#五板-ai-下行自适应缓冲)。
 
 - 身份：`mgkfb-bk7258` / `default` / `display-key`（双屏眼睛）/ `compact`，release 配置，`1.0.3+build.34`。
 - 源码基线：`9d96854a68a00b308f39ba4131c104a282a82553`，包含未提交修改；Release 附带

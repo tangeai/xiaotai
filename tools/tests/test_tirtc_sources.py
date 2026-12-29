@@ -358,6 +358,16 @@ class VendoredBekenSources(unittest.TestCase):
         with self.assertRaisesRegex(ts.SourceError, "vendored"):
             ts.fetch(self.data, self.entry, None)
 
+    def test_bk7258_windows_checkout_preserves_pinned_bytes(self):
+        paths = [f"{self.entry['origin_path']}/{name}" for name in self.entry["files"]]
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(
+                ["git", "-c", "core.autocrlf=true", "checkout-index",
+                 f"--prefix={Path(tmp).as_posix()}/", "--", *paths],
+                cwd=ts.ROOT, check=True,
+            )
+            ts.verify(self.entry, Path(tmp) / self.entry["origin_path"])
+
     def test_bk7258_vendored_real_tree_and_cli_check_pass(self):
         ts.check_vendored(self.data, root=ts.ROOT)
         ts.verify(self.entry, ts.ROOT / self.entry["origin_path"])

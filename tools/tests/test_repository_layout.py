@@ -15,6 +15,31 @@ import package_validation_firmware as packages  # noqa: E402
 
 
 class RepositoryLayoutTests(unittest.TestCase):
+    def test_mgkfb_validation_media_links_resolve_to_headings(self):
+        board = ROOT / "docs/boards/mgkfb-bk7258"
+        validation = (board / "VALIDATION.md").read_text(encoding="utf-8")
+        links = re.findall(r"\]\(([^)]+/MEDIA_CONTRACT\.md)#([^)]+)\)", validation)
+        self.assertTrue(links)
+        for path, fragment in links:
+            media = (board / path).read_text(encoding="utf-8")
+            headings = re.findall(r"^#+ (.+)$", media, re.MULTILINE)
+            self.assertIn(unquote(fragment), [h.lower().replace(" ", "-") for h in headings])
+
+    def test_waveshare_p4_hardware_ir_paths_stay_in_repository(self):
+        board = ROOT / "docs/boards/waveshare-esp32p4-touch-lcd-43c-v10"
+        ir = json.loads((board / "hardware-ir.json").read_text(encoding="utf-8"))
+        locations = [source["location"] for source in ir["sources"]]
+        locations.append(ir["toolchain"]["tirtc"]["sdk_path"])
+        for location in locations:
+            if urlparse(location).scheme:
+                continue
+            with self.subTest(location=location):
+                local = location.startswith(".references/")
+                target = ((ROOT if local else board) / location).resolve()
+                self.assertIn(ROOT, target.parents)
+                if not local:
+                    self.assertTrue(target.exists(), target)
+
     def test_lckfb_board_ids_and_project_paths_use_public_names(self):
         expected = {
             "lckfb-esp32s3": (
