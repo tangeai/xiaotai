@@ -63,6 +63,10 @@ function(xiaotai_beken_prepare_components repo_root gen_dir)
         list(APPEND _feature_defs "XIAOTAI_FEATURE_${feature}=${XIAOTAI_FEATURE_${feature}}")
     endforeach()
 
+    if(XIAOTAI_FEATURE_REMOTE_CONTROL)
+        list(APPEND _feature_defs "XIAOTAI_FEATURE_REMOTE_CONTROL=1")
+    endif()
+
     # Detect dual-eye display geometry strictly from generated board facts
     # (xiaotai_sdk_managed.h) — never from product or interaction profile names.
     set(dual_eyes_def 0)
@@ -298,7 +302,7 @@ endif()")
         src/api.c src/api_loopback.c src/api_http.c
         src/cloud_ai_wire.c src/cloud_protocol.c src/cloud_contacts.c
         src/cloud_service.c src/cloud_requests.c src/cloud_binding.c
-        src/cloud_rtc.c src/live_pump.c)
+        src/cloud_hw_ctrl.c src/cloud_rtc.c src/live_pump.c)
     _xt_prefix(_incs "${repo_root}/net/api" include)
     _xt_prefix(_priv "${repo_root}/net/api" "${repo_root}/net/rtc/include" "${repo_root}/core/media/include")
     _xt_write_product_component("${comp_root}" "xiaotai_api"

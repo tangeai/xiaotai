@@ -322,7 +322,7 @@ static void live_session_on_rtc_event_impl(const xiaotai_cloud_service_rtc_event
 #if XIAOTAI_FEATURE_ROOM
     if (live_sess_room_on_rtc_event_locked(ev)) return;
 #endif
-#if XIAOTAI_FEATURE_LIVE_VIEW
+#if CORE_PASSIVE_LISTEN
     if (live_sess_view_on_rtc_event_locked(ev)) return;
 #endif
 

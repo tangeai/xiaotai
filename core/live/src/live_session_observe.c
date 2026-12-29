@@ -88,7 +88,7 @@ bool live_observation_busy_locked(void)
 {
     return !g_live.registered || g_live_variant.local_stopping || g_live.ai.io_stopping || live_sess_system_busy_locked() ||
            g_live.pending_fg.lease.active || g_live.call.pending_dial.active || g_live.call.lease.active ||
-           g_live.view.media_lease.active || (g_live.fg_lease.active && g_live.view.role != VIEW_STANDBY) ||
+           g_live.view.media_lease.active || (g_live.fg_lease.active && !view_is_standby(g_live.view.role)) ||
            live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE || live_snap_locked()->room.state || live_snap_locked()->ai.state ||
            live_snap_locked()->view.state || g_live.view.close != VIEW_OPEN || (g_live.media_gen != 0U) ||
            g_live.draining_rtc_gen || g_live.ai.transfer == AI_REPLY || g_live.held_start.active;

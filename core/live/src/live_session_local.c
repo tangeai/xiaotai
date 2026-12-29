@@ -14,7 +14,7 @@ void live_watch_resume_owner(uint64_t passive, bool incoming)
 {
     live_lock_acquire();
     if (g_live_variant.local_stopping || !g_live.registered ||
-        (passive && (g_live.view.role != VIEW_STANDBY || g_live.fg_rtc_gen != passive))) {
+        (passive && (!view_is_standby(g_live.view.role) || g_live.fg_rtc_gen != passive))) {
         live_lock_release();
         return;
     }

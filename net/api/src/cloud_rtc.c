@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "cloud_rtc_run.h"
+#include "cloud_hw_ctrl_internal.h"
 #if XIAOTAI_FEATURE_AI_TALK
 #include "cloud_turn.h"
 #endif
@@ -320,7 +321,7 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
     int detail = 0;
     xiaotai_err_t e = XIAOTAI_ERR_NOT_SUPPORTED;
     const xiaotai_rtc_caps_t *caps = b.ops->caps ? b.ops->caps(b.self) : NULL;
-    if (stopping(r))
+    if (stopping(r) || (q->op == COMMAND && r->data->control_command.generation != r->generation))
         e = XIAOTAI_ERR_INVALID_STATE;
     else if (!left_ms(q->deadline))
         e = XIAOTAI_ERR_TIMEOUT;
@@ -436,7 +437,10 @@ static xiaotai_err_t control(Session *s, uint64_t gen, enum Operation op, uint8_
     Run *r = s->rtc;
     if (!r || r->generation != gen || run_is_done(r))
         return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_STATE);
-    if (stopping(r) || xiaotai_task_is_current(&r->task))
+    if (stopping(r))
+        return cloud_leave(s, BUSINESS, op == COMMAND && word == XIAOTAI_HW_CTRL_ACK_ID
+                                            ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_ERR_BUSY);
+    if (xiaotai_task_is_current(&r->task))
         return cloud_leave(s, BUSINESS, XIAOTAI_ERR_BUSY);
     if (run_phase_get(r) != CONNECTED)
         return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_STATE);
@@ -455,6 +459,7 @@ static xiaotai_err_t control(Session *s, uint64_t gen, enum Operation op, uint8_
         r->down_audio_explicit = true;
         xiaotai_critical_exit(&r->lock);
     }
+    r->data->control_command.generation = gen;
     r->data->control_command.word = word;
     r->data->control_command.size = (uint16_t)size;
     if (size)
@@ -495,6 +500,21 @@ xiaotai_err_t xiaotai_cloud_service_rtc_send_command(Session *s, uint64_t gen, u
                                                      const uint8_t *data, size_t size)
 {
     return control(s, gen, COMMAND, 0, false, word, data, size);
+}
+
+xiaotai_err_t xiaotai_cloud_service_send_hw_ctrl_ack(Session *s, const xiaotai_hw_ctrl_ack_t *ack)
+{
+    if (!s || !ack) return XIAOTAI_ERR_INVALID_ARG;
+    if (xiaotai_on_owner()) return XIAOTAI_ERR_BUSY;
+    const size_t cap = XIAOTAI_CLOUD_SERVICE_RTC_COMMAND_MAX + 1U;
+    char *buf = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, cap);
+    if (!buf) return XIAOTAI_ERR_NO_MEM;
+    size_t len;
+    xiaotai_err_t e = xiaotai_cloud_hw_ctrl_encode_ack(ack, buf, cap, &len);
+    if (!e) e = xiaotai_cloud_service_rtc_send_command(s, ack->generation, XIAOTAI_HW_CTRL_ACK_ID,
+                                                       (const uint8_t *)buf, len);
+    xiaotai_mem_free(buf);
+    return e;
 }
 
 xiaotai_err_t xiaotai_cloud_service_rtc_send(Session *s, const Action *a)
@@ -676,6 +696,151 @@ static void room_signal(Run *r, const uint8_t *data, size_t size)
 }
 #endif
 
+/* An item is owned by exactly one of the early FIFO, the framework job or
+ * the default reply FIFO. No session pointer crosses the framework queue. */
+static bool hw_push(HwQueue *q, HwDelivery *item)
+{
+    if (q->count >= XIAOTAI_FRAMEWORK_QUEUE_DEPTH) return false;
+    item->next = NULL;
+    if (q->tail) q->tail->next = item;
+    else q->head = item;
+    q->tail = item;
+    ++q->count;
+    return true;
+}
+
+static HwDelivery *hw_pop(HwQueue *q)
+{
+    HwDelivery *item = q->head;
+    if (item) {
+        q->head = item->next;
+        if (!q->head) q->tail = NULL;
+        --q->count;
+    }
+    return item;
+}
+
+/* Quotes keep escaped client control characters on a single log line. */
+static void hw_quote(char *buf, size_t cap, const char *text)
+{
+    xiaotai_json_writer_t w;
+    xiaotai_json_writer_init(&w, buf, cap);
+    xiaotai_json_put_string(&w, NULL, text);
+}
+
+static void hw_log(const xiaotai_hw_ctrl_cmd_t *cmd)
+{
+    if (!xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_DEBUG, "hw_ctrl")) return;
+    char field[6 * XIAOTAI_HW_CTRL_FIELD_CHARS_MAX + 3];
+    char value[6 * (XIAOTAI_HW_CTRL_VALUE_CAP - 1) + 3];
+    char id[6 * (XIAOTAI_HW_CTRL_REQ_ID_CAP - 1) + 3];
+    hw_quote(field, sizeof field, cmd->field);
+    hw_quote(value, sizeof value, cmd->value);
+    hw_quote(id, sizeof id, cmd->req_id);
+    XIAOTAI_LOGD("hw_ctrl", "gen=%llu control=%s field=%s action=%s value=%s seq=%llu req_id=%s ts=%llu",
+                 (unsigned long long)cmd->generation, cmd->control, field, cloud_hw_action_name(cmd->action),
+                 value, (unsigned long long)cmd->seq, id, (unsigned long long)cmd->ts_ms);
+}
+
+static void hw_dispatch(void *ctx)
+{
+    HwDelivery *item = ctx;
+    const xiaotai_hw_ctrl_cmd_t *cmd = &item->cmd;
+    if (item->error) {
+        XIAOTAI_LOGW("hw_ctrl", "gen=%llu err=%d", (unsigned long long)cmd->generation, (int)item->error);
+        xiaotai_mem_free(item);
+        return;
+    }
+    hw_log(cmd);
+    /* The FIFO places this callback before ENDED, even if the transport
+     * has already closed. Only outbound admission depends on link state. */
+    Run *r = item->run;
+    if (r->generation == cmd->generation) {
+        Session *s = r->session;
+        s->hw_dispatching = true;
+        bool handled = s->hw_handler && s->hw_handler(s->hw_ctx, cmd);
+        s->hw_dispatching = false;
+        if (!handled && run_phase_get(r) == CONNECTED && !stopping(r)) {
+            xiaotai_critical_enter(&r->lock);
+            bool queued = hw_push(&r->hw_acks, item);
+            xiaotai_critical_exit(&r->lock);
+            if (queued) {
+                item = NULL;
+                wake(r);
+            } else {
+                XIAOTAI_LOGW("hw_ctrl", "gen=%llu ack queue full", (unsigned long long)r->generation);
+            }
+        }
+    }
+    cloud_rtc_unpin_live();
+    xiaotai_mem_free(item);
+}
+
+static void hw_post(Run *r, HwDelivery *item)
+{
+    /* Queue the public event before the handler, in the same FIFO as
+     * CONNECTED and ENDED. An ordinary subscriber never claims the reply. */
+    if (!item->error) {
+        item->error = xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_HW_CTRL, NULL,
+                                         &item->cmd, sizeof item->cmd);
+        if (item->error) r->delivery_failed = true;
+    }
+    /* Pin here, before this RTC owner can unpublish the generation. */
+    if (!item->error) {
+        item->run = cloud_rtc_pin_live();
+        if (!item->run) {
+            r->delivery_failed = true;
+            xiaotai_mem_free(item);
+            return;
+        }
+    }
+    if (xiaotai_run(hw_dispatch, item)) {
+        if (!item->error) {
+            cloud_rtc_unpin_live();
+            r->delivery_failed = true;
+        }
+        xiaotai_mem_free(item);
+    }
+}
+
+static void hw_receive(Run *r, xiaotai_rtc_conn_t conn, const uint8_t *data, size_t size)
+{
+    if (!current(r, conn)) return;
+    HwDelivery *item = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof *item);
+    if (!item) {
+        r->delivery_failed = true;
+        return;
+    }
+    item->error = xiaotai_cloud_hw_ctrl_decode((const char *)data, size, r->generation, &item->cmd);
+    if (item->error) item->cmd.generation = r->generation;
+    if (item->error || run_phase_get(r) == CONNECTED) hw_post(r, item);
+    else if (!hw_push(&r->data->hw_early, item)) {
+        xiaotai_mem_free(item);
+        r->delivery_failed = true;
+    }
+}
+
+static void hw_send_defaults(Run *r, xiaotai_rtc_backend_t b)
+{
+    /* Detach a finite batch. The backend may deliver new commands inline. */
+    xiaotai_critical_enter(&r->lock);
+    HwQueue batch = r->hw_acks;
+    r->hw_acks = (HwQueue){0};
+    xiaotai_critical_exit(&r->lock);
+    HwDelivery *item;
+    while ((item = hw_pop(&batch))) {
+        char buf[512]; /* fixed envelope, slot and up to 64 six-byte escapes */
+        size_t len;
+        int detail = 0;
+        xiaotai_err_t e = cloud_hw_default_ack(&item->cmd, buf, sizeof buf, &len);
+        if (!e && r->generation == item->cmd.generation && current(r, r->conn))
+            e = b.ops->command ? b.ops->command(b.self, r->conn, XIAOTAI_HW_CTRL_ACK_ID,
+                                                (const uint8_t *)buf, len, &detail) : XIAOTAI_ERR_NOT_SUPPORTED;
+        if (e) XIAOTAI_LOGW("hw_ctrl", "gen=%llu ack err=%d", (unsigned long long)r->generation, (int)e);
+        xiaotai_mem_free(item);
+    }
+}
+
 static xiaotai_err_t emit_command(Run *r, uint32_t word, const uint8_t *data, uint16_t size)
 {
     Command command = {.generation = r->generation, .word = word, .size = size};
@@ -721,6 +886,11 @@ static void flush_early(Run *r, bool final)
         release_early(n);
     }
     r->count = 0;
+    HwDelivery *item;
+    while ((item = hw_pop(&r->data->hw_early))) {
+        if (!r->delivery_failed && (final || !stopping(r))) hw_post(r, item);
+        else xiaotai_mem_free(item);
+    }
 }
 
 void cloud_rtc_notify(Run *r, xiaotai_rtc_conn_t conn, bool key, uint8_t stream, uint32_t word,
@@ -751,6 +921,10 @@ void cloud_rtc_notify(Run *r, xiaotai_rtc_conn_t conn, bool key, uint8_t stream,
 
 static void on_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
 {
+    if (word == XIAOTAI_HW_CTRL_CMD_ID) {
+        hw_receive(ctx, conn, data, size);
+        return;
+    }
 #if XIAOTAI_FEATURE_AI_TALK
     Run *r = ctx;
     /* A backend may deliver end_session inside send(), before the
@@ -1026,6 +1200,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             flush_early(r, false);
             if (!r->delivery_failed)
                 execute(r, b);
+            hw_send_defaults(r, b);
             cloud_rtc_transmit(r, b);
         }
         if (r->delivery_failed || stopping(r))
@@ -1108,7 +1283,7 @@ static void owner(void *arg)
     /* A peer can send a final command and hang up in the very batch
      * that establishes the connection. Preserve that prefix before ENDED,
      * without reopening outbound admission for the already closed link. */
-    if (r->count && !r->expired && !r->delivery_failed && (r->ended || r->stopped) &&
+    if ((r->count || r->data->hw_early.count) && !r->expired && !r->delivery_failed && (r->ended || r->stopped) &&
         !run_is_cancelled(r) && !session_draining(s)) {
         if ((run_phase_get(r) == STARTING && emit(r, RTC(READY))) || emit(r, RTC(CONNECTED)))
             r->delivery_failed = true;
@@ -1180,6 +1355,9 @@ void cloud_rtc_collect(Session *s)
 #endif
     if (r->data) {
         for (unsigned i = 0; i < r->count; ++i) release_early(&r->data->early[i]);
+        HwDelivery *item;
+        while ((item = hw_pop(&r->data->hw_early))) xiaotai_mem_free(item);
+        while ((item = hw_pop(&r->hw_acks))) xiaotai_mem_free(item);
         erase(r->data, sizeof *r->data);
         xiaotai_mem_free(r->data);
     }

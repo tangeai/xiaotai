@@ -304,7 +304,7 @@ void live_sess_system_request_owner(const xiaotai_ui_request_t *req, bool extern
         const uint64_t call_gen = live_snap_locked()->call.generation;
         /* Passive and draining views retain their lease until teardown finishes. */
         const bool has_view = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE ||
-                              g_live.view.role == VIEW_STANDBY || g_live.view.close != VIEW_OPEN;
+                              view_is_standby(g_live.view.role) || g_live.view.close != VIEW_OPEN;
         const bool has_fg = !has_view && (live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
                                           live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE ||
                                           g_live.fg_lease.active);

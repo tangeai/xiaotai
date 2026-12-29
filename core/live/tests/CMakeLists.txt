@@ -191,3 +191,14 @@ if(TEST desk_audio_control)
         LINKER:--wrap=xiaotai_cloud_service_rtc_hold_audio
         LINKER:--wrap=xiaotai_cloud_service_rtc_resume_audio)
 endif()
+
+foreach(view 0 1)
+    set(target core_remote_control_view_${view})
+    xiaotai_host_test(${target} SOURCES remote_control_test.c ../../call/src/cloud_link.c ${xiaotai_live_sources}
+        INCLUDE ../src ../include ../../desk/include ../../call/include ../../ai_chat/include ../../intercom/include
+        LINK xiaotai_framework xiaotai_api xiaotai_media xiaotai_hal)
+    target_compile_definitions(${target} PRIVATE XIAOTAI_FEATURE_CALL=0 XIAOTAI_FEATURE_WECHAT=0
+        XIAOTAI_FEATURE_AI_TALK=0 XIAOTAI_FEATURE_ROOM=0 XIAOTAI_FEATURE_VIDEO_CALL=0
+        XIAOTAI_FEATURE_LIVE_VIEW=${view} XIAOTAI_FEATURE_REMOTE_CONTROL=1)
+    target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_lease_request)
+endforeach()

@@ -42,7 +42,7 @@ void live_sess_lease_release_owner(live_lease_t *slot)
     should_reconcile = !g_live.ai.io_stopping &&
                        live_snap_locked()->binding.state == XIAOTAI_UI_BOUND &&
                        g_live.cloud_online &&
-                       g_live.view.role != VIEW_STANDBY &&
+                       !view_is_standby(g_live.view.role) &&
                        !g_live.view.backoff_on_drain &&
                        g_live.view.passive_retry_timer_id == 0U &&
                        !live_sess_system_busy_locked();
@@ -155,7 +155,7 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     bool has_cloud = false;
 
     live_lock_acquire();
-    if (live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY ||
+    if (live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || view_is_standby(g_live.view.role) ||
         g_live.view.close != VIEW_OPEN) {
         live_lock_release();
         live_sess_begin_view_teardown_owner();
@@ -295,7 +295,7 @@ bool live_sess_foreground_open_locked(void)
 {
     return live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
            live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE ||
-           g_live.view.role == VIEW_STANDBY || g_live.view.close != VIEW_OPEN ||
+           view_is_standby(g_live.view.role) || g_live.view.close != VIEW_OPEN ||
            live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE;
 }
 
@@ -403,7 +403,7 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
         if (g_live.fg_lease.active && lease_key_eq(g_live.fg_lease.key, ev.key)) {
             g_live.fg_lease.returning = true;
             fg_hit = true;
-            fg_is_view = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY ||
+            fg_is_view = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || view_is_standby(g_live.view.role) ||
                          g_live.view.close != VIEW_OPEN;
             fg_is_open = live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
                          live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE;
@@ -488,7 +488,7 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
             g_live.fg_lease.reclaimed = true;
             g_live.fg_lease.returning = true;
             fg_hit = true;
-            fg_view = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || g_live.view.role == VIEW_STANDBY ||
+            fg_view = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || view_is_standby(g_live.view.role) ||
                       g_live.view.close != VIEW_OPEN;
             fg_open = live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE ||
                       live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE;

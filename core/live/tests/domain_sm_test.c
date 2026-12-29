@@ -56,6 +56,10 @@ int main(void)
     assert(view_close(VIEW_CLOSING) == VIEW_CLOSING);
     assert(view_close(VIEW_OPEN) == VIEW_CLOSING);
     assert(view_close(VIEW_DRAINING) == VIEW_DRAINING);
+    assert(view_is_standby(VIEW_STANDBY));
+    assert(view_is_standby(VIEW_CONTROL_CONNECTED));
+    assert(!view_is_standby(VIEW_FOREGROUND));
+    assert(!view_can_promote(VIEW_OPEN, VIEW_CONTROL_CONNECTED));
     assert(view_can_promote(VIEW_OPEN, VIEW_STANDBY));
     assert(!view_can_promote(VIEW_DRAINING, VIEW_STANDBY));
     assert(!view_can_promote(VIEW_CLOSING, VIEW_STANDBY));
