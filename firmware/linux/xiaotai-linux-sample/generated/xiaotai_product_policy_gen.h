@@ -34,7 +34,8 @@ static const xiaotai_product_policy_t g_xiaotai_product_policy = {
     { /* branding */
         "\345\260\217\351\222\233", "XiaoTai-", "https://xiaotai.chat",
         {"\345\260\217\351\222\233 Wi-Fi \351\205\215\347\275\221", "\350\277\236\346\216\245\347\275\221\347\273\234\357\274\214\350\256\251\345\260\217\351\222\233\344\270\212\347\272\277", "\346\224\257\346\214\201 2.4 GHz Wi-Fi"},
-        {1, 480, NULL, 0U, xiaotai_policy_ntp, 2U}
+        {1, 480, NULL, 0U, xiaotai_policy_ntp, 2U},
+        NULL
     }
 };
 #if defined(__GNUC__) || defined(__clang__)
