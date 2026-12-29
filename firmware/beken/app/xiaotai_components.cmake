@@ -29,10 +29,40 @@ function(_xt_write_component root name body)
 endfunction()
 
 function(_xt_write_product_component root name body)
+    set(_policy_block "")
+    if(name MATCHES "^xiaotai_(desk|cloud|status_panel)$")
+        # _xt_write_component expands @...@ now. Resolve the target and its
+        # private binary directory later, when Armino loads each wrapper.
+        set(_policy_block [=[
+    set(policy_header "@gen_dir@/xiaotai_product_policy_gen.h")
+    set(policy_dir "${CMAKE_CURRENT_BINARY_DIR}/policy")
+    if(EXISTS "${policy_header}")
+        configure_file("${policy_header}" "${policy_dir}/xiaotai_selected_policy.h" COPYONLY)
+        target_include_directories(${COMPONENT_LIB} PRIVATE "${policy_dir}")
+        if("@name@" STREQUAL "xiaotai_status_panel")
+            target_compile_definitions(${COMPONENT_LIB} PRIVATE
+                XIAOTAI_BRANDING_POLICY_HEADER="${policy_header}")
+            target_include_directories(${COMPONENT_LIB} PRIVATE "@gen_dir@")
+        else()
+            # The policy includes product_config by name. Keep board facts out of L2.
+            set(config_header "@gen_dir@/xiaotai_product_config.h")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${config_header}")
+            file(STRINGS "${config_header}" product_defines
+                REGEX "^#define XIAOTAI_PRODUCT_(ID|HOME|RING_TIMEOUT_S) ")
+            list(JOIN product_defines "\n" product_config)
+            file(CONFIGURE OUTPUT "${policy_dir}/xiaotai_product_config.h"
+                CONTENT "${product_config}\n" @ONLY)
+        endif()
+    else()
+        file(REMOVE "${policy_dir}/xiaotai_selected_policy.h" "${policy_dir}/xiaotai_product_config.h")
+    endif()
+]=])
+    endif()
     _xt_write_component("${root}" "${name}"
 "${body}
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     target_compile_definitions(\${COMPONENT_LIB} PRIVATE ${_feature_defs})
+${_policy_block}
 endif()")
 endfunction()
 
@@ -445,16 +475,6 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         XIAOTAI_STATUS_PANEL_CJK=${cjk_def}
         XIAOTAI_DUAL_EYES=${dual_eyes_def}
     )
-    # This component builds both live_screen.c and ui_core's key_gesture.c.
-    set(branding_header \"${gen_dir}/xiaotai_product_policy_gen.h\")
-    if(EXISTS \"\${branding_header}\")
-        target_compile_definitions(\${COMPONENT_LIB} PRIVATE
-            XIAOTAI_BRANDING_POLICY_HEADER=\"\${branding_header}\")
-        configure_file(\"\${branding_header}\"
-            \"\${CMAKE_CURRENT_BINARY_DIR}/policy/xiaotai_selected_policy.h\" COPYONLY)
-        target_include_directories(\${COMPONENT_LIB} PRIVATE
-            \"\${CMAKE_CURRENT_BINARY_DIR}/policy\" \"${gen_dir}\")
-    endif()
 endif()")
 
     _xt_prefix(_srcs "${repo_root}/app/desk_console"
