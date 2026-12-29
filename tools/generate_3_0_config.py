@@ -445,9 +445,10 @@ def ui_stack(board: dict[str, Any], product: dict[str, Any], *, isolated: bool) 
             or "touch" not in caps or display.get("kind") != "color-lcd"
             or not display.get("full_ui_capable")):
         return "status"
-    # Only enable LVGL within the combined coverage of lcd320 and lcd480.
+    # The compact RGB565 theme also covers square and portrait surfaces.
     w, h = display.get("width", 0), display.get("height", 0)
-    if (320 <= w < 480 and 240 <= h < 479) or (w >= 480 and w > h >= 320):
+    compact = display.get("color_bits") == 16 and 300 <= w <= h <= 480
+    if compact or (320 <= w < 480 and 240 <= h < 479) or (w >= 480 and w > h >= 320):
         return "lvgl"
     return "status"
 

@@ -4,8 +4,8 @@
 
 | 默认值 | 板卡 |
 |---|---|
-| `lvgl` | 立创实战派 S3、CoreS3-Lite、微雪 P4 3.5 寸和 4.3 寸、微雪 C6 AMOLED 1.8 V2 |
-| `status` | Xmini-C3 V3（单色屏和按键）、ESP-Mosaico V3（480×480 方屏） |
+| `lvgl` | 立创实战派 S3、CoreS3-Lite、微雪 P4 3.5 寸和 4.3 寸、微雪 C6 AMOLED 1.8 V2、ESP-Mosaico V3（480×480 方屏） |
+| `status` | Xmini-C3 V3（单色屏和按键） |
 
 `lvgl` 构建引入 LVGL 9.5.0 和[伴侣界面工厂](../../../../app/companion_ui/src/companion_start.c)，由组装根绑定界面，运行时再匹配主题。仅当绑定返回 `NOT_SUPPORTED`、`INVALID_SIZE` 或 `NO_MEM` 时回退到状态面板。若注册时引擎已经初始化，启动中止。视频画布分配失败时保留伴侣界面，缺少硬件加速时使用软件绘制。界面选择与是否链接 TiRTC 是两件事，取库和验证包要求见[芯片配置](../chips/README.md#单板构建与验证包)。
 

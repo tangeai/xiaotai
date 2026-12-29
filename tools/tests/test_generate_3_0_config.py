@@ -570,7 +570,7 @@ class UiRoutingTests(unittest.TestCase):
             (REPO / "boards/m5stack/cores3-lite/board.json", "lvgl", 1),
             (REPO / "boards/waveshare/esp32p4-touch-lcd-43c/board.json", "lvgl", 1),
             (REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json", "lvgl", 0),
-            (C3_BOARD, "status", 0), (MOSAICO_BOARD, "status", 0),
+            (C3_BOARD, "status", 0), (MOSAICO_BOARD, "lvgl", 0),
         ):
             with self.subTest(board=board):
                 files = gen.render(REPO, board, P4_PRODUCT)
@@ -580,6 +580,21 @@ class UiRoutingTests(unittest.TestCase):
                                       ("FEATURE_AI_TALK", 1), ("FEATURE_CALL", 1)):
                     self.assertIn(f"set(XIAOTAI_{key} {expected})", cmake)
                     self.assertRegex(header, rf"(?m)^#define XIAOTAI_{key}\s+{expected}$")
+
+    def test_compact_route_respects_surface_limits_and_full_ui_capability(self):
+        product = {"interaction": {"profile": "touch-full"}, "features": ["ai_talk", "call"]}
+        board = gen.read_json(MOSAICO_BOARD)
+        display = board["peripherals"]["display"]
+        for width, height, capable, expected in (
+            (300, 300, True, "lvgl"), (368, 480, True, "lvgl"), (480, 480, True, "lvgl"),
+            (299, 300, True, "status"), (480, 481, True, "status"), (480, 480, False, "status"),
+        ):
+            with self.subTest(width=width, height=height, capable=capable):
+                display.update(width=width, height=height, full_ui_capable=capable)
+                self.assertEqual(gen.ui_stack(board, product, isolated=False), expected)
+                self.assertEqual(gen.ui_stack(board, product, isolated=True), "status")
+        display.update(width=480, height=480, full_ui_capable=True, color_bits=24)
+        self.assertEqual(gen.ui_stack(board, product, isolated=False), "status")
 
     def test_registered_headless_board_keeps_live_dependencies(self):
         board = gen.read_json(C3_BOARD)
