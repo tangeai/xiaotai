@@ -79,6 +79,7 @@ static xiaotai_err_t pca9557_register_write(const uint8_t *data, size_t size)
 {
     assert(data && size == 2);
     if (data[0] == 0x01) {
+        if (s_hw.pca_output == 0x05u && data[1] == 0x04u) assert(s_hw.saw_panel_reset);
         s_hw.pca_output = data[1];
         ++s_hw.pca_output_writes;
         assert(s_hw.pca_history_len < sizeof(s_hw.pca_history));
@@ -202,6 +203,7 @@ static int board_open(const xiaotai_spi_panel_config_t *c, xiaotai_spi_panel_t *
     assert(c->reset == UINT32_MAX && c->profile == XIAOTAI_SPI_PANEL_ST7789);
     assert(c->flags == (XIAOTAI_SPI_PANEL_INVERT | XIAOTAI_SPI_PANEL_SWAP_XY | XIAOTAI_SPI_PANEL_MIRROR_X));
     assert((s_hw.pca_output & 1u) == 1u);
+    s_hw.saw_panel_reset = false;
     s_hw.saw_spi_init = s_hw.saw_panel_io = true;
     return fake_open(c, p, align);
 }
@@ -215,11 +217,13 @@ static int board_close(xiaotai_spi_panel_t *p, uint32_t ms)
 
 static int board_control(xiaotai_spi_panel_t *p, uint32_t op, uint32_t value, uint32_t ms)
 {
-    assert(p && ms && s_hw.pca_output == 0x04u);
+    assert(p && ms);
     if (op == XIAOTAI_SPI_PANEL_RESET) {
-        assert(!value && s_hw.saw_spi_init);
+        assert(!value && s_hw.saw_spi_init && !s_hw.saw_panel_reset);
+        assert(s_hw.pca_output == 0x05u);
         s_hw.saw_panel_reset = true;
     } else {
+        assert(s_hw.pca_output == 0x04u);
         assert(op == XIAOTAI_SPI_PANEL_DISPLAY && value && s_hw.saw_panel_init);
         s_hw.saw_disp_on = true;
     }
@@ -338,7 +342,7 @@ int main(void)
     assert(disp->open_bound(disp->self, fail_after_first_draw, (void *)disp) == XIAOTAI_ERR_NO_MEM);
     assert(s_hw.draws == 1 && s_hw.touch_removes == 1 && s_hw.pca_output == 0x05u);
 
-    /* Phase 3: Normal open selects LCD_CS before software reset, completes ST7789 init, keeps GPIO42 OFF until set_backlight. */
+    /* Phase 3: Warm up Mode 2 before selecting LCD_CS for init. Keep GPIO42 OFF until set_backlight. */
     s_hw.fail_touch = false;
     s_hw.saw_spi_init = s_hw.saw_panel_io = s_hw.saw_panel_reset = s_hw.saw_panel_init = s_hw.saw_disp_on = false;
     assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
