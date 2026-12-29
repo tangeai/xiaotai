@@ -79,10 +79,10 @@ void companion_project_room_invite(companion_ui_state_t *st)
         .fields = &field, .field_count = 1, .actions = actions, .action_count = 2,
         .layer = XIAOTAI_LAYER_PAGE, .display = st->cfg.display,
     };
-    /* Landscape forms use a four-column keyboard. Their list grid gives
-     * three equal columns, while portrait forms already use a 3 x 4 pad. */
+    /* The wide renderer's form is four columns even on a square. Its
+     * list grid gives the same 3 x 4 keypad as a compact form. */
     xiaotai_ui_info_t info;
-    if (!xiaotai_ui_inspect(st->cfg.display, &info) && info.width > info.height) {
+    if (!xiaotai_ui_inspect(st->cfg.display, &info) && companion_wide_layout(&info)) {
         static xiaotai_view_item_t pad[ROOM_KEY_COUNT];
         static char heading[64];
         const size_t n = strlen(field.text);

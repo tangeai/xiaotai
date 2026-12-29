@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "companion_actions.h"
 #include "companion_modes.h"
@@ -275,6 +276,11 @@ void companion_show_view(companion_ui_state_t *st, const xiaotai_view_t *view,
                          xiaotai_companion_ui_group_t group);
 void companion_show_overlay(companion_ui_state_t *st, const xiaotai_view_t *view);
 void companion_dismiss_overlay(companion_ui_state_t *st);
+
+static inline bool companion_wide_layout(const xiaotai_ui_info_t *display)
+{
+    return display->width > display->height || !strcmp(display->theme, "lcd480-square");
+}
 
 /* Page-group projectors (zero heap, owner-serialized static staging). */
 void companion_project_provisioning(companion_ui_state_t *st);

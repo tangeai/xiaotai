@@ -1753,6 +1753,7 @@ int main(void)
     verify_7_page_groups_on_resolution(1024U, 600U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd480", true, true);
     use_panel = true;
     no_video = true;
+    verify_7_page_groups_on_resolution(480U, 480U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd480-square", true, true);
     verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd320", true, true);
     no_video = false;
     verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd320", true, true);
