@@ -11,6 +11,14 @@ CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
 CONFIG_ESP_WIFI_IRAM_OPT=n
 CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+# The C6 also defaults to extra Wi-Fi and beacon code in shared SRAM.
+# Keep those and the non-cache-safe display SPI ISR in flash instead.
+CONFIG_ESP_WIFI_EXTRA_IRAM_OPT=n
+CONFIG_ESP_WIFI_SLP_IRAM_OPT=n
+CONFIG_ESP_PHY_IRAM_OPT=n
+CONFIG_SPI_MASTER_ISR_IN_IRAM=n
+# Use the chip's ROM flash driver, as on the original single-slot image.
+CONFIG_SPI_FLASH_ROM_IMPL=y
 # Keep the mailbox depth without reserving eight receive buffers in internal RAM.
 CONFIG_XIAOTAI_PORT_MQTT_PAYLOAD_ON_DEMAND=y
 CONFIG_XIAOTAI_FRAMEWORK_COMPACT_SUBSCRIBERS=y

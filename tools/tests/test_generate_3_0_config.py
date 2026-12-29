@@ -3507,6 +3507,15 @@ int main(void) {{
         self.assertEqual(target, "esp32c6")
         generated = project / "generated"
         code = (generated / "xiaotai_board_gen.c").read_text(encoding="ascii")
+        # On this PSRAM-less board both the HAL and LVGL retain a strip.
+        pixels = board["wiring"]["devices"]["display"]["transfer_pixels"]
+        self.assertEqual(pixels % (368 * 2), 0)  # whole pairs of CO5300 rows
+        self.assertLessEqual(2 * pixels * 2, 6 * 1024)
+        self.assertIn(f".transfer_pixels = {pixels}", code)
+        defaults = (project / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines()
+        self.assertIn("CONFIG_SPI_FLASH_ROM_IMPL=y", defaults)
+        for opt in ("ESP_WIFI_EXTRA_IRAM_OPT", "ESP_WIFI_SLP_IRAM_OPT", "ESP_PHY_IRAM_OPT", "SPI_MASTER_ISR_IN_IRAM"):
+            self.assertIn(f"CONFIG_{opt}=n", defaults)
         for token in (
             '.model = "waveshare-esp32-c6-touch-amoled-1-8-v2"',
             "xiaotai_display_co5300_create",
