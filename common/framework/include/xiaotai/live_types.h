@@ -126,7 +126,11 @@ typedef struct xiaotai_live_input {
  * declared_keys: 0U for legacy zero-initialized callers, or
  * XIAOTAI_LIVE_KEY_CAPS_EXPLICIT ORed with the board's XIAOTAI_LIVE_KEY_CAP_*
  * bits (EXPLICIT alone means explicitly zero keys, i.e. keys: []). Undeclared
- * keys must remain unresponsive. */
+ * keys must remain unresponsive.
+ * no_touch: false (zero-initialized default) preserves legacy behavior where
+ * a non-NULL poll may report touch coordinates. true declares that the board
+ * has no active touch input. L1 must then leave XIAOTAI_UI_SURFACE_HAS_TOUCH
+ * unset even if poll is non-NULL for physical keys or display readiness. */
 typedef struct xiaotai_live_display {
     uint16_t width;
     uint16_t height;
@@ -136,6 +140,7 @@ typedef struct xiaotai_live_display {
                              const uint16_t *rgb565);
     xiaotai_err_t (*poll)(xiaotai_live_input_t *out);
     uint32_t declared_keys;
+    bool no_touch;
 } xiaotai_live_display_t;
 
 /* -------------------------------------------------------- network snapshot */
