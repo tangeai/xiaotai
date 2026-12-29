@@ -47,6 +47,12 @@ int main(void)
     REJECT(sample_bits, 24, ARG);
     REJECT(ws_pin, 1, ARG);
     REJECT(mclk_pin, -1, ARG);
+    REJECT(bclk_pin, -1, ARG);
+    REJECT(ws_pin, -1, ARG);
+    REJECT(din_pin, -1, ARG);
+    REJECT(dout_pin, -1, ARG);
+    REJECT(mclk_pin, 1, ARG);
+    REJECT(din_pin, tdm.dout_pin, ARG);
     REJECT(rx_slots, 3, ARG);
     REJECT(rx_mask, 7, ARG);
     REJECT(mic_mask, 2, ARG);
