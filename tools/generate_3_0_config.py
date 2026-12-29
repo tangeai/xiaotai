@@ -441,12 +441,17 @@ def ui_stack(board: dict[str, Any], product: dict[str, Any], *, isolated: bool) 
         return "none"
     # Standalone projects use their generated home and do not link the live application.
     if (isolated or not {"ai_talk", "call"} <= set(product["features"])
-            or ui["profile"] != "touch-full" or ui.get("display_content", "full") != "full"
-            or "touch" not in caps or display.get("kind") != "color-lcd"
-            or not display.get("full_ui_capable")):
+            or display.get("kind") != "color-lcd" or not display.get("full_ui_capable")):
+        return "status"
+    w, h = display.get("width", 0), display.get("height", 0)
+    if "touch" not in caps:
+        # Resolution falls back to display-key. Only an explicit status
+        # request opts out of the matching dual-eye renderer.
+        dual_eye = display.get("color_bits") == 16 and (w, h) == (320, 160)
+        return "lvgl" if dual_eye and ui.get("display_content") != "status" else "status"
+    if ui["profile"] != "touch-full" or ui.get("display_content", "full") != "full":
         return "status"
     # The compact RGB565 theme also covers square and portrait surfaces.
-    w, h = display.get("width", 0), display.get("height", 0)
     compact = display.get("color_bits") == 16 and 300 <= w <= h <= 480
     if compact or (320 <= w < 480 and 240 <= h < 479) or (w >= 480 and w > h >= 320):
         return "lvgl"

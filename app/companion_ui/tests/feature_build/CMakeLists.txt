@@ -21,6 +21,8 @@ endfunction()
 
 function(idf_component_register)
     cmake_parse_arguments(IDF "" "" "SRCS;INCLUDE_DIRS;PRIV_INCLUDE_DIRS;REQUIRES;PRIV_REQUIRES" ${ARGN})
+    file(WRITE "${CMAKE_BINARY_DIR}/private_deps.txt" "${IDF_PRIV_REQUIRES}")
+    file(WRITE "${CMAKE_BINARY_DIR}/private_includes.txt" "${IDF_PRIV_INCLUDE_DIRS}")
     add_library(companion STATIC ${IDF_SRCS})
     target_include_directories(companion PRIVATE ${IDF_INCLUDE_DIRS} ${IDF_PRIV_INCLUDE_DIRS}
         "${root}/common/framework/include" "${root}/port/include" "${root}/port/host/include"

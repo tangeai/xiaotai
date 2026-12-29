@@ -1,12 +1,31 @@
 // SPDX-License-Identifier: MIT
 #include "companion_ui_internal.h"
-#if XIAOTAI_UI_LVGL
-#include "xiaotai/theme_compact.h"
-#include "xiaotai/theme_lcd320.h"
-#include "xiaotai/theme_lcd480.h"
-#endif
 #include "xiaotai/ui.h"
 #include "xiaotai/ui_live.h"
+#include "xiaotai/ui_theme.h"
+
+#ifndef XIAOTAI_UI_THEME_LCD320
+#define XIAOTAI_UI_THEME_LCD320 1
+#endif
+#ifndef XIAOTAI_UI_THEME_LCD480
+#define XIAOTAI_UI_THEME_LCD480 1
+#endif
+#ifndef XIAOTAI_UI_THEME_COMPACT
+#define XIAOTAI_UI_THEME_COMPACT 1
+#endif
+#ifndef XIAOTAI_UI_THEME_DUAL_EYE
+#define XIAOTAI_UI_THEME_DUAL_EYE 1
+#endif
+
+#if XIAOTAI_UI_LVGL && XIAOTAI_UI_THEME_COMPACT
+#include "xiaotai/theme_compact.h"
+#endif
+#if XIAOTAI_UI_LVGL && XIAOTAI_UI_THEME_LCD320
+#include "xiaotai/theme_lcd320.h"
+#endif
+#if XIAOTAI_UI_LVGL && XIAOTAI_UI_THEME_LCD480
+#include "xiaotai/theme_lcd480.h"
+#endif
 
 /* Serialized with panel install and framework startup on the glue task. */
 static enum { UNBOUND, BOUND, FACTORY_CALLED } binding;
@@ -27,7 +46,7 @@ static void cleanup(void)
     binding = UNBOUND;
 }
 
-#if XIAOTAI_UI_LVGL
+#if XIAOTAI_UI_LVGL && XIAOTAI_UI_THEME_DUAL_EYE
 /* Compiled into this provider. No new component API or include path. */
 extern const xiaotai_theme_t xiaotai_theme_dual_eye;
 typedef struct {
@@ -70,32 +89,43 @@ static xiaotai_err_t register_eyes(void)
     static xiaotai_theme_t theme;
     theme = xiaotai_theme_dual_eye;
     theme.render = render_eyes;
-    theme.stack_bytes = XIAOTAI_THEME_LCD_STACK_BYTES;
+    /* Preserve the provider's render stack budget independently of the LCD kit. */
+    theme.stack_bytes = 16U * 1024U;
     return xiaotai_ui_theme_register(&theme);
 }
 #endif
 
 static xiaotai_err_t theme_init(void)
 {
+    xiaotai_err_t err = XIAOTAI_OK;
 #if XIAOTAI_UI_LVGL
-    /* Keep the common LCD home on this portrait profile without the large
-     * theme's full-frame background. Other upright panels keep compact. */
+#if XIAOTAI_UI_THEME_COMPACT || XIAOTAI_UI_THEME_DUAL_EYE
     xiaotai_live_display_t panel;
     const bool installed = xiaotai_live_ui_installed(&panel);
-    const bool portrait = installed && panel.poll &&
-                          companion_portrait_home(panel.width, panel.height);
+#endif
+#if XIAOTAI_UI_THEME_DUAL_EYE
     const bool eyes = installed && panel.width == 320 && panel.height == 160;
     /* A constrained registry need not hold unrelated layouts. The theme's
      * match still checks the actual surface flags, including touch. */
     if (eyes && XIAOTAI_UI_THEMES_MAX < 5) return register_eyes();
-    xiaotai_err_t err = xiaotai_engine_theme_lcd320_init();
-    if (err == XIAOTAI_OK) err = xiaotai_engine_theme_lcd480_init();
-    if (err == XIAOTAI_OK && !portrait) err = xiaotai_engine_theme_compact_init();
-    if (err == XIAOTAI_OK && eyes) err = register_eyes();
-    return err;
-#else
-    return XIAOTAI_OK;
 #endif
+#if XIAOTAI_UI_THEME_LCD320
+    err = xiaotai_engine_theme_lcd320_init();
+#endif
+#if XIAOTAI_UI_THEME_LCD480
+    if (err == XIAOTAI_OK) err = xiaotai_engine_theme_lcd480_init();
+#endif
+#if XIAOTAI_UI_THEME_COMPACT
+    /* Prefer the common LCD home on this portrait profile when available. */
+    const bool portrait = XIAOTAI_UI_THEME_LCD320 && installed && panel.poll &&
+                          companion_portrait_home(panel.width, panel.height);
+    if (err == XIAOTAI_OK && !portrait) err = xiaotai_engine_theme_compact_init();
+#endif
+#if XIAOTAI_UI_THEME_DUAL_EYE
+    if (err == XIAOTAI_OK && eyes) err = register_eyes();
+#endif
+#endif
+    return err;
 }
 
 xiaotai_err_t xiaotai_live_ui_companion_bind(
