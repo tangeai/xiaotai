@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Validate local firmware packages or publish a stable draft and sync its index."""
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json

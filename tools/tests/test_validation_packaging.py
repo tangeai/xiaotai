@@ -1,3 +1,5 @@
+import ast
+import subprocess
 from pathlib import Path
 import sys
 import unittest
@@ -14,6 +16,58 @@ sys.path.insert(0, str(ROOT / "tools"))
 from firmware.board_registry import Board
 import package_validation_firmware as packaging
 from package_validation_firmware import beken_build_root, package_beken, verification_readme_status
+
+
+class Python39ScriptTests(unittest.TestCase):
+    release = ROOT / "tools/release_firmware.py"
+    renderer = ROOT / "firmware/beken/app/tools/render_kconfig.py"
+
+    def test_release_import(self):
+        result = subprocess.run(
+            [sys.executable, "-c", "from release_firmware import release_plan"],
+            cwd=self.release.parent, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_render_kconfig_writes_lf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "board.json").write_text("{}", encoding="utf-8")
+            (root / "base").write_bytes(b"CONFIG_TEST=y\r\n")
+            result = subprocess.run(
+                [sys.executable, str(self.renderer), "--board", "board.json",
+                 "--base-ap", "base", "--base-cp", "base", "--out-ap", "ap", "--out-cp", "cp"],
+                cwd=root, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for name in ("ap", "cp"):
+                data = (root / name).read_bytes()
+                self.assertIn(b"CONFIG_TEST=y\n", data)
+                self.assertIn(b"CONFIG_BSSID_CONNECT=y\n", data)
+                self.assertNotIn(b"\r", data)
+
+    def test_python39_syntax_and_apis(self):
+        for path in (self.release, self.renderer):
+            with self.subTest(script=path.name):
+                tree = ast.parse(path.read_text(encoding="utf-8"), feature_version=(3, 9))
+                deferred = any(
+                    isinstance(node, ast.ImportFrom) and node.module == "__future__"
+                    and any(alias.name == "annotations" for alias in node.names)
+                    for node in tree.body
+                )
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call):
+                        keywords = {kw.arg for kw in node.keywords}
+                        if isinstance(node.func, ast.Attribute) and node.func.attr == "write_text":
+                            self.assertNotIn("newline", keywords, node.lineno)
+                        if isinstance(node.func, ast.Name) and node.func.id == "zip":
+                            self.assertNotIn("strict", keywords, node.lineno)
+                    if not deferred:
+                        for field, value in ast.iter_fields(node):
+                            if field in ("annotation", "returns") and value is not None:
+                                for expr in ast.walk(value):
+                                    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
+                                        self.fail(f"eager union annotation at line {expr.lineno}")
 
 
 class ValidationPackagingTests(unittest.TestCase):
