@@ -2087,11 +2087,17 @@ def check_product_policy(root, baseline_ref):
             rows = json.loads(raw)
             if not isinstance(rows, list):
                 raise ValueError("产品台账必须是数组")
+            remaining = {(item["rule"], item["path"], item["match"]) for item in trusted}
             for row in rows:
-                if row not in trusted or type(row["issue"]) is not int or row["issue"] <= 0:
-                    raise ValueError(f"产品台账只允许删除，禁止新增、替换或重复登记：{row}")
-                trusted.remove(row)
-                grants[row["rule"], row["path"], row["match"]] += 1
+                if not isinstance(row, dict) or set(row) != {"rule", "path", "match", "issue"}:
+                    raise ValueError(f"产品台账字段不合法：{row}")
+                if type(row["issue"]) is not int or row["issue"] <= 0:
+                    raise ValueError(f"产品台账 issue 必须为正整数：{row}")
+                key = row["rule"], row["path"], row["match"]
+                if key not in remaining:
+                    raise ValueError(f"产品台账只允许删除或转挂 issue，禁止新增、替换或重复登记：{row}")
+                remaining.remove(key)
+                grants[key] += 1
     except (ValueError, TypeError, KeyError, OSError) as exc:
         issues.append(Finding("POLICY", "产品台账", PRODUCT_LEDGER, 0, str(exc)))
     try:
