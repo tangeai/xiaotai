@@ -304,6 +304,71 @@ static void preview_replay(bool stall_fence)
     partial = false;
 }
 
+static bool external_ram, reject_batch;
+static unsigned strips;
+
+bool __wrap_xiaotai_mem_has_external(void) { return external_ram; }
+
+void *__real_ui_alloc_aligned(xiaotai_mem_kind_t kind, size_t alignment, size_t size);
+void *__wrap_ui_alloc_aligned(xiaotai_mem_kind_t kind, size_t alignment, size_t size)
+{
+    if (reject_batch && kind == XIAOTAI_MEM_BULK && size > 320U * 6U * 2U) return NULL;
+    return __real_ui_alloc_aligned(kind, alignment, size);
+}
+
+static int landscape_present(void *ctx, const xiaotai_ui_surface_rect_t *area, const xiaotai_ui_surface_buffer_t *src)
+{
+    (void)ctx;
+    assert(area->x == 0 && area->width == 320 && area->height == 6);
+    assert(src->stride_bytes == 640 && src->size_bytes == 3840);
+    if (busy && strips == 3) {
+        --busy;
+        return XIAOTAI_UI_SURFACE_ERR_BUSY;
+    }
+    /* A retry may repaint the start of a partially delivered batch. */
+    assert(area->y <= strips * 6U);
+    const uint8_t *pixels = src->pixels;
+    for (size_t i = 0; i < src->size_bytes; i += 2)
+        assert(pixels[i] == 0xf8 && pixels[i + 1] == 0);
+    strips = area->y / 6U + 1U;
+    return XIAOTAI_UI_SURFACE_OK;
+}
+
+static void landscape_replay(bool external, bool fail)
+{
+    const int64_t outstanding = xiaotai_mem_host_outstanding();
+    external_ram = external;
+    reject_batch = fail;
+    memset(panels, 0, sizeof(panels));
+    const xiaotai_ui_surface_t desc = {
+        .version = XIAOTAI_UI_SURFACE_VERSION, .size = sizeof(desc),
+        .width = 320, .height = 240, .strip_rows = 6, .mode = XIAOTAI_UI_SURFACE_PARTIAL,
+        .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565, .flags = XIAOTAI_UI_SURFACE_SWAP_BYTES,
+        .ops.present = landscape_present,
+    };
+    uint8_t index;
+    assert(!xiaotai_ui_surface_register(&desc, NULL, &index) && index == 0);
+    assert(!xiaotai_engine_ui_init() && !register_theme());
+    xiaotai_engine_ui_start();
+    ui_display_t *display = ui_display_at(0);
+    color(panels, 0xff0000);
+    strips = 0;
+    ui_driver_step(display, ui_now_ms());
+    assert(strips == 40 && display->flush_pixels == 320U * 240U);
+    if (external && !fail) assert(display->flushes <= 8);
+    else assert(display->flushes == 40);
+    strips = 0;
+    busy = 1;
+    lv_obj_invalidate(panels[0].screen);
+    ui_driver_step(display, ui_now_ms());
+    assert(!busy && strips == 3);
+    ui_driver_step(display, ui_now_ms());
+    assert(strips == 40 && !display->frame.errors);
+    xiaotai_ui_reset();
+    external_ram = reject_batch = false;
+    assert(xiaotai_mem_host_outstanding() == outstanding);
+}
+
 static void arguments(void)
 {
     const xiaotai_ui_host_t *host = panels[0].host;
@@ -329,6 +394,9 @@ int main(void)
     partial_replay();
     preview_replay(false);
     preview_replay(true);
+    landscape_replay(false, false);
+    landscape_replay(true, false);
+    landscape_replay(true, true);
     register_panels(2);
     assert(xiaotai_engine_ui_init() == XIAOTAI_OK);
     assert(xiaotai_ui_theme_register(&theme) == XIAOTAI_OK);

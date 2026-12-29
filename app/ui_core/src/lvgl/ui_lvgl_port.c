@@ -443,14 +443,22 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
         const uint32_t limit = desc->strip_rows ? desc->strip_rows : PORT_STRIP_ROWS;
         if (rows > limit) rows = limit;
     }
-    const uint64_t bytes = (uint64_t)lv_draw_buf_width_to_stride(desc->width, cf) * rows;
+    uint64_t bytes = (uint64_t)lv_draw_buf_width_to_stride(desc->width, cf) * rows;
     if (!bytes || bytes > UINT32_MAX || bytes > SIZE_MAX) return XIAOTAI_ERR_INVALID_SIZE;
     const size_t alignment = LV_DRAW_BUF_ALIGN > sizeof(void *) ? LV_DRAW_BUF_ALIGN : sizeof(void *);
     const xiaotai_mem_kind_t kind = (desc->flags & XIAOTAI_UI_SURFACE_DMA_BUFFER) != 0U
         ? XIAOTAI_MEM_DMA : XIAOTAI_MEM_BULK;
     port_display_state_t *st = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1U, sizeof(*st));
     if (!st) return XIAOTAI_ERR_NO_MEM;
-    st->buf1 = ui_alloc_aligned(kind, alignment, (size_t)bytes);
+    /* Draw five strips per pass on the small landscape surface. present_buffer
+     * still splits at the six-row transport limit; never grow a DMA buffer. */
+    if (partial && !desc->rotation && desc->width == 320 && desc->height == 240 &&
+        rows == 6 && cf == LV_COLOR_FORMAT_RGB565 && kind == XIAOTAI_MEM_BULK &&
+        xiaotai_mem_has_external() && bytes <= UINT32_MAX / 5U && bytes <= SIZE_MAX / 5U) {
+        st->buf1 = ui_alloc_aligned(kind, alignment, (size_t)bytes * 5U);
+        if (st->buf1) bytes *= 5U;
+    }
+    if (!st->buf1) st->buf1 = ui_alloc_aligned(kind, alignment, (size_t)bytes);
     if (!st->buf1) {
         xiaotai_mem_free(st);
         return XIAOTAI_ERR_NO_MEM;
