@@ -368,7 +368,10 @@ static uint32_t wait_home_clock(capture_surface_t *s, const char *expected)
     assert(xiaotai_ui_controls(0, controls, 16, &count, 5000U) == XIAOTAI_OK);
     (void)xiaotai_mutex_lock(&s->lock, XIAOTAI_WAIT_FOREVER);
     const lv_area_t box = s->clock_box;
-    assert(box.x1 >= 0 && box.x2 < s->width && box.y1 >= 0 && box.y2 < s->height / 5);
+    assert(box.x1 >= 0 && box.x2 < s->width && box.y1 >= 0);
+    /* Compact places the clock above the face, not inside the top bar. */
+    if (s->width > s->height) assert(box.y2 < s->height / 5);
+    else assert(box.y2 < s->height / 2);
     uint32_t hash = UINT32_C(2166136261);
     unsigned ink_rows = 0;
     for (int y = box.y1; y <= box.y2; ++y) {
@@ -437,7 +440,8 @@ static void verify_resolution(uint16_t width, uint16_t height,
         .height = height,
         .pixel_format = pixel_format,
         .check_clock = (width == 320 && height == 240) || (width == 480 && height == 320) ||
-                       (width == 1024 && height == 600),
+                       (width == 1024 && height == 600) || (width == 368 && height == 448) ||
+                       (width == 360 && height == 360),
     };
     assert(xiaotai_mutex_init(&surf.lock) == XIAOTAI_OK);
     surf.rgb888 = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, (size_t)width * height, 3U);
