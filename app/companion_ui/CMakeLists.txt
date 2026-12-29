@@ -65,11 +65,13 @@ endif()
 if(ESP_PLATFORM)
     list(APPEND companion_ui_sources src/companion_start.c)
     list(TRANSFORM companion_ui_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
-    # The firmware registers only the two landscape themes as separate
-    # components. Build the upright theme privately with this LVGL provider.
+    # The two landscape themes are separate components. Keep the other
+    # renderers private to the LVGL provider.
     set(compact_dir "${CMAKE_CURRENT_LIST_DIR}/../ui_themes/compact")
+    set(eyes_dir "${CMAKE_CURRENT_LIST_DIR}/../ui_themes/dual_eye")
     if(CONFIG_XIAOTAI_UI_LVGL)
         include("${compact_dir}/sources.cmake")
+        list(APPEND companion_ui_sources "${eyes_dir}/dual_eye.c")
     endif()
     idf_component_register(SRCS ${companion_ui_sources} ${compact_sources}
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
@@ -102,7 +104,8 @@ target_link_libraries(xiaotai_companion_ui
 if(TARGET lvgl::lvgl)
     # Host provider replays compile companion_start.c in the executable.
     xiaotai_host_require(xiaotai_theme_compact)
-    target_link_libraries(xiaotai_companion_ui INTERFACE xiaotai_theme_compact)
+    add_subdirectory(../ui_themes/dual_eye "${CMAKE_BINARY_DIR}/components/app/ui_themes/dual_eye")
+    target_link_libraries(xiaotai_companion_ui INTERFACE xiaotai_theme_compact xiaotai_theme_dual_eye)
 endif()
 if(XIAOTAI_HOST_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt")
     add_subdirectory(tests)

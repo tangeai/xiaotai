@@ -27,17 +27,71 @@ static void cleanup(void)
     binding = UNBOUND;
 }
 
+#if XIAOTAI_UI_LVGL
+/* Compiled into this provider. No new component API or include path. */
+extern const xiaotai_theme_t xiaotai_theme_dual_eye;
+typedef struct {
+    const char *left, *right;
+} dual_eye_labels_t;
+
+/* Keep the companion's main-key gestures and page IDs out of the renderer. */
+static dual_eye_labels_t eye_labels(const xiaotai_view_t *v)
+{
+    const char *id = v->id ? v->id : "";
+    if (v->kind == XIAOTAI_VIEW_CALL) {
+        if (v->emotion && !strcmp(v->emotion, XIAOTAI_EMOTION_RINGING))
+            return (dual_eye_labels_t){"Key: answer", "Hold: reject"};
+        return (dual_eye_labels_t){"Key: end", "Vol - / +"};
+    }
+    if (!strcmp(id, "net.fault")) return (dual_eye_labels_t){"Network", "Check Wi-Fi"};
+    if (!strcmp(id, "setup.progress")) return (dual_eye_labels_t){"Wi-Fi setup", "Please wait"};
+    if (!strcmp(id, "setup.notice")) return (dual_eye_labels_t){"Wi-Fi setup", "Check phone"};
+    if (!strcmp(id, "startup")) return (dual_eye_labels_t){"Starting", "Please wait"};
+    if (!strcmp(id, "bind.confirm")) return (dual_eye_labels_t){"Pair device", "Key: confirm"};
+    if (!strcmp(id, "bind.cancelled")) return (dual_eye_labels_t){"Cancelled", "Key: retry"};
+    if (!strcmp(id, "bind.failed")) return (dual_eye_labels_t){"Pair failed", "Try again"};
+    if (!strcmp(id, "bind.saving")) return (dual_eye_labels_t){"Pair device", "Saving"};
+    return (dual_eye_labels_t){0};
+}
+
+static void render_eyes(void *state, const xiaotai_ui_scene_t *scene)
+{
+    if (!state || !scene) return;
+    xiaotai_ui_scene_t adapted = *scene;
+    xiaotai_view_t *v = adapted.overlay.present ? &adapted.overlay.view : &adapted.page.view;
+    const dual_eye_labels_t labels = eye_labels(v);
+    if (labels.left) v->title = labels.left;
+    if (labels.right) v->text = labels.right;
+    xiaotai_theme_dual_eye.render(state, &adapted);
+}
+
+static xiaotai_err_t register_eyes(void)
+{
+    static xiaotai_theme_t theme;
+    theme = xiaotai_theme_dual_eye;
+    theme.render = render_eyes;
+    theme.stack_bytes = XIAOTAI_THEME_LCD_STACK_BYTES;
+    return xiaotai_ui_theme_register(&theme);
+}
+#endif
+
 static xiaotai_err_t theme_init(void)
 {
 #if XIAOTAI_UI_LVGL
     /* Keep the common LCD home on this portrait profile without the large
      * theme's full-frame background. Other upright panels keep compact. */
     xiaotai_live_display_t panel;
-    const bool portrait = xiaotai_live_ui_installed(&panel) && panel.poll &&
+    const bool installed = xiaotai_live_ui_installed(&panel);
+    const bool portrait = installed && panel.poll &&
                           companion_portrait_home(panel.width, panel.height);
+    const bool eyes = installed && panel.width == 320 && panel.height == 160;
+    /* A constrained registry need not hold unrelated layouts. The theme's
+     * match still checks the actual surface flags, including touch. */
+    if (eyes && XIAOTAI_UI_THEMES_MAX < 5) return register_eyes();
     xiaotai_err_t err = xiaotai_engine_theme_lcd320_init();
     if (err == XIAOTAI_OK) err = xiaotai_engine_theme_lcd480_init();
     if (err == XIAOTAI_OK && !portrait) err = xiaotai_engine_theme_compact_init();
+    if (err == XIAOTAI_OK && eyes) err = register_eyes();
     return err;
 #else
     return XIAOTAI_OK;
