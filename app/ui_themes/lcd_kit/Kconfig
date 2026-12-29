@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+menu "LCD theme resources"
+    depends on XIAOTAI_UI_LVGL
+
+config XIAOTAI_THEME_LCD_FACE
+    bool "Animated face on the home and conversation pages"
+    default n
+    help
+        Enable the procedural face and registered actors. Leave this off
+        for the simple face on builds with limited memory.
+
+config XIAOTAI_THEME_LCD_LARGE_TEXT
+    bool "Include the large display type and icon set"
+    default n
+    help
+        Include the 26 px text, 28 px icons and large clock digits.
+        The smaller display class continues to use its compact metrics.
+
+endmenu

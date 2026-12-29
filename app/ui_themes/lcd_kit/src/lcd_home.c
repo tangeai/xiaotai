@@ -8,6 +8,8 @@
 #include "xiaotai/theme_lcd_simple_face.h"
 #include "../assets/lcd_phone_key.h"
 
+LV_FONT_DECLARE(lcd_font_num_48)
+
 enum { COLUMNS_MAX = 4, BAR_Y = 3, BAR_H = 28, FOOT_GAP = 6, FOOT_BOTTOM = 8, MARGIN = 12 };
 
 static bool named(const char *key, const char *name) { return key && !strcmp(key, name); }
@@ -351,7 +353,14 @@ static void top_bar(lcd_state_t *s, lcd_layer_t *out, const xiaotai_view_t *view
     int32_t x = back ? lcd_scale(&s->layout, (lcd_box_t){38, 0, 0, 0}).x : bar.x + h + gap;
     if (out->clock && view->kind == XIAOTAI_VIEW_HOME) {
         lv_point_t time;
-        lv_text_get_size(&time, "00:00", s->m.text, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        const lv_font_t *digits = &lcd_font_num_48;
+        const int32_t digits_h = lv_font_get_line_height(digits);
+        lv_text_get_size(&time, "00:00", digits, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        /* Keep the status and controls on narrow bars; never scale the face to make room. */
+        const bool large = !out->scenery && bar.height >= digits_h && s->layout.width > s->layout.height &&
+                           right - x >= size.x + 3 * gap + 6 * h + time.x;
+        if (!large) lv_text_get_size(&time, "00:00", s->m.text, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        lv_obj_set_style_text_font(out->clock, large ? digits : s->m.text, 0);
         if (out->scenery) {
             /* Over the room the time is in a dark pill: the wall behind it is light at dusk. */
             const int32_t side = lcd_dp(s, 12), above = lcd_dp(s, 4);
@@ -363,7 +372,9 @@ static void top_bar(lcd_state_t *s, lcd_layer_t *out, const xiaotai_view_t *view
             scenery_ground(out, out->clock, LV_OPA_40);
         } else {
             right -= time.x + gap;
-            lcd_place(out->clock, (lcd_box_t){right, y, time.x, h});
+            const int32_t height = large ? digits_h : h;
+            lcd_place(out->clock, (lcd_box_t){right, bar.y + (bar.height - height) / 2, time.x, height});
+            lv_obj_set_style_text_color(out->clock, lv_color_hex(large ? LCD_TEXT : LCD_MUTED), 0);
             lv_obj_set_style_text_align(out->clock, LV_TEXT_ALIGN_RIGHT, 0);
         }
     }
