@@ -18,7 +18,7 @@ from firmware.firmware_version import esp_build_version, require_build_identity
 
 CHIP_IDS = {'esp32s3': 9, 'esp32p4': 18}
 # Keep the legacy publish_release allowlist separate from internal validation.
-VALIDATION_CHIPS = {**CHIP_IDS, 'esp32c3': 5, 'esp32c6': 13}
+VALIDATION_CHIPS = {**CHIP_IDS, 'esp32c3': 5, 'esp32c6': 13, 'esp32s31': 0x0020}
 
 
 def validate_application(project: Path, app: Path, elf: Path,
@@ -172,7 +172,7 @@ def validate_generated_application(project, build, description, source):
     elf = build / description['app_elf']
     with elf.open('rb') as stream:
         head = stream.read(52)
-    # ELF32 little-endian executable: Xtensa for S3, RISC-V for P4/C3/C6.
+    # ELF32 little-endian executable: Xtensa for S3, RISC-V for P4/C3/C6/S31.
     if (len(head) != 52 or head[:7] != b'\x7fELF\x01\x01\x01' or
             struct.unpack_from('<HH', head, 16) != (2, 94 if target == 'esp32s3' else 243)):
         raise ValueError('unexpected application ELF architecture')
