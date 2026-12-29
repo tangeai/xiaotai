@@ -22,7 +22,7 @@ extern "C" {
 #define XIAOTAI_KEY_COMBO_RESCUE_MS  5000U
 #define XIAOTAI_KEY_RESCUE_MS        10000U
 
-#define XIAOTAI_KEY_EVENTS_MAX       4U
+#define XIAOTAI_KEY_EVENTS_MAX       7U
 
 typedef enum {
     XIAOTAI_KEY_ID_MAIN = 0,
@@ -30,6 +30,8 @@ typedef enum {
     XIAOTAI_KEY_ID_VOL_DOWN,
     XIAOTAI_KEY_ID_PTT,
     XIAOTAI_KEY_ID_CALL,
+    XIAOTAI_KEY_ID_AUX1,
+    XIAOTAI_KEY_ID_AUX2,
     XIAOTAI_KEY_ID_COUNT
 } xiaotai_key_id_t;
 
@@ -88,8 +90,8 @@ typedef struct {
 /* Initialize or reset gesture state for the board's declared_keys mask. */
 void xiaotai_key_gesture_init(xiaotai_key_gesture_state_t *st, uint32_t declared_keys);
 
-/* Mask raw key edge bits to only explicitly declared active keys.
- * aux1/aux2 and any undeclared keys are always stripped (zero response). */
+/* Keep only edges for explicitly declared standard keys, including aux1
+ * and aux2. Without XIAOTAI_LIVE_KEY_CAPS_EXPLICIT no edges pass. */
 uint32_t xiaotai_key_gesture_filter_keys(uint32_t declared_keys, uint32_t raw_keys);
 
 /* True when no key is held, no double-click window is pending, and no combo

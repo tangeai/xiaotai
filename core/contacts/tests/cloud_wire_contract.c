@@ -54,6 +54,13 @@ CHECK(sizeof(xiaotai_cloud_ai_start("1", "dev", NULL, XIAOTAI_CLOUD_AI_OPUS_16KH
 CHECK(sizeof(((xiaotai_cloud_ai_message *)0)->u.caption.text) == 1024);
 CHECK(offsetof(union xiaotai_cloud_ai_payload, caption) == offsetof(union xiaotai_cloud_ai_payload, method));
 CHECK(sizeof(xiaotai_cloud_ai_message) <= 1072);
+CHECK(XIAOTAI_CLOUD_AI_TOOL_UNKNOWN == 0 && XIAOTAI_CLOUD_AI_TOOL_CALL_CONTACT == 1 &&
+      XIAOTAI_CLOUD_AI_TOOL_JOIN_ROOM == 2 && XIAOTAI_CLOUD_AI_TOOL_FORBIDDEN == 3 &&
+      XIAOTAI_CLOUD_AI_TOOL_INVALID == 4 && XIAOTAI_CLOUD_AI_TOOL_ACTION == 5);
+CHECK(sizeof(xiaotai_cloud_ai_method) <= sizeof(xiaotai_cloud_ai_caption));
+CHECK(sizeof(((xiaotai_cloud_ai_method *)0)->actions) >= 7U * XIAOTAI_CLOUD_AI_ACTION_MAX);
+CHECK(sizeof(((xiaotai_cloud_ai_method *)0)->raw_params_json) == sizeof(const char *));
+CHECK(sizeof(((xiaotai_cloud_ai_method *)0)->raw_params_size) == sizeof(size_t));
 /* Owner-resident scratch, never a local on the 3072-byte handler stack. */
 CHECK(sizeof(xiaotai_cloud_ai_scratch_t) == 2304);
 CHECK(sizeof(xiaotai_cloud_ai_scratch_t) +
