@@ -279,6 +279,20 @@ class ViolationTest(unittest.TestCase):
             subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                             "-c", "commit.gpgSign=false", *args], cwd=self.root, check=True)
         self.assertEqual(run(self.root)[0], 0)
+        moved = dict(row, issue=1028)
+        for invalid in ([row, moved], [row, dict(row, path="core/b.c")],
+                        [dict(row, rule="M-PROD-2")], [dict(row, path="core/b.c")],
+                        [dict(row, match="changed")], [dict(row, extra=True)],
+                        [{k: v for k, v in row.items() if k != "issue"}],
+                        *([dict(row, issue=value)] for value in (True, 0, -1, 1.5, "1028"))):
+            with self.subTest(invalid=invalid):
+                write(self.root, path, json.dumps(invalid))
+                code, output = run(self.root)
+                self.assertEqual(code, 1, output)
+                self.assertIn("[POLICY]", output)
+        write(self.root, path, json.dumps([moved]))
+        code, output = run(self.root)
+        self.assertEqual(code, 0, output)
         write(self.root, "core/a.c", (row["match"] + "\n") * 2)
         self.assertIn("[M-PROD-1]", run(self.root)[1])
         write(self.root, path, json.dumps([row, row]))
