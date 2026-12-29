@@ -53,6 +53,7 @@ void live_sess_clear_ai_handoff_target_locked(void)
 
 void live_sess_clear_ai_protocol_locked(void)
 {
+    live_opening_reset_locked();
     live_sess_cancel_ai_connect_timer_locked();
     live_sess_cancel_ai_handshake_timer_locked();
     g_live.ai.role_id[0] = '\0';
@@ -471,6 +472,10 @@ void live_sess_ai_interrupt_action_owner(uint64_t generation)
     if (valid) {
         const xiaotai_live_media_ops_t *media = live_media_ops();
         if (media->flush_playback) (void)media->flush_playback(op.rtc_gen);
+        if (!ending && !live_opening_owner(op.rtc_gen, OPEN_CUT)) {
+            xiaotai_live_wipe(&op, sizeof op);
+            return;
+        }
         if (ending) {
             (void)live_sess_teardown_fg_activity_owner();
         } else {

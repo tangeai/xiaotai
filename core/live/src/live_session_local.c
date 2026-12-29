@@ -26,6 +26,125 @@ void live_watch_resume_owner(uint64_t passive, bool incoming)
     live_sess_start_view_owner();
 }
 
+#if XIAOTAI_FEATURE_AI_TALK
+/* One framework owner timer. Never unmute a retiring generation: teardown
+ * closes transport admission, stops the pump and retires the media session. */
+void live_opening_reset_locked(void)
+{
+    if (g_live_variant.opening.timer) xiaotai_timer_cancel(g_live_variant.opening.timer);
+    g_live_variant.opening = (live_opening_t){0};
+}
+
+static bool opening_current_locked(const live_opening_t *o)
+{
+    return o->rtc && g_live.fg_rtc_gen == o->rtc && g_live.media_gen == o->rtc &&
+           live_snap_locked()->ai.generation == o->biz && !g_live.ai.io_stopping &&
+           !g_live.ai.drain_deadline && g_live.ai.transfer != AI_REPLY &&
+           live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_ENDING &&
+           g_live_variant.account == ACCOUNT_OPEN && !g_live_variant.local_stopping;
+}
+
+static void opening_wake(void *ctx)
+{
+    if (!live_sess_enter_operation()) return;
+    live_lock_acquire();
+    live_opening_t *o = &g_live_variant.opening;
+    const bool fired = o->timer && o->token == (uintptr_t)ctx;
+    const bool current = fired && opening_current_locked(o);
+    const uint64_t rtc = o->rtc;
+    if (fired) o->timer = 0;
+    live_lock_release();
+    if (current) (void)live_opening_owner(rtc, OPEN_CHECK);
+    live_sess_leave_operation();
+}
+
+/* An accepted packet can invalidate even a fully drained burst. Query
+ * before re-sealing: an unconditional end here would hide a late packet
+ * that has already played between owner ticks. No second wire END is due. */
+static void opening_progress(live_opening_t *o, const xiaotai_live_media_ops_t *media, uint32_t tail_ms)
+{
+    bool drained = false;
+    uint64_t prompt;
+    if (o->phase == OPEN_TAIL) {
+        xiaotai_media_status_t rc = media->progress(o->rtc, false, &drained, &prompt);
+        if (!rc && drained) return;
+        o->phase = OPEN_DRAIN;
+        if (rc) return;
+    }
+    if (!media->progress(o->rtc, true, &drained, &prompt) && drained) {
+        o->phase = OPEN_TAIL;
+        o->tail_us = xiaotai_time_us() + 1000LL * tail_ms;
+    }
+}
+
+static bool opening_step(live_opening_t *o, const xiaotai_live_media_ops_t *media,
+                         live_open_event_t event, uint32_t limit_ms, uint32_t tail_ms)
+{
+    if (event == OPEN_ACCEPT) {
+        /* Fence before starting the pump, through the installed transport-aware control. */
+        if (!media->set_inputs || !media->progress ||
+            media->set_inputs(o->rtc, true, XIAOTAI_MEDIA_CAMERA_OFF)) return false;
+        o->limit_us = xiaotai_time_us() + 1000LL * limit_ms;
+    }
+    if (event == OPEN_BEGIN) o->phase = OPEN_WAIT_END;
+    if (event == OPEN_END && o->phase == OPEN_WAIT_END) o->phase = OPEN_DRAIN;
+    if (event != OPEN_CUT && o->phase != OPEN_WAIT_END && xiaotai_time_us() < o->limit_us)
+        opening_progress(o, media, tail_ms);
+
+    const int64_t now = xiaotai_time_us();
+    if (event == OPEN_CUT || now >= o->limit_us || (o->phase == OPEN_TAIL && now >= o->tail_us)) {
+        /* BUSY/IO can retain silence. Retire this session instead of
+         * acknowledging a gate transition that never completed. */
+        if (media->set_inputs(o->rtc, false, XIAOTAI_MEDIA_CAMERA_OFF)) return false;
+        o->phase = OPEN_RELEASED;
+        return true;
+    }
+    int64_t next = o->limit_us;
+    /* Observe late admission at each 20 ms audio period and always
+     * recheck the seal on the final tick, even for a shorter tail. */
+    if (o->phase != OPEN_WAIT_END && next - now > 20000) next = now + 20000;
+    if (o->phase == OPEN_TAIL && o->tail_us < next) next = o->tail_us;
+    o->token = xiaotai_generation_next();
+    return !xiaotai_timer_start((uint32_t)((next - now + 999) / 1000), opening_wake,
+                                (void *)(uintptr_t)o->token, &o->timer);
+}
+
+bool live_opening_owner(uint64_t rtc, live_open_event_t event)
+{
+    live_lock_acquire();
+    live_opening_t o = g_live_variant.opening;
+    const uint32_t limit = g_live_variant.opening_limit_ms, tail = g_live_variant.opening_tail_ms;
+    /* Pump admission may retry. A second accept must never move the cap,
+     * even if the first gate has already been released. */
+    const bool same = o.rtc == rtc;
+    if (!limit || (event == OPEN_ACCEPT ? same : !same || o.phase == OPEN_RELEASED)) {
+        live_lock_release();
+        return true;
+    }
+    if (event == OPEN_ACCEPT)
+        o = (live_opening_t){.biz = live_snap_locked()->ai.generation, .rtc = rtc};
+    if (!opening_current_locked(&o)) {
+        live_lock_release();
+        return false;
+    }
+    if (o.timer) xiaotai_timer_cancel(o.timer);
+    g_live_variant.opening.timer = 0;
+    o.timer = 0;
+    const xiaotai_live_media_ops_t media = *live_media_ops();
+    live_lock_release();
+
+    const bool ok = opening_step(&o, &media, event, limit, tail);
+    live_lock_acquire();
+    const bool current = opening_current_locked(&o);
+    if (current && ok) g_live_variant.opening = o;
+    else if (o.timer) xiaotai_timer_cancel(o.timer);
+    live_lock_release();
+    if (current && !ok)
+        live_sess_fail_ai_session_owner(o.biz, rtc, "opening_gate", XIAOTAI_FAIL, true);
+    return current && ok;
+}
+#endif
+
 void live_local_finish_ai_owner(void)
 {
     live_lock_acquire();
@@ -56,6 +175,7 @@ bool live_local_drain_ai_owner(uint64_t rtc)
     bool can_drain = g_live.fg_rtc_gen == rtc &&
         live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.ai.transfer != AI_REPLY;
     if (can_drain && !g_live.ai.drain_deadline) {
+        live_opening_reset_locked();
         g_live.ai.drain_deadline = xiaotai_time_us() + 15000000;
         live_publish_locked();
     }
