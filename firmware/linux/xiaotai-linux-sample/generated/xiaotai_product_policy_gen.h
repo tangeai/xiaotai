@@ -6,6 +6,11 @@
 static const char *const xiaotai_policy_apps[] = {"companion"};
 static const char *const xiaotai_policy_ntp[] = {"ntp.aliyun.com", "pool.ntp.org"};
 
+/* New trailing policy fields may rely on implicit zero initialization. */
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
 static const xiaotai_product_policy_t g_xiaotai_product_policy = {
     sizeof(xiaotai_product_policy_t), XIAOTAI_PRODUCT_POLICY_VERSION,
     XIAOTAI_PRODUCT_ID, XIAOTAI_PRODUCT_HOME, xiaotai_policy_apps, 1U,
@@ -32,3 +37,6 @@ static const xiaotai_product_policy_t g_xiaotai_product_policy = {
         {1, 480, NULL, 0U, xiaotai_policy_ntp, 2U}
     }
 };
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
