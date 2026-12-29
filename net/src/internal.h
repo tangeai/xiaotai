@@ -193,6 +193,9 @@ typedef struct {
 
 typedef struct {
     void (*joined)(const char *ssid, void *ctx);
+    /* When set, ignore unconfirmed addresses without consuming the first
+     * verified address or cancelling its deadline. */
+    bool (*dhcp_bound)(uint32_t token, uint32_t ipv4, void *ctx);
     void (*address)(void *ctx);
     void (*lost)(xiaotai_net_loss_t loss, int32_t code, void *ctx);
     void *ctx;

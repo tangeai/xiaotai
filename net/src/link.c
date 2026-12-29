@@ -722,6 +722,9 @@ static void link_address(const xiaotai_net_driver_event_t *event)
     } else if (!link->verifying) {
         publish_address(event);
     } else if (link->joined) {
+        if (link->observer.dhcp_bound &&
+            (!event->ipv4 || !link->observer.dhcp_bound(event->token, event->ipv4, link->observer.ctx)))
+            return;
         const bool first = !link->verified_address.ipv4 && !link->verified_address.ipv6_valid;
         net_deadline_clear(NET_DEADLINE_ADDRESS);
         link->verified_address = *event;
