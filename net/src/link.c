@@ -497,11 +497,7 @@ static void attempt_due(void)
     const uint32_t flags = net_state->config.accept_weak_security ? 0U : XIAOTAI_NET_JOIN_REQUIRE_WPA2;
     net_saved_recovery_t *recovery = link->recovery;
     const bool observe = recovery && !link->verifying && recovery->observe_next;
-    if (recovery) {
-        recovery->observe_next = false;
-        if (!observe && !link->verifying && !recovery->online_once && recovery->requests < UINT16_MAX)
-            ++recovery->requests;
-    }
+    if (recovery) recovery->observe_next = false;
     const xiaotai_err_t result = observe ? recovery->observe(link->token, recovery->ctx)
                                          : driver->join(driver->self, link->token, creds, flags);
     if (result != XIAOTAI_OK) {
@@ -509,19 +505,27 @@ static void attempt_due(void)
         finish_control(result);
         if (link->verifying) {
             notify_verification_loss(XIAOTAI_NET_LOSS_REFUSED, result);
-        } else if (net_state->config.retry.join_immediately_on_radio_start &&
-                   driver->join_radio_unavailable && driver->join_radio_unavailable(result)) {
-            /* The driver may not have delivered a radio edge yet. Do not
-             * turn this into a periodic retry or change the observed state. */
+            return;
+        }
+        if (net_state->config.retry.join_immediately_on_radio_start &&
+            driver->join_radio_unavailable && driver->join_radio_unavailable(result)) {
+            /* Nothing started. Resume the same phase on STARTED, including
+             * the full passive window if observation could not begin. */
+            if (observe) recovery->observe_next = true;
             link->retry_waits_for_radio = true;
             record_loss(XIAOTAI_NET_LOSS_REFUSED, result, false, 0);
             xiaotai_net_diag_t *d = net_diag_edit();
             d->backoff_ms = 0;
             net_diag_done();
             offline(XIAOTAI_NET_WAITING, 0, false);
-        } else if (schedule_failure(XIAOTAI_NET_LOSS_REFUSED, result, false, 0, true)) {
-            retry_when_ready();
+            return;
         }
+    }
+    /* Count a cold join once, including a genuine synchronous refusal. */
+    if (recovery && !observe && !link->verifying && !recovery->online_once && recovery->requests < UINT16_MAX)
+        ++recovery->requests;
+    if (result != XIAOTAI_OK) {
+        if (schedule_failure(XIAOTAI_NET_LOSS_REFUSED, result, false, 0, true)) retry_when_ready();
         return;
     }
     /* Bound the silent-driver case as well as DHCP after association. */
@@ -746,17 +750,16 @@ static void link_joined(const xiaotai_net_driver_event_t *event)
 static void link_address(const xiaotai_net_driver_event_t *event)
 {
     net_link_t *link = &net_state->link;
+    const net_saved_recovery_t *recovery = link->recovery;
     if (!event->ipv4 && !event->ipv6_valid) {
         lose_address(XIAOTAI_NET_LOSS_ADDRESS, event->code);
+    } else if (recovery && (!link->joined || !event->ipv4 ||
+                            !recovery->dhcp_bound(event->token, event->ipv4, recovery->ctx))) {
+        /* Require the module's lease even for submissions without an observer.
+         * Wait for proof during verification, but revoke a withdrawn live lease. */
+        if (!link->verifying && net_state_now() == XIAOTAI_NET_UP)
+            lose_address(XIAOTAI_NET_LOSS_ADDRESS, event->code);
     } else if (!link->verifying) {
-        const net_saved_recovery_t *recovery = link->recovery;
-        if (recovery && (!link->joined || !event->ipv4 ||
-                         !recovery->dhcp_bound(event->token, event->ipv4, recovery->ctx))) {
-            /* ADDRESS replaces the current snapshot. Do not retain a
-             * withdrawn IPv4 lease on a link already published as UP. */
-            if (net_state_now() == XIAOTAI_NET_UP) lose_address(XIAOTAI_NET_LOSS_ADDRESS, event->code);
-            return;
-        }
         publish_address(event);
     } else if (link->joined) {
         if (link->observer.dhcp_bound &&

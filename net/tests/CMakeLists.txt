@@ -140,6 +140,7 @@ target_link_options(net_provision PRIVATE "LINKER:--wrap=xiaotai_time_us" "LINKE
                     "LINKER:--wrap=xiaotai_kv_get_blob_strict")
 if(TEST net_provision)
     foreach(case module_cold module_cancel module_recover module_empty
+                 module_watchdog module_direct module_ipv6 module_radio module_radio_observe
                  ble_proof ble_stale ble_storage_reply ble_abort
                  ble_record ble_plain ble_commit ble_timeout ble_short ble_mismatch ble_unverified
                  combinations legacy recovery saved manual_disconnect store_order store_notice store_auto store_start_over
