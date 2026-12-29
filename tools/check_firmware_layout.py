@@ -129,6 +129,7 @@ def base_allowlist(root: Path, base: str, allowlist_rel: str) -> list[str] | Non
         text = subprocess.check_output(
             ["git", "-C", str(root), "show", f"{base}:{allowlist_rel}"],
             text=True,
+            encoding="utf-8",
             stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.CalledProcessError):

@@ -164,10 +164,12 @@ def contract_registration(root: Path, base: str, worktree: bool) -> bool:
     """检查实际增删行，允许语法编译命令和现有编译数组中的测试文件。"""
     def version(ref):
         result = subprocess.run(["git", "show", f"{ref}:tools/check.sh"], cwd=root,
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, encoding="utf-8")
         return result.stdout.splitlines()
 
-    ancestor = subprocess.check_output(["git", "merge-base", base, "HEAD"], cwd=root, text=True).strip()
+    ancestor = subprocess.check_output(
+        ["git", "merge-base", base, "HEAD"], cwd=root, text=True, encoding="utf-8"
+    ).strip()
     path = root / "tools/check.sh"
     if worktree and not path.is_file():
         return False
