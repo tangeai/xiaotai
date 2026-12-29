@@ -131,6 +131,7 @@ prev_gen_sig=""
 if [ "$prev_gen_sig" != "$build_sig" ] ||
    [ ! -f "$generated_dir/xiaotai_3_0.cmake" ] ||
    [ ! -f "$generated_dir/xiaotai_product_config.h" ] ||
+   ! grep -q '^#define XIAOTAI_PRODUCT_DISCOVERY_URL ' "$generated_dir/xiaotai_product_config.h" ||
    [ ! -f "$generated_dir/xiaotai_board_gen.c" ] ||
    [ ! -f "$generated_dir/xiaotai_sdk_managed.h" ]; then
     rm -f \

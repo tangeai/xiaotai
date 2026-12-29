@@ -562,6 +562,11 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         values += tuple(board_codegen.capability_values(physical_board))
     if "display_content" in interaction:
         values += (("PRODUCT_DISPLAY_CONTENT", c_string(interaction["display_content"])),)
+    if not legacy:
+        # Boot entries can consume generated configuration, but cannot include
+        # the framework policy contract. Project the same normalized field.
+        discovery = product["branding"]["discovery_url"]
+        values += (("PRODUCT_DISCOVERY_URL", c_string(discovery) if discovery else "NULL"),)
     routing, flags = feature_routing(board, product, isolated, legacy)
     values += tuple(routing)
     if isolated:

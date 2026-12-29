@@ -1,47 +1,5 @@
 [
   {
-    "rule": "M-PROD-1",
-    "path": "firmware/beken/app/main/main.c",
-    "match": "#define XIAOTAI_DISCOVERY_URL \"http://ep-open.tangeopen.com/services\"",
-    "issue": 1028
-  },
-  {
-    "rule": "M-PROD-1",
-    "path": "firmware/esp-idf/common/chips/esp32c3/main/Kconfig.projbuild",
-    "match": "default \"http://ep-open.tangeopen.com/services\"",
-    "issue": 1028
-  },
-  {
-    "rule": "M-PROD-1",
-    "path": "firmware/esp-idf/common/chips/esp32c6/main/Kconfig.projbuild",
-    "match": "default \"http://ep-open.tangeopen.com/services\"",
-    "issue": 1028
-  },
-  {
-    "rule": "M-PROD-1",
-    "path": "firmware/esp-idf/common/chips/esp32p4/main/Kconfig.projbuild",
-    "match": "default \"http://ep-open.tangeopen.com/services\"",
-    "issue": 1028
-  },
-  {
-    "rule": "M-PROD-1",
-    "path": "firmware/esp-idf/common/chips/esp32s3/main/Kconfig.projbuild",
-    "match": "default \"http://ep-open.tangeopen.com/services\"",
-    "issue": 1028
-  },
-  {
-    "rule": "M-PROD-1",
-    "path": "firmware/esp-idf/common/chips/esp32s31/main/Kconfig.projbuild",
-    "match": "default \"http://ep-open.tangeopen.com/services\"",
-    "issue": 1028
-  },
-  {
-    "rule": "M-PROD-1",
-    "path": "firmware/linux/app/main.c",
-    "match": ".url = \"https://ep-open.tangeopen.com/services\",",
-    "issue": 1028
-  },
-  {
     "rule": "M-PROD-2",
     "path": "tools/generate_3_0_config.py",
     "match": "XIAOTAI_PRODUCT_DISPLAY_CONTENT",
