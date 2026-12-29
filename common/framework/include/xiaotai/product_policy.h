@@ -201,6 +201,10 @@ typedef struct {
     const char *bind_base_url;  /* HTTPS */
     xiaotai_portal_branding_t portal;
     xiaotai_network_defaults_t network_defaults;
+    /* Complete service discovery URL (http:// or https://), at most 255 visible
+     * ASCII bytes excluding NUL. Explicit runtime or board settings take
+     * precedence over this value. NULL inherits the default discovery URL. */
+    const char *discovery_url;
 } xiaotai_branding_policy_t;
 
 /* Generated records set both header fields. A zero-initialized record
