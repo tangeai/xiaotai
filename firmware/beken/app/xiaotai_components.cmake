@@ -171,12 +171,17 @@ endif()")
 
     # 1. Native Armino L7 port (port/beken/CMakeLists.txt)
     # Armino defaults to -std=gnu99; port/beken uses C11 (e.g. max_align_t).
-    _xt_write_component("${comp_root}" "xiaotai_port"
-        "set(XIAOTAI_PLATFORM_BEKEN ON)
-include(\"${repo_root}/port/beken/CMakeLists.txt\")
+    _xt_write_component("${comp_root}" "xiaotai_port" [=[
+set(XIAOTAI_PLATFORM_BEKEN ON)
+include("@repo_root@/port/beken/CMakeLists.txt")
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
-    target_compile_options(\${COMPONENT_LIB} PRIVATE -std=gnu11)
-endif()")
+    target_compile_options(${COMPONENT_LIB} PRIVATE -std=gnu11)
+    if(NOT "@XIAOTAI_FIRMWARE_VERSION@" STREQUAL "")
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE
+            XIAOTAI_FIRMWARE_VERSION="@XIAOTAI_FIRMWARE_VERSION@")
+    endif()
+endif()
+]=])
 
     # 2. Common layers (pure C11)
     _xt_prefix(_srcs "${repo_root}/common/json" src/json_parse.c src/json_query.c src/json_write.c)
