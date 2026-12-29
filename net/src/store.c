@@ -65,7 +65,7 @@ static void copy_canonical(xiaotai_net_credentials_t *to, const xiaotai_net_cred
 static xiaotai_err_t load_2x(const char *ns, xiaotai_net_credentials_t *credentials)
 {
     static const uint8_t version[4] = {1};
-    credentials_2x_t record = {0};
+    credentials_2x_t record = {.version = {0}};
     size_t size = sizeof(record);
     xiaotai_err_t result = xiaotai_kv_get_blob_strict(ns, "credentials_v1", &record, &size, XIAOTAI_KV_WAIT_MAX_MS);
     if (result == XIAOTAI_OK) {
@@ -150,7 +150,7 @@ static xiaotai_err_t load_from(const char *ns, bool raw, bool import, xiaotai_ne
 {
     if (!credentials) return XIAOTAI_ERR_INVALID_ARG;
     memset(credentials, 0, sizeof(*credentials));
-    credentials_record_t record = {0};
+    credentials_record_t record = {.version = 0};
     xiaotai_err_t result;
     if (raw) {
         result = load_plain(ns, &record.credentials);
@@ -295,7 +295,7 @@ xiaotai_err_t net_store_clear_boot(void)
 static xiaotai_err_t change_credentials(net_call_t *call)
 {
     const bool forget = call->arg != 0;
-    xiaotai_net_credentials_t credentials = {0};
+    xiaotai_net_credentials_t credentials = {.ssid = {0}};
     if (!forget) memcpy(&credentials, call->data, sizeof(credentials));
     net_store_wipe(call->data, call->size);
     call->size = 0;
@@ -391,7 +391,7 @@ static void launcher_credentials(void)
         net_boot_network_resolve(XIAOTAI_LIVE_BOOT_NET_NONE);
         return;
     }
-    xiaotai_net_credentials_t credentials = {0};
+    xiaotai_net_credentials_t credentials = {.ssid = {0}};
     xiaotai_err_t boot_error = XIAOTAI_OK;
     xiaotai_err_t result = XIAOTAI_ERR_NOT_FOUND;
     if (part->launcher_network) {
