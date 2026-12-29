@@ -6,6 +6,7 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/live_types.h"
 #include "xiaotai/port/clock.h"
+#include "xiaotai/product_policy.h"
 #include "xiaotai/theme_lcd480.h"
 #include "xiaotai/ui_contract.h"
 #include "xiaotai/ui_live.h"
@@ -22,6 +23,9 @@ static uint16_t width, height;
 static uint32_t now;
 static xiaotai_signal_t done;
 static uint16_t screen[480][800];
+static const xiaotai_product_policy_t policy = {.branding.network_defaults = {
+    .has_timezone_offset = true, .timezone_offset_min = 480}};
+const xiaotai_product_policy_t *fixture_policy = &policy;
 
 xiaotai_err_t replay_snapshot(xiaotai_ui_snapshot_t *out)
 {
@@ -820,8 +824,6 @@ static void touch_home(uint16_t w, uint16_t h, const char *theme)
     assert(!provider.options.ui_app(&app));
     const xiaotai_application_t *apps[] = {&app};
     const int64_t epoch = 1767270845000LL;
-    xiaotai_ui_set_tz_offset_min(480);
-    assert(!xiaotai_clock_set_unix_ms(epoch));
     assert(!xiaotai_framework_start(&(xiaotai_framework_config_t){
         .modules = provider.options.modules, .module_count = provider.options.module_count,
         .applications = apps, .application_count = 1}));
@@ -829,15 +831,27 @@ static void touch_home(uint16_t w, uint16_t h, const char *theme)
     expect("home");
     xiaotai_ui_info_t info;
     assert(!xiaotai_ui_inspect(0, &info));
-    assert(!strcmp(info.theme, theme) && !info.theme_refused);
+    assert(!strcmp(info.theme, theme) && !info.theme_refused && info.ready && info.awake);
+    if (w == h) {
+        assert(!xiaotai_clock_synced());
+        snap.online = false;
+        refresh();
+        label("--:--");
+        label("网络离线");
+        snap.online = true;
+        refresh();
+    }
+    assert(!xiaotai_clock_set_unix_ms(epoch));
+    for (int i = 0; i < 30; ++i) step();
     label("20:34");
     const uint32_t bar = region(0, height / 5);
     assert(!xiaotai_clock_set_unix_ms(epoch + 60000));
     for (int i = 0; i < 30; ++i) step();
     label("20:35");
     assert(region(0, height / 5) != bar);
-    control("companion.ai.start", 0);
-    control("companion.call.quick", 1);
+    const control_t face = control("companion.ai.start", 0);
+    const control_t phone = control("companion.call.quick", 1);
+    if (w == h) assert(face.x + face.width <= phone.x);
     control("companion.nav.menu", 2);
     const unsigned before = posts;
     swipe(w * 3 / 4, h / 2, w / 4, h / 2);
@@ -846,6 +860,12 @@ static void touch_home(uint16_t w, uint16_t h, const char *theme)
     swipe(w / 4, h / 2, w * 3 / 4, h / 2);
     expect("home");
     assert(posts == before);
+    if (w == h) {
+        snap.online = false;
+        refresh();
+        label("20:35");
+        label("网络离线");
+    }
     xiaotai_framework_reset();
     provider.cleanup();
     xiaotai_live_ui_reset();
@@ -861,11 +881,13 @@ int main(void)
     assert(!xiaotai_signal_init(&done));
     ui_core_set_clock(clock_ms);
     ui_driver_manual(true);
+    run(480, 480, true);
     run(800, 480, true);
     run(480, 320, true);
     run(480, 320, false);
     static const char *const servers[] = {"clock.fixture.invalid"};
     assert(!xiaotai_clock_init(&(xiaotai_clock_config_t){.servers = servers, .server_count = 1}));
+    touch_home(480, 480, "lcd480-square");
     touch_home(480, 320, "lcd480");
     touch_home(368, 448, "lcd320");
     ui_driver_manual(false);

@@ -4,6 +4,7 @@
 #include "xiaotai/theme_lcd320.h"
 #include "xiaotai/theme_lcd480.h"
 #include <assert.h>
+#include <string.h>
 
 /* Exercise the same boundaries on the real provider and the replay registries. */
 static void check_theme_routes(void)
@@ -33,6 +34,22 @@ static void check_theme_routes(void)
             assert(!xiaotai_theme_lcd480.match(&d));
         }
     }
+    xiaotai_ui_surface_t full = {.width = 480, .height = 480, .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565,
+                                  .flags = XIAOTAI_UI_SURFACE_FULL_UI_CAPABLE | XIAOTAI_UI_SURFACE_EVEN_ROWS |
+                                           XIAOTAI_UI_SURFACE_SWAP_BYTES | XIAOTAI_UI_SURFACE_HAS_TOUCH};
+    const xiaotai_theme_t *square = xiaotai_ui_theme_select(&full);
+    assert(square && !strcmp(square->name, "lcd480-square") && square->clock_on_home);
+    assert(!xiaotai_theme_lcd480.match(&full) && xiaotai_theme_compact.match(&full) == 90);
+    full.flags |= XIAOTAI_UI_SURFACE_ROUND;
+    assert(xiaotai_ui_theme_select(&full) == &xiaotai_theme_compact);
+    full.flags = XIAOTAI_UI_SURFACE_FULL_UI_LIMITED;
+    assert(xiaotai_ui_theme_select(&full) == &xiaotai_theme_compact);
+    full.flags = XIAOTAI_UI_SURFACE_FULL_UI_CAPABLE | XIAOTAI_UI_SURFACE_SLOW_REFRESH;
+    assert(!xiaotai_ui_theme_select(&full));
+    full.flags = XIAOTAI_UI_SURFACE_FULL_UI_CAPABLE;
+    full.width = 368;
+    full.height = 448;
+    assert(xiaotai_ui_theme_select(&full) == &xiaotai_theme_compact);
     xiaotai_ui_surface_t d = {.width = 368, .height = 448, .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565,
                               .flags = XIAOTAI_UI_SURFACE_SLOW_REFRESH};
     assert(!xiaotai_ui_theme_select(&d));

@@ -28,13 +28,18 @@ lcd_box_t lcd_scale(const lcd_layout_t *layout, lcd_box_t logical)
 
 lcd_box_t lcd_face_box(const lcd_layout_t *layout, int32_t width, int32_t height, bool preview)
 {
-    int32_t w = width * layout->height / (int32_t)XIAOTAI_THEME_LCD_LOGICAL_HEIGHT;
-    int32_t h = height * layout->height / (int32_t)XIAOTAI_THEME_LCD_LOGICAL_HEIGHT;
+    /* A small square has more vertical space, not more room beside the
+     * phone shortcut. Centre the same 3:2 stage for both paint and hit. */
+    const int32_t stage = layout->width == layout->height && layout->width <= 480
+                              ? layout->width * 2 / 3 : layout->height;
+    int32_t w = width * stage / (int32_t)XIAOTAI_THEME_LCD_LOGICAL_HEIGHT;
+    int32_t h = height * stage / (int32_t)XIAOTAI_THEME_LCD_LOGICAL_HEIGHT;
     if (w > layout->width) {
         h = h * layout->width / w;
         w = layout->width;
     }
-    const int32_t y = preview ? 48 * layout->height / (int32_t)XIAOTAI_THEME_LCD_LOGICAL_HEIGHT : (layout->height - h) / 2;
+    const int32_t y = preview ? (layout->height - stage) / 2 + 48 * stage / (int32_t)XIAOTAI_THEME_LCD_LOGICAL_HEIGHT
+                              : (layout->height - h) / 2;
     return (lcd_box_t){(layout->width - w) / 2, y, w, h};
 }
 

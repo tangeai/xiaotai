@@ -24,7 +24,9 @@ python3 tools/firmware/app_only_flash.py output/mosaico/build --project output/m
 
 S31 的[默认构建配置](../../../firmware/esp-idf/common/chips/esp32s31/sdkconfig.defaults)未启用热点网页和串口配网。本机已有网络配置时优先使用；未保存配置且允许导入时，从 Vibe Mode 的 `sysmeta` 分区只读获取网络。
 
-仓内 `companion` 产品的 480×480 方屏使用 [LVGL 伴侣入口](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)和 `compact` 主题。用 `AT+UI` 核对分辨率、主题和当前页面，用 `AT+UI PERF` 查看刷帧和错误计数。开放网络的空密码键、触摸、按键和音频仍需上板验证。
+仓内 `companion` 产品的 480×480 方屏使用 [LVGL 伴侣入口](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)和 `lcd480-square`，与 480×320 横屏共用动态表情、状态栏和页面。首页左滑进入时钟，右滑返回。首次校时前显示 `--:--`，校时后按产品时区显示时间。
+
+用 `AT+UI` 核对分辨率、主题和当前页面，用 `AT+UI PERF` 查看刷帧和错误计数。计数不能代替观察画面和实测触摸。开放网络的空密码键、按键和音频仍需上板验证。
 
 ## 规格
 

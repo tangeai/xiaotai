@@ -25,6 +25,8 @@ CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 CONFIG_SPIRAM_MEMTEST=y
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072
+# The external heap can host the animated face's working set on LVGL builds.
+CONFIG_XIAOTAI_THEME_LCD_FACE=y
 # Wi-Fi is the chip's own radio, driven by the network engine (net/); its
 # buffers and lwIP may live in PSRAM.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y

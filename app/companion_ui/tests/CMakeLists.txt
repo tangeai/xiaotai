@@ -164,6 +164,7 @@ if(TARGET lvgl::lvgl)
         SOURCES "${XIAOTAI_ROOT}/app/ui_core/tests/lcd480_companion_test.c" ../src/companion_start.c ${replay_pages}
         INCLUDE ../include LINK ${direct_page_links})
     target_compile_definitions(lcd480_companion PRIVATE
+        XIAOTAI_BRANDING_POLICY_HEADER="${CMAKE_CURRENT_SOURCE_DIR}/branding_fixture.h"
         xiaotai_ui_snapshot=replay_snapshot xiaotai_ui_post=replay_post
         xiaotai_timer_start=replay_timer xiaotai_ui_room_member=replay_member
         xiaotai_ui_settings_view=replay_settings xiaotai_ui_wechat_contact=replay_peer)

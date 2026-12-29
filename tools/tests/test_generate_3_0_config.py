@@ -598,6 +598,17 @@ class UiRoutingTests(unittest.TestCase):
                     self.assertIn(f"set(XIAOTAI_{key} {expected})", cmake)
                     self.assertRegex(header, rf"(?m)^#define XIAOTAI_{key}\s+{expected}$")
 
+    def test_square_companion_stages_animated_face_only_with_external_memory(self):
+        # A missing bool is off in the target project, unlike the host replay.
+        small = REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"
+        for board, animated in ((MOSAICO_BOARD, True), (small, False)):
+            with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
+                _, project = stage(board, P4_PRODUCT, Path(tmp) / "out", None)
+                defaults = (project / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines()
+                self.assertEqual("CONFIG_XIAOTAI_THEME_LCD_FACE=y" in defaults, animated)
+                if animated:
+                    self.assertIn("CONFIG_SPIRAM=y", defaults)
+
     def test_compact_route_respects_surface_limits_and_full_ui_capability(self):
         product = {"interaction": {"profile": "touch-full"}, "features": ["ai_talk", "call"]}
         board = gen.read_json(MOSAICO_BOARD)

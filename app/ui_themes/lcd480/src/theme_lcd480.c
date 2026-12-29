@@ -4,6 +4,8 @@
 #include "src/misc/cache/instance/lv_image_cache.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/theme_lcd.h"
+#include "xiaotai/theme_lcd_config.h"
+#include "xiaotai/ui_config.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -160,6 +162,17 @@ static int match(const xiaotai_ui_surface_t *desc)
     return desc->width == XIAOTAI_THEME_LCD480_SQUARE_DESIGN ? 100 : 60;
 }
 
+/* Keep the public landscape and XRGB8888 geometry contract intact. A
+ * full-UI RGB565 square can opt into the same renderer ahead of compact. */
+static int match_square(const xiaotai_ui_surface_t *d)
+{
+    if (!d || d->pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565 ||
+        d->width != 480 || d->height != 480 || !(d->flags & XIAOTAI_UI_SURFACE_FULL_UI_CAPABLE) ||
+        (d->flags & (XIAOTAI_UI_SURFACE_FULL_UI_LIMITED | XIAOTAI_UI_SURFACE_ROUND |
+                     XIAOTAI_UI_SURFACE_SLOW_REFRESH))) return 0;
+    return 100;
+}
+
 xiaotai_err_t xiaotai_theme_lcd480_video_area(const xiaotai_ui_surface_t *d, xiaotai_ui_surface_rect_t *out)
 {
     if (!d || !out || !d->width || !d->height || d->rotation > 3) return XIAOTAI_ERR_INVALID_ARG;
@@ -197,7 +210,8 @@ static void *video_region(void *self, const xiaotai_ui_host_t *host, void *paren
     lcd480_t *s = self;
     const xiaotai_ui_surface_t *desc = xiaotai_ui_host_display(host);
     xiaotai_ui_surface_rect_t area;
-    if (xiaotai_theme_lcd480_video_area(desc, &area)) return NULL;
+    if (match_square(desc)) area = (xiaotai_ui_surface_rect_t){0, 0, desc->width, desc->height};
+    else if (xiaotai_theme_lcd480_video_area(desc, &area)) return NULL;
     if (!s->video.data) {
         /* A true-size image gives the video painter its complete destination
          * without a scaling transform or a second full-colour frame. */
@@ -229,13 +243,13 @@ static void drop(void *state)
     xiaotai_mem_free(s);
 }
 
-static xiaotai_err_t start(const xiaotai_ui_host_t *host, void **state)
+static xiaotai_err_t start_renderer(const xiaotai_ui_host_t *host, void **state, bool square)
 {
     if (!state) return XIAOTAI_ERR_INVALID_ARG;
     *state = NULL;
     if (!host) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_ui_surface_t *d = xiaotai_ui_host_display(host);
-    if (!match(d)) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!(square ? match_square(d) : match(d))) return XIAOTAI_ERR_NOT_SUPPORTED;
     lcd480_t *s = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof(*s));
     if (!s) return XIAOTAI_ERR_NO_MEM;
     s->variant = (xiaotai_theme_lcd_variant_t){
@@ -250,6 +264,16 @@ static xiaotai_err_t start(const xiaotai_ui_host_t *host, void **state)
     return err;
 }
 
+static xiaotai_err_t start(const xiaotai_ui_host_t *host, void **state)
+{
+    return start_renderer(host, state, false);
+}
+
+static xiaotai_err_t start_square(const xiaotai_ui_host_t *host, void **state)
+{
+    return start_renderer(host, state, true);
+}
+
 const xiaotai_theme_t xiaotai_theme_lcd480 = {
     .name = XIAOTAI_THEME_LCD480_NAME, .backend = XIAOTAI_UI_BACKEND_LVGL, .match = match, .start = start,
     .render = render, .tick = tick, .sleep = set_sleep, .controls = controls, .stop = stop, .report = report,
@@ -259,5 +283,13 @@ const xiaotai_theme_t xiaotai_theme_lcd480 = {
 
 xiaotai_err_t xiaotai_engine_theme_lcd480_init(void)
 {
-    return xiaotai_ui_theme_register(&xiaotai_theme_lcd480);
+    const xiaotai_err_t err = xiaotai_ui_theme_register(&xiaotai_theme_lcd480);
+    if (err || !XIAOTAI_THEME_LCD_FACE || XIAOTAI_UI_THEMES_MAX < 4) return err;
+    static const xiaotai_theme_t square = {
+        .name = "lcd480-square", .backend = XIAOTAI_UI_BACKEND_LVGL, .match = match_square, .start = start_square,
+        .render = render, .tick = tick, .sleep = set_sleep, .controls = controls, .stop = stop, .report = report,
+        .stack_bytes = XIAOTAI_THEME_LCD_STACK_BYTES, .clock_on_home = true, .farewell = farewell,
+        .sleep_sooner = sleep_sooner,
+    };
+    return xiaotai_ui_theme_register(&square);
 }
