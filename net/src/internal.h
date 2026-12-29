@@ -206,7 +206,25 @@ typedef enum {
     NET_DRAIN_VERIFY, NET_DRAIN_VERIFY_FAILED,
 } net_drain_t;
 
+/* Optional private policy of an autonomous station adapter. Install on
+ * successful driver start only. Storage lives through reset, worker only.
+ * observe starts a passive attempt without credentials. It follows join's
+ * token, event and leave/LOST rules. Never label cached state with a new
+ * token. Before sending credentials the adapter must recheck association.
+ * dhcp_bound is nonblocking and checks a lease from this exact attempt. */
 typedef struct {
+    uint32_t window_ms;
+    uint16_t boot_limit;
+    xiaotai_err_t (*observe)(uint32_t token, void *ctx);
+    bool (*dhcp_bound)(uint32_t token, uint32_t ipv4, void *ctx);
+    void *ctx;
+    /* Engine-owned across automatic retries, reset on worker startup. */
+    uint16_t requests;
+    bool observe_next, online_once;
+} net_saved_recovery_t;
+
+typedef struct {
+    net_saved_recovery_t *recovery;
     uint32_t token;
     uint32_t retry_base_ms;
     int64_t started_us, joined_us, drain_until_us;
@@ -458,6 +476,9 @@ typedef enum {
 } net_control_kind_t;
 xiaotai_err_t net_link_control_enqueue(net_job_fn_t fn, uint32_t arg, net_control_kind_t kind);
 void net_link_control_finish(xiaotai_err_t result);
+
+/* [worker] Last step of a station adapter's successful start. */
+xiaotai_err_t net_link_follow_module(net_saved_recovery_t *recovery);
 
 /* [worker] Attempt with net_state->credentials now (UNCONFIGURED without). */
 void net_link_connect(void);

@@ -105,6 +105,7 @@ static void reset_retry_pacing(net_link_t *link)
 static void clear_failures(void)
 {
     reset_retry_pacing(&net_state->link);
+    if (net_state->link.recovery) net_state->link.recovery->requests = 0;
     xiaotai_net_status_t *s = net_status_edit();
     const bool changed = s->failures || s->failing;
     s->failures = 0;
@@ -221,6 +222,7 @@ static void publish_address(const xiaotai_net_driver_event_t *event)
     uint8_t mac[6];
     const bool got_mac = first && !old.mac_valid && read_mac(mac);
     reset_retry_pacing(link);
+    if (link->recovery) link->recovery->online_once = true;
     net_deadline_clear(NET_DEADLINE_ADDRESS);
     xiaotai_net_status_t *s = net_status_edit();
     s->state = XIAOTAI_NET_UP;
@@ -275,7 +277,9 @@ static bool schedule_failure(xiaotai_net_loss_t reason, int32_t code, bool signa
     const xiaotai_net_retry_policy_t *policy = &net_state->config.retry;
     xiaotai_net_status_t *s = net_status_edit();
     const uint32_t count = (uint32_t)s->failures + 1U;
-    const bool give_up = net_backoff_give_up(policy, count);
+    const net_saved_recovery_t *recovery = net_state->link.recovery;
+    const bool exhausted = recovery && !recovery->online_once && recovery->requests >= recovery->boot_limit;
+    const bool give_up = exhausted || net_backoff_give_up(policy, count);
     const bool notice = !s->failing && (count >= XIAOTAI_NET_FAILURES_NOTICE || give_up);
     if (notice) s->failing = true;
     if (s->failures != UINT16_MAX) ++s->failures;
@@ -300,7 +304,9 @@ static bool schedule_failure(xiaotai_net_loss_t reason, int32_t code, bool signa
     d->backoff_ms = wait;
     net_diag_done();
     offline(give_up ? XIAOTAI_NET_HELD : XIAOTAI_NET_WAITING, wait, false);
-    if (notice) net_units_link_provision(true, XIAOTAI_NET_PROVISION_REASON_FAILING);
+    /* A prolonged outage must not force setup on a provisioned module. */
+    if (recovery ? give_up : notice)
+        net_units_link_provision(true, XIAOTAI_NET_PROVISION_REASON_FAILING);
     return !give_up;
 }
 
@@ -432,6 +438,13 @@ static void lose_address(xiaotai_net_loss_t loss, int32_t code)
 
 static void address_due(void) { lose_address(XIAOTAI_NET_LOSS_ADDRESS, 0); }
 
+/* Retire the passive token first. A matching JOINED replaces this deadline
+ * with the normal DHCP watchdog. Never configure over an association. */
+static void observation_due(void)
+{
+    if (!net_state->link.joined) request_drain(NET_DRAIN_CONNECT);
+}
+
 static void attempt_due(void)
 {
     net_link_t *link = &net_state->link;
@@ -482,29 +495,43 @@ static void attempt_due(void)
     d->address_ms = 0;
     net_diag_done();
     const uint32_t flags = net_state->config.accept_weak_security ? 0U : XIAOTAI_NET_JOIN_REQUIRE_WPA2;
-    const xiaotai_err_t result = driver->join(driver->self, link->token, creds, flags);
+    net_saved_recovery_t *recovery = link->recovery;
+    const bool observe = recovery && !link->verifying && recovery->observe_next;
+    if (recovery) recovery->observe_next = false;
+    const xiaotai_err_t result = observe ? recovery->observe(link->token, recovery->ctx)
+                                         : driver->join(driver->self, link->token, creds, flags);
     if (result != XIAOTAI_OK) {
         clear_attempt();
         finish_control(result);
         if (link->verifying) {
             notify_verification_loss(XIAOTAI_NET_LOSS_REFUSED, result);
-        } else if (net_state->config.retry.join_immediately_on_radio_start &&
-                   driver->join_radio_unavailable && driver->join_radio_unavailable(result)) {
-            /* The driver may not have delivered a radio edge yet. Do not
-             * turn this into a periodic retry or change the observed state. */
+            return;
+        }
+        if (net_state->config.retry.join_immediately_on_radio_start &&
+            driver->join_radio_unavailable && driver->join_radio_unavailable(result)) {
+            /* Nothing started. Resume the same phase on STARTED, including
+             * the full passive window if observation could not begin. */
+            if (observe) recovery->observe_next = true;
             link->retry_waits_for_radio = true;
             record_loss(XIAOTAI_NET_LOSS_REFUSED, result, false, 0);
             xiaotai_net_diag_t *d = net_diag_edit();
             d->backoff_ms = 0;
             net_diag_done();
             offline(XIAOTAI_NET_WAITING, 0, false);
-        } else if (schedule_failure(XIAOTAI_NET_LOSS_REFUSED, result, false, 0, true)) {
-            retry_when_ready();
+            return;
         }
+    }
+    /* Count a cold join once, including a genuine synchronous refusal. */
+    if (recovery && !observe && !link->verifying && !recovery->online_once && recovery->requests < UINT16_MAX)
+        ++recovery->requests;
+    if (result != XIAOTAI_OK) {
+        if (schedule_failure(XIAOTAI_NET_LOSS_REFUSED, result, false, 0, true)) retry_when_ready();
         return;
     }
     /* Bound the silent-driver case as well as DHCP after association. */
-    if (XIAOTAI_NET_ADDRESS_TIMEOUT_MS) {
+    if (observe) {
+        net_deadline_set(NET_DEADLINE_ADDRESS, after_ms(recovery->window_ms), observation_due);
+    } else if (XIAOTAI_NET_ADDRESS_TIMEOUT_MS) {
         net_deadline_set(NET_DEADLINE_ADDRESS, after_ms(XIAOTAI_NET_ADDRESS_TIMEOUT_MS), address_due);
     }
     finish_control(XIAOTAI_OK);
@@ -681,7 +708,13 @@ void net_link_control_provision(bool open)
 static void link_joined(const xiaotai_net_driver_event_t *event)
 {
     net_link_t *link = &net_state->link;
-    if (link->joined) return;
+    if (link->joined) {
+        /* A repeat cannot renew the watchdog or switch networks in place. */
+        const char *expected = link->verifying ? link->candidate.ssid : link->attempt_credentials.ssid;
+        if (link->recovery && strcmp(event->ssid, expected) != 0)
+            lose_address(XIAOTAI_NET_LOSS_UNKNOWN, XIAOTAI_ERR_INVALID_RESPONSE);
+        return;
+    }
     /* The module can report a different association for this token. A store
      * during join changes the next attempt, not the network requested here. */
     if (!link->verifying && link->attempt_credentials.ssid[0] &&
@@ -717,8 +750,15 @@ static void link_joined(const xiaotai_net_driver_event_t *event)
 static void link_address(const xiaotai_net_driver_event_t *event)
 {
     net_link_t *link = &net_state->link;
+    const net_saved_recovery_t *recovery = link->recovery;
     if (!event->ipv4 && !event->ipv6_valid) {
         lose_address(XIAOTAI_NET_LOSS_ADDRESS, event->code);
+    } else if (recovery && (!link->joined || !event->ipv4 ||
+                            !recovery->dhcp_bound(event->token, event->ipv4, recovery->ctx))) {
+        /* Require the module's lease even for submissions without an observer.
+         * Wait for proof during verification, but revoke a withdrawn live lease. */
+        if (!link->verifying && net_state_now() == XIAOTAI_NET_UP)
+            lose_address(XIAOTAI_NET_LOSS_ADDRESS, event->code);
     } else if (!link->verifying) {
         publish_address(event);
     } else if (link->joined) {
@@ -806,10 +846,33 @@ void net_link_queue_recover(void)
     if (link->token && net_events_lost_take()) lose_address(XIAOTAI_NET_LOSS_UNKNOWN, XIAOTAI_ERR_TIMEOUT);
 }
 
+xiaotai_err_t net_link_follow_module(net_saved_recovery_t *recovery)
+{
+    if (!recovery || !recovery->observe || !recovery->dhcp_bound ||
+        !recovery->window_ms || !recovery->boot_limit) return XIAOTAI_ERR_INVALID_ARG;
+    if (!net_on_worker() || !net_state->driver || net_state->driver_running ||
+        !needs_credentials() || net_state->link.recovery) return XIAOTAI_ERR_INVALID_STATE;
+    recovery->requests = 0;
+    recovery->online_once = false;
+    recovery->observe_next = false;
+    net_state->link.recovery = recovery;
+    return XIAOTAI_OK;
+}
+
 static void driver_started(void)
 {
     set_radio_ready(true);
-    if (!net_state->provisioning_boot) net_link_connect();
+    net_saved_recovery_t *recovery = net_state->link.recovery;
+    if (net_state->provisioning_boot) return;
+    if (recovery) {
+        if (!net_state->has_credentials) {
+            offline(XIAOTAI_NET_WAITING, recovery->window_ms, false);
+            net_deadline_set(NET_DEADLINE_BACKOFF, after_ms(recovery->window_ms), attempt_due);
+            return;
+        }
+        recovery->observe_next = true;
+    }
+    net_link_connect();
 }
 
 const net_unit_t net_link_unit = {
