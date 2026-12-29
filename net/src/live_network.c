@@ -138,6 +138,11 @@ void net_live_project(const xiaotai_net_status_t *status,
     local.held = status->state == XIAOTAI_NET_HELD;
     local.pending = status->control_pending;
     local.provisioning = map_provision_state(provision->state);
+    if (status->state == XIAOTAI_NET_BLOCKED) {
+        /* The two contracts share values. Range-check before narrowing. */
+        const unsigned fault = (unsigned)status->prepare.fault;
+        local.net_fault = fault <= XIAOTAI_NET_FAULT_ERROR ? (uint8_t)fault : XIAOTAI_LIVE_NET_FAULT_ERROR;
+    }
 
     if (local.provisioning != (uint8_t)XIAOTAI_UI_SETUP_OFF) {
         copy_utf8_bounded(local.setup_name, sizeof(local.setup_name),

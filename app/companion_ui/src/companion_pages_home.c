@@ -343,6 +343,15 @@ void companion_project_binding(companion_ui_state_t *st)
     default:
         break;
     }
+    if (!remote && snap->net_fault != XIAOTAI_LIVE_NET_FAULT_NONE) {
+        const bool unsupported = snap->net_fault == XIAOTAI_LIVE_NET_FAULT_UNSUPPORTED;
+        view.kind = XIAOTAI_VIEW_NOTICE;
+        view.id = "net.fault";
+        view.title = unsupported ? "网络模块启动失败" : "网络模块未就绪";
+        view.text = unsupported ? "请检查联网固件" : "请检查网络模块";
+        companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);
+        return;
+    }
     view.kind = remote ? XIAOTAI_VIEW_NOTICE : XIAOTAI_VIEW_PROGRESS;
     view.id = "startup";
     view.title = remote ? "设备绑定" : display_name();

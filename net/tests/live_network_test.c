@@ -113,6 +113,35 @@ static void test_provider_and_pre_init(void)
     assert(out.setup_address[0] == '\0');
 }
 
+static void test_bringup_fault(void)
+{
+    xiaotai_net_status_t st = {
+        .state = XIAOTAI_NET_BLOCKED,
+        .prepare = {.stage = XIAOTAI_NET_PREPARE_FAILED, .fault = XIAOTAI_NET_FAULT_UNSUPPORTED, .error = 263},
+    };
+    xiaotai_net_provision_status_t pv = {0};
+    xiaotai_live_network_t out;
+    net_live_project(&st, &pv, &out);
+    assert(out.net_fault == XIAOTAI_LIVE_NET_FAULT_UNSUPPORTED);
+    for (unsigned i = XIAOTAI_NET_FAULT_NONE; i <= XIAOTAI_NET_FAULT_ERROR; ++i) {
+        st.prepare.fault = (xiaotai_net_fault_t)i;
+        net_live_project(&st, &pv, &out);
+        assert(out.net_fault == i);
+    }
+    st.prepare.fault = (xiaotai_net_fault_t)258; /* Must not truncate to UNSUPPORTED. */
+    net_live_project(&st, &pv, &out);
+    assert(out.net_fault == XIAOTAI_LIVE_NET_FAULT_ERROR);
+
+    st.prepare.fault = XIAOTAI_NET_FAULT_NO_LINK;
+    for (unsigned i = XIAOTAI_NET_STOPPED; i <= XIAOTAI_NET_HELD; ++i) {
+        st.state = (xiaotai_net_state_t)i;
+        pv.state = i == XIAOTAI_NET_UNCONFIGURED ? XIAOTAI_NET_PROVISION_OPEN : XIAOTAI_NET_PROVISION_CLOSED;
+        net_live_project(&st, &pv, &out);
+        assert(out.net_fault == (i == XIAOTAI_NET_BLOCKED ? XIAOTAI_LIVE_NET_FAULT_NO_LINK :
+                                                           XIAOTAI_LIVE_NET_FAULT_NONE));
+    }
+}
+
 static void test_field_projection_and_truncation(void)
 {
     xiaotai_net_status_t st = {0};
@@ -668,6 +697,7 @@ int main(void)
 {
     assert(strcmp(XIAOTAI_EVENT_NET_PROFILES, "net.profiles") == 0);
     test_provider_and_pre_init();
+    test_bringup_fault();
     test_field_projection_and_truncation();
     test_live_module_provider();
     test_engine_lifecycle_contention_and_concurrency();

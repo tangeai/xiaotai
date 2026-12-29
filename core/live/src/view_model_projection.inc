@@ -59,10 +59,12 @@ void live_view_station_locked(live_station_t *p)
     s_view.station_dirty = false;
     if (s_view.station.list_revision == p->wifi.list_revision)
         p->wifi.submission_error = s_view.station.submission_error;
-    s_view.station = p->wifi;
     p->link.cloud_connected = s_view.snap.online;
     p->link.time_synced = s_view.network_view.time_synced;
     memcpy(p->link.service_host, s_view.network_view.service_host, sizeof p->link.service_host);
+    if (!memcmp(&s_view.station, &p->wifi, sizeof p->wifi) &&
+        !memcmp(&s_view.network_view, &p->link, sizeof p->link)) return;
+    s_view.station = p->wifi;
     s_view.network_view = p->link;
     s_view.snap.wifi_signal_bars = p->link.signal_bars;
     advance_station_locked();

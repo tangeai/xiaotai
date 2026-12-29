@@ -1200,7 +1200,7 @@ xiaotai_err_t xiaotai_live_set_setup(uint8_t state, const char *ap_name, const c
 {
     if (state > XIAOTAI_UI_SETUP_DONE) return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
-    live_view_setup_locked(state, ap_name, address);
+    live_view_setup_locked(state, ap_name, address, XIAOTAI_LIVE_NET_FAULT_NONE);
     live_publish_locked();
     live_lock_release();
     return XIAOTAI_OK;
@@ -1236,16 +1236,17 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
         if (err != XIAOTAI_OK) return err;
         if (net.provisioning > XIAOTAI_UI_SETUP_DONE) return XIAOTAI_ERR_INVALID_RESPONSE;
 
-        char safe_name[XIAOTAI_LIVE_SETUP_NAME_MAX];
-        char safe_addr[XIAOTAI_LIVE_SETUP_ADDRESS_MAX];
-        memcpy(safe_name, net.setup_name, sizeof safe_name);
-        safe_name[sizeof(safe_name) - 1U] = '\0';
-        memcpy(safe_addr, net.setup_address, sizeof safe_addr);
-        safe_addr[sizeof(safe_addr) - 1U] = '\0';
-
+        net.setup_name[sizeof net.setup_name - 1U] = '\0';
+        net.setup_address[sizeof net.setup_address - 1U] = '\0';
         const bool link_ready = net.up && net.ipv4;
         live_lock_acquire();
         const bool link_changed = g_live.net_connected != link_ready;
+        const bool setup_changed = live_view_setup_locked(net.provisioning, net.setup_name, net.setup_address,
+                                                          net.net_fault);
+        if (!link_changed && !setup_changed && (link_ready || !g_live.cloud_online)) {
+            live_lock_release();
+            return XIAOTAI_OK;
+        }
         g_live.net_connected = link_ready;
         if (!link_ready) {
             g_live.cloud_online = false;
@@ -1257,7 +1258,6 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
         /* Local Wi-Fi/IPv4 connectivity NEVER masquerades as cloud MQTT online. */
         live_view_set_online_locked((link_ready && g_live.cloud_online) ? 1U : 0U);
         const uint8_t cloud_now = live_snap_locked()->online;
-        live_view_setup_locked(net.provisioning, safe_name, safe_addr);
         live_publish_locked();
         live_lock_release();
         if (link_changed) {
@@ -1284,7 +1284,7 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
     }
     note_link_back_locked();
     live_view_set_online_locked((net.online && g_live.cloud_online) ? 1U : 0U);
-    live_view_setup_locked(net.setup_state, net.setup_name, net.setup_address);
+    live_view_setup_locked(net.setup_state, net.setup_name, net.setup_address, XIAOTAI_LIVE_NET_FAULT_NONE);
     live_publish_locked();
     live_lock_release();
     live_sess_schedule_passive_view_reconcile();

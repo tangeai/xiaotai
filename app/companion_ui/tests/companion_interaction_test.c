@@ -176,10 +176,34 @@ static void verify_provisioning(void)
     snap.provisioning = XIAOTAI_UI_SETUP_OFF;
 }
 
+static void verify_net_fault(void)
+{
+    snap.net_fault = XIAOTAI_LIVE_NET_FAULT_UNSUPPORTED;
+    sync_page();
+    CHECK(page.kind == XIAOTAI_VIEW_NOTICE && !strcmp(page.id, "net.fault"));
+    CHECK(!strcmp(page.title, "网络模块启动失败") && !strcmp(payload, "请检查联网固件"));
+    verify_provisioning();
+    snap.bind_reason = XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND;
+    sync_page();
+    CHECK(!strcmp(payload, "设备已解绑，正在获取绑定码"));
+    snap.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
+    for (uint8_t fault = XIAOTAI_LIVE_NET_FAULT_NO_LINK; fault <= XIAOTAI_LIVE_NET_FAULT_ERROR; ++fault) {
+        if (fault == XIAOTAI_LIVE_NET_FAULT_UNSUPPORTED) continue;
+        snap.net_fault = fault;
+        sync_page();
+        CHECK(page.kind == XIAOTAI_VIEW_NOTICE && !strcmp(page.title, "网络模块未就绪"));
+        CHECK(!strcmp(payload, "请检查网络模块"));
+    }
+    snap.net_fault = XIAOTAI_LIVE_NET_FAULT_NONE;
+    sync_page();
+    CHECK(!strcmp(page.id, "startup") && !strcmp(payload, "正在启动并连接网络…"));
+}
+
 static void verify(void *arg)
 {
     (void)arg;
     xiaotai_view_set_sink(capture, NULL);
+    verify_net_fault();
     verify_provisioning();
     sync_page();
     CHECK(!strcmp(page.title, "小钛"));
@@ -247,6 +271,7 @@ static void verify(void *arg)
     snap.view.state = XIAOTAI_UI_SESSION_ACTIVE;
     main_key(1, XIAOTAI_UI_VIEW_CLOSE);
     snap.view.state = XIAOTAI_UI_SESSION_IDLE;
+    snap.net_fault = XIAOTAI_LIVE_NET_FAULT_NO_LINK;
     snap.call.generation = 9;
     snap.call.state = XIAOTAI_UI_CALL_RINGING;
     main_key(1, XIAOTAI_UI_ANSWER);
@@ -297,6 +322,7 @@ static void verify(void *arg)
     snap.call_camera_off = false;
     sync_page();
     CHECK(!strcmp(page.title, "视频方向待确认") && !(page.flags & XIAOTAI_VIEW_VIDEO));
+    snap.net_fault = XIAOTAI_LIVE_NET_FAULT_NONE;
     const unsigned before_end = toasts;
     snap.call.state = XIAOTAI_UI_CALL_IDLE;
     snap.call.end_reason = XIAOTAI_UI_PEER_REJECT;
@@ -818,6 +844,10 @@ static void poll_about(void *arg)
     poll_tick(NULL);
     CHECK(snap.revision == hot && strstr(payload, "47%"));
     CHECK(action("companion.ota.submit") && !strcmp(action("companion.ota.submit")->label, "取消下载"));
+    snap.net_fault = XIAOTAI_LIVE_NET_FAULT_UNSUPPORTED;
+    sync_page();
+    CHECK(strstr(payload, "47%") && action("companion.ota.submit"));
+    snap.net_fault = XIAOTAI_LIVE_NET_FAULT_NONE;
     assert(!xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_MENU));
     CHECK(!strcmp(page.id, "menu"));
     xiaotai_signal_give(&done);
