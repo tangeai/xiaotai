@@ -32,8 +32,11 @@ function(xiaotai_coprocessor_hosted_overlay sdio)
     endif()
 
     set(patch_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/patches")
-    set(patches "${patch_dir}/esp-hosted-3.0.7-app-desc.patch")
+    set(patches "${patch_dir}/esp-hosted-3.0.7-app-desc.patch"
+                "${patch_dir}/esp-hosted-3.0.7-ap-rssi.patch")
     set(sources
+        host/features/eh_host_feat_wifi/src/eh_host_feat_wifi_v2_resp_evt.c
+        host/features/eh_host_feat_wifi/src/eh_host_wifi.c
         host/features/eh_host_feat_system/src/eh_host_sys.c
         host/features/eh_host_feat_system/src/eh_host_feat_system_v2_req.c
         host/features/eh_host_feat_system/src/eh_host_feat_system_v2_resp_evt.c

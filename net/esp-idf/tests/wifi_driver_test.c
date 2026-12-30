@@ -7,6 +7,7 @@
 #include "net_platform.h"
 #include "wifi_policy.h"
 #include "xiaotai/port/os.h"
+#undef NDEBUG
 #include <assert.h>
 #include <string.h>
 
@@ -185,7 +186,9 @@ esp_err_t esp_wifi_scan_get_ap_records(uint16_t *count, wifi_ap_record_t *out)
     out[0] = (wifi_ap_record_t){.ssid = "visible", .authmode = WIFI_AUTH_WPA2_WPA3_PSK, .primary = 7, .rssi = -60};
     return ESP_OK;
 }
-esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *out) {out->rssi = -43; return ESP_OK;}
+static int8_t ap_rssi = -43;
+static esp_err_t ap_result = ESP_OK;
+esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *out) {out->rssi = ap_rssi; return ap_result;}
 esp_err_t esp_wifi_get_mac(wifi_interface_t i, uint8_t *out) {assert(i == WIFI_IF_STA); memset(out, 0x41, 6); return ESP_OK;}
 esp_err_t esp_wifi_get_channel(uint8_t *out, wifi_second_chan_t *secondary)
 {*out = 3; *secondary = WIFI_SECOND_CHAN_NONE; return ESP_OK;}
@@ -364,6 +367,13 @@ int main(void)
     assert(d->ap_stop(d->self) == ESP_OK && mode == WIFI_MODE_STA && !ap.dhcp);
     int8_t dbm = 0;
     assert(d->signal(d->self, &dbm) == ESP_OK && dbm == -43);
+    ap_rssi = 0; /* Hosted 3.0.7 without the AP record overlay. */
+    assert(d->signal(d->self, &dbm) != ESP_OK);
+    ap_rssi = -37;
+    ap_result = ESP_FAIL;
+    assert(d->signal(d->self, &dbm) == ESP_FAIL);
+    ap_result = ESP_OK;
+    assert(d->signal(d->self, &dbm) == ESP_OK && dbm == -37);
     uint8_t mac[6];
     assert(d->mac(d->self, mac) == ESP_OK && mac[5] == 0x41);
     d->report(d->self, &(xiaotai_reply_t){.write = diag, .ctx = "dns_errors=2 dns_last=-22"});
@@ -371,6 +381,7 @@ int main(void)
     const wifi_event_sta_disconnected_t gone = {.reason = WIFI_REASON_BEACON_TIMEOUT, .rssi = -66};
     fire(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, (void *)&gone);
     assert(events[6].token == 7 && events[6].loss == XIAOTAI_NET_LOSS_REQUESTED && events[6].signal_dbm == -66);
+    assert(d->signal(d->self, &dbm) == ESP_ERR_INVALID_STATE);
     fire(XIAOTAI_WIFI_FENCE, 0, &pending_fence);
     assert(event_count == 7 && d->leave(d->self) == ESP_ERR_INVALID_STATE);
 
