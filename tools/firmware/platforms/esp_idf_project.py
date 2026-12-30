@@ -80,17 +80,18 @@ def _write_factory_partition(project, resources):
     factory = resources["flash_bytes"] - reserved - partition_overhead(reserved)
     if factory <= 0:
         raise ValueError("No space for factory partition")
-    (project / "partitions.csv").write_text(
+    table = (
         "# Name, Type, SubType, Offset, Size\n"
         "nvs, data, nvs, 0x9000, 0x6000\n"
         "phy_init, data, phy, 0xf000, 0x1000\n"
         f"factory, app, factory, {FACTORY_OFFSET:#x}, {factory:#x}\n")
+    (project / "partitions.csv").write_bytes(table.encode("utf-8"))
 
 
 def supports_s31_single_slot(board):
     # Launcher settings live in a separate NVS partition absent from the single-slot table.
     wiring = board.get("wiring")
-    return board["target"] == "esp32s31" and bool(wiring) and "launcher_wifi" not in wiring
+    return board.get("target") == "esp32s31" and bool(wiring) and "launcher_wifi" not in wiring
 
 
 def write_declared_partitions(project, board, *, s31_single_slot=False):
