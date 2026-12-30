@@ -319,6 +319,35 @@ class DevelopmentSources(unittest.TestCase):
                 ts.verify(self.entry, path)
 
 
+class VendoredEspIdfSources(unittest.TestCase):
+    def test_esp_idf_windows_checkout_preserves_pinned_bytes(self):
+        root = "platforms/esp-idf/third_party/tirtc"
+        paths = subprocess.check_output(
+            ["git", "ls-files", "--", root], cwd=ts.ROOT, text=True,
+        ).splitlines()
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(
+                ["git", "-c", "core.autocrlf=true", "checkout-index",
+                 f"--prefix={Path(tmp).as_posix()}/", "--", *paths],
+                cwd=ts.ROOT, check=True,
+            )
+            sdk = Path(tmp) / root
+            sums = sorted(sdk.rglob("SHA256SUMS.txt"))
+            self.assertEqual([p.parent.relative_to(sdk).as_posix() for p in sums], [
+                "esp32p4/rev-ge3-idf6.1.1", "esp32p4/rev-lt3-idf6.1.1", "esp32s3",
+            ])
+            for manifest in sums:
+                contents = manifest.read_bytes()
+                with self.subTest(path=manifest.relative_to(sdk)):
+                    self.assertTrue(contents)
+                    self.assertNotIn(b"\r", contents)
+                for line in contents.decode("ascii").splitlines():
+                    digest, name = line.split(maxsplit=1)
+                    path = manifest.parent / name
+                    with self.subTest(path=path.relative_to(sdk)):
+                        self.assertEqual(ts.sha256(path), digest)
+
+
 class VendoredBekenSources(unittest.TestCase):
     BK7258_ID = "bk7258-avdk3.1.1.10-mini"
     BK7258_LIB_SHA256 = "77b2b91c1d98cfd3035b61d3f453541deff0eacc3b7df34fada1d55abcc55478"
