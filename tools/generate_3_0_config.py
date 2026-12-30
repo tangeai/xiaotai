@@ -433,6 +433,11 @@ def standalone(board, board_path, product_path, root):
         or not product_path.resolve().is_relative_to((root / "products").resolve()))
 
 
+def check_s31_single_slot(board, isolated):
+    if isolated or not product_build.supports_s31_single_slot(board):
+        raise ConfigError("--s31-single-slot requires a registered ESP32-S31 without launcher_wifi")
+
+
 def ui_stack(board: dict[str, Any], product: dict[str, Any], *, isolated: bool) -> str:
     """Select a renderer family. The runtime scores themes against the installed surface."""
     caps = set(board["capabilities"])

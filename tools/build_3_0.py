@@ -149,7 +149,7 @@ def _quad_state(template: Path, board: dict, product: dict) -> str:
 
 def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
           factory_updater: Path | None = None, *, release: bool = False,
-          cloud_ota: bool = False, ota_validation: list[str] | None = None):
+          cloud_ota: bool = False, ota_validation: list[str] | None = None, s31_single_slot: bool = False):
     board, resolved = gen.validate(gen.ROOT, board_path, product)
     if ota_validation and not cloud_ota:
         raise gen.ConfigError("--ota-validation requires --cloud-ota")
@@ -194,6 +194,8 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
     except ValueError as exc:
         raise gen.ConfigError(str(exc)) from exc
     isolated = gen.standalone(board, board_path, product, gen.ROOT)
+    if s31_single_slot:
+        gen.check_s31_single_slot(board, isolated)
     if out and out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise gen.ConfigError("--out must be a new or empty directory (avoid stale sdkconfig)")
     # Every check comes first, so a refusal leaves no directory and no file behind.
@@ -203,7 +205,7 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
         files[gen.CMAKE_NAME] += (
             f"set(XIAOTAI_CLOUD_OTA ON)\nset(XIAOTAI_OTA_DEVICE_ORIGIN {gen.cmake_string(origin)})\n"
         ).encode("ascii")
-    if isolated and not product_build.flash_size(board):
+    if (isolated or s31_single_slot) and not product_build.flash_size(board):
         raise gen.ConfigError("resources.flash_bytes: unsupported flash capacity, expected 4, 8, 16, 32, 64 or 128 MiB")
     if updater_src is not None:
         try:
@@ -235,13 +237,15 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
             board = product_build.select(board, resolved)
             product_build.configure(project, board)
         else:
-            if target == "esp32s3" and board["resources"].get("octal_memory") is False:
+            if s31_single_slot:
+                product_build.configure_memory(project, board)
+            elif target == "esp32s3" and board["resources"].get("octal_memory") is False:
                 defaults = project / "sdkconfig.defaults"
                 text = product_build.psram_defaults(defaults.read_text(encoding="utf-8"), board["resources"])
                 defaults.write_text(text, encoding="utf-8")
                 if board["resources"]["psram_bytes"]:
                     (main / "quad_state.lf").write_text(_quad_state(template, board, resolved), encoding="utf-8")
-            product_build.write_declared_partitions(project, board)
+            product_build.write_declared_partitions(project, board, s31_single_slot=s31_single_slot)
         if updater_src is not None:
             product_build.stage_factory_updater(project, board, updater_src)
         for name in ("CMakeLists.txt", "main.c"):
@@ -560,6 +564,8 @@ def main():
     parser.add_argument("--ota-validation", nargs=2, metavar=("VERSION", "BUILD"),
                         help="isolated non-release OTA validation only: 3.0.x and a positive build number")
     parser.add_argument("--generate-only", action="store_true")
+    parser.add_argument("--s31-single-slot", action="store_true",
+                        help="Use factory at 0x10000 for a registered ESP32-S31 without launcher_wifi")
     args = parser.parse_args()
     out = args.out.resolve() if args.out else None  # stage() makes the default one after every check.
     if out:
@@ -591,7 +597,8 @@ def main():
         source = build_source(args, board_data, release)
         fresh = not out or not out.exists() or (out.is_dir() and not any(out.iterdir()))
         target, project = stage(args.board, args.product, out, sdk, factory_updater=updater, release=release,
-                                cloud_ota=args.cloud_ota, ota_validation=args.ota_validation)
+                                cloud_ota=args.cloud_ota, ota_validation=args.ota_validation,
+                                s31_single_slot=args.s31_single_slot)
         if args.generate_only:
             return 0
         staged = validation_hashes(project.parent, _staged_paths(project.parent)) if source else None

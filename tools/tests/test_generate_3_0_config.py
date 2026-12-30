@@ -460,6 +460,86 @@ class PlatformConfigTests(unittest.TestCase):
 
 
 class PlatformProjectTests(unittest.TestCase):
+    def s31_probe(self, tmp, **resources):
+        board = gen.read_json(MOSAICO_BOARD)
+        board["id"] = "probe-s31"
+        del board["wiring"]["launcher_wifi"]
+        board["resources"]["reserved_bytes"] = {"flash_bytes": 1}
+        board["resources"].update(resources)
+        board["wiring"]["buses"]["i2s"]["bclk_pin"] = 5
+        del board["wiring"]["hooks"]
+        path = Path(tmp) / "board.json"
+        path.write_text(json.dumps(board), encoding="utf-8")
+        return path
+
+    def test_s31_single_slot_requires_target(self):
+        self.assertFalse(gen.product_build.supports_s31_single_slot({"wiring": {"buses": {}}}))
+
+    def test_s31_single_slot_rejects_isolated_before_staging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.s31_probe(tmp)
+            out = Path(tmp) / "out"
+            self.assertTrue(gen.standalone(gen.read_json(path), path, P4_PRODUCT, gen.ROOT))
+            with self.assertRaisesRegex(gen.ConfigError, "s31-single-slot requires a registered"):
+                stage(path, P4_PRODUCT, out, None, s31_single_slot=True)
+            self.assertFalse(out.exists())
+
+    def test_registered_s31_single_slot_rejects_invalid_flash_before_staging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.s31_probe(tmp, flash_bytes=12 << 20)
+            out = Path(tmp) / "out"
+            with mock.patch.object(gen, "standalone", return_value=False):
+                with self.assertRaisesRegex(gen.ConfigError, "flash_bytes: unsupported flash capacity"):
+                    stage(path, P4_PRODUCT, out, None, s31_single_slot=True)
+            self.assertFalse(out.exists())
+
+    def test_s31_single_slot_cli_applies_memory_and_partition_together(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.s31_probe(tmp, flash_bytes=8 << 20, psram_bytes=8 << 20, octal_memory=False)
+            out = Path(tmp) / "out"
+            argv = ["build_3_0.py", "--board", str(path), "--product", str(P4_PRODUCT),
+                    "--out", str(out), "--s31-single-slot", "--generate-only"]
+            with mock.patch.object(gen, "standalone", return_value=False), mock.patch.object(sys, "argv", argv):
+                self.assertEqual(build.main(), 0)
+            project = out / "project"
+            defaults = (project / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines()
+            self.assertEqual([line for line in defaults if line.startswith("CONFIG_ESPTOOLPY_FLASHSIZE")],
+                             ["CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y", 'CONFIG_ESPTOOLPY_FLASHSIZE="8MB"'])
+            self.assertIn("CONFIG_SPIRAM_MODE_QUAD=y", defaults)
+            self.assertNotIn("CONFIG_SPIRAM_MODE_OCT=y", defaults)
+            table = (project / "partitions.csv").read_bytes()
+            self.assertNotIn(b"\r", table)
+            self.assertIn(b"factory, app, factory, 0x10000, 0x7ef000\n", table)
+
+    def test_registered_s31_single_slot_is_explicit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.s31_probe(tmp)
+            # Exercise registered staging without installing the synthetic board in boards/.
+            profile = build.IDF / build.PROFILES["esp32s31"] / "partitions.csv"
+            expected = profile.read_bytes()
+            with mock.patch.object(gen, "standalone", return_value=False):
+                _, project = stage(path, P4_PRODUCT, Path(tmp) / "single", None,
+                                   s31_single_slot=True)
+                _, fallback = stage(path, P4_PRODUCT, Path(tmp) / "fallback", None)
+                self.assertEqual((fallback / "partitions.csv").read_bytes(), expected)
+            rows = csv.reader((project / "partitions.csv").read_text().splitlines(), skipinitialspace=True)
+            self.assertEqual([(r[0], r[1], r[2], int(r[3], 0), int(r[4], 0))
+                              for r in rows if r and not r[0].startswith("#")], [
+                ("nvs", "data", "nvs", 0x9000, 0x6000),
+                ("phy_init", "data", "phy", 0xf000, 0x1000),
+                ("factory", "app", "factory", 0x10000, 0xfef000),
+            ])
+            _, default = stage(MOSAICO_BOARD, P4_PRODUCT, Path(tmp) / "default", None)
+            self.assertEqual((default / "partitions.csv").read_bytes(), expected)
+
+    def test_s31_single_slot_rejects_mosaico_and_other_chips_before_staging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            for board in (MOSAICO_BOARD, P4_BOARD):
+                with self.subTest(board=board), self.assertRaisesRegex(gen.ConfigError, "s31-single-slot"):
+                    stage(board, P4_PRODUCT, out, None, s31_single_slot=True)
+                self.assertFalse(out.exists())
+
     def test_foreign_platform_cannot_prune_esp_wiring_or_write_an_idf_project(self):
         physical, product = gen.validate(REPO, P4_BOARD, P4_PRODUCT)
         for platform in ("beken", "linux", "unknown", None, [], {}):

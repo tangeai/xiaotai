@@ -10,7 +10,7 @@ from .platforms.beken import managed_values  # Re-export for existing callers.
 from .platforms.esp_idf_budget import FACTORY_OFFSET, NO_EXTERNAL_RAM, TIRTC_INTERNAL_KIB, partition_overhead
 from .platforms.esp_idf_project import (
     FACTORY_SLOT_BYTES, MIB, P4_PARTITIONS, S3_PARTITIONS, check_factory_updater, flash_size,
-    psram_defaults, stage_factory_updater, write_declared_partitions,
+    configure_memory, psram_defaults, stage_factory_updater, supports_s31_single_slot, write_declared_partitions,
 )
 
 # Planning allowances in KiB (flash, internal RAM, external RAM). These are
