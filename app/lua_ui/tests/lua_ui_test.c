@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#undef NDEBUG
 /* 每条规则都有反例。用法：lua_ui_test [用例名前缀]；画面、触摸和业务数据来自 kit.c，时间是虚拟的。 */
 #include <math.h>
 #include <pthread.h>
@@ -517,6 +518,48 @@ static void c_unmount(void) { --c_up; }
 static const ui_face_t c_face = {"c", c_mount, c_update, c_unmount};
 static lua_ui_err_t show(ui_switch_t *s, const lua_ui_host_t *h, const char *body) { char t[8192]; snprintf(t, sizeof t, HEAD "%s }", body); return ui_switch_to_lua(s, h, t, strlen(t), "t.lua"); }
 static void spin(ui_switch_t *s, uint32_t ms) { for (uint32_t t = 0; t < ms; t += 16) { ui_switch_tick(s); kit_run(16); } }
+
+static void t_replace_pixels(void)
+{
+    static const char red[] = "mount=function(ui) return ui.box{w=320,h=240,bg='#ff0000'} end";
+    static const char green[] = "mount=function(ui) return ui.box{w=320,h=240,bg='#00ff00',"
+                                "on_tap=function() error('broken tap') end} end";
+    before();
+    const lua_ui_host_t h = host();
+    ui_switch_t *s = ui_switch_create(root, 320, 240, &c_face);
+    spin(s, 64);
+    const uint16_t home = kit_pixel(160, 120);
+    const unsigned posts = kit_posts();
+    for (unsigned i = 1; i <= 3; ++i) {
+        OK(show(s, &h, red) == LUA_UI_OK);
+        spin(s, 64);
+        OK(kit_pixel(160, 120) == 0xf800);
+        /* A rejected replacement must leave the last good screen usable. */
+        OK(show(s, &h, "mount=function(") != LUA_UI_OK);
+        spin(s, 64);
+        OK(ui_switch_lua_active(s) && kit_pixel(160, 120) == 0xf800);
+        OK(show(s, &h, green) == LUA_UI_OK);
+        spin(s, 64);
+        OK(kit_pixel(160, 120) == 0x07e0);
+        kit_tap(160, 120);
+        ui_switch_tick(s);
+        OK(!ui_switch_lua_active(s) && c_up == 1);
+        OK(ui_switch_report(s).reason == LUA_UI_SCRIPT && ui_switch_report(s).fallbacks == i);
+        OK(strstr(ui_switch_report(s).message, "t.lua:1:"));
+        const int updates = c_updates;
+        kit_bump();
+        spin(s, 512);
+        OK(c_updates > updates && kit_pixel(160, 120) == home);
+        OK(show(s, &h, red) == LUA_UI_OK);
+        spin(s, 64);
+        ui_switch_to_c(s, NULL);
+        spin(s, 64);
+        OK(!ui_switch_lua_active(s) && c_up == 1 && kit_pixel(160, 120) == home);
+        OK(kit_posts() == posts && ui_switch_report(s).fallbacks == i);
+    }
+    ui_switch_destroy(s);
+    close_ui();
+}
 /* 真固件的样子：四个秒数读的时候现算，只有它们变的时候 revision 不涨 */
 static void t_seconds(void)
 {
@@ -1210,6 +1253,7 @@ static void t_key_owner(void)
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*fn)(void); } all[] = {{"sandbox_names", t_sandbox_names}, {"sandbox_io_open", t_sandbox_io_open}, {"sandbox_bytecode", t_sandbox_bytecode}, {"sandbox_c_loops", t_sandbox_c_loops}, {"sandbox_recursion", t_sandbox_recursion}, {"manifest", t_manifest}, {"undeclared", t_undeclared},
+        {"replace_pixels", t_replace_pixels},
         {"loop_everywhere", t_loop_everywhere}, {"time_limit", t_time_limit}, {"memory", t_memory}, {"memory_slow_leak", t_memory_slow_leak}, {"nodes", t_nodes}, {"charge_covers_lvgl", t_charge_covers_lvgl}, {"action_needs_hand", t_action_needs_hand}, {"action_tap", t_action_tap}, {"stale_generation", t_stale_generation}, {"keys", t_keys}, {"key_declared", t_keys_declared}, {"key_old_names", t_key_old_names},
         {"examples", t_examples}, {"example_water", t_example_water}, {"example_faults", t_example_faults}, {"slide_in", t_slide_in}, {"slide_scroll", t_slide_scroll}, {"slide_gone", t_slide_gone}, {"key_owner", t_key_owner}, {"errors", t_errors}, {"unmount_midway", t_unmount_midway}, {"remove_in_callback", t_remove_in_callback}, {"no_idle_redraw", t_no_idle_redraw}, {"save", t_save}, {"rig_pose", t_rig_pose}, {"uptime_and_at", t_uptime_and_at}, {"switch_in_call", t_switch_in_call}, {"switch_faults", t_switch_faults}, {"rescue", t_rescue}, {"rescue_thread", t_rescue_thread}, {"clip", t_clip}, {"cover_call", t_cover_call}, {"first_touch", t_first_touch}, {"cover_setup", t_cover_setup}, {"globals", t_globals}, {"shape_memory", t_shape_memory}, {"release_owed", t_release_owed}, {"release_unload", t_release_unload}, {"release_ai", t_release_ai}, {"release_busy", t_release_busy}, {"rotate_sign", t_rotate_sign}, {"radius_huge", t_radius_huge}, {"default_heap", t_default_heap}, {"layer_memory", t_layer_memory}, {"from_percent", t_from_percent}, {"extremes", t_extremes}, {"out_of_range", t_out_of_range}, {"extreme_shapes", t_extreme_shapes}, {"timeline_keeps", t_timeline_keeps}, {"not_a_table", t_not_a_table}, {"picture_swap", t_picture_swap}, {"steep_edges", t_steep_edges}, {"stroke_budget", t_stroke_budget}, {"sprite_rows", t_sprite_rows}, {"print_nothing", t_print_nothing}, {"number_edges", t_number_edges}, {"nesting", t_nesting}, {"nesting_pages", t_nesting_pages}, {"format_strict", t_format_strict}, {"owner_gone", t_owner_gone}, {"scale_far", t_scale_far}, {"grad_pair", t_grad_pair}, {"thin_font", t_thin_font}, {"switch_nulls", t_switch_nulls}, {"switch_nested", t_switch_nested}, {"fuzz", t_fuzz}, {"scroll", t_scroll}, {"sprite_cells", t_sprite_cells}, {"release_plain", t_release_plain}, {"no_return", t_no_return}, {"encoding", t_encoding}, {"unknown_member", t_unknown_member}, {"long_names", t_long_names}, {"every_steady", t_every_steady}, {"every_late", t_every_late}, {"every_stop", t_every_stop}, {"seconds", t_seconds}};
     setvbuf(stdout, NULL, _IOLBF, 0); kit_open(320, 240); int ran = 0, part = 0, parts = 1; if (getenv("PART")) sscanf(getenv("PART"), "%d/%d", &part, &parts); /* PART=0/6：只跑其中一份，几份可以同时跑 */
