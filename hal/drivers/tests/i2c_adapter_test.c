@@ -3,6 +3,9 @@
 #include "i2c_bus_esp.h"
 #include "xiaotai/port/i2c.h"
 #include "xiaotai/port/mem.h"
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 
 #include "output_query.h"
@@ -52,7 +55,8 @@ int main(void)
     const xiaotai_chip_cap_t saved = cap, saved_api = discovery; \
     const xiaotai_i2c_shared_ops_t saved_ops = ops; \
     field = value; \
-    assert(xiaotai_i2c_bus_open(&r, &b) == (expected) && b == (void *)&discovery && !opened); \
+    int rc = xiaotai_i2c_bus_open(&r, &b); \
+    assert(rc == (expected) && b == (void *)&discovery && !opened); \
     cap = saved; discovery = saved_api; ops = saved_ops; \
 } while (0)
     REJECT(discovery.struct_size, 4, XIAOTAI_ERR_INVALID_SIZE);
@@ -74,23 +78,34 @@ int main(void)
     REJECT(ops.probe, NULL, XIAOTAI_ERR_NOT_SUPPORTED);
     REJECT(ops.recover, NULL, XIAOTAI_ERR_NOT_SUPPORTED);
 #undef REJECT
-    assert(!xiaotai_i2c_bus_open(&r, &b) && opened);
+    int rc = xiaotai_i2c_bus_open(&r, &b);
+    assert(!rc && opened);
     bus_host_i2c(1, wire);
     uint8_t tx = 12, rx = 0;
     wire_error = XIAOTAI_ERR_INVALID_RESPONSE;
-    assert(xiaotai_i2c_bus_write(b, 0x38, &tx, 1) == XIAOTAI_ERR_NOT_FOUND);
+    rc = xiaotai_i2c_bus_write(b, 0x38, &tx, 1);
+    assert(rc == XIAOTAI_ERR_NOT_FOUND);
     wire_error = XIAOTAI_FAIL;
-    assert(xiaotai_i2c_bus_write(b, 0x38, &tx, 1) == XIAOTAI_FAIL);
+    rc = xiaotai_i2c_bus_write(b, 0x38, &tx, 1);
+    assert(rc == XIAOTAI_FAIL);
     wire_error = XIAOTAI_ERR_TIMEOUT;
-    assert(xiaotai_i2c_bus_probe(b, 0x38) == XIAOTAI_ERR_TIMEOUT);
+    rc = xiaotai_i2c_bus_probe(b, 0x38);
+    assert(rc == XIAOTAI_ERR_TIMEOUT);
     wire_error = 0;
     void *dev = b;
-    assert(xiaotai_i2c_bus_esp_add_device(b, 0x38, 1, &dev) == XIAOTAI_ERR_NOT_SUPPORTED && dev == b);
-    assert(!xiaotai_i2c_bus_esp_add_device(b, 0x38, 100000, &dev));
-    assert(!xiaotai_i2c_bus_esp_transmit_receive(b, dev, &tx, 1, &rx, 1, -1) && rx == tx);
-    assert(!xiaotai_i2c_bus_esp_release_cached(b));
-    assert(ops.base.close(opened) == XIAOTAI_ERR_BUSY);
-    assert(!xiaotai_i2c_bus_esp_rm_device(b, dev));
-    assert(!ops.base.close(opened));
+    rc = xiaotai_i2c_bus_esp_add_device(b, 0x38, 1, &dev);
+    assert(rc == XIAOTAI_ERR_NOT_SUPPORTED && dev == b);
+    rc = xiaotai_i2c_bus_esp_add_device(b, 0x38, 100000, &dev);
+    assert(!rc);
+    rc = xiaotai_i2c_bus_esp_transmit_receive(b, dev, &tx, 1, &rx, 1, -1);
+    assert(!rc && rx == tx);
+    rc = xiaotai_i2c_bus_esp_release_cached(b);
+    assert(!rc);
+    rc = ops.base.close(opened);
+    assert(rc == XIAOTAI_ERR_BUSY);
+    rc = xiaotai_i2c_bus_esp_rm_device(b, dev);
+    assert(!rc);
+    rc = ops.base.close(opened);
+    assert(!rc);
     xiaotai_mem_free(b);
 }

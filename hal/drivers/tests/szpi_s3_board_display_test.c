@@ -5,6 +5,9 @@
  * 2.x-matched PCA9557 IO0 (LCD_CS) power-on/SPI Mode 2 timing, that audio,
  * camera and rollback leave each other's outputs alone, and active-low GPIO42
  * fixed-level backlight drive. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include "xiaotai/port/gpio.h"
 #include <stdbool.h>
@@ -300,7 +303,8 @@ static xiaotai_err_t fail_after_first_draw(void *ctx, const xiaotai_display_hand
     assert(d->desc.touch && h->swap_xy && h->mirror_x && !h->mirror_y);
     const xiaotai_rect_t area = {.width = 1, .height = 1};
     const uint16_t pixel = 0;
-    assert(d->present(d->self, &area, &pixel) == XIAOTAI_OK);
+    int rc = d->present(d->self, &area, &pixel);
+    assert(rc == XIAOTAI_OK);
     assert(!dma.pending && dma.waits == 1 && !dma.cancels);
     *released = true;
     return XIAOTAI_ERR_NO_MEM;
@@ -317,7 +321,8 @@ int main(void)
     s_hw.gpio42_level = -1;
     s_hw.pca_config = 0xffu; /* as the chip powers up: all inputs, polarity inverted on IO4..7 */
     s_hw.pca_invert = 0xf0u;
-    assert(board->init(NULL) == XIAOTAI_OK);
+    int rc = board->init(NULL);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.pca_output == 0x05u && s_hw.pca_config == 0xf8u && s_hw.pca_invert == 0u);
     /* The configuration goes to all inputs first, for a restart without a power cycle. */
     assert(s_hw.pca_output_writes == 1u && s_hw.pca_config_writes == 2u);
@@ -330,7 +335,8 @@ int main(void)
 
     /* Phase 2: Failure during panel_init rolls back LCD_CS HIGH (0x05) and keeps GPIO42 OFF (1). */
     s_hw.fail_panel_init = true;
-    assert(disp->open(disp->self, NULL) == XIAOTAI_FAIL);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_FAIL);
     assert(s_hw.pca_output == 0x05u);
     assert(s_hw.gpio42_level == 1);
     assert(s_hw.gpio42_configs == 1u);
@@ -339,31 +345,40 @@ int main(void)
     s_hw.fail_panel_init = false;
     s_hw.fail_touch = true;
     assert(disp->open_bound);
-    assert(disp->open_bound(disp->self, fail_after_first_draw, (void *)disp) == XIAOTAI_ERR_NO_MEM);
+    rc = disp->open_bound(disp->self, fail_after_first_draw, (void *)disp);
+    assert(rc == XIAOTAI_ERR_NO_MEM);
     assert(s_hw.draws == 1 && s_hw.touch_removes == 1 && s_hw.pca_output == 0x05u);
 
     /* Phase 3: Warm up Mode 2, select LCD_CS, then reset and init even on a powered panel. */
     s_hw.fail_touch = false;
     s_hw.saw_spi_init = s_hw.saw_panel_io = s_hw.saw_panel_init = s_hw.saw_disp_on = false;
-    assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.saw_spi_init && s_hw.saw_panel_io && s_hw.panel_resets == 2 && s_hw.saw_panel_init && s_hw.saw_disp_on);
     assert(s_hw.pca_output == 0x04u);
     assert(s_hw.gpio42_level == 1 && s_hw.gpio42_configs == 1u);
 
     /* Active-low GPIO42 full ON / full OFF. */
-    assert(disp->set_backlight(disp->self, 100u) == XIAOTAI_OK);
+    rc = disp->set_backlight(disp->self, 100u);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.gpio42_level == 0);
-    assert(disp->set_backlight(disp->self, 0u) == XIAOTAI_OK);
+    rc = disp->set_backlight(disp->self, 0u);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.gpio42_level == 1);
-    assert(disp->set_backlight(disp->self, 100u) == XIAOTAI_OK);
+    rc = disp->set_backlight(disp->self, 100u);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.gpio42_level == 0);
 
     /* Phase 4: Audio amplifier and camera supply toggles leave LCD_CS (bit 0, LOW = 0) alone. */
     assert(s_amp_fn && s_cam_fn);
-    assert(s_amp_fn(s_amp_ctx, true) == XIAOTAI_OK && s_hw.pca_output == 0x06u);
-    assert(s_cam_fn(s_cam_ctx, true) == XIAOTAI_OK && s_hw.pca_output == 0x02u);
-    assert(s_amp_fn(s_amp_ctx, false) == XIAOTAI_OK && s_hw.pca_output == 0x00u);
-    assert(s_cam_fn(s_cam_ctx, false) == XIAOTAI_OK && s_hw.pca_output == 0x04u);
+    rc = s_amp_fn(s_amp_ctx, true);
+    assert(rc == XIAOTAI_OK && s_hw.pca_output == 0x06u);
+    rc = s_cam_fn(s_cam_ctx, true);
+    assert(rc == XIAOTAI_OK && s_hw.pca_output == 0x02u);
+    rc = s_amp_fn(s_amp_ctx, false);
+    assert(rc == XIAOTAI_OK && s_hw.pca_output == 0x00u);
+    rc = s_cam_fn(s_cam_ctx, false);
+    assert(rc == XIAOTAI_OK && s_hw.pca_output == 0x04u);
 
     free(disp->self);
     return 0;

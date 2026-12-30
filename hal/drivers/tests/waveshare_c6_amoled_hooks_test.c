@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 /* boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board_hooks.c against a simulated
  * TCA9554: reset order and timing, the amplifier line, and bus errors. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <string.h>
 
@@ -54,7 +57,8 @@ xiaotai_err_t xiaotai_i2c_bus_write(xiaotai_i2c_bus_t *bus, uint8_t address, con
 static void test_resets_touch_then_panel_with_amplifier_off(void)
 {
     reset(0);
-    assert(xiaotai_board_hook_init(s_bus) == XIAOTAI_OK);
+    int rc = xiaotai_board_hook_init(s_bus);
+    assert(rc == XIAOTAI_OK);
     assert(s_touch.pulses == 1 && s_touch.high_at - s_touch.low_at == 20);
     assert(s_panel.low_at - s_touch.high_at == 120);
     assert(s_panel.pulses == 1 && s_panel.high_at - s_panel.low_at == 20);
@@ -65,21 +69,26 @@ static void test_resets_touch_then_panel_with_amplifier_off(void)
 
 static void test_amplifier_never_touches_the_resets(void)
 {
-    assert(xiaotai_board_hook_amp(s_bus, true) == XIAOTAI_OK && driven(AMP, true));
-    assert(xiaotai_board_hook_amp(s_bus, false) == XIAOTAI_OK && driven(AMP, false));
+    int rc = xiaotai_board_hook_amp(s_bus, true);
+    assert(rc == XIAOTAI_OK && driven(AMP, true));
+    rc = xiaotai_board_hook_amp(s_bus, false);
+    assert(rc == XIAOTAI_OK && driven(AMP, false));
     assert(s_panel.pulses == 1 && s_touch.pulses == 1);
     s.fail_at = s.writes + 1;
-    assert(xiaotai_board_hook_amp(s_bus, true) == XIAOTAI_ERR_TIMEOUT && driven(AMP, false));
+    rc = xiaotai_board_hook_amp(s_bus, true);
+    assert(rc == XIAOTAI_ERR_TIMEOUT && driven(AMP, false));
 }
 
 static void test_every_bus_error_stops_the_sequence(void)
 {
     reset(0);
-    assert(xiaotai_board_hook_init(s_bus) == XIAOTAI_OK);
+    int rc = xiaotai_board_hook_init(s_bus);
+    assert(rc == XIAOTAI_OK);
     const int total = s.writes;
     for (int i = 1; i <= total; ++i) {
         reset(i);
-        assert(xiaotai_board_hook_init(s_bus) == XIAOTAI_ERR_TIMEOUT && s.writes == i);
+        rc = xiaotai_board_hook_init(s_bus);
+        assert(rc == XIAOTAI_ERR_TIMEOUT && s.writes == i);
         assert(!s.amp_was_on);
     }
 }

@@ -2,6 +2,9 @@
 /* The CO5300 part against simulated SPI panel and I2C calls: both touch
  * protocols, the visible-glass offset, panels without brightness control,
  * and what an open() that fails half way gives back. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -194,7 +197,8 @@ static const xiaotai_display_t *create(const xiaotai_display_co5300_config_t *c)
 {
     const xiaotai_display_t *d = NULL;
     memset(&s, 0, sizeof s);
-    assert(xiaotai_display_co5300_create(c, &d) == XIAOTAI_OK && d);
+    int rc = xiaotai_display_co5300_create(c, &d);
+    assert(rc == XIAOTAI_OK && d);
     return d;
 }
 
@@ -202,7 +206,8 @@ static bool touched(const xiaotai_display_t *d, unsigned x, unsigned y)
 {
     xiaotai_touch_point_t point = {0};
     size_t count = 9;
-    assert(d->read_touch(d->self, &point, 1, &count) == XIAOTAI_OK && count <= 1);
+    int rc = d->read_touch(d->self, &point, 1, &count);
+    assert(rc == XIAOTAI_OK && count <= 1);
     return count && point.x == x && point.y == y;
 }
 
@@ -219,21 +224,26 @@ static void test_default_panel_is_unchanged(void)
 {
     const xiaotai_display_t *d = create(&square);
     assert(d->desc.flags & XIAOTAI_DISPLAY_DIMMABLE);
-    assert(d->open(d->self, NULL) == XIAOTAI_OK);
+    int rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK);
     assert(!s.gap_calls && s.draws == 480 / 4 && s.first == 0 && s.last == 479 && s.on);
     test_dma_lifetime(d, true);
     assert(s.address == 0x5a && !s.writes); /* CST92xx needs no wake-up write */
-    assert(d->set_backlight(d->self, 65) == XIAOTAI_OK && s.brightness == 1 && s.percent == 65);
+    rc = d->set_backlight(d->self, 65);
+    assert(rc == XIAOTAI_OK && s.brightness == 1 && s.percent == 65);
     memcpy(s.report, "\x06\x1d\x1c\xf1\x00\x01\xab", 7);
-    assert(touched(d, 0x1df, 0x1c1) == true);
+    bool touch_matches = touched(d, 0x1df, 0x1c1);
+    assert(touch_matches == true);
     assert(s.reg_size == 2 && s.reg[0] == 0xd0 && !s.reg[1] && s.read_size == 7);
     assert(s.writes == 1 && s.sent_size == 3 && !memcmp(s.sent, "\xd0\x00\xab", 3));
     s.report[6] = 0;
-    assert(untouched(d));
+    touch_matches = untouched(d);
+    assert(touch_matches);
     s.write = XIAOTAI_FAIL; /* an unacknowledged report is an error */
     xiaotai_touch_point_t point;
     size_t count = 9;
-    assert(d->read_touch(d->self, &point, 1, &count) == XIAOTAI_FAIL && !count);
+    rc = d->read_touch(d->self, &point, 1, &count);
+    assert(rc == XIAOTAI_FAIL && !count);
 }
 
 static void test_offset_glass(void)
@@ -241,15 +251,18 @@ static void test_offset_glass(void)
     const xiaotai_display_co5300_config_t c = portrait();
     const xiaotai_display_t *d = create(&c);
     assert(d->desc.width == 368 && d->desc.height == 448);
-    assert(d->open(d->self, NULL) == XIAOTAI_OK);
+    int rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK);
     assert(s.gap_calls == 1 && s.gap_x == 16 && !s.gap_y);
     assert(s.draws == 448 / 4 && s.first == 16 && s.last == 383 && s.bottom == 448);
     test_dma_lifetime(d, true);
     static const uint16_t pixels[4];
     xiaotai_rect_t corner = {366, 446, 2, 2};
-    assert(d->present(d->self, &corner, pixels) == XIAOTAI_OK && s.first == 382 && s.last == 383);
+    rc = d->present(d->self, &corner, pixels);
+    assert(rc == XIAOTAI_OK && s.first == 382 && s.last == 383);
     corner.x = 368; /* the offset does not widen the frame */
-    assert(d->present(d->self, &corner, pixels) == XIAOTAI_ERR_INVALID_ARG);
+    rc = d->present(d->self, &corner, pixels);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
 }
 
 static void test_switch_only(void)
@@ -257,12 +270,16 @@ static void test_switch_only(void)
     const xiaotai_display_co5300_config_t c = portrait();
     const xiaotai_display_t *d = create(&c);
     assert(!(d->desc.flags & XIAOTAI_DISPLAY_DIMMABLE));
-    assert(d->open(d->self, NULL) == XIAOTAI_OK);
+    int rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK);
     for (int i = 0; i < 3; ++i) {
-        assert(d->set_backlight(d->self, 0) == XIAOTAI_OK && !s.on);
-        assert(d->set_backlight(d->self, 1) == XIAOTAI_OK && s.on);
+        rc = d->set_backlight(d->self, 0);
+        assert(rc == XIAOTAI_OK && !s.on);
+        rc = d->set_backlight(d->self, 1);
+        assert(rc == XIAOTAI_OK && s.on);
     }
-    assert(d->set_backlight(d->self, 101) == XIAOTAI_ERR_INVALID_ARG);
+    rc = d->set_backlight(d->self, 101);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     assert(!s.brightness);
 }
 
@@ -270,26 +287,33 @@ static void test_cst820(void)
 {
     xiaotai_display_co5300_config_t c = portrait();
     const xiaotai_display_t *d = create(&c);
-    assert(d->open(d->self, NULL) == XIAOTAI_OK);
+    int rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK);
     assert(s.address == 0x15 && s.writes == 1 && s.sent_size == 2 && s.sent[0] == 0xfe && s.sent[1] == 1);
     /* High nibbles carry the event and the finger, not the position. */
     memcpy(s.report, "\x01\x81\x6f\x11\xbf", 5);
-    assert(touched(d, 367, 447));
+    bool touch_matches = touched(d, 367, 447);
+    assert(touch_matches);
     assert(s.reg_size == 1 && s.reg[0] == 0x02 && s.read_size == 5 && s.writes == 1); /* not acknowledged */
     s.report[2] = 0x70; /* x 368 is off the glass */
-    assert(untouched(d));
+    touch_matches = untouched(d);
+    assert(touch_matches);
     memset(s.report, 0, sizeof s.report);
-    assert(untouched(d));
+    touch_matches = untouched(d);
+    assert(touch_matches);
     xiaotai_touch_point_t point;
     size_t count = 9;
     s.read = XIAOTAI_ERR_TIMEOUT;
-    assert(d->read_touch(d->self, &point, 1, &count) == XIAOTAI_ERR_TIMEOUT && !count);
+    rc = d->read_touch(d->self, &point, 1, &count);
+    assert(rc == XIAOTAI_ERR_TIMEOUT && !count);
 
     c.touch_mirror_x = c.touch_mirror_y = true;
     d = create(&c);
-    assert(d->open(d->self, NULL) == XIAOTAI_OK);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK);
     memcpy(s.report, "\x01\x00\x01\x00\x02", 5);
-    assert(touched(d, 366, 445));
+    touch_matches = touched(d, 366, 445);
+    assert(touch_matches);
 }
 
 static void test_failed_open_releases_everything(void)
@@ -297,12 +321,15 @@ static void test_failed_open_releases_everything(void)
     const xiaotai_display_co5300_config_t c = portrait();
     const xiaotai_display_t *d = create(&c);
     s.probe = XIAOTAI_ERR_NOT_FOUND;
-    assert(d->open(d->self, NULL) == XIAOTAI_ERR_NOT_FOUND && released());
+    int rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_ERR_NOT_FOUND && released());
     s.probe = XIAOTAI_OK;
     s.write = XIAOTAI_FAIL; /* the controller answers but refuses to stay awake */
-    assert(d->open(d->self, NULL) == XIAOTAI_FAIL && released());
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_FAIL && released());
     s.write = XIAOTAI_OK;
-    assert(d->open(d->self, NULL) == XIAOTAI_OK && s.device == 1 && s.on);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK && s.device == 1 && s.on);
 }
 
 static void test_rejected_configurations(void)
@@ -310,19 +337,25 @@ static void test_rejected_configurations(void)
     const xiaotai_display_t *d;
     xiaotai_display_co5300_config_t c = portrait();
     c.gap_x = 15;
-    assert(xiaotai_display_co5300_create(&c, &d) == XIAOTAI_ERR_INVALID_ARG);
+    int rc = xiaotai_display_co5300_create(&c, &d);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     c.gap_x = 65534;
-    assert(xiaotai_display_co5300_create(&c, &d) == XIAOTAI_ERR_INVALID_ARG);
+    rc = xiaotai_display_co5300_create(&c, &d);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     c.gap_x = 65536 - 368;
-    assert(xiaotai_display_co5300_create(&c, &d) == XIAOTAI_OK);
+    rc = xiaotai_display_co5300_create(&c, &d);
+    assert(rc == XIAOTAI_OK);
     c = portrait();
     c.touch_address = 0; /* no default: 0 means the CST92xx address */
-    assert(xiaotai_display_co5300_create(&c, &d) == XIAOTAI_ERR_INVALID_ARG);
+    rc = xiaotai_display_co5300_create(&c, &d);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     c.touch_address = 0x5a;
-    assert(xiaotai_display_co5300_create(&c, &d) == XIAOTAI_ERR_INVALID_ARG);
+    rc = xiaotai_display_co5300_create(&c, &d);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     c = portrait();
     c.touch_bus = NULL;
-    assert(xiaotai_display_co5300_create(&c, &d) == XIAOTAI_ERR_INVALID_ARG);
+    rc = xiaotai_display_co5300_create(&c, &d);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
 }
 
 static void test_clear_timeout(void)
@@ -330,24 +363,30 @@ static void test_clear_timeout(void)
     const xiaotai_display_t *d = create(&square);
     const size_t baseline = s_block_count;
     dma.hold = true;
-    assert(d->open(d->self, NULL) == XIAOTAI_ERR_TIMEOUT);
+    int rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_ERR_TIMEOUT);
     assert(s.dma_bytes && s.dma_bytes <= 4096);
     assert(dma.pending && !s.on && s.spi == 1 && s.io == 1 && s.panel == 1);
-    assert(d->open(d->self, NULL) == XIAOTAI_ERR_TIMEOUT && s.draws == 1 && s.spi == 1);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_ERR_TIMEOUT && s.draws == 1 && s.spi == 1);
     assert(s_block_count == baseline + 1 && *(const uint16_t *)dma.pending == 0);
     dma_complete();
     dma.hold = false;
     s.fail_io_del = true;
-    assert(d->open(d->self, NULL) == XIAOTAI_FAIL && !s.panel && s.io == 1 && s.spi == 1);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_FAIL && !s.panel && s.io == 1 && s.spi == 1);
     s.fail_io_del = false;
     s.fail_dma = true;
-    assert(d->open(d->self, NULL) == XIAOTAI_ERR_NO_MEM && released() && s_block_count == baseline);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_ERR_NO_MEM && released() && s_block_count == baseline);
     s.fail_dma = false;
     s.probe = XIAOTAI_ERR_NOT_FOUND;
-    assert(d->open(d->self, NULL) == XIAOTAI_ERR_NOT_FOUND && released());
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_ERR_NOT_FOUND && released());
     assert(s_block_count == baseline);
     s.probe = XIAOTAI_OK;
-    assert(d->open(d->self, NULL) == XIAOTAI_OK && s.on && s.device == 1);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK && s.on && s.device == 1);
 }
 
 typedef struct {
@@ -365,7 +404,8 @@ static void check_no_poll(const xiaotai_display_t *d)
     const int reads = s.reads, writes = s.writes;
     xiaotai_touch_point_t point;
     size_t count = 9;
-    assert(d->read_touch(d->self, &point, 1, &count) == XIAOTAI_ERR_INVALID_STATE);
+    int rc = d->read_touch(d->self, &point, 1, &count);
+    assert(rc == XIAOTAI_ERR_INVALID_STATE);
     assert(!count && reads == s.reads && writes == s.writes);
 }
 
@@ -376,11 +416,14 @@ static xiaotai_err_t bind_panel(void *ctx, const xiaotai_display_handles_t *h, b
     ++b->calls;
     assert(h->panel == &s_token && h->panel_io == dma.io && !h->touch && h->touch_error == b->touch_error);
     assert(s.spi == 1 && s.io == 1 && s.panel == 1 && s.device == (d->desc.touch && !b->touch_error));
-    assert(d->open(d->self, NULL) == XIAOTAI_ERR_BUSY);
-    assert(d->open_bound(d->self, bind_panel, b) == XIAOTAI_ERR_BUSY);
+    int rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_ERR_BUSY);
+    rc = d->open_bound(d->self, bind_panel, b);
+    assert(rc == XIAOTAI_ERR_BUSY);
     if (!b->borrowed) {
         assert(s.on && s.draws == d->desc.height / 4 && s.bottom == d->desc.height);
-        assert(d->set_backlight(d->self, 0) == XIAOTAI_ERR_INVALID_STATE && s.on);
+        rc = d->set_backlight(d->self, 0);
+        assert(rc == XIAOTAI_ERR_INVALID_STATE && s.on);
         if (d->desc.touch) check_no_poll(d);
     }
     if (b->stall) dma.hold_at = dma.submissions + 1;
@@ -402,22 +445,28 @@ static void test_degraded_binding(void)
         if (i == 1) s.add = XIAOTAI_ERR_NO_MEM;
         if (i == 2) s.write = XIAOTAI_ERR_TIMEOUT;
         binding_t b = {.display = d, .touch_error = i == 0 ? s.probe : i == 1 ? s.add : s.write};
-        assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_OK && b.calls == 1);
+        int rc = d->open_bound(d->self, bind_panel, &b);
+        assert(rc == XIAOTAI_OK && b.calls == 1);
         assert(d->desc.touch && d->read_touch && s.removes == (i == 2) && s.writes == (i == 2));
         assert(s.first == configs[i].gap_x);
         check_no_poll(d);
         s.probe = s.add = s.write = XIAOTAI_OK;
         xiaotai_display_handles_t out = {.panel = &s, .touch_error = XIAOTAI_FAIL};
-        assert(d->open(d->self, &out) == b.touch_error && out.panel == &s && out.touch_error == XIAOTAI_FAIL);
+        rc = d->open(d->self, &out);
+        assert(rc == b.touch_error && out.panel == &s && out.touch_error == XIAOTAI_FAIL);
         b.borrowed = true;
         b.result = XIAOTAI_FAIL;
         b.release = true;
-        assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_FAIL);
+        rc = d->open_bound(d->self, bind_panel, &b);
+        assert(rc == XIAOTAI_FAIL);
         b.result = XIAOTAI_OK;
-        assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_OK && b.calls == 3);
+        rc = d->open_bound(d->self, bind_panel, &b);
+        assert(rc == XIAOTAI_OK && b.calls == 3);
         assert(s.probes == 1 && !s.device && s.removes == (i == 2));
-        assert(d->set_backlight(d->self, 0) == XIAOTAI_OK && !s.on);
-        assert(d->present(d->self, &patch, pixels) == XIAOTAI_OK);
+        rc = d->set_backlight(d->self, 0);
+        assert(rc == XIAOTAI_OK && !s.on);
+        rc = d->present(d->self, &patch, pixels);
+        assert(rc == XIAOTAI_OK);
         check_no_poll(d);
     }
 }
@@ -428,30 +477,38 @@ static void test_binding_rollback(void)
     const xiaotai_display_t *d = create(&c);
     const size_t baseline = s_block_count;
     binding_t b = {.display = d, .result = XIAOTAI_FAIL, .release = true};
-    assert(d->open_bound(d->self, NULL, NULL) == XIAOTAI_ERR_INVALID_ARG && released());
+    int rc = d->open_bound(d->self, NULL, NULL);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG && released());
     dma.reject = true;
-    assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_FAIL && !b.calls && released());
+    rc = d->open_bound(d->self, bind_panel, &b);
+    assert(rc == XIAOTAI_FAIL && !b.calls && released());
     dma.reject = false;
     for (int i = 0; i < 100; ++i) {
         b.touch_error = s.write = i % 2 ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_OK;
-        assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_FAIL && released());
+        rc = d->open_bound(d->self, bind_panel, &b);
+        assert(rc == XIAOTAI_FAIL && released());
         assert(s_block_count == baseline && s.removes == i + 1);
     }
     b.touch_error = s.write = b.result = XIAOTAI_OK;
-    assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_OK && b.calls == 101);
+    rc = d->open_bound(d->self, bind_panel, &b);
+    assert(rc == XIAOTAI_OK && b.calls == 101);
     b.borrowed = true;
     b.release = false;
     b.result = XIAOTAI_FAIL;
-    assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_FAIL);
+    rc = d->open_bound(d->self, bind_panel, &b);
+    assert(rc == XIAOTAI_FAIL);
     xiaotai_display_handles_t h = {0};
-    assert(d->open(d->self, &h) == XIAOTAI_OK && h.panel && !h.touch && !h.touch_error);
-    assert(untouched(d) && s.reads == 1 && s.device == 1 && s.probes == 101);
+    rc = d->open(d->self, &h);
+    assert(rc == XIAOTAI_OK && h.panel && !h.touch && !h.touch_error);
+    bool touch_matches = untouched(d);
+    assert(touch_matches && s.reads == 1 && s.device == 1 && s.probes == 101);
 
     xiaotai_display_co5300_config_t bare = square;
     bare.touch_bus = NULL;
     d = create(&bare);
     b = (binding_t){.display = d};
-    assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_OK && b.calls == 1);
+    rc = d->open_bound(d->self, bind_panel, &b);
+    assert(rc == XIAOTAI_OK && b.calls == 1);
     assert(!d->desc.touch && !d->read_touch && !s.probes);
 }
 
@@ -459,10 +516,14 @@ static void check_retained(binding_t *b)
 {
     const xiaotai_display_t *d = b->display;
     const int calls = b->calls;
-    assert(d->open(d->self, NULL) == XIAOTAI_ERR_BUSY);
-    assert(d->open_bound(d->self, bind_panel, b) == XIAOTAI_ERR_BUSY && b->calls == calls);
-    assert(d->present(d->self, &patch, pixels) == XIAOTAI_ERR_INVALID_STATE);
-    assert(d->set_backlight(d->self, 0) == XIAOTAI_ERR_INVALID_STATE);
+    int rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_ERR_BUSY);
+    rc = d->open_bound(d->self, bind_panel, b);
+    assert(rc == XIAOTAI_ERR_BUSY && b->calls == calls);
+    rc = d->present(d->self, &patch, pixels);
+    assert(rc == XIAOTAI_ERR_INVALID_STATE);
+    rc = d->set_backlight(d->self, 0);
+    assert(rc == XIAOTAI_ERR_INVALID_STATE);
     check_no_poll(d);
 }
 
@@ -473,33 +534,41 @@ static void test_binding_quarantine(void)
     binding_t b = {.display = d};
     s.write = XIAOTAI_ERR_TIMEOUT;
     s.remove = XIAOTAI_FAIL;
-    assert(d->open_bound(d->self, bind_panel, &b) != XIAOTAI_OK && !b.calls && s.removes == 1);
+    int rc = d->open_bound(d->self, bind_panel, &b);
+    assert(rc != XIAOTAI_OK && !b.calls && s.removes == 1);
     check_retained(&b);
     assert(s.removes == 1 && released());
 
     d = create(&square);
     b = (binding_t){.display = d, .result = XIAOTAI_FAIL};
-    assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_FAIL && b.calls == 1);
+    rc = d->open_bound(d->self, bind_panel, &b);
+    assert(rc == XIAOTAI_FAIL && b.calls == 1);
     check_retained(&b);
     assert(s.spi && s.io && s.panel && s.device);
 
     d = create(&square);
     b = (binding_t){.display = d, .result = XIAOTAI_FAIL, .release = true};
     s.fail_io_del = true;
-    assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_FAIL && b.calls == 1);
-    assert(d->open(d->self, NULL) == XIAOTAI_FAIL);
+    rc = d->open_bound(d->self, bind_panel, &b);
+    assert(rc == XIAOTAI_FAIL && b.calls == 1);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_FAIL);
     assert(s.spi && s.io && !s.panel && !s.device);
     s.fail_io_del = false;
-    assert(!d->open(d->self, NULL) && s.panel && s.device);
+    rc = d->open(d->self, NULL);
+    assert(!rc && s.panel && s.device);
 
     d = create(&square);
     b = (binding_t){.display = d, .release = true, .stall = true};
-    assert(d->open_bound(d->self, bind_panel, &b) == XIAOTAI_ERR_TIMEOUT && b.calls == 1);
-    assert(d->open(d->self, NULL) == XIAOTAI_ERR_TIMEOUT);
+    rc = d->open_bound(d->self, bind_panel, &b);
+    assert(rc == XIAOTAI_ERR_TIMEOUT && b.calls == 1);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_ERR_TIMEOUT);
     assert(s.spi && s.io && s.panel && s.device && dma.pending && dma.pending != pixels);
     assert(!memcmp(dma.pending, pixels, sizeof pixels));
     dma_complete();
-    assert(!d->open(d->self, NULL) && !dma.pending);
+    rc = d->open(d->self, NULL);
+    assert(!rc && !dma.pending);
     assert(s.spi && s.io && s.panel && s.device);
 }
 
@@ -511,7 +580,8 @@ int main(void)
     config.init_count = 1;
     const xiaotai_display_t *display = NULL;
     config.transfer_pixels = UINT32_MAX;
-    assert(xiaotai_display_co5300_create(&config, &display) == XIAOTAI_ERR_INVALID_SIZE && !display);
+    int rc = xiaotai_display_co5300_create(&config, &display);
+    assert(rc == XIAOTAI_ERR_INVALID_SIZE && !display);
     panel_ops.open_panel = quad_open;
     panel_ops.close_panel = quad_close;
     panel_ops.control = quad_control;
@@ -525,7 +595,8 @@ int main(void)
     config.init_count = 2;
     panel_ops.init = quad_init;
     display = create(&config);
-    assert(!display->open(display->self, NULL) && s.on);
+    rc = display->open(display->self, NULL);
+    assert(!rc && s.on);
     panel_ops.init = fake_init;
     test_clear_timeout();
     test_default_panel_is_unchanged();
