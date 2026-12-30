@@ -1051,7 +1051,7 @@
             "audio": {
               "type": "object",
               "required": ["driver"],
-              "properties": {"driver": {"enum": ["aw88298", "es8311", "inmp441_max98357a"]}},
+              "properties": {"driver": {"enum": ["aw88298", "es8311", "es8389", "inmp441_max98357a"]}},
               "allOf": [
                 {
                   "if": {"properties": {"driver": {"const": "aw88298"}}},
@@ -1060,6 +1060,10 @@
                 {
                   "if": {"properties": {"driver": {"const": "es8311"}}},
                   "then": {"$ref": "#/$defs/es8311"}
+                },
+                {
+                  "if": {"properties": {"driver": {"const": "es8389"}}},
+                  "then": {"$ref": "#/$defs/es8389"}
                 },
                 {
                   "if": {"properties": {"driver": {"const": "inmp441_max98357a"}}},
@@ -1120,8 +1124,8 @@
         "hooks": {
           "type": "array",
           "uniqueItems": true,
-          "items": {"enum": ["init", "amp", "camera_power", "backlight"]},
-          "description": "Entry points in adjacent board_hooks.c. init runs after I2C opens, amp replaces amp_pin, camera_power supplies DVP power, backlight replaces SPI LCD GPIO/PWM control."
+          "items": {"enum": ["init", "amp", "amp_power", "camera_power", "backlight"]},
+          "description": "Hooks in board_hooks.c: init runs after I2C opens; amp replaces GPIO control and requires amp_pin=-1; amp_power controls a separate supply rail while ES8389 keeps its GPIO amp_pin. camera_power supplies DVP power; backlight replaces SPI LCD GPIO/PWM control."
         }
       },
       "allOf": [
@@ -1129,7 +1133,11 @@
           "if": {"properties": {"buses": {"properties": {"i2s": {"required": ["rx"]}}}}},
           "then": {"properties": {"devices": {"not": {"required": ["adc"]},
             "properties": {"audio": {"properties": {"driver": {"const": "inmp441_max98357a"}}}}}}},
-          "else": {"properties": {"devices": {"properties": {"audio": {"properties": {"driver": {"enum": ["es8311", "aw88298"]}}}}}}}
+          "else": {"properties": {"devices": {"properties": {"audio": {"properties": {"driver": {"enum": ["es8311", "es8389", "aw88298"]}}}}}}}
+        },
+        {
+          "if": {"required": ["hooks"], "properties": {"hooks": {"contains": {"const": "amp_power"}}}},
+          "then": {"properties": {"devices": {"properties": {"audio": {"properties": {"driver": {"const": "es8389"}}}}}}}
         },
         {
           "if": {"properties": {"devices": {"properties": {"audio": {"properties": {"driver": {"const": "aw88298"}}}}}}},
@@ -1698,6 +1706,18 @@
         "mic_gain_db": {"type": "integer", "minimum": 0, "maximum": 30},
         "address": {"$ref": "#/$defs/address", "default": 54},
         "i2c_hz": {"$ref": "#/$defs/hz"}
+      }
+    },
+    "es8389": {
+      "description": "ES8389 uses shared I2S clocks, fixed 7-bit address 0x10 and 24 dB mic gain. A GPIO amp_pin is required even with the optional amp_power supply hook. Declaration only until generator support lands.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["driver", "amp_pin", "mic_gain_db"],
+      "properties": {
+        "driver": {"const": "es8389"},
+        "amp_pin": {"$ref": "#/$defs/pin"},
+        "mic_gain_db": {"const": 24},
+        "address": {"const": 16, "default": 16}
       }
     },
     "es8311": {

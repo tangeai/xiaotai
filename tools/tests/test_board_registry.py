@@ -867,6 +867,38 @@ class BoardContractTest(unittest.TestCase):
             check_wiring(self.board, chip, catalog, lambda key, path, *_: errors.append((key, path)))
             self.assertIn((code, "/wiring/buses/i2c_probe/bus/sda_pin"), errors)
 
+    def test_szpi_s31_straps_require_exact_board_path_and_pin(self):
+        from build import check_wiring
+
+        chip = json.loads((self.schema / "chips.json").read_text())["chips"]["esp32s31"]
+        catalog = json.loads((self.schema / "devices.json").read_text())["devices"]
+        szpi = "lckfb-szpi-esp32s31"
+        reset = ("STRAPPING_PIN", "/wiring/devices/display/reset_pin")
+        button = ("STRAPPING_PIN", "/wiring/devices/buttons/pin")
+        amp = "/wiring/devices/audio/amp_pin"
+
+        def findings(board_id, lcd, key, pa=10):
+            devices = self.wiring["devices"]
+            devices["display"]["reset_pin"] = lcd
+            devices["buttons"]["pin"] = key
+            devices["audio"]["amp_pin"] = pa
+            self.board.update(id=board_id, target="esp32s31")
+            errors = set()
+            check_wiring(self.board, chip, catalog, lambda code, path, *_: errors.add((code, path)))
+            return errors
+
+        self.assertEqual(findings(szpi, 37, 61), set())
+        for other in ("other-s31", "espressif-esp-mosaico-v3"):
+            with self.subTest(board=other):
+                self.assertEqual(findings(other, 37, 61), {reset, button})
+        self.assertEqual(findings(szpi, 61, 37), {reset, button})
+        self.assertEqual(findings(szpi, 60, 61), {reset})
+        self.assertEqual(findings(szpi, 37, 60), {button})
+        for pin in (37, 61):
+            with self.subTest(pin=pin):
+                self.assertEqual(findings(szpi, 11, 9, pin), {("STRAPPING_PIN", amp)})
+                self.assertEqual(findings(szpi, 37, 61, pin), {("PIN_CONFLICT", amp)})
+
     def test_mosaico_s31_only_registers_gpio37_as_i2s_bclk(self):
         from build import check_wiring
 
@@ -1144,6 +1176,37 @@ class BoardContractTest(unittest.TestCase):
         self.wiring["buses"]["sdio"] = {"clk_pin": 3, "cmd_pin": 11, "data_pins": [18, 19, 20, 21], "reset_pin": 2}
         self.assertIn(("DRIVER_TARGET", "/wiring/devices/network/driver"), self.validate(self.board))
         self.board["capabilities"].append("display")
+        self.assertFalse(validator.is_valid(self.board))
+
+    def test_es8389_shared_i2s_and_amp_power_schema(self):
+        validator = self.validator("board")
+        devices = self.wiring["devices"]
+        validator.validate(self.board)
+        self.wiring["hooks"] = ["amp_power"]
+        self.assertFalse(validator.is_valid(self.board))  # ES8311
+        del self.wiring["hooks"]
+
+        audio = dict(driver="es8389", amp_pin=0, mic_gain_db=24)
+        devices["audio"] = audio
+        validator.validate(self.board)
+        for change in (dict(address=17), dict(mic_gain_db=23), dict(amp_pin=-1), dict(unknown=1)):
+            with self.subTest(change=change):
+                devices["audio"] = {**audio, **change}
+                self.assertFalse(validator.is_valid(self.board))
+
+        devices["audio"] = dict(audio, address=16, amp_pin=10)
+        validator.validate(self.board)
+        self.wiring["hooks"] = ["amp_power"]
+        validator.validate(self.board)
+        for hooks in (["amp"], ["amp", "amp_power"]):
+            with self.subTest(hooks=hooks):
+                self.wiring["hooks"] = hooks
+                self.assertFalse(validator.is_valid(self.board))
+        del self.wiring["hooks"]
+        self.wiring["buses"]["i2s"] = dict(
+            rx=dict(i2s_port=0, bclk_pin=34, ws_pin=33, din_pin=14),
+            tx=dict(i2s_port=1, bclk_pin=15, ws_pin=16, dout_pin=17),
+        )
         self.assertFalse(validator.is_valid(self.board))
 
     def test_closed_fields_and_hooks(self):
