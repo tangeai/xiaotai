@@ -17,7 +17,7 @@ SPI_LCD_DRIVERS = {"ili9342c", "st7789", "st7796"}
 DRIVERS = {
     "gpio_expander": {"pca9557"},
     "display": {"ssd1306", "co5300"} | SPI_LCD_DRIVERS,
-    "audio": {"aw88298", "es8311", "inmp441_max98357a"},
+    "audio": {"aw88298", "es8311", "es8389", "inmp441_max98357a"},
     "buttons": {"button_gpio"},
     "network": {"wifi", "hosted"},
     "camera": {"csi", "dvp"},
@@ -50,6 +50,7 @@ FIELDS = {
     "p4": ("revision_min cpu_mhz", "partition_layout"),
     "s3": ("partition_layout", ""),
     "aw88298": ("amp_gain_db mic_gain_db", "address i2c_hz"),
+    "es8389": ("amp_pin mic_gain_db", "address"),
     "es8311": ("amp_pin mic_gain_db", "address alternate_address adc_address amp_active_low amp_enable_ms i2c_hz"),
     "es7210": ("addresses tdm_slots mic_slot reference_slot", ""),
     "gt911": ("address", "alternate_address polling reset_pin int_pin"),
@@ -129,6 +130,23 @@ def _validate_codec(buses, audio):
                     "invalid ES8311 address", "/wiring/devices/audio/" + key)
         require("adc_address" not in audio or 0x40 <= audio["adc_address"] <= 0x43,
                 "invalid ES7210 address", "/wiring/devices/audio/adc_address")
+
+
+def _validate_audio_driver(target, devices, require):
+    audio = devices["audio"]
+    split = audio["driver"] == "inmp441_max98357a"
+    if audio["driver"] == "es8389":
+        require(target == "esp32s31" and "adc" not in devices and audio.get("address", 16) == 16
+                and audio["mic_gain_db"] == 24 and audio["amp_pin"] >= 0,
+                "ES8389 requires S31 stereo, address 0x10, 24 dB and PA GPIO", "/wiring/devices/audio")
+    if audio["driver"] == "aw88298":
+        require(target == "esp32s3", "aw88298 requires esp32s3", "/wiring/devices/audio/driver")
+        require("adc" in devices, "aw88298 requires es7210", "/wiring/devices/adc")
+    if split:
+        require(target == "esp32s3" and "adc" not in devices,
+                "split I2S needs ESP32-S3 without an ADC", "/wiring/devices/audio")
+        require(audio["mic_slot"] <= 1, "standard I2S has two slots", "/wiring/devices/audio/mic_slot")
+    return split
 
 
 def validate_contract(board):
@@ -331,14 +349,7 @@ def validate_contract(board):
                 "s3 partition_layout requires 16 MiB flash", "/resources/flash_bytes")
 
     display, audio = devices.get("display", {}), devices["audio"]
-    split = audio["driver"] == "inmp441_max98357a"
-    if audio["driver"] == "aw88298":
-        require(target == "esp32s3", "aw88298 requires esp32s3", "/wiring/devices/audio/driver")
-        require("adc" in devices, "aw88298 requires es7210", "/wiring/devices/adc")
-    if split:
-        require(target == "esp32s3" and "adc" not in devices,
-                "split I2S needs ESP32-S3 without an ADC", "/wiring/devices/audio")
-        require(audio["mic_slot"] <= 1, "standard I2S has two slots", "/wiring/devices/audio/mic_slot")
+    split = _validate_audio_driver(target, devices, require)
     panel = display.get("driver")
     expected = {"i2c", "i2s"}
     if "i2c_probe" in buses:
@@ -475,6 +486,8 @@ def validate_contract(board):
         require(cap != "usb-cdc" or target == "esp32s31", "USB CDC requires the S31 profile", pointer)
     require(required <= caps, "capabilities do not match devices", "/capabilities")
     mic = "ES7210" if ("adc" in devices or "adc_address" in audio) else "ES8311"
+    if audio["driver"] == "es8389":
+        mic = "ES8389"
     for role, part in (("display", (panel or "").upper()), ("speaker", "MAX98357A" if split else audio["driver"].upper()),
                        ("microphone", "INMP441" if split else mic)):
         if role == "display" and not panel:
@@ -546,7 +559,7 @@ def validate_contract(board):
     require("alternate_address" not in audio or "address" in audio,
             "missing primary codec address", "/wiring/devices/audio/address")
     if not split and "address" not in audio:
-        default_address = 0x36 if audio["driver"] == "aw88298" else 0x18
+        default_address = {"aw88298": 0x36, "es8389": 0x10}.get(audio["driver"], 0x18)
         require(default_address not in addresses, "default codec address already used", "/wiring/devices/audio/address")
     hooks = wiring.get("hooks", [])
     if "gpio_expander" in devices:
@@ -563,8 +576,9 @@ def validate_contract(board):
         require(not hooks, "expander conflicts with hooks", "/wiring/hooks")
         require(not isinstance(audio.get("amp_pin"), dict) or "amp_active_low" not in audio,
                 "duplicate amplifier polarity", "/wiring/devices/audio/amp_active_low")
-    require(isinstance(hooks, list) and all(h in ("init", "amp", "camera_power", "backlight") for h in hooks) and
+    require(isinstance(hooks, list) and all(h in ("init", "amp", "amp_power", "camera_power", "backlight") for h in hooks) and
             len(set(hooks)) == len(hooks), "invalid hooks", "/wiring/hooks")
+    require("amp_power" not in hooks or audio["driver"] == "es8389", "unexpected PA rail", "/wiring/hooks")
     if "backlight" in hooks:
         require(panel in SPI_LCD_DRIVERS, "backlight hook requires SPI LCD", f"/wiring/hooks/{hooks.index('backlight')}")
         require(display["backlight_pin"] == -1, "backlight hook conflicts with GPIO", "/wiring/devices/display/backlight_pin")

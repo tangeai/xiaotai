@@ -18,6 +18,7 @@
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/gpio.h"
+#include "xiaotai/drivers/audio_es8389.h"
 
 enum { AMP_PIN = 10, ENABLE_MS = 120, ADC_SETTLE_MS = 30 };
 static struct xiaotai_i2c_bus { int port; } bus;
@@ -115,7 +116,7 @@ static struct {
 } adc_gain;
 
 static uint8_t dac_regs[256], adc_regs[256];
-static bool wrong_id;
+static bool wrong_id, fail_stereo_mute;
 static int64_t now;
 static unsigned read_count, write_count;
 static bool pcm_data, last_block;
@@ -142,6 +143,7 @@ xiaotai_err_t xiaotai_i2c_bus_esp_transmit(xiaotai_i2c_bus_t *b, void *dev, cons
                 if (fault.fail_close) return XIAOTAI_FAIL;
             }
             if (*tx == 0x12 && (tx[1] & 2) && fault.fail_codec_stop) return XIAOTAI_FAIL;
+            if (*tx == 0x40 && fail_stereo_mute) return XIAOTAI_ERR_TIMEOUT;
             dac_regs[*tx] = tx[1];
         }
         return 0;
@@ -179,11 +181,13 @@ void fake_handle_delete(const void *handle)
     --handles;
 }
 
+static bool fail_pa_high;
 static xiaotai_err_t amp_write(xiaotai_gpio_t *pin, uint32_t level, uint32_t timeout)
 {
     assert(pin == (xiaotai_gpio_t *)&amp && amp.configs == 1 && timeout);
     ++amp.writes;
     amp.level = level;
+    if (level && fail_pa_high) return XIAOTAI_ERR_TIMEOUT;
     if (amp.gpio_error == XIAOTAI_OK) amp.applied = level;
     return amp.gpio_error;
 }
@@ -211,7 +215,7 @@ static xiaotai_err_t board_amp(void *ctx, bool on)
 void xiaotai_delay_ms(uint32_t ticks)
 {
     now += 1000LL * ticks;
-    if (ticks == 1 || ticks == 5 || ticks == 10 || ticks == 130) return;
+    if (ticks == 1 || ticks == 5 || ticks == 10 || ticks == 70 || ticks == 130) return;
     assert(ticks == ENABLE_MS);
     ++amp.delays;
 }
@@ -1393,8 +1397,99 @@ static void duplex_rx_restart(void)
     finish();
 }
 
+static bool rail;
+static int power(void *ctx, bool on)
+{
+    assert(ctx == &amp && !amp.applied);
+    if (on) assert(dac_regs[0x40] == 0x63);
+    rail = on;
+    return on ? amp.board_error : 0;
+}
+
+static void stereo_pair(void)
+{
+    xiaotai_audio_es8389_config_t cfg = {
+        .mclk_pin = 0, .bclk_pin = 1, .ws_pin = 2, .din_pin = 3, .dout_pin = 4,
+        .bus = &bus, .rate_hz = 16000, .group = 1, .amp_pin = AMP_PIN, .mic_gain_db = 24,
+        .amp = power, .amp_ctx = &amp,
+    };
+    assert(xiaotai_audio_es8389_create(NULL, &in, &out) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_audio_es8389_create(&cfg, NULL, &out) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_audio_es8389_create(&cfg, &in, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    assert(!xiaotai_audio_es8389_create(&cfg, &in, &out));
+    const xiaotai_audio_input_t *saved_in = in;
+    const xiaotai_audio_output_t *saved_out = out;
+#define BAD_CONFIG(field, value) do { \
+    xiaotai_audio_es8389_config_t bad = cfg; bad.field = value; \
+    assert(xiaotai_audio_es8389_create(&bad, &in, &out) == XIAOTAI_ERR_INVALID_ARG); \
+    assert(in == saved_in && out == saved_out); \
+} while (0)
+    BAD_CONFIG(bus, NULL);
+    BAD_CONFIG(mic_gain_db, 23);
+    BAD_CONFIG(address, 0x11);
+    BAD_CONFIG(amp_pin, -1);
+    BAD_CONFIG(amp_active_low, true);
+    BAD_CONFIG(i2s_port, -1);
+    BAD_CONFIG(ws_pin, -1);
+    BAD_CONFIG(din_pin, cfg.dout_pin);
+#undef BAD_CONFIG
+    assert(out->close(out->self) == XIAOTAI_ERR_INVALID_STATE);
+    assert(out->open(out->self) == XIAOTAI_ERR_INVALID_STATE);
+    assert(in->open(in->self) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!amp.writes && !handles);
+    assert(in->info.gain_db == 24 && in->info.gain_min_db == 24 &&
+           in->info.gain_max_db == 24 && !in->info.gain_step_db);
+    assert(!in->set_gain_db(in->self, 24));
+    assert(in->set_gain_db(in->self, 23) == XIAOTAI_ERR_INVALID_ARG);
+    assert(xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){test_query}) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features |= XIAOTAI_PCM_STEREO_64FS;
+    assert(xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){test_query}) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor = 3;
+    assert(!xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){test_query}));
+    rail = true;
+    amp.gpio_error = XIAOTAI_ERR_TIMEOUT;
+    assert(out->close(out->self) == XIAOTAI_ERR_TIMEOUT && !rail && !amp.configs);
+    amp.gpio_error = 0;
+    assert(!out->open(out->self) && !rail && !amp.applied);
+    xiaotai_audio_es8389_report(in, check_report, "es8389 at 0x10");
+    assert(!out->set_volume(out->self, 50) && dac_regs[0x46] == 141 && dac_regs[0x47] == 141);
+    assert(out->set_volume(out->self, 101) == XIAOTAI_ERR_INVALID_ARG);
+    assert(i2c_stub.added[0] == 0x10 && config.endpoint == XIAOTAI_PCM_ENDPOINT_STEREO_64FS);
+    assert(!config.reference_mask && config.rx_slots == 2);
+    amp.board_error = XIAOTAI_ERR_TIMEOUT;
+    assert(out->set_enabled(out->self, true) == XIAOTAI_ERR_TIMEOUT && !rail && !amp.applied);
+    amp.board_error = 0;
+    fail_pa_high = true;
+    assert(out->set_enabled(out->self, true) == XIAOTAI_ERR_TIMEOUT && !rail && !amp.applied);
+    fail_pa_high = false;
+    assert(!out->set_muted(out->self, true));
+    assert(!out->set_enabled(out->self, true) && rail && amp.applied);
+    assert(dac_regs[0x40] == 0x63);
+    assert(!out->set_muted(out->self, false) && dac_regs[0x40] == 0x60);
+    assert(!out->set_enabled(out->self, false) && !rail && !amp.applied && dac_regs[0x40] == 0x63);
+    assert(!out->set_enabled(out->self, true) && rail && amp.applied);
+    fail_stereo_mute = true;
+    assert(out->set_muted(out->self, true) == XIAOTAI_ERR_TIMEOUT && !rail && !amp.applied);
+    fail_stereo_mute = false;
+    /* The control plane remains faulted until standby completes. */
+    assert(out->close(out->self) == XIAOTAI_ERR_INVALID_STATE && !handles);
+    finish();
+    memset(&amp, 0, sizeof(amp));
+    cfg.amp = NULL;
+    assert(!xiaotai_audio_es8389_create(&cfg, &in, &out));
+    assert(!xiaotai_audio_bind_pcm(in, (audio_pcm_binding_t){test_query}));
+    assert(!out->open(out->self));
+    assert(!out->set_enabled(out->self, true) && amp.applied && !rail);
+    assert(!out->close(out->self) && !amp.applied);
+    finish();
+    cap.features &= ~XIAOTAI_PCM_STEREO_64FS;
+    cap.minor = 2;
+    memset(&i2c_stub, 0, sizeof(i2c_stub));
+}
+
 int main(void)
 {
+    stereo_pair();
     portable_codec();
     capture_amp_retry(true);
     capture_amp_retry(false);

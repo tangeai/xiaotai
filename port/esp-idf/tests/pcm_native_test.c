@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #ifdef HOSTED_FORCED_HEADER
 #error "PCM SDK forced include leaked to a consumer"
 #endif
@@ -20,6 +23,8 @@
 
 static int read_error, write_error, slow_disable;
 static size_t offset;
+static bool short_dma;
+static size_t bulk_samples;
 static const uint16_t samples[4] = {1, 3, 2, 4};
 static unsigned delays;
 
@@ -119,14 +124,22 @@ int i2s_channel_get_info(i2s_chan_handle_t ch, i2s_chan_info_t *info)
 int i2s_channel_read(i2s_chan_handle_t ch, void *data, size_t size, size_t *done, uint32_t ms)
 {
     assert(ch == &rx.info && ch->is_enabled && size >= 8 && !ms);
+    if (short_dma) {
+        *done = 4;
+        return read_error;
+    }
     if (read_error) return read_error;
     if (generation) {
         const size_t words = rx.config.dma_frame_num * (ch->mode == I2S_COMM_MODE_STD ? 2U : 4U);
-        assert(size >= words * 2);
+        const bool wide = ch->mode == I2S_COMM_MODE_STD && rx.std.slot_cfg.bits == 32;
+        *done = words * (wide ? 4 : 2);
+        assert(size >= *done);
         uint16_t first = partial || queued || pending_eof ? 0xf000 : generation;
-        for (size_t i = 0; i < words; ++i) ((uint16_t *)data)[i] = first + i;
+        for (size_t i = 0; i < words; ++i) {
+            if (wide) ((uint32_t *)data)[i] = ((uint32_t)(first + i) << 16) | 0xffffU;
+            else ((uint16_t *)data)[i] = first + i;
+        }
         partial = queued = true;
-        *done = words * 2;
         return ESP_ERR_TIMEOUT;
     }
     memcpy(data, samples, 8);
@@ -137,6 +150,28 @@ int i2s_channel_read(i2s_chan_handle_t ch, void *data, size_t size, size_t *done
 int i2s_channel_write(i2s_chan_handle_t ch, const void *data, size_t size, size_t *done, uint32_t ms)
 {
     assert(ch == &tx.info && ch->is_enabled && !ms);
+    if (tx.std.slot_cfg.bits == 32) {
+        const uint32_t *slots = data;
+        if (short_dma) {
+            *done = 4;
+            return 0;
+        }
+        if (bulk_samples) {
+            assert(size == (bulk_samples == 66 ? 256 : 8));
+            for (size_t i = 0; i < size / 4; ++i)
+                assert(slots[i] == (uint32_t)(0x8000 + 66 - bulk_samples--) << 16);
+            *done = size;
+            return 0;
+        }
+        assert(check_tx && size == 2 * (8 - offset));
+        for (unsigned i = 0; i < 2; ++i) {
+            assert(slots[i] == (uint32_t)next_word << 16);
+            ++next_word;
+        }
+        offset += 4;
+        *done = 8;
+        return 0;
+    }
     assert(size == 8 - offset);
     if (check_tx) {
         const uint16_t *words = data;
@@ -164,7 +199,7 @@ static void *writer(void *unused)
     assert(pcm_transfer_timeout() == 100);
     const xiaotai_buffer_t b = {.struct_size = sizeof(b), .bytes = 8, .capacity = 8};
     check_tx = true;
-    uint16_t seq = 0;
+    uint16_t seq = next_word = 0xfffe;
     for (;;) {
         uint16_t marker[4];
         for (int i = 0; i < 4; ++i) marker[i] = seq++;
@@ -528,12 +563,74 @@ static void partial_teardown(void)
 int main(void)
 {
     const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_PCM);
-    assert(cap && cap->minor >= 2 && (cap->features & XIAOTAI_PCM_DUPLEX));
+    const uint32_t required = XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK | XIAOTAI_PCM_DUPLEX;
+    assert(cap && cap->minor == 3 && cap->limit >= 4 && (cap->features & required) == required);
     p = cap->ops;
+    assert(p && cap->ops_size >= sizeof(*p) && p->open_duplex && p->open_capture && p->status);
     io = &p->base.stream;
     channels();
     restart_during_playback();
     invalid_before_allocation();
+    assert(cap->features & XIAOTAI_PCM_STEREO_64FS);
+    c.endpoint = XIAOTAI_PCM_ENDPOINT_STEREO_64FS;
+    xiaotai_stream_config_t basic = {.struct_size = sizeof(basic), .endpoint = c.endpoint,
+        .mode = XIAOTAI_PCM_PLAYBACK, .format = XIAOTAI_FORMAT_S16LE, .rate_hz = 16000, .channels = 2};
+    xiaotai_stream_t *other = NULL;
+    assert(io->open(&basic, &other, &align) == XIAOTAI_ERR_NOT_FOUND);
+    basic.endpoint = 0;
+    xiaotai_pcm_duplex_config_t bad = c;
+    bad.rate_hz = UINT32_MAX / 64 + 1;
+    bad.mclk_multiple = 1;
+    assert(p->open_duplex(&bad, &other, &align) == XIAOTAI_ERR_INVALID_SIZE);
+#define INVALID(field, value) do { bad = c; bad.field = value; \
+    assert(p->open_duplex(&bad, &other, &align) == XIAOTAI_ERR_INVALID_ARG); } while (0)
+    INVALID(rx_slots, 4);
+    INVALID(rx_mask, 1);
+    INVALID(external, AMP);
+    INVALID(mic_mask, 0);
+    INVALID(mic_mask, 4);
+    INVALID(reference_mask, 1);
+    INVALID(reference_mask, 3);
+    INVALID(reference_mask, 4);
+#undef INVALID
+    assert(!p->open_duplex(&c, &out, &align));
+    assert(io->open(&basic, &other, &align) == XIAOTAI_ERR_BUSY);
+    bad = c;
+    bad.endpoint = 0;
+    assert(p->open_duplex(&bad, &other, &align) == XIAOTAI_ERR_BUSY);
+    assert(!io->close(out, 1));
+    assert(!p->open_duplex(&bad, &out, &align));
+    assert(p->open_duplex(&c, &other, &align) == XIAOTAI_ERR_BUSY);
+    assert(!io->close(out, 1));
+    c.reference_mask = 0;
+    assert(!p->open_duplex(&c, &out, &align));
+    assert(tx.std.slot_cfg.bits == 32 && rx.std.slot_cfg.bits == 32);
+    assert(tx.std.slot_cfg.ws_width == 32 && rx.std.slot_cfg.ws_width == 32);
+    assert(tx.info.bclk_hz == 1024000 && rx.info.bclk_hz == 1024000);
+    assert(!p->open_capture(out, &in, &align));
+    uint16_t words[66];
+    for (unsigned i = 0; i < 66; ++i) words[i] = 0x8000 + i;
+    size_t done = 0;
+    bulk_samples = 66;
+    assert(!pcm_hw_write(words, sizeof(words), &done) && done == sizeof(words) && !bulk_samples);
+    short_dma = true;
+    assert(pcm_hw_write(words, 4, &done) == XIAOTAI_ERR_INVALID_RESPONSE);
+    assert(pcm_hw_read(words, 8, &done) == XIAOTAI_ERR_INVALID_RESPONSE);
+    read_error = ESP_ERR_NO_MEM;
+    assert(pcm_hw_read(words, 8, &done) == XIAOTAI_ERR_NO_MEM);
+    read_error = 0;
+    short_dma = false;
+    assert(!io->close(in, 1));
+    rx.info.bclk_hz = 512000;
+    assert(p->open_capture(out, &in, &align) == XIAOTAI_ERR_INVALID_RESPONSE && !rx.info.is_enabled);
+    assert(!io->close(out, 1));
+    assert(!p->open_duplex(&c, &out, &align));
+    rx.info.bclk_hz = 512000;
+    assert(p->open_capture(out, &in, &align) == XIAOTAI_ERR_INVALID_RESPONSE);
+    assert(!io->close(out, 1));
+    restart_during_playback();
+    c.endpoint = 0;
+    c.reference_mask = 2;
     c.rx_slots = 4;
     c.rx_mask = 15;
     c.mic_mask = 5;

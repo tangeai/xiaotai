@@ -178,6 +178,7 @@ int main(void) {
                             "-I../include", "-I../../port/include", "-I../../port/host/include",
                             "-Iassembly", "-pthread", "tests/audio_es8311_idf_test.c",
                             "esp-idf/audio_es8311.c", "es8311/es8311.c", "es7210/es7210.c",
+                            "es8389/es8389.c",
                             "-o", binary],
                            cwd=base, check=True)
             subprocess.run([binary], check=True)
