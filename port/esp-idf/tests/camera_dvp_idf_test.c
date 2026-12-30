@@ -22,7 +22,7 @@
 #define HZ 20000000
 #endif
 static bool master, ready, missing, fail_lock, external = true, direct_dma;
-static int init_error, deinit_error, order = 2, reads, inits, stops, gets, returns;
+static int init_error, deinit_error, order = 2, reads, inits, stops, fb_gets, returns;
 static int64_t now, deinit_us;
 static int reset_error;
 static xiaotai_mutex_t *locked;
@@ -61,7 +61,7 @@ sensor_t *esp_camera_sensor_get(void) { return missing ? NULL : &sensor; }
 bool esp_camera_get_psram_mode(void) { assert(locked); return direct_dma; }
 esp_err_t esp_camera_deinit(void) { assert(locked); ++stops; now += deinit_us; return deinit_error; }
 bool esp_camera_available_frames(void) { assert(!locked); return ready; }
-camera_fb_t *esp_camera_fb_get(void) { assert(!locked && ready); ready = false; ++gets; return &fb; }
+camera_fb_t *esp_camera_fb_get(void) { assert(!locked && ready); ready = false; ++fb_gets; return &fb; }
 void esp_camera_fb_return(camera_fb_t *f) { assert(!locked && f == &fb); ++returns; }
 bool xiaotai_mem_is_external(const void *ptr) { return external && ptr == pixels; }
 int64_t xiaotai_time_us(void) { return now; }
@@ -216,7 +216,7 @@ int main(void)
     xiaotai_loan_t *loan = NULL;
     const uint8_t *data = NULL;
 #define POLL() io->acquire(s, &loan, &data, &b, 0)
-    CHECK(POLL() == XIAOTAI_ERR_TIMEOUT && !gets);
+    CHECK(POLL() == XIAOTAI_ERR_TIMEOUT && !fb_gets);
     CHECK(io->acquire(s, &loan, &data, &b, 2) == XIAOTAI_ERR_TIMEOUT && now == 2000);
     fb.len--;
     ready = true;
