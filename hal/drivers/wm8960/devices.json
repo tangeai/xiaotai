@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "wm8960": {
+      "role": "audio",
+      "models": ["WM8960"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address", "mclk_hz", "rate_hz", "bits", "output"],
+      "optional_parameters": [],
+      "capabilities": ["stereo_adc", "stereo_dac", "dac_volume", "dac_mute", "standby", "headphones", "speakers"],
+      "sdk_components": [],
+      "targets": ["host"]
+    }
+  }
+}
