@@ -147,6 +147,13 @@ bool console_io_connected(void)
 {
     if (console_backend) return console_backend->connected();
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+#if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_XIAOTAI_PORT_USB_MONITOR_FIX && CONFIG_FREERTOS_HZ == 1000
+    /* A delayed tick followed by catch-up ticks can consume the IDF SOF
+     * monitor's entire tolerance within one USB frame. Recheck once after
+     * a full frame before discarding bytes. Never replay a write. */
+    if (usb_serial_jtag_is_connected()) return true;
+    vTaskDelay(2);
+#endif
     return usb_serial_jtag_is_connected();
 #elif PORT_UART
     return true;
@@ -159,7 +166,12 @@ xiaotai_err_t console_io_flush(void)
 {
     if (console_backend) return console_backend->flush();
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+    /* IDF picolibc stdout is line-buffered. Wi-Fi logs emit prefix,
+     * message and newline separately. Forcing a partial prefix out here
+     * would join it to the reply. Drain only completed lines on the wire. */
+#if !CONFIG_LIBC_PICOLIBC || !CONFIG_IDF_TARGET_ESP32S3
     if (fflush(stdout) != 0) return XIAOTAI_FAIL;
+#endif
     return usb_serial_jtag_wait_tx_done(ticks(XIAOTAI_CONSOLE_WRITE_TIMEOUT_MS));
 #elif PORT_UART
     if (fflush(stdout) != 0) return XIAOTAI_FAIL;
@@ -175,7 +187,7 @@ xiaotai_err_t console_io_write(const char *data, size_t size, size_t *accepted)
     if (console_backend) return console_backend->write(data, size, accepted);
 #if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
     const TickType_t timeout = ticks(XIAOTAI_CONSOLE_WRITE_TIMEOUT_MS);
-    if (!usb_serial_jtag_is_connected()) return XIAOTAI_FAIL;
+    if (!console_io_connected()) return XIAOTAI_FAIL;
     int n = usb_serial_jtag_write_bytes(data, size, timeout);
     if (n < 0) return XIAOTAI_FAIL;
     *accepted = (size_t)n;

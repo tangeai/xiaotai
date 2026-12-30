@@ -403,6 +403,16 @@
       "condition": "启动独立或兼容模式触摸采样"
     },
     {
+      "source": "net/rtc/tirtc/esp/thread_join.c",
+      "layer": "4a",
+      "api": "xTaskCreateStatic",
+      "name": "rtc_join",
+      "entry": "join_exits",
+      "stack_bytes": "sizeof(stack)",
+      "priority": 3,
+      "condition": "esp32s3-idf6.1 2.6.3 首次初始化，等待退出信号后回收线程（2048 字节栈）"
+    },
+    {
       "source": "port/beken/clock.c",
       "layer": "7",
       "api": "xiaotai_task_create",
