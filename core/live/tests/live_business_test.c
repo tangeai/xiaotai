@@ -9650,6 +9650,32 @@ static void test_issue_160_p0_3_passive_view_listen(void)
     assert(g_cloud.rtc_start_calls == rtc_starts_offline + 1U);
     assert(g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
 
+    /* A promoted listener cannot wait for the remote peer to leave after Wi-Fi loss. */
+    const uint64_t lost_gen = g_cloud.last_rtc_gen;
+    view_connected(lost_gen);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    vt_reset();
+    g_asm.net.online = false;
+    assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+    settle();
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_IDLE && !snap_now().view_video);
+    assert(xiaotai_lease_idle());
+    assert(vt_first(VT_UNSUB_14) >= 0 && vt_first(VT_PUMP_STOP) > vt_first(VT_UNSUB_14));
+    assert(vt_first(VT_MEDIA_STOP) > vt_first(VT_PUMP_STOP));
+    assert(vt_first(VT_RTC_IDLE) > vt_first(VT_MEDIA_STOP));
+    g_asm.net.online = true;
+    assert(xiaotai_live_refresh_net_snapshot() == XIAOTAI_OK);
+    assert(xiaotai_live_set_online(true, 3U) == XIAOTAI_OK);
+    settle();
+    assert(g_cloud.last_rtc_gen > lost_gen);
+    view_connected(g_cloud.last_rtc_gen);
+    assert(snap_now().view.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(xiaotai_live_set_online(false, 0U) == XIAOTAI_OK);
+    settle();
+    assert(xiaotai_lease_idle());
+    assert(xiaotai_live_set_online(true, 4U) == XIAOTAI_OK);
+    settle();
+
     /* 6. UNBOUND -> immediately stops passive listen & frees lease; re-BOUND -> restores! */
     const xiaotai_ui_binding_t unbound = {.state = (uint8_t)XIAOTAI_UI_UNBOUND};
     assert(xiaotai_live_set_binding(&unbound) == XIAOTAI_OK);

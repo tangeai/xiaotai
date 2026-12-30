@@ -763,7 +763,11 @@ void live_sess_reconcile_passive_view_owner(void)
         g_live.view.passive_backoff_online_gen = 0U;
     }
 
-    if (view_is_standby(g_live.view.role)) {
+    /* Promotion keeps the listener's login generation. Once that login is
+     * gone the peer may never send ENDED, and its RTC blocks the next login. */
+    const bool stale_listener = g_live.view.passive_online_gen != 0U &&
+                                g_live.view.passive_online_gen != g_live.online_gen;
+    if (view_is_standby(g_live.view.role) || (stale_listener && g_live.view.close == VIEW_OPEN)) {
         g_live.view.reconcile_needed = false;
         live_sess_cancel_rtc_drain_timer_if_idle_locked();
         const bool keep = eligible_env && g_live.view.passive_online_gen == g_live.online_gen &&
