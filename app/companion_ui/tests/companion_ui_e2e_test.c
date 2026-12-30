@@ -865,6 +865,30 @@ static void test_binding_controls(void)
     stop_capture();
 }
 
+static void check_account_caches(void *arg)
+{
+    (void)arg;
+    const companion_ui_state_t *st = companion_ui_state();
+    assert(!xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_SETTINGS));
+    assert(!xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_NETWORK));
+    const uint64_t settings = st->settings_rev, network = st->network_rev;
+    const uint32_t settings_reads = st->settings_fetches, network_reads = st->network_fetches;
+    assert(settings && network && st->settings_cache.supported_mask && st->network_cache.ssid[0]);
+
+    assert(!xiaotai_live_set_binding(&(xiaotai_ui_binding_t){.state = XIAOTAI_UI_UNBOUND}));
+    assert(!xiaotai_companion_ui_sync());
+    assert(!st->settings_rev && !st->network_rev);
+    assert(!st->settings_cache.supported_mask && !st->network_cache.ssid[0]);
+
+    /* The new binding publishes the same revisions. Both views must be fetched again. */
+    assert(!xiaotai_live_set_binding(&(xiaotai_ui_binding_t){.generation = 2, .state = XIAOTAI_UI_BOUND}));
+    assert(!xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_SETTINGS));
+    assert(!xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_NETWORK));
+    assert(st->settings_rev == settings && st->network_rev == network);
+    assert(st->settings_fetches == settings_reads + 1 && st->network_fetches == network_reads + 1);
+    xiaotai_signal_give(&s_owner_done);
+}
+
 static void test_settings_mask(void)
 {
     start_capture("companion.sys.reset_ask");
@@ -874,6 +898,8 @@ static void test_settings_mask(void)
     assert(xiaotai_signal_take(&s_owner_done, 5000));
     owner_settle();
     assert(settings_fields == 1);
+    assert(!xiaotai_run(check_account_caches, NULL));
+    assert(xiaotai_signal_take(&s_owner_done, 5000));
     stop_capture();
 }
 

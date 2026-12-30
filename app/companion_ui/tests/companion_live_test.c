@@ -520,6 +520,14 @@ int main(void)
 #endif
     uint16_t canvas[24];
     companion_video_t v = {.source = src, .pixels = canvas, .width = 6, .height = 4};
+    assert(!companion_video_pending(NULL));
+    companion_video_t incomplete = v;
+    incomplete.source.acquire = NULL;
+    assert(!companion_video_pending(&incomplete));
+    incomplete.source = src;
+    incomplete.source.release = NULL;
+    assert(!companion_video_pending(&incomplete));
+    assert(!borrowed && !released);
     assert(companion_video_pending(&v));
     assert(borrowed == 1 && released == borrowed);
     uint8_t strip[12] = {0};

@@ -245,6 +245,10 @@ static void reset_account_ui(companion_ui_state_t *st)
     companion_wipe(s_member_stage, sizeof s_member_stage);
     st->member_cache_rev = st->member_cache_count = 0;
 #endif
+    companion_wipe(&st->settings_cache, sizeof st->settings_cache);
+    st->settings_rev = 0U;
+    companion_wipe(&st->network_cache, sizeof st->network_cache);
+    st->network_rev = 0U;
     companion_wipe(&st->diag_cache, sizeof st->diag_cache);
     st->diag_rev = 0;
     companion_dismiss_overlay(st);
