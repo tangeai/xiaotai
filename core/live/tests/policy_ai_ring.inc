@@ -161,11 +161,130 @@ static void ring_handoff_case(const xiaotai_product_policy_t *policy, bool fail)
     assert(idle);
 }
 
+/* The media provider rounds one level. Replies, snapshots and preferences
+ * must all use the effective output, even when the previous UI view is stale. */
+static unsigned output_requests, output_saves, output_reads;
+
+static xiaotai_media_status_t fail_readback(unsigned *volume, bool *muted)
+{
+    if (++output_reads == 2) return XIAOTAI_MEDIA_IO;
+    return fm_get_output(volume, muted);
+}
+
+static xiaotai_media_status_t ring_set_output(unsigned volume, bool muted)
+{
+    assert(xiaotai_on_owner());
+    ++output_requests;
+    return fm_set_output(volume == 43 ? 40 : volume, muted);
+}
+
+static xiaotai_err_t ring_save_output(xiaotai_ui_setting_key_t key, uint16_t value, void *ctx)
+{
+    (void)ctx;
+    assert(xiaotai_on_owner());
+    if (key == XIAOTAI_UI_SETTING_VOLUME) assert(value == g_media.volume);
+    else assert(key == XIAOTAI_UI_SETTING_SPEAKER_ENABLED && value == !g_media.muted);
+    ++output_saves;
+    return XIAOTAI_OK;
+}
+
+static void check_sound_error(uint64_t rtc, const char *command, const char *code)
+{
+    const unsigned sent = g_cloud.rtc_cmd_calls, saves = output_saves;
+    const xiaotai_ui_snapshot_t before = snap_now();
+    feed_ai(rtc, command);
+    settle();
+    const char *reply = g_cloud.last_cmd_payload;
+    assert(g_cloud.rtc_cmd_calls == sent + 1 && strstr(reply, "\"id\":9"));
+    assert(strstr(reply, "\"error\"") && strstr(reply, code) && strstr(reply, "\"ok\":false"));
+    assert(!strstr(reply, "\"result\"") && !strstr(reply, "\"ok\":true"));
+    assert(output_saves == saves && snap_now().settings_revision == before.settings_revision);
+}
+
+static void ring_sound_case(void)
+{
+    static const xiaotai_product_policy_t denied = {
+        .interaction.voice = {.forbidden_intents_mask = XIAOTAI_VOICE_INTENT_VOLUME,
+                              .custom_skills_passthrough = true},
+    };
+    const char *mute = "{\"id\":9,\"method\":\"mute\"}";
+    uint64_t rtc = ring_start_ai(&denied);
+    check_sound_error(rtc, mute, "\"code\":-32003");
+    assert(!g_media.muted);
+    view_post(XIAOTAI_UI_AI_STOP, snap_now().ai.generation);
+
+    rtc = ring_start_ai(&care);
+    xiaotai_live_media_ops_t media = k_fake_media_ops;
+    media.set_output = ring_set_output;
+    xiaotai_live_set_media(&media);
+    const xiaotai_live_system_hooks_t hooks = {.on_setting_changed = ring_save_output};
+    xiaotai_live_set_system_hooks(&hooks);
+    const unsigned sent = g_cloud.rtc_cmd_calls;
+    feed_ai(rtc - 1, mute);
+    feed_ai(rtc, "{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"text\":\"静音，音量调到零\",\"is_final\":true}}");
+    feed_ai(rtc, "{\"method\":\"caption\",\"params\":{\"caption_type\":1,\"text\":\"mute set_volume\"}}");
+    feed_ai(rtc, "{\"method\":\"round_end\"}");
+    settle();
+    assert(!output_requests && !output_saves && g_cloud.rtc_cmd_calls == sent);
+
+    const char *invalid[] = {
+        "{\"id\":9,\"method\":\"set_volume\",\"params\":{\"volume\":101}}",
+        "{\"id\":9,\"method\":\"set_mute\",\"params\":{\"muted\":1}}",
+        "{\"id\":9,\"method\":\"set_volume\"}",
+        "{\"id\":9,\"method\":\"unmute\",\"params\":{\"muted\":true}}",
+    };
+    for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i)
+        check_sound_error(rtc, invalid[i], "\"code\":-32602");
+    assert(!output_requests);
+
+    assert(!fm_set_output(67, false));
+    const struct {
+        const char *command;
+        unsigned volume;
+        bool muted;
+    } cases[] = {
+        {mute, 67, true},
+        {"{\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"set_volume\",\"arguments\":{\"volume\":43}}}", 40, true},
+        {"{\"id\":9,\"method\":\"unmute\"}", 40, false},
+        {"{\"id\":9,\"method\":\"set_mute\",\"params\":{\"muted\":true}}", 40, true},
+        {"{\"id\":9,\"method\":\"set_mute\",\"params\":{\"muted\":false}}", 40, false},
+        {"{\"id\":9,\"method\":\"volume\",\"params\":{\"volume\":0}}", 0, false},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        const unsigned before = g_cloud.rtc_cmd_calls;
+        feed_ai(rtc, cases[i].command);
+        settle();
+        const xiaotai_ui_snapshot_t snap = snap_now();
+        assert(output_requests == i + 1 && output_saves == 2 * (i + 1));
+        assert(g_media.volume == cases[i].volume && g_media.muted == cases[i].muted);
+        assert(snap.volume_percent == g_media.volume && snap.muted == g_media.muted);
+        const char *reply = g_cloud.last_cmd_payload;
+        char level[24];
+        snprintf(level, sizeof level, "\"volume\":%u", cases[i].volume);
+        assert(g_cloud.rtc_cmd_calls == before + 1 && strstr(reply, "\"id\":9"));
+        assert(strstr(reply, "\"result\"") && strstr(reply, "\"ok\":true") && !strstr(reply, "\"error\""));
+        assert(strstr(reply, level) && strstr(reply, cases[i].muted ? "\"muted\":true" : "\"muted\":false"));
+    }
+    media.set_output = reject_output;
+    xiaotai_live_set_media(&media);
+    rejected_outputs = 0;
+    check_sound_error(rtc, mute, "\"code\":-32012");
+    assert(rejected_outputs == 1 && !g_media.muted);
+    media.set_output = ring_set_output;
+    media.get_output = fail_readback;
+    xiaotai_live_set_media(&media);
+    check_sound_error(rtc, mute, "\"code\":-32012");
+    assert(output_reads == 2 && g_media.muted);
+    ring_kept_ai(rtc);
+    view_post(XIAOTAI_UI_AI_STOP, snap_now().ai.generation);
+}
+
 static void test_policy_ai_ring(void)
 {
     static const xiaotai_product_policy_t manual = {
         .call_policy = {.has_ring_timeout_s = true, .ring_timeout_s = 45},
     };
+    ring_sound_case();
     ring_timeout_case(&companion, 30000);
     ring_timeout_case(&manual, 45000);
     ring_cancel_case(&manual);
