@@ -6,6 +6,7 @@
 
 #define POWER_REQUEST_MS 2000U
 #define POWER_RETRY_MS 100U
+#define POWER_LIGHT_RETRIES 3U
 #define POWER_FADE_STEP_MS 30U     /* a step of the backlight while it fades out or rises */
 
 typedef enum { POWER_SLEEP, POWER_WAKE, POWER_BRIGHTNESS, POWER_SLEEP_GUARDED } ui_power_op_t;
@@ -31,14 +32,31 @@ static xiaotai_err_t backlight(ui_display_t *d, uint8_t level)
     return err;
 }
 
+/* Only asynchronous writes need a retry. Synchronous requests return their error to the caller. */
+static void light_result(ui_display_t *d, uint32_t now, xiaotai_err_t err)
+{
+    if (err == XIAOTAI_OK) {
+        d->power.light_failures = 0;
+    } else if (++d->power.light_failures > POWER_LIGHT_RETRIES) {
+        d->power.light_failures = 0;
+        xiaotai_eventlog_warn("ui", "power.backlight_failed", d->host.index, err);
+    } else {
+        d->power.light_retry_due = now + POWER_RETRY_MS;
+    }
+}
+
 static xiaotai_err_t change(ui_display_t *d, bool awake, uint32_t now)
 {
-    if (d->power.awake == awake) return XIAOTAI_OK;
+    if (d->power.awake == awake) {
+        if (!awake) d->power.light_failures = 0; /* Sleep supersedes a queued wake. */
+        return XIAOTAI_OK;
+    }
     if (!awake && (d->press.down || d->power.pointer)) return XIAOTAI_ERR_INVALID_STATE;
     /* A screen that was seen off (xiaotai_theme_t.farewell) is seen to come on again: the backlight rises. */
     const bool rise = awake && d->power.farewelled;
     const xiaotai_err_t err = backlight(d, awake && !rise ? d->power.brightness : 0);
     if (err != XIAOTAI_OK) return err;
+    d->power.light_failures = 0;
     d->power.farewelled = !awake && d->power.leaving;
     d->power.leaving = false;
     d->power.rising = rise;
@@ -124,6 +142,7 @@ static bool farewell_starts(ui_display_t *d, uint32_t now)
     if (!ms) return false;
     if (ms > XIAOTAI_UI_FAREWELL_MAX_MS) ms = XIAOTAI_UI_FAREWELL_MAX_MS;
     if (fade > ms) fade = ms;
+    d->power.light_failures = 0;
     d->power.leaving = true;
     d->power.leave_until = now + ms;
     d->power.fade_at = now + ms - fade;
@@ -131,32 +150,46 @@ static bool farewell_starts(ui_display_t *d, uint32_t now)
 }
 
 /* Kept awake after all: the backlight comes back, and the theme is told. */
-static void farewell_ends(ui_display_t *d)
+static void farewell_ends(ui_display_t *d, uint32_t now)
 {
     d->power.leaving = false;
-    (void)backlight(d, d->power.brightness);
+    d->power.rising = false;
+    d->power.light_failures = 0;
+    light_result(d, now, backlight(d, d->power.brightness));
     (void)d->theme->farewell(d->theme_state, false, NULL);
 }
 
 /* The backlight while it fades out at the end of a farewell or rises after a wake: a step at a time. */
-static void backlight_step(ui_display_t *d, uint32_t now)
+static void backlight_step(ui_display_t *d, uint32_t now, bool activity)
 {
-    uint32_t level = d->power.lit;
+    if (d->power.light_failures && (int32_t)(now - d->power.light_retry_due) < 0) return;
+    const bool restore = activity || d->power.light_failures;
+    if (!d->power.awake) {
+        if (!restore) return;
+        light_result(d, now, change(d, true, now));
+        if (!d->power.rising) return;
+    }
+    uint32_t level;
     if (d->power.leaving && (int32_t)(now - d->power.fade_at) >= 0) {
+        if (d->power.retry) return; /* The sleep transition already owns the zero-level retry. */
         const uint32_t span = d->power.leave_until - d->power.fade_at;
         const uint32_t left = (int32_t)(d->power.leave_until - now) > 0 ? d->power.leave_until - now : 0U;
         level = span ? (uint32_t)d->power.brightness * left / span : 0U;
     } else if (d->power.rising) {
         const uint32_t done = now - d->power.rise_at;
-        if (!d->power.awake || done >= XIAOTAI_UI_WAKE_RISE_MS) {
+        if (done >= XIAOTAI_UI_WAKE_RISE_MS) {
             d->power.rising = false;
-            level = d->power.awake ? d->power.brightness : 0U;
+            level = d->power.brightness;
         } else {
             level = (uint32_t)d->power.brightness * done / XIAOTAI_UI_WAKE_RISE_MS;
             if (!level) level = 1U;
         }
-    }
-    if (level != d->power.lit) (void)backlight(d, (uint8_t)level);
+    } else if (restore && !d->power.leaving) {
+        level = d->power.brightness;
+    } else return;
+    /* A moving target gets a fresh step, not a replay of a stale level. */
+    if (d->power.leaving || d->power.rising) d->power.light_failures = 0;
+    light_result(d, now, level == d->power.lit ? XIAOTAI_OK : backlight(d, (uint8_t)level));
 }
 
 static xiaotai_err_t apply(ui_display_t *d, ui_power_op_t op, uint8_t brightness, uint32_t now)
@@ -175,6 +208,7 @@ static xiaotai_err_t apply(ui_display_t *d, ui_power_op_t op, uint8_t brightness
     if (d->power.awake && !d->power.leaving && !d->power.rising) {
         const xiaotai_err_t err = backlight(d, brightness);
         if (err != XIAOTAI_OK) return err;
+        d->power.light_failures = 0;
     }
     d->power.brightness = brightness;
     return XIAOTAI_OK;
@@ -221,12 +255,17 @@ bool ui_power_next_due(ui_display_t *d, uint32_t now, uint32_t *due)
         *due = now + POWER_FADE_STEP_MS;
         return true;
     }
-    if (!timeout || !may_sleep(d)) return false;
+    const bool pending = d->power.light_failures != 0;
+    if (!timeout || !may_sleep(d)) {
+        if (pending) *due = d->power.light_retry_due;
+        return pending;
+    }
     timeout = timeout_of(d, timeout);
     const uint32_t elapsed = now - d->power.active_at;
     uint32_t delay = elapsed >= timeout ? 0U : timeout - elapsed;
     if (d->power.retry && (int32_t)(d->power.retry_due - now) > 0) delay = d->power.retry_due - now;
     *due = now + (delay > XIAOTAI_TIMER_DELAY_MAX_MS ? XIAOTAI_TIMER_DELAY_MAX_MS : delay);
+    if (pending && (int32_t)(d->power.light_retry_due - *due) < 0) *due = d->power.light_retry_due;
     return true;
 }
 
@@ -242,9 +281,9 @@ void ui_power_step(ui_display_t *d, uint32_t now)
     d->power.activity_pending = false;
     const uint32_t timeout = g_ui.sleep_timeout_ms;
     unlock();
-    if (activity) (void)apply(d, POWER_WAKE, 0, now);
+    if (activity) ui_power_activity(d, now);
     const bool timed_out = timeout && may_sleep(d) && now - d->power.active_at >= timeout_of(d, timeout);
-    if (d->power.leaving && !timed_out) farewell_ends(d);
+    if (d->power.leaving && !timed_out) farewell_ends(d, now);
     if (timed_out && (!d->power.retry || (int32_t)(now - d->power.retry_due) >= 0) &&
         (d->power.leaving ? (int32_t)(now - d->power.leave_until) >= 0 : !farewell_starts(d, now))) {
         const xiaotai_err_t err = change(d, false, now);
@@ -252,7 +291,7 @@ void ui_power_step(ui_display_t *d, uint32_t now)
         d->power.retry = err != XIAOTAI_OK;
         d->power.retry_due = now + POWER_RETRY_MS;
     }
-    backlight_step(d, now);
+    backlight_step(d, now, activity);
 }
 
 static xiaotai_err_t submit_power(uint8_t index, ui_power_op_t op, uint8_t brightness)

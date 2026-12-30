@@ -19,6 +19,8 @@
 typedef struct {
     atomic_uint presents;
     atomic_uint brightness;
+    atomic_uint fail_target;
+    atomic_uint target_writes;
     uint8_t last_frame[1024];
 } fake_surface_t;
 
@@ -37,6 +39,13 @@ static int fake_present(void *ctx, const xiaotai_ui_surface_rect_t *rect, const 
 static int fake_set_backlight(void *ctx, uint8_t percent)
 {
     fake_surface_t *s = ctx;
+    if (percent == 65U) {
+        atomic_fetch_add(&s->target_writes, 1U);
+        if (atomic_load(&s->fail_target)) {
+            atomic_fetch_sub(&s->fail_target, 1U);
+            return XIAOTAI_UI_SURFACE_ERR_BUSY;
+        }
+    }
     atomic_store(&s->brightness, percent);
     return XIAOTAI_UI_SURFACE_OK;
 }
@@ -105,6 +114,16 @@ static void dummy_render(void *state, const xiaotai_ui_scene_t *scene)
     (void)xiaotai_ui_host_present(s->host, s->buf, sizeof(s->buf));
 }
 
+static atomic_uint farewell_ms;
+
+static uint32_t dummy_farewell(void *state, bool begins, uint32_t *fade_ms)
+{
+    (void)state;
+    if (!begins) return 0;
+    *fade_ms = atomic_load(&farewell_ms);
+    return *fade_ms;
+}
+
 static const xiaotai_theme_t s_dummy_theme = {
     .name = "dummy_mono",
     .backend = XIAOTAI_UI_BACKEND_FRAME,
@@ -112,6 +131,7 @@ static const xiaotai_theme_t s_dummy_theme = {
     .match = dummy_match,
     .start = dummy_start,
     .render = dummy_render,
+    .farewell = dummy_farewell,
     .stop = dummy_stop,
 };
 
@@ -278,6 +298,65 @@ static void post_intent_cb(void *arg)
     (void)xiaotai_intent_post(intent, &(xiaotai_args_t){.value = 0});
 }
 
+static void expect_recovery(fake_surface_t *s, unsigned failures)
+{
+    for (unsigned i = 0; i < 200 && (!xiaotai_ui_awake(0) || atomic_load(&s->brightness) != 65U); ++i)
+        xiaotai_delay_ms(10);
+    assert(xiaotai_ui_awake(0) && atomic_load(&s->brightness) == 65U);
+    assert(atomic_load(&s->target_writes) == failures + 1U);
+}
+
+static void test_backlight_retry(fake_surface_t *s)
+{
+    /* Fail only the final write, not the intermediate rise levels. */
+    atomic_store(&farewell_ms, 90);
+    assert(!xiaotai_ui_set_sleep_timeout(20));
+    for (unsigned i = 0; i < 200 && xiaotai_ui_awake(0); ++i) xiaotai_delay_ms(10);
+    assert(!xiaotai_ui_awake(0) && !atomic_load(&s->brightness));
+    assert(!xiaotai_ui_set_sleep_timeout(0));
+    atomic_store(&s->target_writes, 0);
+    atomic_store(&s->fail_target, 2);
+    assert(!xiaotai_ui_wake(0));
+    expect_recovery(s, 2);
+
+    /* Cancel an in-progress fade after the surface has actually dimmed. */
+    atomic_store(&farewell_ms, 2000);
+    assert(!xiaotai_ui_set_sleep_timeout(20));
+    for (unsigned i = 0; i < 150 && atomic_load(&s->brightness) == 65U; ++i) xiaotai_delay_ms(10);
+    assert(atomic_load(&s->brightness) > 0 && atomic_load(&s->brightness) < 65U);
+    atomic_store(&s->target_writes, 0);
+    atomic_store(&s->fail_target, 1);
+    assert(!xiaotai_ui_set_sleep_timeout(0));
+    expect_recovery(s, 1);
+    atomic_store(&farewell_ms, 0);
+
+    assert(!xiaotai_ui_sleep(0));
+    atomic_store(&s->target_writes, 0);
+    atomic_store(&s->fail_target, 2);
+    xiaotai_ui_activity();
+    expect_recovery(s, 2);
+
+    assert(!xiaotai_ui_sleep(0));
+    atomic_store(&s->target_writes, 0);
+    atomic_store(&s->fail_target, 1000);
+    xiaotai_ui_activity();
+    for (unsigned i = 0; i < 200 && !atomic_load(&s->target_writes); ++i) xiaotai_delay_ms(10);
+    assert(!xiaotai_ui_sleep(0)); /* A newer sleep must cancel a pending asynchronous wake. */
+    const unsigned cancelled = atomic_load(&s->target_writes);
+    xiaotai_delay_ms(200);
+    assert(cancelled && atomic_load(&s->target_writes) == cancelled);
+
+    atomic_store(&s->target_writes, 0);
+    xiaotai_ui_activity();
+    for (unsigned i = 0; i < 200 && atomic_load(&s->target_writes) < 4; ++i) xiaotai_delay_ms(10);
+    xiaotai_delay_ms(250);
+    assert(atomic_load(&s->target_writes) == 4 && !xiaotai_ui_awake(0));
+    atomic_store(&s->fail_target, 0);
+    atomic_store(&s->target_writes, 0);
+    xiaotai_ui_activity();
+    expect_recovery(s, 0);
+}
+
 static void test_engine_layers_nav_power_and_gesture(void)
 {
     fake_surface_t surf = {0};
@@ -381,6 +460,7 @@ static void test_engine_layers_nav_power_and_gesture(void)
     assert(xiaotai_ui_awake(0) && atomic_load(&surf.brightness) == 65U);
     for (unsigned i = 0; i < 100U && atomic_load(&s_sleep_events) < 2U; ++i) xiaotai_delay_ms(10U);
     assert(atomic_load(&s_sleep_events) >= 2U);
+    test_backlight_retry(&surf);
 
     assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
     assert(info.shown >= 2U && info.frames >= 3U && info.posted >= 1U && info.rejected >= 1U);
