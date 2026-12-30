@@ -8,6 +8,7 @@ if(ESP_PLATFORM)
     idf_component_register(
         SRCS "${dir}/esp-idf/i2c_bus.c" "${dir}/esp-idf/audio_es8311.c" "${dir}/../adapters/button_gpio.c"
              "${dir}/gt911/gt911.c"
+             "${dir}/xl9555/xl9555.c"
              "${dir}/es7210/es7210.c"
              "${dir}/pca9557/pca9557.c" "${dir}/es8311/es8311.c" "${dir}/st7789/st7789.c"
              "${dir}/st7701/st7701.c" "${dir}/../adapters/display_st7701.c"
@@ -31,6 +32,7 @@ endif()
 if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_sh1106 SOURCES sh1106/tests/contract.c sh1106/sh1106.c
                       INCLUDE_ONLY xiaotai_port)
+    xiaotai_host_test(hal_xl9555 SOURCES xl9555/tests/contract.c xl9555/xl9555.c INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_ili9342c SOURCES ili9342c/tests/contract.c ili9342c/ili9342c.c
                       INCLUDE_ONLY xiaotai_port LINK pthread)
     xiaotai_host_test(hal_axp2101 SOURCES axp2101/tests/contract.c axp2101/axp2101.c LINK xiaotai_port)
