@@ -23,6 +23,8 @@ static const xiaotai_product_policy_t g_xiaotai_product_policy = {0};
 
 #include "xiaotai/key_gesture.h"
 #include "status_panel_font.h"
+#include "classic_glyphs.h"
+#include "xiaotai/port/clock.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
@@ -140,7 +142,10 @@ static void build_title(xiaotai_live_screen_view_t *v, unsigned cols, const char
     }
     if (compact_text(name)) {
         if (strlen(name) + 2 + strlen(network) <= cols) {
-            snprintf(v->title, sizeof v->title, "%s  %s", name, network);
+            const size_t n = strlen(name);
+            memcpy(v->title, name, n);
+            memcpy(v->title + n, "  ", 2);
+            memcpy(v->title + n + 2, network, strlen(network) + 1);
             return;
         }
     } else if (cols >= 20U) {
@@ -229,6 +234,11 @@ static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_
         v->ai_visible = true;
         const char *status = snap->ai.state == XIAOTAI_UI_SESSION_ACTIVE ? "AI ACTIVE" :
                              snap->ai.state == XIAOTAI_UI_SESSION_ENDING ? "AI ENDING" : "AI CONNECTING";
+        if (s->config.width == 128 && snap->ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
+            if (snap->ai_phase == XIAOTAI_UI_AI_LISTENING) status = "AI LISTENING";
+            if (snap->ai_phase == XIAOTAI_UI_AI_THINKING) status = "AI THINKING";
+            if (snap->ai_phase == XIAOTAI_UI_AI_SPEAKING) status = "AI SPEAKING";
+        }
         const unsigned next = wrap_lines(s, v, 0, 2, status);
         if (compact_text(snap->ai_text)) wrap_lines(s, v, next, 5, snap->ai_text);
     } else if (s->ai_notice.reason) {
@@ -241,6 +251,16 @@ static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_
 #if XIAOTAI_FEATURE_AI_TALK
         if (snap->resident) wrap_lines(s, v, next, 1, "AI IDLE");
 #endif
+        /* Include the minute in the existing dirty-frame key, never the seconds. */
+        if (s->config.width == 128 && snap->binding.state == XIAOTAI_UI_BOUND) {
+            xiaotai_clock_fields_t t;
+            if (snap->time_synced && !xiaotai_clock_local(xiaotai_clock_unix_ms(), &t)) {
+                snprintf(v->lines[2].text, sizeof v->lines[2].text, "%02u:%02u", t.hour, t.minute);
+                snprintf(v->lines[3].text, sizeof v->lines[3].text, "%04d-%02u-%02u", t.year, t.month, t.day);
+            } else {
+                memcpy(v->lines[2].text, "--:--", sizeof "--:--");
+            }
+        }
     }
 }
 
@@ -277,13 +297,119 @@ static void notice_row(unsigned width, unsigned y, uint16_t *row)
     if (!line && scan >= 9) row[start + (scan == 11 ? 59 : 60)] = UINT16_MAX;
 }
 
+static void centered(uint16_t *row, const char *text, unsigned scan, unsigned scale)
+{
+    if (scan >= 7 * scale) return;
+    unsigned span = (unsigned)strlen(text) * CELL_COLUMNS * scale;
+    unsigned x = span < 128 ? (128 - span) / 2 : 0;
+    if (scale == 1) {
+        status_panel_font_row(row + x, 128 - x, text, scan);
+        return;
+    }
+    while (*text && x + 5 * scale <= 128) {
+        const unsigned bits = status_panel_font_glyph((unsigned char)*text++)[scan / scale];
+        for (unsigned i = 0; i < 5 * scale; ++i)
+            if (bits & (16U >> (i / scale))) row[x + i] = UINT16_MAX;
+        x += CELL_COLUMNS * scale;
+    }
+}
+
+/* Only fixed, three-byte UTF-8 glyphs. Dynamic content stays on the bounded text path. */
+static void label_row(uint16_t *row, const char *label, unsigned scan)
+{
+    if (!label || scan >= 16) return;
+    const size_t len = strlen(label);
+    if (len > 8 * 3 || len % 3 != 0) return;
+    unsigned left = 64 - (unsigned)(len / 3) * 8;
+    for (; *label; label += 3, left += 16) {
+        for (size_t i = 0; i < sizeof classic_bits / sizeof classic_bits[0]; ++i) {
+            if (memcmp(classic_chars + 3 * i, label, 3)) continue;
+            const unsigned bits = classic_bits[i][scan];
+            for (unsigned j = 0; j < 16; ++j)
+                if (bits & (0x8000U >> j)) row[left + j] = UINT16_MAX;
+            break;
+        }
+    }
+}
+
+static const char *classic_label(const char *s)
+{
+    if (!strcmp(s, "AI LISTENING")) return "请说话";
+    if (!strcmp(s, "AI SPEAKING")) return "正在回答";
+    if (!strcmp(s, "AI THINKING")) return "正在思考";
+    if (!strcmp(s, "AI ENDING")) return "正在结束";
+    if (!strcmp(s, "AI CONNECTING") || !strcmp(s, "CALL CONNECTING")) return "正在连接";
+    if (!strcmp(s, "INCOMING CALL")) return "来电";
+    if (!strcmp(s, "IN CALL")) return "通话中";
+    if (!strcmp(s, "WI-FI SETUP")) return "手机连接热点";
+    if (!strcmp(s, "WI-FI CONNECTING")) return "连接中";
+    if (!strcmp(s, "CHECK WI-FI SETTINGS")) return "连接失败请重试";
+    if (!strcmp(s, "SAVING WI-FI")) return "正在保存";
+    if (!strcmp(s, "SAVED - RESTARTING")) return "正在重启";
+    if (!strcmp(s, "NOT BOUND")) return "未绑定";
+    if (!strcmp(s, "BIND FAILED")) return "绑定失败";
+    if (!strcmp(s, "BIND CANCELLED")) return "取消绑定";
+    return NULL;
+}
+
+static void classic_row(const xiaotai_live_screen_view_t *v, unsigned y, uint16_t *row)
+{
+    const char *status = v->lines[0].text;
+    if (y < 13) {
+        /* Product names can contain spaces; only the final gap precedes network status. */
+        const char *right = NULL;
+        for (const char *p = v->title; *p; ++p)
+            if (p[0] == ' ' && p[1] == ' ') right = p;
+        const unsigned inset = 3;
+        unsigned left_width = right ? (unsigned)(right - v->title) * CELL_COLUMNS : 128 - 2 * inset;
+        status_panel_font_row(row + inset, left_width, v->title, y - 3);
+        if (right) {
+            right += 2;
+            unsigned span = (unsigned)strlen(right) * CELL_COLUMNS;
+            /* The last cell already has one blank trailing column. */
+            status_panel_font_row(row + 128 - inset + 1 - span, span, right, y - 3);
+        }
+    } else if (y == 13) {
+        memset(row, 0xff, 128 * sizeof *row);
+    } else if (!strcmp(status, "BOUND")) {
+        centered(row, v->lines[2].text, y - 20, 2);
+        centered(row, v->lines[3].text, y - 38, 1);
+        label_row(row, v->lines[1].text[0] ? "待机" : "已绑定", y - 48);
+    } else if (v->ai_visible && !v->lines[1].text[0] && strcmp(status, "AI ACTIVE")) {
+        label_row(row, classic_label(status), y - 24);
+        if (!strcmp(status, "AI SPEAKING")) {
+            static const uint8_t bars[] = {4, 8, 10, 11, 14, 5, 6, 9, 12};
+            for (unsigned i = 0; i < sizeof bars; ++i)
+                if (y < 60 && y >= 60U - bars[i]) memset(row + 30 + 8 * i, 0xff, 4 * sizeof *row);
+        } else if (y >= 52 && y < 58) {
+            memset(row + 50, 0xff, 6 * sizeof *row);
+            if (y >= 53 && y < 56) {
+                memset(row + 63, 0xff, 3 * sizeof *row);
+                memset(row + 75, 0xff, 3 * sizeof *row);
+            }
+        }
+    } else {
+        const char *label = classic_label(status);
+        if (label && !v->lines[4].text[0]) {
+            const bool detail = v->lines[1].text[0] || v->lines[3].text[0];
+            label_row(row, label, y - (detail ? 17 : 26));
+            for (unsigned i = 1; i <= 3; ++i) centered(row, v->lines[i].text, y - 26 - i * 9, 1);
+        } else {
+            y -= 15;
+            if (y < 48) centered(row, v->lines[y / 8].text, y % 8, 1);
+        }
+    }
+}
+
 static void render_row(uint16_t width, const xiaotai_live_screen_view_t *v, const binding_qr_t *qr,
                        unsigned y, uint16_t *row)
 {
     const unsigned qr_width = qr->side + 2U * BIND_QR_BORDER;
     const unsigned margin = (width - text_columns(width) * CELL_COLUMNS) / 2U;
     memset(row, 0, width * sizeof *row);
-    if (v->remote_unbind && y >= TITLE_HEIGHT) {
+    if (width == 128 && !v->remote_unbind && !v->binding_code && strcmp(v->lines[0].text, "BIND CODE")) {
+        classic_row(v, y, row);
+    } else if (v->remote_unbind && y >= TITLE_HEIGHT) {
         notice_row(width, y, row);
     } else if (v->binding_code && y >= 64 - qr_width) {
         const unsigned scan = y - (64 - qr_width);

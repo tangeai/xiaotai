@@ -76,6 +76,7 @@
       "xiaotai_log_system_level_max"
     ],
     "Time": [
+      "xiaotai_clock_local",
       "xiaotai_clock_synced",
       "xiaotai_clock_unix_ms",
       "xiaotai_firmware",
