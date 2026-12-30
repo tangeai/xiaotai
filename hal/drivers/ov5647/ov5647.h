@@ -4,7 +4,8 @@
 #include "xiaotai/port/i2c.h"
 #include <stdbool.h>
 
-// Private, zero-initialized instance. Caller serializes access, supplies power,
+// Task context only (never ISR). Zero-initialize the private instance.
+// Caller serializes access, supplies power,
 // clock and a minimum-delay callback, and lends the bus until close succeeds.
 // Timeout is per transfer. Gain ceiling is a raw 10-bit value (0x10 = unity).
 typedef struct {
@@ -22,5 +23,7 @@ typedef struct {
 extern const ov5647_driver_t ov5647_driver;
 // Only controls MODE_SELECT. Does not program the capture format or receiver.
 int ov5647_stream(ov5647_t *, bool enable, uint32_t timeout_ms);
-// Safe even after failed open. Retry if standby could not be confirmed.
+// After open or stream fails, call close and retry until it returns 0 before
+// releasing the bus or reopening. Unconfirmed standby permits only close;
+// close is idempotent even if automatic rollback already succeeded.
 int ov5647_close(ov5647_t *, uint32_t timeout_ms);

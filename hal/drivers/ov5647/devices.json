@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "ov5647": {
+      "role": "camera",
+      "models": ["OV5647"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["gain_ceiling"],
+      "optional_parameters": [],
+      "capabilities": ["probe", "standby", "stream_control"],
+      "sdk_components": [],
+      "targets": ["host"]
+    }
+  }
+}

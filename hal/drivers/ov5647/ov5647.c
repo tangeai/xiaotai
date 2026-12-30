@@ -6,13 +6,13 @@ enum { ADDRESS = 0x36, MODE_SELECT = 0x0100, RESET = 0x0103 };
 
 static int read_reg(ov5647_t *d, uint16_t reg, uint8_t *value, uint32_t ms)
 {
-    uint8_t tx[] = {reg >> 8, (uint8_t)reg};
+    uint8_t tx[] = {(uint8_t)(reg >> 8), (uint8_t)reg};
     return d->ops->transfer(d->bus, ADDRESS, tx, sizeof(tx), value, 1, ms);
 }
 
 static int write_reg(ov5647_t *d, uint16_t reg, uint8_t value, uint32_t ms)
 {
-    uint8_t tx[] = {reg >> 8, (uint8_t)reg, value};
+    uint8_t tx[] = {(uint8_t)(reg >> 8), (uint8_t)reg, value};
     return d->ops->transfer(d->bus, ADDRESS, tx, sizeof(tx), NULL, 0, ms);
 }
 
@@ -41,7 +41,9 @@ int ov5647_stream(ov5647_t *d, bool enable, uint32_t ms)
     int err = write_reg(d, MODE_SELECT, enable, ms);
     if (err) {
         d->state = OV5647_CLOSE_ONLY;
-        ov5647_close(d, ms);
+        // Only a failed start needs rollback; a failed stop already tried standby.
+        if (enable)
+            ov5647_close(d, ms);
         return err;
     }
     d->state = enable ? OV5647_STREAMING : OV5647_STANDBY;
@@ -79,7 +81,7 @@ static int open_sensor(ov5647_t *d, xiaotai_chip_query_t query, xiaotai_i2c_t *b
         uint8_t value;
     } init[] = {
         {MODE_SELECT, 0}, {RESET, 1},
-        {0x3a18, gain >> 8}, {0x3a19, (uint8_t)gain},
+        {0x3a18, (uint8_t)(gain >> 8)}, {0x3a19, (uint8_t)gain},
     };
     for (size_t i = 0; i < sizeof(init) / sizeof(init[0]); ++i) {
         err = write_reg(d, init[i].reg, init[i].value, ms);
