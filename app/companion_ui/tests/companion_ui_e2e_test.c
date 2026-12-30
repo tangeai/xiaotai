@@ -35,6 +35,7 @@
 #include "live_internal.h"
 #include "companion_ui_internal.h"
 
+#undef NDEBUG
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -190,6 +191,8 @@ static rgb_metrics_t analyze_rgb(const uint8_t *rgb, uint16_t width, uint16_t he
 static struct {
     uint64_t last_rtc_gen;
     unsigned voip_by_ref_calls;
+    uint8_t voip_dir;
+    bool device_video;
     xiaotai_cloud_service_wechat_ref last_wx_ref;
     unsigned device_calls, answers, rejects;
     char device_peer[32];
@@ -217,7 +220,7 @@ static xiaotai_err_t mock_call_request(xiaotai_cloud_service_session *cs, const 
                                        bool video, char *room, size_t cap)
 {
     (void)cs;
-    (void)video;
+    s_mock.device_video = video;
     ++s_mock.device_calls;
     snprintf(s_mock.device_peer, sizeof s_mock.device_peer, "%s", peer);
     snprintf(room, cap, "test-room");
@@ -228,7 +231,7 @@ static xiaotai_err_t mock_voip_by_ref(xiaotai_cloud_service_session *cs,
                                       xiaotai_cloud_service_wechat_ref ref, uint8_t dir, uint64_t attempt)
 {
     (void)cs;
-    (void)dir;
+    s_mock.voip_dir = dir;
     ++s_mock.voip_by_ref_calls;
     s_mock.last_wx_ref = ref;
     s_mock.wx_attempt = attempt;
@@ -811,7 +814,7 @@ static void replace_before_dispatch(void *arg)
 static void start_capture(const char *intent)
 {
     static const xiaotai_live_pump_t pump = {.start = mock_pump_start, .stop = mock_pump_stop};
-    static const xiaotai_priority_t priorities[] = {{"call", 10}, {NULL, 0}};
+    static const xiaotai_priority_t priorities[] = {{"call", 10}, {"ai", 5}, {NULL, 0}};
     static const xiaotai_module_t desk = {.name = "desk", .init = init_capture, .activities = priorities};
     static const xiaotai_module_t *mods[] = {&desk};
     static xiaotai_application_t app;
@@ -939,6 +942,49 @@ static void test_expression_preview(void)
         assert(snapshot().home_emotion_index == (apply ? 20 : original));
     }
     stop_capture();
+}
+
+static void test_ai_audio_shortcut(void)
+{
+    enum { WECHAT, DEVICE, EMPTY };
+    for (unsigned book = WECHAT; book <= EMPTY; ++book) {
+        start_capture("companion.ai.stop");
+        if (book != WECHAT) assert(!xiaotai_live_set_wechat_entries(NULL, 0));
+        if (book == EMPTY) assert(!xiaotai_live_set_contacts(NULL, 0));
+        assert(!xiaotai_intent_post("companion.ai.start", NULL));
+        owner_settle();
+        assert(!xiaotai_run(owner_sync_cb, NULL));
+        assert(xiaotai_signal_take(&s_owner_done, 5000U));
+        const xiaotai_ui_snapshot_t before = snapshot();
+        assert(before.ai.state == XIAOTAI_UI_SESSION_ACTIVE && !strcmp(last_view_id, "ai.talk"));
+        assert(before.ai_start_error == XIAOTAI_UI_AI_START_ERROR_NONE);
+        /* A single dial on the second release. No stop before it or delayed single click. */
+        const uint32_t edges[] = {XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED,
+                                  XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED, 0};
+        for (unsigned i = 0; i < 5; ++i) {
+            key_poll_arg_t key = {.raw_keys = edges[i], .now_ms = i == 4 ? 700U : 100U + 60U * i};
+            assert(!xiaotai_run(owner_key_cb, &key));
+            assert(xiaotai_signal_take(&s_owner_done, 5000U));
+            assert(key.actions == (i == 3 && book != EMPTY));
+        }
+        owner_settle();
+        const xiaotai_ui_snapshot_t after = snapshot();
+        assert(after.ai_start_error == XIAOTAI_UI_AI_START_ERROR_NONE);
+        assert(after.ai_start_error_seq == before.ai_start_error_seq);
+        assert(s_mock.voip_by_ref_calls == (book == WECHAT) && s_mock.device_calls == (book == DEVICE));
+        if (book == EMPTY) {
+            assert(after.ai.state == XIAOTAI_UI_SESSION_ACTIVE && after.ai.generation == before.ai.generation);
+            assert(after.call.state == XIAOTAI_UI_CALL_IDLE && !strcmp(last_view_id, "ai.talk"));
+        } else {
+            assert(after.ai.state == XIAOTAI_UI_SESSION_IDLE && after.call.state == XIAOTAI_UI_CALL_DIALING);
+            assert(!after.call.video && !after.call_video_dir && after.call_is_wechat == (book == WECHAT));
+            if (book == WECHAT)
+                assert(s_mock.last_wx_ref.opaque[1] == 1001 && s_mock.voip_dir == XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO);
+            else
+                assert(!strcmp(s_mock.device_peer, "dev-living") && !s_mock.device_video);
+        }
+        stop_capture();
+    }
 }
 
 static void test_home_phone(void)
@@ -1771,6 +1817,7 @@ int main(void)
     test_ticket_limits();
     test_binding_controls();
     test_settings_mask();
+    test_ai_audio_shortcut();
     test_home_phone();
     test_expression_preview();
 #if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL

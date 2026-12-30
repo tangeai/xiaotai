@@ -921,11 +921,10 @@ static xiaotai_err_t dial_first_audio(const xiaotai_ui_snapshot_t *snap, bool *a
 {
     if (!snap->contacts_generation || snap->view.state != XIAOTAI_UI_SESSION_IDLE) return XIAOTAI_OK;
 #if XIAOTAI_FEATURE_WECHAT
-    /* An empty book and index zero request authorization guidance. */
-    if (snap->wechat_count || !snap->device_count) {
-        if (!(snap->actions & (UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL))) return XIAOTAI_OK;
+    /* Only standby may use index zero on an empty book to request guidance. */
+    const bool guide = !snap->device_count && snap->ai.state == XIAOTAI_UI_SESSION_IDLE;
+    if ((snap->wechat_count || guide) && (snap->actions & (UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL)))
         return post_with_acted(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap->contacts_generation, 0U, 0U, acted);
-    }
 #endif
 #if XIAOTAI_FEATURE_CALL
     if (!(snap->actions & (UINT64_C(1) << XIAOTAI_UI_DIAL))) return XIAOTAI_OK;
@@ -1016,8 +1015,13 @@ static xiaotai_err_t dispatch_gesture_event(const xiaotai_ui_snapshot_t *snap, x
         return post_with_acted(XIAOTAI_UI_BIND_CONFIRM, snap->binding.generation, 0U, 0U, acted);
 #if XIAOTAI_FEATURE_AI_TALK
     if (ctx == XIAOTAI_KEY_CTX_AI) {
-        if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE || ev->kind == XIAOTAI_KEY_GESTURE_LONG_700)
+        if (ev->kind == XIAOTAI_KEY_GESTURE_LONG_700 ||
+            (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE && snap->ai.state == XIAOTAI_UI_SESSION_CONNECTING))
             return end_by_key(XIAOTAI_UI_AI_STOP, snap->ai.generation, ev->key, acted);
+#if XIAOTAI_FEATURE_WECHAT || XIAOTAI_FEATURE_CALL
+        if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE && snap->ai.state == XIAOTAI_UI_SESSION_ACTIVE)
+            return dial_first_audio(snap, acted);
+#endif
         if (single) return press_ai_key(snap, acted);
     }
     if (ctx == XIAOTAI_KEY_CTX_IDLE && single) {

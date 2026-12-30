@@ -136,8 +136,30 @@ static void test_deferred_room_hold(void)
     assert(xiaotai_key_gesture_idle(&state));
 }
 
+static void test_ai_double_click(void)
+{
+    const xiaotai_key_binding_rule_t rule = {"ai", "main", "double", "call_first_audio"};
+    const xiaotai_key_binding_rule_t disabled = {"ai", "main", "double", NULL};
+    const xiaotai_product_policy_t profiles[] = {
+        {0}, {.interaction = {.key_bindings = &disabled, .key_binding_count = 1}},
+        {.interaction = {.key_bindings = &rule, .key_binding_count = 1}},
+    };
+    for (unsigned i = 0; i < 3; ++i) {
+        boot(&profiles[i]);
+        const xiaotai_key_ctx_t ctx = XIAOTAI_KEY_CTX_AI;
+        assert(!xiaotai_key_gesture_step(&state, XIAOTAI_LIVE_KEY_PRESSED, 0, ctx, &event, 1));
+        assert(!xiaotai_key_gesture_step(&state, XIAOTAI_LIVE_KEY_RELEASED, 50, ctx, &event, 1));
+        assert(!xiaotai_key_gesture_step(&state, XIAOTAI_LIVE_KEY_PRESSED, 100, ctx, &event, 1));
+        assert(xiaotai_key_gesture_step(&state, XIAOTAI_LIVE_KEY_RELEASED, 150, ctx, &event, 1) == (i == 2));
+        if (i == 2) assert(event.kind == XIAOTAI_KEY_GESTURE_DOUBLE && event.key == XIAOTAI_KEY_ID_MAIN);
+        assert(!xiaotai_key_gesture_step(&state, 0, 500, ctx, &event, 1));
+        assert(!requests && xiaotai_key_gesture_idle(&state));
+    }
+}
+
 int main(void)
 {
+    test_ai_double_click();
     test_deferred_room_hold();
     test_custom_room_hold();
     static const xiaotai_product_policy_t companion = {0};

@@ -95,9 +95,10 @@ static inline bool owner_gesture(xiaotai_key_ctx_t ctx, xiaotai_key_gesture_even
 {
     const key_action_policy_t actions = key_actions(rule);
     const bool main = ev.key == XIAOTAI_KEY_ID_MAIN;
-    if (ctx == XIAOTAI_KEY_CTX_IDLE &&
-        ((main && ev.kind == XIAOTAI_KEY_GESTURE_DOUBLE) ||
-         (ev.key == XIAOTAI_KEY_ID_CALL && ev.kind == XIAOTAI_KEY_GESTURE_SHORT)))
+    if (main && ev.kind == XIAOTAI_KEY_GESTURE_DOUBLE &&
+        (ctx == XIAOTAI_KEY_CTX_IDLE || ctx == XIAOTAI_KEY_CTX_AI))
+        return actions.first_audio;
+    if (ctx == XIAOTAI_KEY_CTX_IDLE && ev.key == XIAOTAI_KEY_ID_CALL && ev.kind == XIAOTAI_KEY_GESTURE_SHORT)
         return actions.first_audio;
     if (ctx == XIAOTAI_KEY_CTX_AI && main && ev.kind == XIAOTAI_KEY_GESTURE_SHORT)
         return actions.interrupt;

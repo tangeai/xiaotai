@@ -220,12 +220,13 @@ class PolicyGenerationTest(unittest.TestCase):
                 assert(c.answer_mode == XIAOTAI_ANSWER_MANUAL && c.ring_timeout_s == 30);
                 assert(c.video_mismatch == XIAOTAI_VIDEO_MISMATCH_FALLBACK_AUDIO);
                 assert(i.voice.enabled_mode == XIAOTAI_POLICY_ENABLED && XIAOTAI_PRODUCT_VOICE_CONTROL);
-                assert(i.rescue_key.mode == XIAOTAI_POLICY_ENABLED && i.key_binding_count == 8);
+                assert(i.rescue_key.mode == XIAOTAI_POLICY_ENABLED && i.key_binding_count == 9);
                 const xiaotai_key_binding_rule_t expected[] = {
                     {"idle", "main", "double", "call_first_audio"},
                     {"idle", "call", "short", "call_first_audio"},
                     {"idle", "ptt", "short", NULL},
                     {"ai", "main", "short", "ai_interrupt"},
+                    {"ai", "main", "double", "call_first_audio"},
                     {"room_active", "main", "double", NULL},
                     {"room_connecting", "main", "double", NULL},
                     {"room_active", "main", "hold", "room_ptt"},
@@ -280,6 +281,7 @@ class PolicyGenerationTest(unittest.TestCase):
         for name in (gen.HEADER_NAME, gen.POLICY_NAME):
             (out / name).write_bytes(files[name])
         probe = """
+            #undef NDEBUG
             #include <assert.h>
             #include <string.h>
             #include "xiaotai/product_policy.h"

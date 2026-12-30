@@ -1109,7 +1109,7 @@ static void test_gesture_short_double_long_and_debounce(void)
     poll_keys_at(NULL, 0U, &acted);
     assert(!acted && g_post_count == 0U);
 
-    /* 4. Active AI: short -> AI_INTERRUPT, double -> AI_STOP, 700ms long -> AI_STOP. */
+    /* 4. Active AI: short -> AI_INTERRUPT, empty-book double -> no action, 700ms long -> AI_STOP. */
     g_snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
     g_snap.ai.generation = 41U;
     g_snap.ai_phase = XIAOTAI_UI_AI_SPEAKING;
@@ -1132,8 +1132,7 @@ static void test_gesture_short_double_long_and_debounce(void)
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
     advance_ms(60U);
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_RELEASED, &acted);
-    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_AI_STOP &&
-           g_last_post.generation == 41U);
+    assert(!acted && g_post_count == 0U);
 
     g_post_count = 0U;
     advance_ms(40U);
@@ -2032,6 +2031,65 @@ static bool call_sent(uint8_t action, uint64_t generation)
     return g_last_post.action == action && g_last_post.generation == generation && !g_last_post.value;
 }
 
+static unsigned main_double_click(void)
+{
+    const unsigned before = g_post_count;
+    for (unsigned i = 0; i < 2; ++i) {
+        advance_ms(100U);
+        assert(!call_poll(NULL, (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED}));
+        advance_ms(60U);
+        const unsigned sent = call_poll(NULL, (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED});
+        assert(sent <= i);
+    }
+    advance_ms(XIAOTAI_KEY_DOUBLE_WINDOW_MS);
+    assert(!call_poll(NULL, (xiaotai_live_input_t){0}));
+    return g_post_count - before;
+}
+
+static void test_ai_main_double_click(void)
+{
+    const xiaotai_product_policy_t *saved = fixture_policy;
+    const uint32_t keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN;
+    xiaotai_live_screen_t screen;
+    g_snap = (xiaotai_ui_snapshot_t){
+        .resident = true, .online = true, .contacts_generation = 88U,
+        .ai = {.state = XIAOTAI_UI_SESSION_ACTIVE, .generation = 41U},
+        .ai_phase = XIAOTAI_UI_AI_SPEAKING, .wechat_count = XIAOTAI_FEATURE_WECHAT, .device_count = 2,
+        .actions = (UINT64_C(1) << XIAOTAI_UI_AI_STOP) | (UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT) |
+                   (UINT64_C(1) << XIAOTAI_UI_DIAL) | (UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL) |
+                   (UINT64_C(1) << XIAOTAI_UI_VIDEO_DIAL) | (UINT64_C(1) << XIAOTAI_UI_WECHAT_VIDEO_DIAL),
+    };
+    fixture_policy = &g_xiaotai_product_policy;
+    call_install(&screen, W, H, keys);
+    if (XIAOTAI_FEATURE_WECHAT) {
+        assert(main_double_click() == 1 && call_sent(XIAOTAI_UI_WECHAT_AUDIO_DIAL, 88U));
+        g_snap.actions &= ~(UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    }
+    g_snap.ai_phase = XIAOTAI_UI_AI_THINKING;
+    assert(main_double_click() == 1 && g_last_post.action == XIAOTAI_UI_DIAL);
+    assert(g_last_post.value == 1 && g_last_post.generation == 88U);
+    g_snap.wechat_count = 0;
+    g_snap.actions &= ~(UINT64_C(1) << XIAOTAI_UI_DIAL);
+    assert(!main_double_click());
+    g_snap.actions |= (UINT64_C(1) << XIAOTAI_UI_DIAL) | (UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    g_snap.ai_phase = XIAOTAI_UI_AI_LISTENING;
+    g_snap.device_count = 1; /* Only the offline device remains. */
+    assert(!main_double_click());
+    g_snap.device_count = 0;
+    assert(!main_double_click());
+    g_snap.device_count = 2;
+    g_snap.ai.state = XIAOTAI_UI_SESSION_ENDING;
+    assert(!main_double_click());
+    g_snap.ai.state = XIAOTAI_UI_SESSION_CONNECTING;
+    assert(main_double_click() == 1 && call_sent(XIAOTAI_UI_AI_STOP, 41U));
+    xiaotai_live_ui_reset();
+    fixture_policy = saved;
+    call_install(&screen, W, H, keys);
+    g_snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+    assert(!main_double_click());
+    xiaotai_live_ui_reset();
+}
+
 static void test_idle_main_double_click(void)
 {
     const xiaotai_product_policy_t *saved = fixture_policy;
@@ -2493,6 +2551,7 @@ int main(void)
 {
     test_start_notice();
     test_idle_main_double_click();
+    test_ai_main_double_click();
     /* The remaining replays require the full product feature set. */
     if (!XIAOTAI_FEATURE_WECHAT || !XIAOTAI_FEATURE_ROOM) return 0;
     test_branding();

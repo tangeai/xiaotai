@@ -463,10 +463,19 @@ static uint64_t talk_to_ai(uint32_t declared_keys, bool connecting)
     return s_screen.last_snapshot.ai.generation;
 }
 
-static void hasty_press_only_ends_ai(const char *name, uint32_t declared_keys, unsigned clicks)
+static void hold_to_end_ai(void)
 {
-    const uint64_t talk = talk_to_ai(declared_keys, clicks == 1U);
-    for (unsigned i = 0U; i < clicks; ++i) quick_press(XIAOTAI_LIVE_KEY_PRESSED);
+    s_input.keys = XIAOTAI_LIVE_KEY_PRESSED;
+    run_ms(750U);
+    s_input.keys = XIAOTAI_LIVE_KEY_RELEASED;
+    run_ms(70U);
+}
+
+static void hasty_press_only_ends_ai(const char *name, uint32_t declared_keys, bool connecting)
+{
+    const uint64_t talk = talk_to_ai(declared_keys, connecting);
+    if (connecting) quick_press(XIAOTAI_LIVE_KEY_PRESSED);
+    else hold_to_end_ai();
     /* A single click counts only when no second one follows. */
     for (unsigned i = 0U; i < 50U && s_screen.last_snapshot.ai.state != XIAOTAI_UI_SESSION_IDLE; ++i) run_ms(1U);
     quick_press(XIAOTAI_LIVE_KEY_PRESSED);
@@ -486,14 +495,14 @@ static void others_act_at_once_after_ai(void)
     const uint32_t main_key = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN;
     const xiaotai_ui_snapshot_t *now = &s_screen.last_snapshot;
     talk_to_ai(main_key | XIAOTAI_LIVE_KEY_CAP_CALL, false);
-    for (unsigned i = 0U; i < 2U; ++i) quick_press(XIAOTAI_LIVE_KEY_PRESSED);
+    hold_to_end_ai();
     assert(now->ai.state == XIAOTAI_UI_SESSION_IDLE);
     quick_press(XIAOTAI_LIVE_KEY_CALL_PRESSED);
     settle();
     assert(atomic_load(&s_wechat_dials) == 1U);
     /* and right after the main key: the first press answers */
     talk_to_ai(main_key, false);
-    for (unsigned i = 0U; i < 2U; ++i) quick_press(XIAOTAI_LIVE_KEY_PRESSED);
+    hold_to_end_ai();
     signal_call(XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, "room-b");
     const uint64_t next = wait_business(XIAOTAI_UI_CALL_RINGING);
     quick_press(XIAOTAI_LIVE_KEY_PRESSED);
@@ -525,11 +534,27 @@ static void pressed_twice(void)
     new_call_is_answered_at_once("new call, undeclared keys", 0U);
 }
 
+static void empty_book_keeps_ai_active(void)
+{
+    const uint64_t talk = talk_to_ai(THE_MAIN_KEY, false);
+    const xiaotai_cloud_service_contact_stats empty = {0};
+    assert(!xiaotai_live_set_book(NULL, 0, &empty));
+    tick();
+    assert(!s_screen.last_snapshot.wechat_count && !s_screen.last_snapshot.device_count);
+    quick_press(XIAOTAI_LIVE_KEY_PRESSED);
+    quick_press(XIAOTAI_LIVE_KEY_PRESSED);
+    run_ms(400U);
+    assert(s_screen.last_snapshot.ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    assert(s_screen.last_snapshot.ai.generation == talk);
+    assert(!atomic_load(&s_dials) && !atomic_load(&s_wechat_dials));
+}
+
 static void ai_ended_twice(void)
 {
-    hasty_press_only_ends_ai("triple press ends the talk, 128x64", THE_MAIN_KEY, 2U);
-    hasty_press_only_ends_ai("second press while it connects, main key", THE_MAIN_KEY, 1U);
-    hasty_press_only_ends_ai("second press while it connects, undeclared keys", 0U, 1U);
+    empty_book_keeps_ai_active();
+    hasty_press_only_ends_ai("press after long exit, 128x64", THE_MAIN_KEY, false);
+    hasty_press_only_ends_ai("second press while it connects, main key", THE_MAIN_KEY, true);
+    hasty_press_only_ends_ai("second press while it connects, undeclared keys", 0U, true);
     others_act_at_once_after_ai();
 }
 

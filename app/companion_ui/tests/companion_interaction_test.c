@@ -208,6 +208,42 @@ static void verify_net_fault(void)
     CHECK(!strcmp(page.id, "startup") && !strcmp(payload, "正在启动并连接网络…"));
 }
 
+static void verify_ai_double_click(void)
+{
+    const unsigned before = toasts;
+    snap.actions |= BIT(XIAOTAI_UI_AI_STOP) | BIT(XIAOTAI_UI_WECHAT_AUDIO_DIAL) | BIT(XIAOTAI_UI_DIAL) |
+                    BIT(XIAOTAI_UI_WECHAT_VIDEO_DIAL) | BIT(XIAOTAI_UI_VIDEO_DIAL);
+    snap.device_count = 2;
+    offline_count = 1;
+    main_key(2, XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    CHECK(last.generation == snap.contacts_generation && !last.value);
+    snap.ai_phase = XIAOTAI_UI_AI_THINKING;
+    snap.actions &= ~BIT(XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    main_key(2, XIAOTAI_UI_DIAL);
+    CHECK(last.generation == snap.contacts_generation && last.value == 1);
+    snap.wechat_count = 0;
+    ++snap.contacts_generation;
+    snap.ai_phase = XIAOTAI_UI_AI_LISTENING;
+    main_key(2, XIAOTAI_UI_DIAL);
+    CHECK(last.generation == snap.contacts_generation && last.value == 1);
+    snap.actions &= ~BIT(XIAOTAI_UI_DIAL);
+    main_key(2, 0);
+    snap.actions |= BIT(XIAOTAI_UI_DIAL) | BIT(XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    offline_count = 2;
+    main_key(2, 0);
+    snap.device_count = offline_count = 0;
+    sync_page();
+    main_key(2, 0);
+    CHECK(!strcmp(page.id, "ai.talk") && toasts == before);
+    snap.wechat_count = 1;
+    snap.ai.state = XIAOTAI_UI_SESSION_ENDING;
+    main_key(2, 0);
+    snap.ai.state = XIAOTAI_UI_SESSION_CONNECTING;
+    main_key(2, XIAOTAI_UI_AI_STOP);
+    CHECK(last.generation == snap.ai.generation);
+    snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+}
+
 static void verify(void *arg)
 {
     (void)arg;
@@ -273,7 +309,7 @@ static void verify(void *arg)
     main_key(1, 0);
     snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
     main_key(1, XIAOTAI_UI_AI_INTERRUPT);
-    main_key(2, XIAOTAI_UI_AI_STOP);
+    verify_ai_double_click();
     for (unsigned phase = XIAOTAI_UI_AI_LISTENING; phase <= XIAOTAI_UI_AI_SPEAKING; ++phase) {
         snap.ai_phase = phase;
         gesture(XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED, 1, 700, XIAOTAI_UI_AI_STOP);
@@ -741,8 +777,13 @@ static void verify_keys(void *arg)
         snap.ai.generation = 63;
         ++snap.call.generation;
         posts = 0;
-        click(500);
-        if (i) click(100);
+        if (i == 2) {
+            edge(XIAOTAI_LIVE_KEY_PRESSED, 500);
+            edge(XIAOTAI_LIVE_KEY_RELEASED, 700);
+        } else {
+            click(500);
+            if (i) click(100);
+        }
         CHECK(posts == 1 && last.action == (i == 0 ? XIAOTAI_UI_HANGUP : i == 1 ? XIAOTAI_UI_REJECT : XIAOTAI_UI_AI_STOP));
         snap.call.state = XIAOTAI_UI_CALL_IDLE;
         snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
