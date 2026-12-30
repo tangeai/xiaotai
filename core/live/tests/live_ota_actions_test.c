@@ -18,6 +18,8 @@ static xiaotai_cloud_service_session *const session = (void *)(uintptr_t)1;
 static xiaotai_ota_txn_t *const transaction = (void *)(uintptr_t)2;
 static atomic_bool reject_post, reject_task, no_slot, hold_query, hold_download, cancel_seen;
 static atomic_bool fail_install;
+static atomic_bool fail_abort;
+static atomic_uint cancellations;
 static atomic_uint queries, downloads, aborts, writes;
 static atomic_uint probes, transient_count;
 static atomic_int probe_error;
@@ -89,6 +91,7 @@ xiaotai_cloud_ota_result __wrap_xiaotai_cloud_ota_download(
     assert(!xiaotai_on_owner() && s == session && c->generation == last_generation && ms);
     ++downloads;
     assert(sink(ctx, 0, (const uint8_t *)"ab", 2) == XIAOTAI_OK);
+    if (fail_abort) xiaotai_signal_give(&wake);
     while (hold_download) xiaotai_delay_ms(1);
     assert(cancel_seen && xiaotai_quiesced());
     return XIAOTAI_CLOUD_OTA_CANCELLED;
@@ -97,8 +100,10 @@ xiaotai_cloud_ota_result __wrap_xiaotai_cloud_ota_download(
 xiaotai_cloud_ota_result __wrap_xiaotai_cloud_ota_cancel(xiaotai_cloud_service_session *s, uint64_t gen)
 {
     assert(s == session && gen == last_generation && !xiaotai_on_owner());
+    ++cancellations;
     cancel_seen = true;
     hold_query = false;
+    if (fail_abort) xiaotai_signal_give(&wake);
     return XIAOTAI_CLOUD_OTA_OK;
 }
 
@@ -128,7 +133,12 @@ static xiaotai_err_t write_block(xiaotai_ota_txn_t *t, uint32_t offset, const ui
 static xiaotai_err_t discard(xiaotai_ota_txn_t *t)
 {
     assert(t == transaction && xiaotai_quiesced());
-    return ++aborts == 1 ? XIAOTAI_FAIL : XIAOTAI_OK;
+    const unsigned attempt = ++aborts;
+    if (fail_abort) {
+        if (attempt == 2) xiaotai_signal_give(&wake);
+        return XIAOTAI_FAIL;
+    }
+    return attempt == 1 ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
 
 static xiaotai_err_t never_stage(xiaotai_ota_txn_t *t) { (void)t; assert(0); }
@@ -147,8 +157,15 @@ static xiaotai_err_t no_preference(const char *key, int32_t fallback, int32_t *o
 }
 #endif
 
+static void released(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    if (!event->args.value) xiaotai_signal_give(&paused);
+}
+
 static xiaotai_err_t init(void)
 {
+    if (fail_abort) assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_QUIESCE, released, NULL));
 #ifdef TEST_PRODUCT_POLICY
     assert(!xiaotai_event_subscribe(XIAOTAI_EVENT_LEASE_CHANGED, observe_return, NULL));
 #endif
@@ -326,6 +343,12 @@ static void shutdown_owner(void *ctx)
 {
     (void)ctx;
     live_ota_stop();
+    if (fail_abort) {
+        /* The account drain must still see the outstanding OTA borrower. */
+        assert(!xiaotai_live_set_online(false, 0));
+        assert(!xiaotai_live_set_binding_expiry(NULL, XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND));
+        assert(!xiaotai_live_set_binding(&(xiaotai_ui_binding_t){.state = XIAOTAI_UI_UNBOUND}));
+    }
     xiaotai_signal_give(&paused);
 }
 
@@ -342,6 +365,47 @@ static void stop_blocked_query(const xiaotai_framework_config_t *fw)
     assert(queries == before + 1 && !xiaotai_run(shutdown_owner, NULL));
     /* Only the cancel callback releases the blocked query. */
     assert(xiaotai_signal_take(&paused, 2000) && cancel_seen && !hold_query);
+    xiaotai_framework_reset();
+    xiaotai_live_reset();
+}
+
+static void stop_failed_abort(const xiaotai_framework_config_t *fw)
+{
+    observed_at = 0;
+    boot_result = XIAOTAI_OTA_BOOT_NORMAL;
+    answer = XIAOTAI_CLOUD_OTA_AVAILABLE;
+    cancel_seen = false;
+    cancellations = writes = downloads = aborts = 0;
+    hold_download = fail_abort = true;
+    assert(!xiaotai_framework_start(fw));
+    submit(wait_stage(XIAOTAI_UI_OTA_IDLE), XIAOTAI_UI_OTA_CHECK);
+    submit(wait_stage(XIAOTAI_UI_OTA_AVAILABLE), XIAOTAI_UI_OTA_CONFIRM_INSTALL);
+    xiaotai_ui_ota_snapshot_t v = wait_stage(XIAOTAI_UI_OTA_DOWNLOADING);
+    assert(xiaotai_signal_take(&wake, 2000) && writes == 2);
+    submit(v, XIAOTAI_UI_OTA_CANCEL);
+    assert(xiaotai_signal_take(&wake, 2000) && cancel_seen);
+    hold_download = false;
+    assert(xiaotai_signal_take(&wake, 2000));
+    assert(!xiaotai_run(shutdown_owner, NULL));
+    assert(xiaotai_signal_take(&paused, 1000));
+    const int64_t before = xiaotai_time_us();
+    live_ota_stop();
+    assert(xiaotai_time_us() - before < 1000000);
+    live_lock_acquire();
+    assert(live_ota_held_locked());
+    live_lock_release();
+    assert(xiaotai_live_wait_workers_idle(0) == XIAOTAI_ERR_BUSY);
+    v = wait_stage(XIAOTAI_UI_OTA_FAILED);
+    assert(v.failure == XIAOTAI_UI_OTA_FAILURE_WRITE && !v.actions && xiaotai_quiesced());
+    assert(cancellations == 1 && downloads == 1 && writes == 2);
+    fail_abort = false;
+    assert(xiaotai_signal_take(&paused, 4000));
+    assert(!xiaotai_quiesced() && aborts >= 3 && downloads == 1 && writes == 2);
+    live_ota_stop();
+    live_lock_acquire();
+    assert(!live_ota_held_locked());
+    live_lock_release();
+    assert(!xiaotai_live_wait_workers_idle(0));
     xiaotai_framework_reset();
     xiaotai_live_reset();
 }
@@ -624,6 +688,7 @@ int main(int argc, char **argv)
     live_ota_stop();
     xiaotai_live_reset();
     no_slot = false;
+    stop_failed_abort(&fw);
     probe_retries(&fw);
     boot_results(&fw);
     stop_blocked_query(&fw);

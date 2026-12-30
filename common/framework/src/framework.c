@@ -193,7 +193,8 @@ static fw_state_t *s_fw;
 static xiaotai_task_t s_owner;
 static xiaotai_queue_t s_queue;
 static xiaotai_signal_t s_stopped;
-static xiaotai_signal_t s_ready;
+static xiaotai_signal_t s_ready, s_start_decided;
+static atomic_bool s_start_cancelled;
 static atomic_bool s_running;
 /* High bit closes admission. Low bits pin the owner handle, registrations
  * and queue from the first lookup through the last queue access. */
@@ -829,6 +830,7 @@ static inline const subscriber_descriptor_t *subscriber_at(size_t i, int16_t *ap
 
 static xiaotai_err_t initialize(void)
 {
+    if (atomic_load(&s_start_cancelled)) return XIAOTAI_ERR_TIMEOUT;
     xiaotai_err_t local_error = XIAOTAI_OK;
     xiaotai_err_t err = xiaotai_kv_init_boot(s_fw->config.local_on_storage_boot_failure ? &local_error : NULL);
     if (err != XIAOTAI_OK) {
@@ -851,10 +853,12 @@ static xiaotai_err_t initialize(void)
     if (err == XIAOTAI_OK) err = fw_diag_add("framework", diag_framework);
     if (err == XIAOTAI_OK) err = fw_diag_add("tasks", diag_tasks);
     for (size_t i = 0; i < s_fw->order_count && err == XIAOTAI_OK; ++i) {
+        if (atomic_load(&s_start_cancelled)) return XIAOTAI_ERR_TIMEOUT;
         if (s_fw->order[i]->init) err = s_fw->order[i]->init();
         if (err != XIAOTAI_OK) XIAOTAI_LOGE(TAG, "module %s init failed: %d", s_fw->order[i]->name, err);
     }
     for (size_t i = 0; i < config->application_count && err == XIAOTAI_OK; ++i) {
+        if (atomic_load(&s_start_cancelled)) return XIAOTAI_ERR_TIMEOUT;
         const int16_t previous = fw_app_enter((int16_t)i);
         if (config->applications[i]->init) err = config->applications[i]->init();
         fw_app_leave(previous);
@@ -862,6 +866,7 @@ static xiaotai_err_t initialize(void)
     }
     atomic_store(&s_initializing, false);
     if (err != XIAOTAI_OK) return err;
+    if (atomic_load(&s_start_cancelled)) return XIAOTAI_ERR_TIMEOUT;
     for (size_t i = 0; i < atomic_load(&s_fw->subscriber_count); ++i) {
         const char *name = subscriber_at(i, NULL)->name;
         if (!strcmp(name, XIAOTAI_EVENT_LEASE_IDLE)) s_leases.watch_idle = true;
@@ -870,14 +875,17 @@ static xiaotai_err_t initialize(void)
     atomic_store(&s_started, true);
     atomic_store(&s_lease_idle, !leased_resources());
     for (size_t i = 0; i < s_fw->order_count; ++i) {
+        if (atomic_load(&s_start_cancelled)) return XIAOTAI_ERR_TIMEOUT;
         if (s_fw->order[i]->start) s_fw->order[i]->start();
     }
     for (size_t i = 0; i < config->application_count; ++i) {
+        if (atomic_load(&s_start_cancelled)) return XIAOTAI_ERR_TIMEOUT;
         if (!config->applications[i]->start) continue;
         const int16_t previous = fw_app_enter((int16_t)i);
         config->applications[i]->start();
         fw_app_leave(previous);
     }
+    if (atomic_load(&s_start_cancelled)) return XIAOTAI_ERR_TIMEOUT;
     if (config->application_count) set_foreground(s_fw->home, XIAOTAI_APP_ENTRY_START);
     (void)xiaotai_event_emit(XIAOTAI_EVENT_STARTED, NULL, NULL, 0);
     return XIAOTAI_OK;
@@ -989,7 +997,10 @@ static void owner(void *arg)
     (void)xiaotai_task_wait_notify(XIAOTAI_WAIT_FOREVER);
     s_start_result = initialize();
     xiaotai_signal_give(&s_ready);
-    if (s_start_result == XIAOTAI_OK) owner_loop();
+    /* Ready can race the deadline. Keep the handle live and dispatch nothing
+     * until the starter accepts or cancels, even with a full queue. */
+    (void)xiaotai_signal_take(&s_start_decided, XIAOTAI_WAIT_FOREVER);
+    if (!atomic_load(&s_start_cancelled) && s_start_result == XIAOTAI_OK) owner_loop();
     xiaotai_signal_give(&s_stopped);
     xiaotai_task_exit();
 }
@@ -1016,7 +1027,10 @@ static void teardown(void)
                 xiaotai_mem_free(leftover.event.data);
         }
         xiaotai_queue_deinit(&s_queue);
-        if (!s_fw->owner_on_caller) xiaotai_signal_deinit(&s_ready);
+        if (!s_fw->owner_on_caller) {
+            xiaotai_signal_deinit(&s_start_decided);
+            xiaotai_signal_deinit(&s_ready);
+        }
         xiaotai_signal_deinit(&s_stopped);
     }
     fw_settings_reset();
@@ -1032,6 +1046,7 @@ static void teardown(void)
     xiaotai_mem_free(s_fw);
     s_fw = NULL;
     atomic_store(&s_started, false);
+    atomic_store(&s_start_cancelled, false);
     atomic_store(&s_storage_boot_error, XIAOTAI_OK);
     atomic_store(&s_activity_active, 0U);
     atomic_store(&s_initializing, false);
@@ -1072,6 +1087,10 @@ static xiaotai_err_t prepare_start(const xiaotai_framework_config_t *config, boo
     }
     err = xiaotai_signal_init(&s_stopped);
     if (err != XIAOTAI_OK) goto release_ready;
+    if (!owner_on_caller && (err = xiaotai_signal_init(&s_start_decided)) != XIAOTAI_OK) {
+        xiaotai_signal_deinit(&s_stopped);
+        goto release_ready;
+    }
     return XIAOTAI_OK;
 
 release_ready:
@@ -1093,6 +1112,7 @@ xiaotai_err_t xiaotai_framework_start(const xiaotai_framework_config_t *config)
     };
     err = xiaotai_task_create(&task, &s_owner);
     if (err != XIAOTAI_OK) {
+        xiaotai_signal_deinit(&s_start_decided);
         xiaotai_signal_deinit(&s_stopped);
         xiaotai_signal_deinit(&s_ready);
         xiaotai_queue_deinit(&s_queue);
@@ -1102,12 +1122,18 @@ xiaotai_err_t xiaotai_framework_start(const xiaotai_framework_config_t *config)
     atomic_store(&s_running, true);
     atomic_store(&s_posts, 0U);
     xiaotai_task_notify(&s_owner);
-    if (!xiaotai_signal_take(&s_ready, FW_START_WAIT_MS)) return XIAOTAI_ERR_TIMEOUT;
-    if (s_start_result != XIAOTAI_OK) {
+    if (xiaotai_signal_take(&s_ready, FW_START_WAIT_MS)) err = s_start_result;
+    else {
+        err = XIAOTAI_ERR_TIMEOUT;
+        atomic_store(&s_start_cancelled, true);
+        xiaotai_task_notify(&s_owner); /* Wake a cooperative initializer. */
+    }
+    xiaotai_signal_give(&s_start_decided);
+    if (err != XIAOTAI_OK) {
         (void)xiaotai_signal_take(&s_stopped, XIAOTAI_WAIT_FOREVER);
         teardown();
     }
-    return s_start_result;
+    return err;
 }
 
 xiaotai_err_t xiaotai_framework_run_on_caller(const xiaotai_framework_config_t *config)
