@@ -79,7 +79,7 @@ AI 对话和通话要带 TiRTC。先取官方库，放在 git 忽略的 `tirtc-s
 python3 tools/tirtc_sources.py fetch esp32c6-idf6.1
 ```
 
-带 TiRTC 时会叠加[芯片配置](../../../firmware/esp-idf/common/chips/esp32c6/)里的 `sdkconfig.tirtc`，把 C 库换成 newlib、节拍换成 1000 Hz，与官方库一致。取过库又想编普通档，加 `--tirtc-dir ""`。
+带 TiRTC 时会叠加[芯片配置](../../../firmware/esp-idf/common/chips/esp32c6/)里的 `sdkconfig.tirtc`，把 C 库换成 newlib、节拍换成 1000 Hz，与官方库一致。取过库又想编普通档，加 `--tirtc-dir=`。
 
 ## 测试
 
