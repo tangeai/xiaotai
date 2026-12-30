@@ -1262,7 +1262,6 @@ static const key_route_t key_routes[] = {
 #if XIAOTAI_FEATURE_AI_TALK
     {XIAOTAI_KEY_CTX_IDLE, MAIN_KEY, XIAOTAI_KEY_GESTURE_SHORT, XIAOTAI_UI_AI_START},
     {XIAOTAI_KEY_CTX_AI, MAIN_KEY, XIAOTAI_KEY_GESTURE_SHORT, XIAOTAI_UI_AI_INTERRUPT},
-    {XIAOTAI_KEY_CTX_AI, MAIN_KEY, XIAOTAI_KEY_GESTURE_DOUBLE, XIAOTAI_UI_AI_STOP},
     {XIAOTAI_KEY_CTX_AI, MAIN_KEY, XIAOTAI_KEY_GESTURE_LONG_700, XIAOTAI_UI_AI_STOP},
 #endif
 #if COMPANION_PHONE
@@ -1331,6 +1330,17 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
         return main && short_press &&
                companion_post_action(snap->view_talkback ? XIAOTAI_UI_VIEW_TALKBACK_STOP : XIAOTAI_UI_VIEW_CLOSE,
                                      snap->view.generation, 0U, 0U, NULL) == XIAOTAI_OK;
+    }
+#endif
+#if XIAOTAI_FEATURE_AI_TALK
+    if (ctx == XIAOTAI_KEY_CTX_AI && main && ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE) {
+        if (snap->ai.state == XIAOTAI_UI_SESSION_CONNECTING)
+            return dispatch_control(st, XIAOTAI_UI_AI_STOP, XIAOTAI_LIVE_KEY_PRESSED);
+#if COMPANION_PHONE
+        return snap->ai.state == XIAOTAI_UI_SESSION_ACTIVE && companion_quick_call(st);
+#else
+        return false;
+#endif
     }
 #endif
 #if COMPANION_PHONE

@@ -25,6 +25,7 @@
       "idle.call.short": "call_first_audio",
       "idle.ptt.short": null,
       "ai.main.short": "ai_interrupt",
+      "ai.main.double": "call_first_audio",
       "room_active.main.double": null,
       "room_connecting.main.double": null,
       "room_active.main.hold": "room_ptt",
