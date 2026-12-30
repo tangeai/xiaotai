@@ -2,9 +2,9 @@ name: 3.0 gates
 
 on:
   pull_request:
-    branches: [3.0]
+    branches: ['3.0', '3.1']
   push:
-    branches: [3.0]
+    branches: ['3.0', '3.1']
   workflow_dispatch:
 
 permissions:
@@ -29,10 +29,11 @@ jobs:
       - name: Check architecture metrics
         shell: bash
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/3.0' }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_REF: ${{ github.base_ref || (github.ref == 'refs/heads/3.1' && '3.1' || '3.0') }}
         run: |
-          if [[ "$BASE" =~ ^0+$ ]]; then
-            BASE=origin/3.0
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]]; then
+            BASE="origin/$BASE_REF"
           fi
           echo '## 架构指标' >> "$GITHUB_STEP_SUMMARY"
           python3 tools/arch_metrics.py --format md | sed '/^### Git history/,$d' >> "$GITHUB_STEP_SUMMARY"

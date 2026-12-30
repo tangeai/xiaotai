@@ -4,6 +4,8 @@
 
 See [Licensing and provenance](docs/licensing.en.md) for intake rules, allowed licenses, and source-record requirements.
 
+For pull requests targeting `3.0`, `3.1`, or `2.1`, [License checks](.github/workflows/license-checks.yml) uses the PR base commit to check third-party changes against the [Chinese inventory](THIRD_PARTY.md).
+
 This file records binaries distributed with the repository and firmware. The root MIT License covers project-owned source and documentation.
 
 The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and the prompts and ringtones are project-owned and may be redistributed. None of the rows below block public release.

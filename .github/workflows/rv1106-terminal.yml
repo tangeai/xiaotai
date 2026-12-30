@@ -2,7 +2,7 @@ name: RV1106 terminal tests
 
 on:
   push:
-    branches: ['3.0']
+    branches: ['3.0', '3.1']
     paths: &terminal_paths
       - '.github/workflows/rv1106-terminal.yml'
       - 'tools/check.sh'
@@ -75,7 +75,7 @@ on:
       - 'product/assets/qr/wx_xiaotai.png'
       - 'product/assets/models/nihaoxiaotai/**'
   pull_request:
-    branches: ['3.0']
+    branches: ['3.0', '3.1']
     paths: *terminal_paths
   workflow_dispatch:
 
