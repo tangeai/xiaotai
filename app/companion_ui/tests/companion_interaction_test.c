@@ -677,6 +677,11 @@ static void verify_members(void)
     operate(NULL, 0);
     enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_RELEASE);
     CHECK(posts == 3);
+    CHECK(strstr(page.subtitle, "成员 1 人") && !strcmp(page.items[0].label, "本机"));
+    snap.room_members = 2;
+    operate(NULL, 0);
+    CHECK(strstr(page.subtitle, "成员 2 人") && page.item_count == 2);
+    CHECK(!strcmp(page.items[0].label, "member-0") && !strcmp(page.items[1].label, "member-1"));
     snap.room_members = 7;
     operate(NULL, 0);
     CHECK(strstr(page.title, "1/3") && (action("companion.room.prev")->state & XIAOTAI_STATE_DISABLED));

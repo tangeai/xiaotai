@@ -334,6 +334,7 @@ static atomic_uint signals, commands, keys, sent, received;
 static bool final_command_seen;
 static _Atomic(const char *) room_update;
 static atomic_uint room_commands, signal_count, call_commands;
+static atomic_uint snapshot_requests;
 static _Atomic(const char *) call_update;
 static CS(rtc_signal) domain_event;
 static bool domain_room;
@@ -884,6 +885,12 @@ static xiaotai_err_t command(void *self, xiaotai_rtc_conn_t c, uint32_t word, co
         assert(n < sizeof json);
         memcpy(json, data, n);
         const char *reply;
+        if (!strcmp(json, "{\"jsonrpc\":\"2.0\",\"method\":\"get_room_snapshot\"}")) {
+            assert(pthread_equal(owner, pthread_self()) && c == 7);
+            snapshot_requests++;
+            xiaotai_signal_give(&changed);
+            return XIAOTAI_OK;
+        }
         if (domain_room && !strstr(json, "leave_room")) {
             const char *id = strstr(json, "\"id\":");
             assert(id && sscanf(id, "\"id\":%u", &rpc_id) == 1 && rpc_id && rpc_id < 100);
@@ -2048,6 +2055,7 @@ static void domain_room_cases(Session *s)
     room_push(reply);
     wait_count(&signal_count, ++count);
     assert(domain_event.request_id == 200 && domain_event.result == XIAOTAI_ERR_INVALID_RESPONSE);
+    unsigned snapshots = snapshot_requests;
     q.request_id = 102;
     assert(!CS(rtc_send)(s, &q));
     snprintf(reply, sizeof reply, "{\"id\":%u,\"result\":{\"session_id\":\"s\","
@@ -2056,6 +2064,7 @@ static void domain_room_cases(Session *s)
     room_push(reply);
     wait_count(&signal_count, ++count);
     assert(domain_event.kind == RTC(JOIN_RESULT) && domain_event.request_id == 102 && !domain_event.result);
+    wait_count(&snapshot_requests, ++snapshots);
     q.request_id++;
     assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_INVALID_STATE);
     q.action = RTC(SET_MIC);
@@ -2080,6 +2089,24 @@ static void domain_room_cases(Session *s)
     room_push("{\"method\":\"room_snapshot\",\"params\":{\"participants\":[{\"device_id\":\"p\"}]}}");
     wait_count(&signal_count, ++count);
     assert(domain_event.kind == RTC(MEMBERS_CHANGED) && !domain_event.request_id);
+    CS(room_member) m;
+    room_push("{\"method\":\"room_snapshot\",\"params\":{\"room_id\":\"room:abc\","
+              "\"participants\":[{\"device_id\":\"a\",\"name\":\"Alice\"},{\"device_id\":\"b\"}]}}");
+    assert(!CS(room_member_read)(s, 90, 0, 0, &m) && m.count == 2 && !strcmp(m.name, "Alice"));
+    room_push("{\"method\":\"room_snapshot\",\"params\":{\"participants\":["
+              "{\"device_id\":\"a\",\"name\":null,\"device_name\":\"Alice\",\"mic_state\":\"muted\"},"
+              "{\"device_id\":\"b\",\"name\":\"\",\"device_name\":\"Bob\",\"mic_state\":\"speaking\"}]}}");
+    assert(!CS(room_member_read)(s, 90, 0, 0, &m) && m.count == 2 && !m.speaking && !strcmp(m.name, "Alice"));
+    assert(!CS(room_member_read)(s, 90, 0, 1, &m) && m.speaking && !strcmp(m.name, "Bob"));
+    room_push("{\"method\":\"participant_left\",\"params\":{\"room_id\":\"room:other\",\"device_id\":\"b\"}}");
+    assert(!CS(room_member_read)(s, 90, 0, 1, &m) && m.count == 2 && snapshot_requests == snapshots);
+    room_push("{\"method\":\"participant_left\",\"params\":{\"room_id\":\"room:abc\",\"device_id\":\"b\"}}");
+    wait_count(&snapshot_requests, ++snapshots);
+    assert(!CS(room_member_read)(s, 90, 0, 0, &m) && m.count == 1);
+    room_push("{\"method\":\"participant_joined\",\"params\":{\"device_id\":\"b\"}}");
+    wait_count(&snapshot_requests, ++snapshots);
+    room_push("{\"method\":\"participant_mic_state_changed\",\"params\":{\"device_id\":\"a\",\"mic_state\":\"off\"}}");
+    wait_count(&snapshot_requests, ++snapshots);
     q = (CS(rtc_request)){.generation = 90, .action = RTC(LEAVE_ROOM)};
     assert(!CS(rtc_send)(s, &q));
     assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_INVALID_STATE);

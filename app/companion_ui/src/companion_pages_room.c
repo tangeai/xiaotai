@@ -129,6 +129,7 @@ void companion_project_room_active(companion_ui_state_t *st)
         has_local_pw = true;
     }
 
+    const bool local_only = room.connected && !snap->room_members;
     if (room.connecting) {
         companion_copy(subtitle, sizeof subtitle, "正在连接对讲房…");
     } else if (has_local_pw) {
@@ -138,14 +139,14 @@ void companion_project_room_active(companion_ui_state_t *st)
         snprintf(subtitle, sizeof subtitle, "发言中: %s", snap->talker);
     } else {
         snprintf(subtitle, sizeof subtitle, "成员 %u 人 · %s",
-                 (unsigned)snap->room_members, snap->room_has_password ? "密码房" : "公开房");
+                 local_only ? 1U : (unsigned)snap->room_members, snap->room_has_password ? "密码房" : "公开房");
     }
     companion_wipe(&local_pw, sizeof local_pw);
 
     size_t item_count = 0U;
     if (st->member_cache_count == 0U) {
         items[item_count++] = (xiaotai_view_item_t){
-            .label = room.connected ? "房间已连接" : "正在加入房间",
+            .label = local_only ? "本机" : room.connected ? "房间已连接" : "正在加入房间",
             .detail = snap->ptt ? "本机发言中" : "按住对讲键说话",
             .icon = XIAOTAI_ICON_GROUP,
         };

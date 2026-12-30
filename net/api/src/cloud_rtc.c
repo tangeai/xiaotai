@@ -246,6 +246,7 @@ static xiaotai_err_t room_control(Run *r, xiaotai_rtc_backend_t b, int *detail,
     if (!e) r->speaking = speaking;
     if (!e && !wire) {
         r->joined = op != LEAVE_ROOM;
+        if (op == JOIN_ROOM) r->roster->request_pending = true;
         if (!r->joined) {
             r->data->room[0] = 0;
             xiaotai_critical_enter(&r->lock);
@@ -668,30 +669,15 @@ static void room_signal(Run *r, const uint8_t *data, size_t size)
     Roster *book = r->roster;
     if (method < 0) {
         Signal signal = room_response(&book->requests, &doc, r->data->room);
-        if (signal.kind == RTC(JOIN_RESULT)) r->joined = !signal.result;
+        if (signal.kind == RTC(JOIN_RESULT)) {
+            r->joined = !signal.result;
+            book->request_pending = r->joined;
+        }
         if (signal.kind) publish_signal(r, signal);
         return;
     }
     if (!matches_room(&doc, params, r->data->room)) return;
-    xiaotai_critical_enter(&r->lock);
-    unsigned current = r->roster_published, pinned = r->roster_pinned;
-    xiaotai_critical_exit(&r->lock);
-    if (current >= 3U) return;
-    unsigned slot = 0;
-    while (slot == current || slot == pinned)
-        ++slot;
-    const Members *before = &book->slots[current];
-    Members *next = &book->slots[slot];
-    if (!decode_members(book, &doc, method, params, before, next)) return;
-    xiaotai_critical_enter(&r->lock);
-    r->roster_published = slot;
-    pinned = r->roster_pinned;
-    xiaotai_critical_exit(&r->lock);
-    /* After a large drop, retire oversized spare buffers. New readers can
-     * only pin slot; a pre-existing reader was sampled at publication. */
-    for (unsigned i = 0; i < 3; ++i)
-        if (i != slot && i != pinned && book->slots[i].capacity > 2 * next->count)
-            release_members(&book->slots[i]);
+    if (!update_roster(r, &doc, method, params)) return;
     publish_signal(r, (Signal){.kind = RTC(MEMBERS_CHANGED)});
 }
 #endif
@@ -1240,6 +1226,9 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             if (!r->delivery_failed)
                 execute(r, b);
             hw_send_defaults(r, b);
+#if XIAOTAI_FEATURE_ROOM
+            request_snapshot(r, b);
+#endif
             cloud_rtc_transmit(r, b);
         }
         if (r->delivery_failed || stopping(r))

@@ -49,7 +49,10 @@ static bool matches_room(const xiaotai_json_doc_t *doc, int object, const char *
 {
     int index = xiaotai_json_get(doc, object, "room_id");
     char echo[64];
-    return index < 0 || (read_room(doc, index, echo) && !strcmp(echo, room));
+    if (index < 0) return true;
+    if (!read_room(doc, index, echo)) return false;
+    const char *separator = strrchr(echo, ':');
+    return !strcmp(echo, room) || (separator && separator != echo && !strcmp(separator + 1, room));
 }
 
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
