@@ -117,6 +117,36 @@ static void test_ai_audio_rejections(void)
     assert(guide.guide == XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM);
 }
 
+/* A pending refresh or a truncated book cannot prove absence. */
+static void test_wechat_empty_book(void)
+{
+    ai313_setup(false);
+    const xiaotai_cloud_service_contact device = {
+        .source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "device"
+    };
+    const xiaotai_cloud_service_contact_stats partial = {.count = 1, .devices = 1, .dropped = 1};
+    xiaotai_err_t err = xiaotai_live_set_book(&device, 1, &partial);
+    assert(!err);
+    view_post(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap_now().contacts_generation);
+    assert(!guide_shown() && !g_cloud.last_dial_peer[0] && !g_ai313_wx_calls);
+
+    err = xiaotai_live_set_book(&device, 1, NULL);
+    assert(!err);
+    const uint64_t book = snap_now().contacts_generation;
+    set_link(true);
+    const uint64_t ticket = live_contacts_begin(1);
+    assert(ticket);
+    view_post(XIAOTAI_UI_WECHAT_AUDIO_DIAL, book);
+    assert(!guide_shown() && !g_cloud.last_dial_peer[0] && !g_ai313_wx_calls);
+    err = live_contacts_commit(ticket, &device, 1, NULL, 0);
+    assert(!err);
+    view_post(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap_now().contacts_generation);
+    xiaotai_ui_wechat_view_t guide = {0};
+    err = xiaotai_ui_wechat_view(snap_now().revision, &guide);
+    assert(!err && guide.guide == XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE);
+    assert(!g_cloud.last_dial_peer[0] && !g_ai313_wx_calls && xiaotai_lease_idle());
+}
+
 static void test_ai_audio_conflicts(void)
 {
     ai313_setup(false);
@@ -146,12 +176,65 @@ static void test_ai_audio_conflicts(void)
     xiaotai_ui_wechat_view_t guide;
     assert(!xiaotai_ui_wechat_view(snap_now().revision, &guide));
     assert(guide.guide == XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE);
+    test_wechat_empty_book();
+}
+
+static void check_first_wechat(bool ai, bool reorder)
+{
+    ai313_setup(false);
+    set_link(true);
+    xiaotai_live_cloud_ops_t ops = k_fake_cloud_ops;
+    ops.voip_call_by_ref = v3_voip_call_by_ref;
+    ops.voip_cancel = ai313_wx_cancel;
+    ops.rtc_send_command = ai313_rtc_send_cmd;
+    xiaotai_live_set_cloud((xiaotai_cloud_service_session *)&g_cloud, &ops);
+    s_v3_voip_by_ref_calls = 0;
+    const xiaotai_cloud_service_contact mixed[] = {
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "device"},
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT, .id = "one", .name = "First"},
+        {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT, .id = "two", .name = "Second"},
+    };
+    const xiaotai_ui_snapshot_t book = commit_contacts(mixed, 3, 11);
+    if (ai) ai313_start_active_ai();
+    const xiaotai_ui_snapshot_t before = snap_now();
+    const xiaotai_ui_request_t req = make_req(XIAOTAI_UI_WECHAT_AUDIO_DIAL, book.contacts_generation);
+    xiaotai_err_t err = xiaotai_run(ai313_hold_owner_job, NULL);
+    assert(!err);
+    const bool held = xiaotai_signal_take(&g_ai313_owner_entered, 3000);
+    assert(held);
+    err = view_enqueue(&req, xiaotai_ui_post);
+    assert(!err);
+    if (reorder) {
+        const xiaotai_cloud_service_contact swapped[] = {mixed[0], mixed[2], mixed[1]};
+        const xiaotai_ui_snapshot_t after = commit_contacts(swapped, 3, 12);
+        assert(after.contacts_generation != book.contacts_generation);
+    }
+    xiaotai_signal_give(&g_ai313_owner_release);
+    settle();
+    const xiaotai_ui_snapshot_t now = snap_now();
+    assert(!g_cloud.last_dial_peer[0] && !g_ai313_wx_calls && !guide_shown());
+    if (reorder) {
+        assert(!s_v3_voip_by_ref_calls && now.call.state == XIAOTAI_UI_CALL_IDLE);
+        if (ai) check_ai_unchanged(before);
+        else assert(xiaotai_lease_idle());
+        return;
+    }
+    assert(now.ai.state == XIAOTAI_UI_SESSION_IDLE && now.call.state == XIAOTAI_UI_CALL_DIALING);
+    assert(now.call_is_wechat && !now.call.video && !now.call_video_dir);
+    assert(s_v3_voip_by_ref_calls == 1 && s_v3_last_wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_AUDIO);
+    assert(s_v3_last_wx_ref.opaque[0] == 11 && s_v3_last_wx_ref.opaque[1] == 1);
+    view_post(XIAOTAI_UI_HANGUP, now.call.generation);
+    assert(xiaotai_lease_idle());
 }
 
 static void test_ai_audio_queue(void)
 {
     assert(!xiaotai_signal_init(&g_ai313_owner_entered));
     assert(!xiaotai_signal_init(&g_ai313_owner_release));
+    check_first_wechat(false, false);
+    check_first_wechat(false, true);
+    check_first_wechat(true, false);
+    check_first_wechat(true, true);
     enum { REPLACE, OFFLINE, UNSUPPORTED, STOP, DRAIN };
     for (unsigned i = REPLACE; i <= DRAIN; ++i) {
         ai313_setup(true);

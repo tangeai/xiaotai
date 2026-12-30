@@ -32,6 +32,18 @@ void live_sess_publish_dial_failure(uint64_t gen)
 }
 
 #if CORE_ANY_CALL
+static void guide_if_empty_locked(uint8_t action, bool busy)
+{
+    /* A pending refresh can leave a previously empty snapshot visible.
+     * Neither that snapshot nor an incomplete result proves absence. */
+    if (action == XIAOTAI_UI_WECHAT_AUDIO_DIAL && !g_live.caps.screen_width &&
+        (busy || !live_snap_locked()->online || g_live.contacts_refresh ||
+         g_live.contact_identity.book != LIVE_BOOK_COMPLETE)) return;
+    g_live.guide = g_live.caps.screen_width ? XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM
+                                            : XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE;
+    live_publish_locked();
+}
+
 /* Both UI and voice dials reserve the same completion slot before publishing DIALING. */
 void live_sess_queue_dial_owner(live_ai_io_op_t *op, uint32_t timeout)
 {
@@ -98,9 +110,7 @@ void live_sess_continue_dial_with_lease_owner(uint64_t gen, uint64_t book_gen, u
     if (wechat) {
         const bool any_wechat = live_snap_locked()->wechat_count > 0U || g_live.has_wechat || g_live.wechat_entry_count > 0U;
         if (!any_wechat && index == 0U) {
-            g_live.guide = g_live.caps.screen_width ? XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM
-                                                    : XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE;
-            live_publish_locked();
+            guide_if_empty_locked(action, cancel_busy);
             live_lock_release();
             live_sess_lease_release_owner(&g_live.call.lease);
             return;
@@ -216,9 +226,7 @@ void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t actio
     if (wechat) {
         const bool any_wechat = live_snap_locked()->wechat_count > 0U || g_live.has_wechat || g_live.wechat_entry_count > 0U;
         if (!any_wechat && index == 0U) {
-            g_live.guide = g_live.caps.screen_width ? XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM
-                                                    : XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE;
-            live_publish_locked();
+            guide_if_empty_locked(action, cancel_busy);
             live_lock_release();
             return;
         }

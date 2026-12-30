@@ -19,9 +19,9 @@
     "key_timings": {"long_ms": 700, "double_window_ms": 320},
     "key_bindings": {
       "idle.main.short": "ai_start",
-      "idle.main.double": null,
+      "idle.main.double": "call_first_wechat",
       "ai.main.short": "ai_stop",
-      "ai.main.double": null,
+      "ai.main.double": "call_first_wechat",
       "ringing.main.short": "call_answer",
       "ringing.main.double": "call_reject",
       "in_call.main.short": "call_hangup",
