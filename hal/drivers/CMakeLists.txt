@@ -9,6 +9,7 @@ if(ESP_PLATFORM)
         SRCS "${dir}/esp-idf/i2c_bus.c" "${dir}/esp-idf/audio_es8311.c" "${dir}/../adapters/button_gpio.c"
              "${dir}/gt911/gt911.c"
              "${dir}/es7210/es7210.c"
+             "${dir}/wm8960/wm8960.c"
              "${dir}/pca9557/pca9557.c" "${dir}/es8311/es8311.c" "${dir}/st7789/st7789.c"
              "${dir}/st7701/st7701.c" "${dir}/../adapters/display_st7701.c"
              "${dir}/ft6336/ft6336.c"
@@ -49,6 +50,7 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_es8388 SOURCES es8388/tests/contract.c es8388/es8388.c INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_es8389 SOURCES es8389/tests/contract.c es8389/es8389.c LINK xiaotai_port)
     xiaotai_host_test(hal_es7210 SOURCES es7210/tests/contract.c es7210/es7210.c LINK xiaotai_port)
+    xiaotai_host_test(hal_wm8960 SOURCES wm8960/tests/contract.c wm8960/wm8960.c INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_gt911 SOURCES gt911/tests/contract.c gt911/gt911.c LINK xiaotai_port)
     xiaotai_host_test(hal_gc0308 SOURCES gc0308/tests/contract.c gc0308/gc0308.c LINK xiaotai_port)
     set(audio_sources esp-idf/audio_es8311.c es8311/es8311.c es7210/es7210.c)
