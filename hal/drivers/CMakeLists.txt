@@ -40,6 +40,7 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_st7789 SOURCES st7789/tests/contract.c st7789/st7789.c
                       pca9557/pca9557.c LINK xiaotai_port)
     xiaotai_host_test(hal_st7701 SOURCES st7701/tests/contract.c st7701/st7701.c LINK xiaotai_port)
+    xiaotai_host_test(hal_aw9523 SOURCES aw9523/tests/contract.c aw9523/aw9523.c LINK xiaotai_port)
     xiaotai_host_test(hal_pca9557 SOURCES pca9557/tests/contract.c pca9557/pca9557.c LINK xiaotai_port)
     xiaotai_host_test(hal_tca9554 SOURCES tca9554/tests/contract.c tca9554/tca9554.c LINK xiaotai_port)
     xiaotai_host_test(hal_es8311 SOURCES es8311/tests/contract.c es8311/es8311.c LINK xiaotai_port)
