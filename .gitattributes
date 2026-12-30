@@ -7,10 +7,13 @@ platforms/beken/third_party/tirtc/README.md text eol=lf
 platforms/beken/third_party/tirtc/include/**/*.h text eol=lf
 platforms/beken/third_party/tirtc/include/tirtc/tgtrp.h -text !eol
 platforms/beken/third_party/tirtc/lib/*.a binary
-# Preserve vendor SDK headers and their checksum identity after relocation.
-platforms/esp-idf/third_party/tirtc/esp32s3/include/**/*.h whitespace=-blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
-# Preserve supplied P4 SDK header bytes, including vendor CRLF endings.
-platforms/esp-idf/third_party/tirtc/esp32p4/**/include/**/*.h -text whitespace=-blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+# ESP-IDF SDK hashes cover the exact checkout bytes. tgtrp.h has mixed line endings.
+platforms/esp-idf/third_party/tirtc/**/manifest/*.env text eol=lf
+platforms/esp-idf/third_party/tirtc/**/*.md text eol=lf
+platforms/esp-idf/third_party/tirtc/**/SHA256SUMS.txt text eol=lf
+platforms/esp-idf/third_party/tirtc/**/include/**/*.h text eol=lf whitespace=-blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+platforms/esp-idf/third_party/tirtc/**/include/tirtc/tgtrp.h -text !eol
+platforms/esp-idf/third_party/tirtc/**/lib/*.a binary
 # Generated 3.0 config is compared byte for byte (tools/generate_3_0_config.py --check).
 firmware/**/generated/xiaotai_product_config.h text eol=lf
 firmware/**/generated/xiaotai_product_policy_gen.h text eol=lf
