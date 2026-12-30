@@ -28,10 +28,11 @@ lcd_box_t lcd_scale(const lcd_layout_t *layout, lcd_box_t logical)
 
 lcd_box_t lcd_face_box(const lcd_layout_t *layout, int32_t width, int32_t height, bool preview)
 {
-    /* A small square has more vertical space, not more room beside the
-     * phone shortcut. Centre the same 3:2 stage for both paint and hit. */
-    const int32_t stage = layout->width == layout->height && layout->width <= 480
-                              ? layout->width * 2 / 3 : layout->height;
+    /* Portrait and small square displays have extra height, not extra room
+     * beside the phone shortcut. Centre the same 3:2 stage for paint and hit. */
+    const bool fit_width = layout->width < layout->height ||
+                           (layout->width == layout->height && layout->width <= 480);
+    const int32_t stage = fit_width ? layout->width * 2 / 3 : layout->height;
     int32_t w = width * stage / (int32_t)XIAOTAI_THEME_LCD_LOGICAL_HEIGHT;
     int32_t h = height * stage / (int32_t)XIAOTAI_THEME_LCD_LOGICAL_HEIGHT;
     if (w > layout->width) {
