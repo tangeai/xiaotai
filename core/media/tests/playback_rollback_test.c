@@ -13,7 +13,7 @@
 
 static int mic_tag, speaker_tag;
 static unsigned mic_opens, mic_closes, mic_close_calls;
-static unsigned speaker_opens, speaker_closes, speaker_writes;
+static unsigned speaker_opens, speaker_closes, speaker_writes, speaker_close_calls;
 static unsigned enable_true_calls, enable_false_calls;
 static bool speaker_is_open, amp_is_on;
 static xiaotai_err_t enable_true_err, enable_false_err, speaker_close_err, mic_close_err, volume_err;
@@ -89,6 +89,7 @@ static xiaotai_err_t part_open(void *p)
         ++mic_opens;
         return XIAOTAI_OK;
     }
+    if (speaker_is_open) return XIAOTAI_ERR_INVALID_STATE;
     ++speaker_opens;
     speaker_is_open = true;
     amp_is_on = false;
@@ -103,6 +104,9 @@ static xiaotai_err_t part_close(void *p)
         ++mic_closes;
         return XIAOTAI_OK;
     }
+    assert(speaker_is_open);
+    ++speaker_close_calls;
+    if (speaker_close_err == XIAOTAI_ERR_BUSY) return XIAOTAI_ERR_BUSY;
     ++speaker_closes;
     speaker_is_open = false;
     amp_is_on = false;
@@ -562,6 +566,71 @@ static void test_stress_rounds(uint64_t *gen, uint64_t *disable_err_total, uint6
     }
 }
 
+static void test_busy_close(uint64_t *gen)
+{
+    const xiaotai_media_config_t cfg = {.capture = true, .decode_audio = true, .playback = true};
+    uint64_t g = ++(*gen);
+    reset_faults();
+    assert(xiaotai_media_prepare(g, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_start(g) == XIAOTAI_MEDIA_OK);
+
+    /* Stop gives up ownership. A still-busy retry must block the next open. */
+    unsigned calls = speaker_close_calls;
+    speaker_close_err = XIAOTAI_ERR_BUSY;
+    assert(xiaotai_media_stop(g, 0) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_stop(g, 0) == XIAOTAI_MEDIA_OK);
+    assert(speaker_is_open && !amp_is_on && speaker_close_calls == calls + 1);
+    g = ++(*gen);
+    assert(xiaotai_media_prepare(g, &cfg) == XIAOTAI_MEDIA_BUSY);
+    assert(speaker_is_open && speaker_close_calls == calls + 2);
+    reset_faults();
+    g = ++(*gen);
+    assert(xiaotai_media_prepare(g, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(!speaker_is_open && speaker_close_calls == calls + 3);
+
+    /* Start rollback can retry in PREPARED without another prepare. */
+    enable_true_err = XIAOTAI_ERR_TIMEOUT;
+    speaker_close_err = XIAOTAI_ERR_BUSY;
+    assert(xiaotai_media_start(g) == XIAOTAI_MEDIA_TIMEOUT);
+    enable_true_err = XIAOTAI_OK;
+    assert(xiaotai_media_start(g) == XIAOTAI_MEDIA_BUSY);
+    assert(speaker_is_open && speaker_close_calls == calls + 5);
+    reset_faults();
+    assert(xiaotai_media_start(g) == XIAOTAI_MEDIA_OK);
+    assert(speaker_close_calls == calls + 6 && amp_is_on);
+
+    /* A shared restart retains the old handle. Only this session may retry
+     * its close, and no stale pending close may survive the next stop. */
+    calls = speaker_close_calls;
+    speaker_close_err = XIAOTAI_ERR_BUSY;
+    assert(xiaotai_media_set_capture(g, true) == XIAOTAI_MEDIA_IO);
+    assert(speaker_is_open && !amp_is_on && speaker_close_calls == calls + 1);
+    reset_faults();
+    assert(xiaotai_media_set_capture(g, true) == XIAOTAI_MEDIA_OK);
+    assert(speaker_close_calls == calls + 2 && amp_is_on);
+    assert(xiaotai_media_stop(g, 0) == XIAOTAI_MEDIA_OK);
+    g = ++(*gen);
+    assert(xiaotai_media_prepare(g, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(speaker_close_calls == calls + 3);
+
+    /* Conversely, a failed enable on the replacement gives up ownership.
+     * Stopping the session must not consume or forget that pending close. */
+    assert(xiaotai_media_start(g) == XIAOTAI_MEDIA_OK);
+    calls = speaker_close_calls;
+    enable_true_err = XIAOTAI_ERR_TIMEOUT;
+    arm_speaker_close_err = XIAOTAI_ERR_BUSY;
+    assert(xiaotai_media_set_capture(g, true) == XIAOTAI_MEDIA_TIMEOUT);
+    assert(xiaotai_media_stop(g, 0) == XIAOTAI_MEDIA_IO);
+    assert(speaker_is_open && speaker_close_calls == calls + 2);
+    reset_faults();
+    g = ++(*gen);
+    assert(xiaotai_media_prepare(g, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(!speaker_is_open && speaker_close_calls == calls + 3);
+    assert(xiaotai_media_stop(g, 0) == XIAOTAI_MEDIA_OK);
+    assert(speaker_opens == speaker_closes && mic_opens == mic_closes);
+    flush_events();
+}
+
 int main(void)
 {
     assert(xiaotai_hal_init() == XIAOTAI_OK);
@@ -585,6 +654,7 @@ int main(void)
     test_reopen_enable_fail_rollback(&gen, &disable_err_total, &close_err_total);
     test_stop_cleanup_and_stats(&gen, &disable_err_total, &close_err_total);
     test_stress_rounds(&gen, &disable_err_total, &close_err_total);
+    test_busy_close(&gen);
 
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&sync_done);

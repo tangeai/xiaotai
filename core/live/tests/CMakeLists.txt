@@ -190,6 +190,10 @@ endif()
 
 xiaotai_host_test(live_call_sm SOURCES call_sm_test.c
     INCLUDE ../src INCLUDE_ONLY xiaotai_framework xiaotai_port)
+xiaotai_host_test(live_session_call SOURCES call_confirmation_test.c
+    INCLUDE ../src LINK xiaotai_desk xiaotai_hal TIMEOUT 15)
+target_link_options(live_session_call PRIVATE LINKER:--wrap=live_sess_enqueue_ai_io
+    LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_timer_start)
 xiaotai_host_test(live_room_sm SOURCES room_sm_test.c
     INCLUDE ../src INCLUDE_ONLY xiaotai_framework xiaotai_port)
 
