@@ -352,7 +352,8 @@ def main() -> int:
                 import generate_3_0_config as gen
 
                 _, resolved_product = gen.validate(root, board.manifest_path, root / override)
-                if resolved_product["id"] != override.parent.name:
+                # validate() checks repository products. Beken also keys external builds by directory.
+                if board.project_dir == board_registry.BEKEN_APP and resolved_product["id"] != override.parent.name:
                     raise ManifestError("--product directory must match the product ID")
             if effective_release and getattr(board, "project_dir", None) == board_registry.GENERIC_APP:
                 import build_3_0
@@ -401,11 +402,11 @@ def main() -> int:
                 or factory_updater is not None
                 or tirtc_arg is not None
                 or (linux and effective_release)
-                or (args.release and getattr(board, "project_dir", None) == board_registry.GENERIC_APP)
+                or (effective_release and getattr(board, "project_dir", None) == board_registry.GENERIC_APP)
             ):
                 command, cwd = print_build(
                     root, board, variant, override, out=out_dir, factory_updater=factory_updater,
-                    tirtc_dir=tirtc_arg, release=effective_release if linux else args.release,
+                    tirtc_dir=tirtc_arg, release=effective_release,
                 )
             else:
                 command, cwd = print_build(root, board, variant, override)
@@ -455,7 +456,7 @@ def main() -> int:
                     prepare_dependency_lock(cwd)
                     if tirtc_policy.prune_stale_tirtc_sdkconfig(cwd, tirtc_sdk):
                         print(f"refreshed stale sdkconfig for TiRTC in {cwd.relative_to(root)}")
-                child_env = build_environment(args.release)
+                child_env = build_environment(effective_release)
                 if is_esp:
                     child_env.pop("XIAOTAI_TIRTC_DIR", None)
                 if tirtc_warned and is_generic_esp:
