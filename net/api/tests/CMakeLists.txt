@@ -14,6 +14,18 @@ if(XIAOTAI_HOST_SANITIZE)
         set_tests_properties(net_cloud_hw_ctrl_contract_cpp${std} PROPERTIES LABELS xiaotai_api TIMEOUT 30)
     endforeach()
 
+    set(net_cloud_ai_sound_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
+        "-I${XIAOTAI_ROOT}/net/api/include" "-I${XIAOTAI_ROOT}/port/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cloud_ai_sound_contract_test.c")
+    add_test(NAME net_cloud_ai_sound_contract_c11
+             COMMAND ${CMAKE_C_COMPILER} -std=c11 ${net_cloud_ai_sound_contract_flags})
+    add_test(NAME net_cloud_ai_sound_contract_cpp17
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -x c++ ${net_cloud_ai_sound_contract_flags})
+    add_test(NAME net_cloud_ai_sound_contract_cpp20
+             COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -x c++ ${net_cloud_ai_sound_contract_flags})
+    set_tests_properties(net_cloud_ai_sound_contract_c11 net_cloud_ai_sound_contract_cpp17
+                         net_cloud_ai_sound_contract_cpp20 PROPERTIES LABELS "xiaotai_api" TIMEOUT 30)
+
     set(net_call_modes_contract_flags -pedantic-errors -Wall -Wextra -Werror -fsyntax-only
         "-I${XIAOTAI_ROOT}/net/api/include" "-I${XIAOTAI_ROOT}/port/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/call_modes_contract_test.c")
