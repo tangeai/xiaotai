@@ -3,6 +3,7 @@
 #include "internal.h"
 #include "wifi_worker_fake.h"
 #include "xiaotai/port/os.h"
+#undef NDEBUG
 #include <assert.h>
 #include <stdatomic.h>
 #include <string.h>
