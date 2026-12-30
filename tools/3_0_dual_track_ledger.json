@@ -19,7 +19,7 @@
       "core/cloud/assembly/live_start.c": "k_legacy_identity"
     },
     "introduced_for": "升级保留原设备身份",
-    "owner_issue": 314,
+    "owner_issue": 1165,
     "remove_when": "所有目标完成身份迁移并验证重启后绑定不变",
     "status": "active"
   },
@@ -43,7 +43,7 @@
       "core/cloud/assembly/live_start.c": "xiaotai_esp_app_start"
     },
     "introduced_for": "兼容原有启动装配",
-    "owner_issue": 314,
+    "owner_issue": 1165,
     "remove_when": "所有启动方改用 xiaotai_app_start",
     "status": "active"
   },
@@ -58,7 +58,7 @@
       "core/live/src/live_session_observe.c": "legacy_first"
     },
     "introduced_for": "兼容未提供不透明引用的联系人",
-    "owner_issue": 314,
+    "owner_issue": 1165,
     "remove_when": "所有来源均提供可拨号引用并通过首联系人回放",
     "status": "active"
   },
@@ -70,7 +70,7 @@
       "core/live/src/live_business.c": "legacy_fn"
     },
     "introduced_for": "兼容旧装配快照读取",
-    "owner_issue": 314,
+    "owner_issue": 1165,
     "remove_when": "全部装配方改用新快照接口",
     "status": "active"
   },
@@ -82,7 +82,7 @@
       "core/live/src/session_drain.c": "legacy_start"
     },
     "introduced_for": "未安装新控制口时沿用装配回调",
-    "owner_issue": 314,
+    "owner_issue": 1165,
     "remove_when": "启停均由新控制口接管且会话收尾回放通过",
     "status": "active"
   },
@@ -94,7 +94,7 @@
       "hal/src/live_display.c": "legacy_touch_sampler_task"
     },
     "introduced_for": "无独立触摸部件时沿用屏读取接口",
-    "owner_issue": 314,
+    "owner_issue": 1165,
     "remove_when": "全部触摸板切换独立采样并验证坐标旋转",
     "status": "active"
   },
@@ -106,7 +106,7 @@
       "app/status_panel/src/live_screen.c": "dispatch_main_key(screen, keys, acted)"
     },
     "introduced_for": "保留零初始化调用方的按键行为",
-    "owner_issue": 314,
+    "owner_issue": 1165,
     "remove_when": "所有调用方显式声明按键并通过手势回放",
     "status": "active"
   },
@@ -118,7 +118,7 @@
       "common/at/src/at_guarded_restart.c": "restart_direct_when_running"
     },
     "introduced_for": "兼容运行中直接重启配置",
-    "owner_issue": 314,
+    "owner_issue": 1165,
     "remove_when": "普通重启全部交给框架且旧配置无调用方",
     "status": "active"
   },
@@ -178,7 +178,7 @@
       "tools/firmware/board_registry.py": "LEGACY_BOARDS"
     },
     "introduced_for": "支持旧清单的独立工程",
-    "owner_issue": 314,
+    "owner_issue": 1165,
     "remove_when": "白名单清空且旧板已迁至通用工程",
     "status": "active"
   },
@@ -190,7 +190,7 @@
       "tools/generate_3_0_config.py": "LEGACY_TARGETS"
     },
     "introduced_for": "原清单组合保留已入库的生成格式",
-    "owner_issue": 314,
+    "owner_issue": 1165,
     "remove_when": "原目标均完成新格式迁移并通过生成一致性检查",
     "status": "active"
   },
@@ -203,7 +203,7 @@
       "tools/firmware/board_registry.py": "_validate_legacy_storage"
     },
     "introduced_for": "为升级目标生成旧存储配置",
-    "owner_issue": 314,
+    "owner_issue": 1165,
     "remove_when": "所有板移除旧存储迁移选项",
     "status": "active"
   },
@@ -215,7 +215,7 @@
       "tools/firmware/download_index.py": "_legacy_row_key"
     },
     "introduced_for": "保留历史发布的变体映射",
-    "owner_issue": 314,
+    "owner_issue": 1165,
     "remove_when": "历史发布均具备统一索引元数据并核验链接",
     "status": "active"
   }

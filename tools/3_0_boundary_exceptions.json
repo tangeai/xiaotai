@@ -2,7 +2,7 @@
   {
     "rule": "CR-05",
     "path": "boards/lckfb/esp32s3/",
-    "issue": 156,
+    "issue": 1165,
     "reason": "2.x 旧板级适配源码目录存量 CR-05（原厂 SDK/RTOS 头文件或旧板级实现），按目录按规则过渡登记",
     "remove_when": "完成 #156 迁入声明式 board.json 并删除该目录旧板级适配源码"
   },

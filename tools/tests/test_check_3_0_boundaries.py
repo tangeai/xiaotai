@@ -1374,7 +1374,7 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         cr01_only = [{
             "rule": "CR-01",
             "path": d,
-            "issue": 156,
+            "issue": 1165,
             "reason": "旧工程 CR-01",
             "remove_when": "迁入共享工程",
         }]
@@ -1396,7 +1396,7 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         dormant = [{
             "rule": "CR-01",
             "path": dormant_dir,
-            "issue": 156,
+            "issue": 1165,
             "reason": "休眠条目",
             "remove_when": "删除",
         }]
