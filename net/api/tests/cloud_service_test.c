@@ -5,6 +5,7 @@
 #include "xiaotai_mem_host.h"
 #include "xiaotai_mqtt_host.h"
 #include "xiaotai/port/os.h"
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -431,7 +432,9 @@ int main(int argc, char **argv)
     xiaotai_http_host_set_responder(respond, NULL, true);
     if (argc == 3 && !strcmp(argv[1], "extension")) {
         synced = true;
+        mem_audit_reset(true);
         cloud_extension_test(argv[2]);
+        atomic_store(&mem_audit_active, false);
         return 0;
     }
     if (argc == 2) {

@@ -9,7 +9,7 @@
 #else
 #include "cloud_signal.h"
 #endif
-#ifdef XIAOTAI_CLOUD_TIRTC
+#if XIAOTAI_CLOUD_TIRTC
 #include "xiaotai/rtc_tirtc.h"
 enum {
     CLOUD_RTC_VIDEO_POOL_SLOTS = 2U,
@@ -84,7 +84,7 @@ static bool req_state_cas(Run *r, int expected, int desired)
     return ok;
 }
 
-#ifdef XIAOTAI_CLOUD_TIRTC
+#if XIAOTAI_CLOUD_TIRTC
 static void backend_wake(void *ctx)
 {
     /* A no-progress poll may synchronously rearm itself. Only external
@@ -97,7 +97,7 @@ static void backend_wake(void *ctx)
 
 static xiaotai_rtc_backend_t backend(Run *r)
 {
-#ifdef XIAOTAI_CLOUD_TIRTC
+#if XIAOTAI_CLOUD_TIRTC
     /* The pool is lent by this generation through backend uninit. */
     return xiaotai_rtc_tirtc(
         &(xiaotai_rtc_tirtc_config_t){
@@ -162,47 +162,17 @@ static void complete(Run *r, Request *q, xiaotai_err_t result)
     xiaotai_signal_give(&r->control_done);
 }
 
-#if XIAOTAI_FEATURE_WECHAT
-static xiaotai_err_t wait_control(Run *r);
-xiaotai_err_t cloud_reject_invite(Session *s, const char *body, const char *token, uint8_t reason)
+static xiaotai_rtc_start_t start_options(Session *s)
 {
-#ifdef XIAOTAI_CLOUD_TIRTC
-    Run *r = s->rtc;
-    if (r && !run_is_done(r)) {
-        if (stopping(r) || run_phase_get(r) != CONNECTED) return XIAOTAI_ERR_BUSY;
-        Request *q = &r->control;
-        if (!req_state_cas(r, FREE, BUILDING)) return XIAOTAI_ERR_BUSY;
-        size_t n = strlen(body) + 1, k = strlen(token) + 1;
-        q->rejection = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, n + k);
-        if (!q->rejection) {
-            req_state_set(r, FREE);
-            return XIAOTAI_ERR_NO_MEM;
-        }
-        q->rejection_size = n + k;
-        memcpy(q->rejection, body, n);
-        memcpy(q->rejection + n, token, k);
-        q->op = REJECT_INVITE;
-        q->stream = reason;
-        q->deadline = after_ms(s->data->opts.http_ms);
-        req_state_set(r, QUEUED);
-        return wait_control(r);
-    }
-    if (!cloud_rtc_acquire()) return XIAOTAI_ERR_BUSY;
-    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&(xiaotai_rtc_tirtc_config_t){.wake = backend_wake});
-    int detail = 0;
-    xiaotai_err_t e = b.ops && b.ops->reject_service
-                          ? mapped(b.ops->reject_service(b.self, body, token, reason, &detail))
-                          : XIAOTAI_ERR_NOT_SUPPORTED;
-    cloud_rtc_release();
-    return e;
-#else
-    (void)s;
-    (void)body;
-    (void)token;
-    (void)reason;
-    return XIAOTAI_ERR_NOT_SUPPORTED;
-#endif
+    return (xiaotai_rtc_start_t){
+        .device_id = s->data->device, .device_secret = s->data->device_secret,
+        .endpoint = service(s, "tirtc"),
+        .client_id = s->data->rtc_client_id[0] ? s->data->rtc_client_id : NULL,
+        .links = 1};
 }
+
+#if XIAOTAI_FEATURE_WECHAT
+#include "cloud_voip_rtc.h"
 #endif
 
 #if XIAOTAI_FEATURE_ROOM
@@ -316,6 +286,9 @@ static xiaotai_err_t domain_control(Run *r, xiaotai_rtc_backend_t b, int *detail
 static void execute(Run *r, xiaotai_rtc_backend_t b)
 {
     Request *q = &r->control;
+#if XIAOTAI_FEATURE_WECHAT
+    if (collect_rejection(r)) return;
+#endif
     if (!req_state_cas(r, QUEUED, EXECUTING))
         return;
     const bool domain = q->op == DOMAIN;
@@ -327,8 +300,12 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
     else if (!left_ms(q->deadline))
         e = XIAOTAI_ERR_TIMEOUT;
 #if XIAOTAI_FEATURE_WECHAT
-    else if (q->op == REJECT_INVITE && b.ops->reject_service)
-        e = b.ops->reject_service(b.self, q->rejection, q->rejection + strlen(q->rejection) + 1, q->stream, &detail);
+    else if (q->op == REJECT_INVITE) {
+        e = submit_rejection(b, q->rejection, &r->reply);
+        if (e) complete(r, q, e);
+        else (void)collect_rejection(r);
+        return;
+    }
 #endif
     else if (caps && !(q->op == KEY ? caps->key_requests : q->op == VIDEO ? caps->video : caps->services))
         e = XIAOTAI_ERR_NOT_SUPPORTED;
@@ -653,7 +630,10 @@ static void call_signal(Run *r, const uint8_t *data, size_t size)
     (void)size;
 #endif
 #if XIAOTAI_FEATURE_WECHAT
-    if (r->invitation) publish_signal(r, signal);
+    if (r->invitation && r->voip_state != PEER_LEFT) {
+        r->voip_state = CONFIRMED;
+        publish_signal(r, signal);
+    }
 #endif
 }
 #endif
@@ -907,6 +887,11 @@ void cloud_rtc_notify(Run *r, xiaotai_rtc_conn_t conn, bool key, uint8_t stream,
 
 static void on_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
 {
+#if XIAOTAI_FEATURE_WECHAT
+    Run *run = ctx;
+    if (word == HANGUP_WORD && conn && conn == run->conn && run->invitation)
+        run->voip_state = PEER_LEFT;
+#endif
     if (word == XIAOTAI_HW_CTRL_CMD_ID) {
         hw_receive(ctx, conn, data, size);
         return;
@@ -950,6 +935,11 @@ static void seal(Run *r)
     run_bridge_set(r, BRIDGE_CLOSED);
     cloud_rtc_live_notify();
     cloud_rtc_frame_seal(r);
+#if XIAOTAI_FEATURE_WECHAT
+    /* A service callback can still be pending. Detach the waiter now,
+     * keep only the mailbox until stop/uninit has drained the callback. */
+    if (r->reply) complete(r, &r->control, XIAOTAI_ERR_INVALID_STATE);
+#endif
     /* Wait for a worker copying, revoking or collecting a command. No
      * transport operation can still be executing here on this owner. */
     for (;;) {
@@ -1164,7 +1154,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
 {
     int detail = 0;
     while (!stopping(r)) {
-        if (run_phase_get(r) == CONNECTED && !r->delivery_failed)
+        if (r->started && !r->delivery_failed)
             execute(r, b);
         unsigned progress = b.ops->poll ? b.ops->poll(b.self) : 0;
         disconnect_rejected(r, b);
@@ -1281,7 +1271,7 @@ static void owner(void *arg)
     /* Login owns this identity copy. Login replacement and session release
      * both require done, so the owner can borrow it without taking the gate. */
     Session *s = r->session;
-#if defined(XIAOTAI_CLOUD_TIRTC) && CLOUD_VIDEO
+#if XIAOTAI_CLOUD_TIRTC && CLOUD_VIDEO
     if (r->pool_frame_bytes)
         r->pool = xiaotai_mem_alloc(XIAOTAI_MEM_BULK,
                                     (size_t)CLOUD_RTC_VIDEO_POOL_SLOTS * r->pool_frame_bytes);
@@ -1292,11 +1282,7 @@ static void owner(void *arg)
     }
 #endif
     xiaotai_rtc_backend_t b = backend(r);
-    xiaotai_rtc_start_t options = {.device_id = s->data->device,
-                                   .device_secret = s->data->device_secret,
-                                   .endpoint = service(s, "tirtc"),
-                                   .client_id = s->data->rtc_client_id[0] ? s->data->rtc_client_id : NULL,
-                                   .links = 1};
+    const xiaotai_rtc_start_t options = start_options(s);
     xiaotai_rtc_upcalls_t up = {.ctx = r,
                                 .on_system = system_event,
                                 .on_connected = connected,
@@ -1332,6 +1318,9 @@ static void owner(void *arg)
         flush_early(r, true);
     }
     seal(r);
+#if XIAOTAI_FEATURE_WECHAT
+    if (!e) hangup_voip(r, b);
+#endif
     if (r->delivery_failed) r->result = XIAOTAI_FAIL;
     /* Never erase the command while the caller is pinning its access. */
     for (;;) {
@@ -1347,6 +1336,7 @@ static void owner(void *arg)
     emit(r, RTC(ENDED));
     if (!e) drain(r, b);
 #if XIAOTAI_FEATURE_WECHAT
+    if (r->reply) release_reply(r->reply);
     if (r->invitation) {
         signal_lock(s);
         Invitation *slots[] = {&s->data->signals.incoming, &s->data->signals.outgoing};
@@ -1417,12 +1407,14 @@ bool cloud_rtc_drain(Session *s)
     cloud_rtc_collect(s);
     if (!s->rtc)
         return true;
-    xiaotai_critical_enter(&s->rtc->lock);
-    s->rtc->cancel = true;
-    s->rtc->bridge_state = BRIDGE_CLOSED;
-    xiaotai_critical_exit(&s->rtc->lock);
+    Run *r = s->rtc;
+    xiaotai_critical_enter(&r->lock);
+    if (!r->cancel)
+        r->cancel = r->phase == CONNECTED && r->bridge_state == BRIDGE_BOUND ? CANCEL_CONNECTED : CANCEL_OTHER;
+    r->bridge_state = BRIDGE_CLOSED;
+    xiaotai_critical_exit(&r->lock);
     cloud_rtc_live_notify();
-    wake(s->rtc);
+    wake(r);
     return false;
 }
 
@@ -1442,7 +1434,7 @@ static xiaotai_err_t launch(Session *s, Mode mode, uint64_t generation)
     r->session = s;
     r->generation = generation;
     r->mode = mode;
-#if defined(XIAOTAI_CLOUD_TIRTC) && CLOUD_VIDEO
+#if XIAOTAI_CLOUD_TIRTC && CLOUD_VIDEO
     /* Snapshot under BUSINESS before publishing the run. A later profile
      * must not change the video storage borrowed by this owner. */
     const CloudNoVideo v = s->data->no_video;
@@ -1559,6 +1551,7 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
 #if XIAOTAI_FEATURE_WECHAT
         stale = s->voip_access_id && s->voip_access_id != s->data->signals.outgoing.id &&
                 s->voip_access_id != s->data->signals.incoming.id;
+        if (!stale) s->data->signals.rtc_invitation = s->voip_access_id;
 #endif
 #if XIAOTAI_FEATURE_ROOM
         stale = stale || (!s->device_access && *s->data->access_room &&
@@ -1628,6 +1621,6 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
 
 /* Linux, Beken and the terminal replays still enumerate only cloud_rtc.c.
  * The component and its host fixtures build the bridge separately. */
-#if defined(XIAOTAI_CLOUD_TIRTC) && !defined(XIAOTAI_RTC_SEPARATE_BRIDGE)
+#if XIAOTAI_CLOUD_TIRTC && !defined(XIAOTAI_RTC_SEPARATE_BRIDGE)
 #include "cloud_rtc_bridge.c"
 #endif

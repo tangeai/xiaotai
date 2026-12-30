@@ -167,7 +167,7 @@ static struct {
     unsigned admission; /* GATE_OPEN or GATE_STOPPED, plus producer pins for both rings */
     bool polling;
     unsigned run; /* owner only: a STOPPED upcall may release and restart inline */
-    bool inited, started, stopping;
+    bool inited, started, ready, stopping;
     size_t send_buffer_limit;
     xiaotai_rtc_tirtc_jitter_t jitter;
     int jitter_detail;
@@ -374,6 +374,8 @@ static bool accepts_work(void)
 {
     return !s.stopping && stack_open();
 }
+
+#include "rtc_tirtc_service.h"
 
 /* [TiRTC thread] Queues one callback; false (counted) when the ring is full. */
 static bool enqueue(const event_t *event, size_t size)
@@ -876,6 +878,7 @@ static void deliver(const event_t *e)
     const xiaotai_rtc_upcalls_t *up = &s.upcalls;
     switch (e->kind) {
     case EV_SYSTEM:
+        s.ready = true;
         if (up->on_system) up->on_system(up->ctx, XIAOTAI_RTC_SYSTEM_STARTED, 0);
         break;
     case EV_CONNECTED:
@@ -974,6 +977,7 @@ unsigned xiaotai_rtc_tirtc_poll(void)
     lock_ensure();
     if (!s.inited || s.polling || s.quarantined) return 0;
     s.polling = true;
+    finish_services(false);
     unsigned n = 0;
     event_t e;
     for (;;) {
@@ -1035,7 +1039,8 @@ unsigned xiaotai_rtc_tirtc_poll(void)
         s.admission = 0;
         xiaotai_critical_exit(&s.lock);
         whip_finish(0, "interrupted", 0);
-        s.started = s.stopping = s.polling = false;
+        finish_services(true);
+        s.ready = s.started = s.stopping = s.polling = false;
         ++s.delivered;
         /* Last operation: the session may synchronously uninit here. */
         if (s.upcalls.on_system) s.upcalls.on_system(s.upcalls.ctx, XIAOTAI_RTC_SYSTEM_STOPPED, 0);
@@ -1246,6 +1251,7 @@ static xiaotai_err_t op_stop(void *self, int *detail)
         *detail = code;
         return xiaotai_rtc_tirtc_err(code);
     }
+    finish_services(true);
     return XIAOTAI_OK;
 }
 
@@ -1257,6 +1263,8 @@ static void op_uninit(void *self)
      * when start was accepted but STARTED never arrived. Keep that task and
      * its context here until confirmation. A wake-driven owner keeps its
      * asynchronous drain and must not block a producer inside wake(). */
+    s.ready = false;
+    drain_services();
     if (s.started && s.config.wake) return;
     const unsigned run = s.run;
     while (s.started) {
@@ -1471,21 +1479,25 @@ static unsigned op_poll(void *self)
     return xiaotai_rtc_tirtc_poll();
 }
 
-static const xiaotai_rtc_backend_ops_t ops = {
-    .caps = op_caps,
-    .start = op_start,
-    .stop = op_stop,
-    .uninit = op_uninit,
-    .connect = op_connect,
-    .cancel = NULL,
-    .disconnect = op_disconnect,
-    .send = op_send,
-    .poll = op_poll,
-    .request_key = op_request_key,
-    .connect_service = op_connect_service,
-    .command = op_command,
-    .subscribe_audio = op_subscribe_audio,
-    .subscribe_video = op_subscribe_video,
+static const xiaotai_rtc_backend_v1_1_t ops = {
+    .base = {
+        .ops_version = {1, 1, sizeof(xiaotai_rtc_backend_v1_1_t)},
+        .caps = op_caps,
+        .start = op_start,
+        .stop = op_stop,
+        .uninit = op_uninit,
+        .connect = op_connect,
+        .cancel = NULL,
+        .disconnect = op_disconnect,
+        .send = op_send,
+        .poll = op_poll,
+        .request_key = op_request_key,
+        .connect_service = op_connect_service,
+        .command = op_command,
+        .subscribe_audio = op_subscribe_audio,
+        .subscribe_video = op_subscribe_video,
+    },
+    .service_request = op_service_request,
 };
 
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config)
@@ -1498,7 +1510,7 @@ xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *config
         s.terminal_caps.opus_16k_duplex = s.config.opus_16k;
 #endif
     }
-    return (xiaotai_rtc_backend_t){.ops = &ops, .self = &s};
+    return (xiaotai_rtc_backend_t){.ops = &ops.base, .self = &s};
 }
 
 void xiaotai_rtc_tirtc_stats(xiaotai_rtc_tirtc_stats_t *out)

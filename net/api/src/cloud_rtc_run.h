@@ -54,7 +54,7 @@ typedef struct {
     size_t size;
 } Lane;
 
-enum { CALL_WORD = 0x2000, PULL_WORD = 0x1105, ROOM_WORD = 0x2200 };
+enum { CALL_WORD = 0x2000, HANGUP_WORD = 0x2001, PULL_WORD = 0x1105, ROOM_WORD = 0x2200 };
 
 typedef struct HwDelivery {
     struct HwDelivery *next;
@@ -96,12 +96,17 @@ typedef struct CloudRtc {
     xiaotai_signal_t wake, control_done, pins_drained;
     xiaotai_critical_t lock;
     bool owner_ready;
-    bool cancel, done;
+    enum { NOT_CANCELLED, CANCEL_OTHER, CANCEL_CONNECTED } cancel;
+    bool done;
     xiaotai_rtc_end_t end_reason;
     int phase;
     /* Published together by WRITING -> PENDING. */
     bool device;
     uint64_t invitation, invitation_epoch;
+#if XIAOTAI_FEATURE_WECHAT
+    struct RejectReply *reply; /* RTC owner through callback completion or backend uninit */
+    enum { UNCONFIRMED, CONFIRMED, PEER_LEFT } voip_state;
+#endif
     Request control;
     HwQueue hw_acks; /* framework owner -> RTC owner, under lock */
     int bridge_state;
