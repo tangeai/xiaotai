@@ -19,7 +19,7 @@ typedef struct {
 
 typedef struct {
     uint32_t address;
-    uint32_t outputs, levels; // P0 in low byte, P1 in high byte
+    uint32_t outputs, levels; // P0 low byte, P1 high; levels must be a subset of outputs
     bool push_pull_p0;
 } aw9523_config_t;
 
@@ -32,5 +32,6 @@ typedef struct {
 extern const aw9523_driver_t aw9523_driver;
 // One bank per call. Reads sample pins (clears pending interrupt on bank).
 int aw9523_read(aw9523_t *, uint32_t bank, uint8_t *pins, uint32_t transfer_ms);
+// Masked input pins update only the output latch; direction is unchanged.
 int aw9523_write(aw9523_t *, uint32_t bank, uint32_t mask, uint32_t levels, uint32_t transfer_ms);
 int aw9523_close(aw9523_t *);

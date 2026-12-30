@@ -29,18 +29,35 @@ static int configure(aw9523_t *d, const aw9523_config_t *cfg, uint32_t ms)
         e = transfer(d, regs[i], 0, &old[i], ms);
         if (e) return e;
     }
-    const uint8_t values[] = {
-        cfg->levels, cfg->levels >> 8,
-        (old[2] & ~PUSH_PULL) | (cfg->push_pull_p0 ? PUSH_PULL : 0),
-        ~cfg->outputs, ~cfg->outputs >> 8, 0xff, 0xff
-    };
-    for (size_t i = 0; i < sizeof(regs); ++i) {
-        e = transfer(d, regs[i], values[i], NULL, ms);
+    const uint8_t dir[] = {(uint8_t)~cfg->outputs, (uint8_t)(~cfg->outputs >> 8)};
+    const uint8_t ctrl = (uint8_t)((old[2] & ~0x10u) | (cfg->push_pull_p0 ? PUSH_PULL : 0));
+    const bool release_p0 = (old[2] & PUSH_PULL) && !cfg->push_pull_p0;
+    // Record each intermediate direction: reversing the same steps releases
+    // new outputs before restoring latches, then enables the old outputs last.
+    struct step { uint8_t reg, value, restore; } steps[9];
+    size_t n = 0;
+    for (unsigned b = 0; b < 2; ++b) {
+        uint8_t safe = (uint8_t)(old[3 + b] | dir[b]);
+        if (safe != old[3 + b])
+            steps[n++] = (struct step){(uint8_t)(DIR + b), safe, old[3 + b]};
+        old[3 + b] = safe;
+    }
+    struct step control = {CTRL, ctrl, old[2]};
+    if (release_p0) steps[n++] = control;
+    steps[n++] = (struct step){OUT, (uint8_t)cfg->levels, old[0]};
+    steps[n++] = (struct step){OUT + 1, (uint8_t)(cfg->levels >> 8), old[1]};
+    if (!release_p0) steps[n++] = control;
+    steps[n++] = (struct step){DIR, dir[0], old[3]};
+    steps[n++] = (struct step){DIR + 1, dir[1], old[4]};
+    steps[n++] = (struct step){MODE, 0xff, old[5]};
+    steps[n++] = (struct step){MODE + 1, 0xff, old[6]};
+    for (size_t i = 0; i < n; ++i) {
+        e = transfer(d, steps[i].reg, steps[i].value, NULL, ms);
         if (e) {
-            // Even the failed transaction may have reached the latch.
-            // Keep the first error and try every restore despite later NACKs.
+            // A failed write may have latched. Stop on a second fault:
+            // later steps depend on the preceding restore being confirmed.
             for (size_t j = i + 1; j > 0; --j)
-                (void)transfer(d, regs[j - 1], old[j - 1], NULL, ms);
+                if (transfer(d, steps[j - 1].reg, steps[j - 1].restore, NULL, ms)) break;
             return e;
         }
     }
@@ -51,7 +68,7 @@ static int initialize(aw9523_t *d, xiaotai_chip_query_t query, xiaotai_i2c_t *bu
                       const aw9523_config_t *cfg, uint32_t ms)
 {
     if (!d || !query || !bus || !cfg || cfg->address < 0x58 || cfg->address > 0x5b ||
-        cfg->levels > UINT16_MAX || cfg->outputs > UINT16_MAX) return XIAOTAI_ERR_INVALID_ARG;
+        cfg->outputs > UINT16_MAX || (cfg->levels & ~cfg->outputs)) return XIAOTAI_ERR_INVALID_ARG;
     if (atomic_exchange(&d->busy, true)) return XIAOTAI_ERR_BUSY;
     if (d->bus) return finish(d, XIAOTAI_ERR_BUSY);
     const xiaotai_chip_cap_t *c = query(XIAOTAI_CHIP_I2C);
@@ -79,7 +96,7 @@ int aw9523_read(aw9523_t *d, uint32_t bank, uint8_t *pins, uint32_t ms)
     if (atomic_exchange(&d->busy, true)) return XIAOTAI_ERR_BUSY;
     if (!d->bus) return finish(d, XIAOTAI_ERR_INVALID_STATE);
     uint8_t value;
-    int e = transfer(d, bank, 0, &value, ms);
+    int e = transfer(d, (uint8_t)bank, 0, &value, ms);
     if (!e) *pins = value;
     return finish(d, e);
 }
@@ -92,8 +109,9 @@ int aw9523_write(aw9523_t *d, uint32_t bank, uint32_t mask, uint32_t levels, uin
     if (!d->bus) return finish(d, XIAOTAI_ERR_INVALID_STATE);
     // A previous failed write may have latched. Never merge with a cached byte.
     uint8_t old = 0;
-    int e = mask == UINT8_MAX ? 0 : transfer(d, OUT + bank, 0, &old, ms);
-    if (!e) e = transfer(d, OUT + bank, (old & ~mask) | levels, NULL, ms);
+    uint8_t reg = (uint8_t)(OUT + bank);
+    int e = mask == UINT8_MAX ? 0 : transfer(d, reg, 0, &old, ms);
+    if (!e) e = transfer(d, reg, (uint8_t)((old & ~mask) | levels), NULL, ms);
     return finish(d, e);
 }
 
