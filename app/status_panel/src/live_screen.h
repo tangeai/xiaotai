@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../../ui_core/transient_notice.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/ui_live.h"
 #include "xiaotai/ui_contract.h"
@@ -76,6 +77,9 @@ typedef struct {
     xiaotai_live_screen_view_t shown;
     xiaotai_live_screen_view_t pending_view;
     xiaotai_ui_snapshot_t last_snapshot;
+#if XIAOTAI_FEATURE_AI_TALK
+    ui_transient_notice_t ai_notice;
+#endif
     uint32_t draws, presents, failures;
 } xiaotai_live_screen_t;
 

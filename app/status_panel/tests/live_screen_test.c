@@ -2163,6 +2163,63 @@ static void test_answered_call_hangs_up_by_key(void)
     xiaotai_live_ui_reset();
 }
 
+static void test_start_notice(void)
+{
+    static xiaotai_live_screen_t screen;
+    call_install(&screen, W, H, 0);
+    g_snap = (xiaotai_ui_snapshot_t){.binding.state = XIAOTAI_UI_BOUND, .resident = 1,
+        .actions = UINT64_MAX, .ai_start_error = XIAOTAI_UI_AI_START_ERROR_TIMEOUT, .ai_start_error_seq = 254};
+    const char *first = screen.shown.lines[0].text;
+    assert(!xiaotai_live_screen_draw(&screen, NULL) && !strcmp(first, "BOUND"));
+    g_now_us = ((int64_t)UINT32_MAX - 2000) * 1000;
+    g_snap.ai_start_error_seq = 255;
+    g_snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_NO_MEMORY;
+    assert(!xiaotai_live_screen_draw(&screen, NULL) && !strcmp(first, "AI FAILED"));
+    assert(!strcmp(screen.shown.lines[1].text, "LOW MEMORY"));
+    advance_ms(3999);
+    bool painted;
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && !painted && !strcmp(first, "AI FAILED"));
+    advance_ms(1);
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && painted && !strcmp(first, "BOUND"));
+    assert(!xiaotai_live_screen_draw(&screen, &painted) && !painted);
+    g_snap.ai_start_error_seq = 1;
+    assert(!xiaotai_live_screen_draw(&screen, NULL) && !strcmp(first, "AI FAILED"));
+    assert(call_poll(&screen, (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED}) == 1);
+    assert(call_sent(XIAOTAI_UI_AI_START, 0));
+    assert(!xiaotai_live_screen_draw(&screen, NULL) && !strcmp(first, "BOUND"));
+    ++g_snap.ai_start_error_seq;
+    assert(!xiaotai_live_screen_draw(&screen, NULL) && !strcmp(first, "AI FAILED"));
+    g_snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_NONE;
+    assert(!xiaotai_live_screen_draw(&screen, NULL) && !strcmp(first, "BOUND"));
+    ++g_snap.ai_start_error_seq;
+    g_snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_OFFLINE;
+    assert(!xiaotai_live_screen_draw(&screen, NULL) && !strcmp(screen.shown.lines[1].text, "OFFLINE"));
+    g_snap.call = (xiaotai_ui_call_t){.state = XIAOTAI_UI_CALL_RINGING, .ringing = 1, .generation = 99};
+    assert(!xiaotai_live_screen_draw(&screen, NULL) && !strcmp(first, "INCOMING CALL"));
+    assert(!xiaotai_live_screen_key(&screen) && call_sent(XIAOTAI_UI_ANSWER, 99));
+    g_snap.call = (xiaotai_ui_call_t){0};
+    assert(!xiaotai_live_screen_draw(&screen, NULL) && !strcmp(first, "BOUND"));
+    static const struct {
+        uint8_t reason;
+        const char *text;
+    } cases[] = {
+        {XIAOTAI_UI_AI_START_ERROR_CONNECT, "NO LINK"},
+        {XIAOTAI_UI_AI_START_ERROR_TIMEOUT, "TIMEOUT"},
+        {XIAOTAI_UI_AI_START_ERROR_MEDIA, "AUDIO FAIL"},
+        {XIAOTAI_UI_AI_START_ERROR_RESOURCE, "BUSY"},
+        {XIAOTAI_UI_AI_START_ERROR_OTHER, "TRY AGAIN"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        ++g_snap.ai_start_error_seq;
+        g_snap.ai_start_error = cases[i].reason;
+        assert(!xiaotai_live_screen_draw(&screen, NULL));
+        assert(!strcmp(screen.shown.lines[1].text, cases[i].text));
+    }
+    assert(!call_poll(&screen, (xiaotai_live_input_t){.down = true}));
+    assert(!xiaotai_live_screen_draw(&screen, NULL) && !strcmp(first, "BOUND"));
+    xiaotai_live_ui_reset();
+}
+
 static void test_answered_call_on_small_display(void)
 {
     static xiaotai_live_screen_t screen;
@@ -2434,6 +2491,7 @@ static void test_title_width(void)
 
 int main(void)
 {
+    test_start_notice();
     test_idle_main_double_click();
     /* The remaining replays require the full product feature set. */
     if (!XIAOTAI_FEATURE_WECHAT || !XIAOTAI_FEATURE_ROOM) return 0;

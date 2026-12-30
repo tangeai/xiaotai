@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "../../ui_core/transient_notice.h"
 #include "companion_actions.h"
 #include "companion_modes.h"
 #include "companion_ota.h"
@@ -210,6 +211,9 @@ typedef struct {
     /* Latest snapshot + revision-gated on-demand subview caches (owner-only). */
     xiaotai_ui_snapshot_t snap;
     bool has_snap;
+#if XIAOTAI_FEATURE_AI_TALK
+    ui_transient_notice_t ai_notice;
+#endif
 
     xiaotai_ui_settings_view_t settings_cache;
     uint64_t settings_rev;
@@ -252,6 +256,12 @@ typedef struct {
 } companion_ui_state_t;
 
 companion_ui_state_t *companion_ui_state(void);
+
+#if XIAOTAI_FEATURE_AI_TALK
+#define COMP_AI_NOTICE_ID "ai.start.error"
+void companion_update_ai_notice(companion_ui_state_t *st, uint32_t now);
+void companion_dismiss_ai_notice(companion_ui_state_t *st);
+#endif
 
 /* Keep the guard through asynchronous teardown, but never block a new caller. */
 static inline bool companion_guard_touch(const companion_ui_state_t *st, uint32_t now)

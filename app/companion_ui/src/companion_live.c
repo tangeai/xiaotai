@@ -2,6 +2,7 @@
 #include <string.h>
 #include "companion_ui_internal.h"
 #include "companion_video.h"
+#include "../../ui_themes/ai_start_notice.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/log.h"
@@ -219,6 +220,60 @@ void companion_live_sync(const xiaotai_ui_snapshot_t *s)
 #endif
 }
 
+#if XIAOTAI_FEATURE_AI_TALK
+static const char *ai_start_text(uint8_t reason)
+{
+    switch (reason) {
+    case XIAOTAI_UI_AI_START_ERROR_NO_MEMORY: return "内存不足，AI 启动失败";
+    case XIAOTAI_UI_AI_START_ERROR_CONNECT: return "AI 连接失败，请重试";
+    case XIAOTAI_UI_AI_START_ERROR_TIMEOUT: return "AI 启动超时，请重试";
+    case XIAOTAI_UI_AI_START_ERROR_MEDIA: return "音频启动失败，请重试";
+    case XIAOTAI_UI_AI_START_ERROR_RESOURCE: return "音视频繁忙，请稍后重试";
+    case XIAOTAI_UI_AI_START_ERROR_OFFLINE: return "设备未联网，请检查网络";
+    case XIAOTAI_UI_AI_START_ERROR_NONE: return "";
+    case XIAOTAI_UI_AI_START_ERROR_OTHER:
+    default: return "AI 启动失败，请重试";
+    }
+}
+
+static void hide_ai_toast(const companion_ui_state_t *st)
+{
+    xiaotai_view_show(&(xiaotai_view_t){
+        .kind = XIAOTAI_VIEW_NOTICE, .layer = XIAOTAI_LAYER_TOAST, .display = st->cfg.display,
+        .id = COMP_AI_NOTICE_ID, .flags = XIAOTAI_VIEW_DISMISS,
+    });
+}
+
+void companion_dismiss_ai_notice(companion_ui_state_t *st)
+{
+    if (!st->ai_notice.reason) return;
+    ui_notice_dismiss(&st->ai_notice);
+    hide_ai_toast(st);
+}
+
+void companion_update_ai_notice(companion_ui_state_t *st, uint32_t now)
+{
+    ui_transient_notice_t *notice = &st->ai_notice;
+    const bool visible = notice->reason != 0;
+    bool home = st->active_page == XIAOTAI_COMPANION_PAGE_HOME && !st->overlay_id[0];
+    if (home && (visible || (st->snap.ai_start_error && notice->seq != st->snap.ai_start_error_seq))) {
+        xiaotai_ui_ota_snapshot_t ota;
+        if (companion_ota_read(&ota) && ota.stage >= XIAOTAI_UI_OTA_PREPARING && ota.stage <= XIAOTAI_UI_OTA_TRIAL)
+            home = false;
+    }
+    if (ai_start_notice_update(notice, &st->snap, home, now)) {
+        const bool eyes = !live.touch && live.display.width == 320 && live.display.height == 160;
+        const char *text = eyes ? ai_start_short_text(notice->reason) : ai_start_text(notice->reason);
+        xiaotai_view_show(&(xiaotai_view_t){
+            .kind = XIAOTAI_VIEW_NOTICE, .layer = XIAOTAI_LAYER_TOAST, .display = st->cfg.display,
+            .id = COMP_AI_NOTICE_ID, .text = text, .duration_ms = AI_START_NOTICE_MS,
+        });
+    } else if (visible && !notice->reason) {
+        hide_ai_toast(st);
+    }
+}
+#endif
+
 void companion_live_foreground(bool active)
 {
     live.foreground = active;
@@ -264,6 +319,9 @@ static void publish_touch(const xiaotai_live_input_t *input, bool failed)
         atomic_store(&cancel_touch, true);
         return;
     }
+#if XIAOTAI_FEATURE_AI_TALK
+    if (input->down && !live.last_sent.pressed) companion_dismiss_ai_notice(companion_ui_state());
+#endif
     if (ignore_touch(input)) return;
     if (live.last_sent.pressed == input->down &&
         (!input->down || (live.last_sent.x == input->x && live.last_sent.y == input->y))) return;
@@ -286,13 +344,18 @@ static void tick(void *ctx)
         return;
     }
     xiaotai_ui_snapshot_t s = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(s)};
-    const companion_ui_state_t *ui = companion_ui_state();
+    companion_ui_state_t *ui = companion_ui_state();
     xiaotai_ui_ota_snapshot_t ota;
     const bool ota_changed = ui->active_page == XIAOTAI_COMPANION_PAGE_MENU && ui->menu == MENU_ABOUT &&
                              companion_ota_read(&ota) && ota.revision != ui->ota_revision;
     const bool valid = xiaotai_ui_snapshot(&s) == XIAOTAI_OK;
     const bool changed = ota_changed || (valid && s.revision != live.revision);
     const bool synced = changed && xiaotai_companion_ui_sync() == XIAOTAI_OK;
+#if XIAOTAI_FEATURE_AI_TALK
+    /* OTA progress and the notice deadline are independent of the hot revision. */
+    if (!synced && ui->ai_notice.reason)
+        companion_update_ai_notice(ui, (uint32_t)(xiaotai_time_us() / 1000));
+#endif
     if (valid && !changed) companion_retry_contacts();
     if (!live.display.poll) {
         if (!synced) companion_retry_listen();

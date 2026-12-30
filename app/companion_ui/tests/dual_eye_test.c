@@ -10,6 +10,7 @@
 #include "xiaotai/ui_live.h"
 #include "xiaotai/ui_theme.h"
 #include "xiaotai_mem_host.h"
+#undef NDEBUG
 #include <assert.h>
 #include <string.h>
 
@@ -488,11 +489,20 @@ static void replay(bool no_touch, const xiaotai_companion_ui_config_t *config)
     assert(project("home") != home);
     snap.online = true;
     assert(project("home") == home);
+    snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_NO_MEMORY;
+    snap.ai_start_error_seq = 255;
+    const uint32_t memory = project("home");
+    assert(memory != home && project("home") == memory);
+    snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_TIMEOUT;
+    snap.ai_start_error_seq = 1;
+    const uint32_t timeout = project("home");
+    assert(timeout != home && timeout != memory);
     key(XIAOTAI_LIVE_KEY_VOL_UP_PRESSED, XIAOTAI_LIVE_KEY_VOL_UP_RELEASED, XIAOTAI_UI_SETTING_SET);
     assert(last.value == 60);
     key(XIAOTAI_LIVE_KEY_VOL_DOWN_PRESSED, XIAOTAI_LIVE_KEY_VOL_DOWN_RELEASED, XIAOTAI_UI_SETTING_SET);
-    assert(last.value == 40);
+    assert(last.value == 40 && frame() == timeout);
     key(XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED, XIAOTAI_UI_AI_START);
+    assert(frame() == home && project("home") == home);
     snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
     snap.ai.generation = 1;
     const uint32_t listening = animated(XIAOTAI_UI_AI_LISTENING);

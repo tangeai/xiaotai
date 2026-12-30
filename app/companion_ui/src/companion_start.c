@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "companion_ui_internal.h"
+#include "../../ui_themes/ai_start_notice.h"
 #include "xiaotai/ui.h"
 #include "xiaotai/ui_live.h"
 #include "xiaotai/ui_theme.h"
@@ -78,6 +79,14 @@ static void render_eyes(void *state, const xiaotai_ui_scene_t *scene)
     if (!state || !scene) return;
     xiaotai_ui_scene_t adapted = *scene;
     xiaotai_view_t *v = adapted.overlay.present ? &adapted.overlay.view : &adapted.page.view;
+#if XIAOTAI_FEATURE_AI_TALK
+    /* Adapt just this frame. The theme copies both labels into its bounded pair. */
+    if (!adapted.overlay.present && v->kind == XIAOTAI_VIEW_HOME && scene->toast.present &&
+        scene->toast.view.id && !strcmp(scene->toast.view.id, COMP_AI_NOTICE_ID)) {
+        *v = scene->toast.view;
+        v->title = AI_START_NOTICE_TITLE;
+    }
+#endif
     const dual_eye_labels_t labels = eye_labels(v);
     if (labels.left) v->title = labels.left;
     if (labels.right) v->text = labels.right;

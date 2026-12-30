@@ -955,6 +955,9 @@ static void on_intent(const xiaotai_args_t *args, void *ctx)
 {
     if (!ctx) return;
     companion_ui_state_t *st = &s_state;
+#if XIAOTAI_FEATURE_AI_TALK
+    companion_dismiss_ai_notice(st);
+#endif
     const char *n = (const char *)ctx;
     const xiaotai_args_t empty_args = {0};
     const xiaotai_args_t *a = args ? args : &empty_args;
@@ -1204,6 +1207,12 @@ static xiaotai_err_t companion_app_init(void)
 static void companion_app_foreground(bool foreground)
 {
     companion_live_foreground(foreground);
+#if XIAOTAI_FEATURE_AI_TALK
+    if (!foreground) {
+        companion_dismiss_ai_notice(&s_state);
+        s_state.ai_notice.seeded = false;
+    }
+#endif
     if (foreground) {
         (void)xiaotai_companion_ui_sync();
     } else {
@@ -1453,8 +1462,12 @@ xiaotai_err_t xiaotai_companion_ui_sync(void)
 #if XIAOTAI_FEATURE_ROOM
     (void)update_ptt(st);
 #endif
-    update_end_guard(st, (uint32_t)(xiaotai_time_us() / 1000));
+    const uint32_t now = (uint32_t)(xiaotai_time_us() / 1000);
+    update_end_guard(st, now);
     project_current_state(st);
+#if XIAOTAI_FEATURE_AI_TALK
+    companion_update_ai_notice(st, now);
+#endif
     return XIAOTAI_OK;
 }
 
@@ -1498,6 +1511,10 @@ xiaotai_err_t xiaotai_companion_ui_poll_keys(uint32_t raw_keys, uint32_t now_ms,
         .version = XIAOTAI_UI_CONTRACT_VERSION,
         .size = (uint16_t)sizeof(snap),
     };
+#if XIAOTAI_FEATURE_AI_TALK
+    if ((st->cfg.declared_keys & XIAOTAI_LIVE_KEY_CAP_MAIN) && (raw_keys & XIAOTAI_LIVE_KEY_PRESSED))
+        companion_dismiss_ai_notice(st);
+#endif
     const xiaotai_err_t serr = companion_snapshot(&snap);
     if (serr == XIAOTAI_ERR_BUSY) {
         const uint32_t filtered = xiaotai_key_gesture_filter_keys(st->cfg.declared_keys, raw_keys);
@@ -1511,10 +1528,19 @@ xiaotai_err_t xiaotai_companion_ui_poll_keys(uint32_t raw_keys, uint32_t now_ms,
     }
     if (serr != XIAOTAI_OK) return serr;
 
-    if (accept_snapshot(st, &snap)) {
+    bool refresh = accept_snapshot(st, &snap);
+#if XIAOTAI_FEATURE_AI_TALK
+    /* A key poll can be the first reader of a new failure or a cleared sequence. */
+    refresh |= st->ai_notice.seq != snap.ai_start_error_seq;
+#endif
+    if (refresh) {
         companion_live_sync(&snap);
         project_current_state(st);
     }
+#if XIAOTAI_FEATURE_AI_TALK
+    if (refresh || !st->ai_notice.seeded || (st->ai_notice.reason && !snap.ai_start_error))
+        companion_update_ai_notice(st, (uint32_t)(xiaotai_time_us() / 1000));
+#endif
 
     const xiaotai_key_ctx_t ctx = key_ctx_from_snapshot(&snap);
     size_t dispatched = 0;
