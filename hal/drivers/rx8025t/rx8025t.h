@@ -2,7 +2,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
-#include <stdatomic.h>
+#include "xiaotai/port/atomic.h"
 #include "xiaotai/port/i2c.h"
 
 // Private, task only. Zero initialize once. Borrow the bus and exclusive
