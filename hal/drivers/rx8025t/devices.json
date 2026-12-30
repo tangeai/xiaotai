@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "rx8025t": {
+      "role": "rtc",
+      "models": ["RX8025T"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": [],
+      "optional_parameters": [],
+      "capabilities": ["calendar", "voltage_detection"],
+      "sdk_components": [],
+      "targets": ["host"]
+    }
+  }
+}
