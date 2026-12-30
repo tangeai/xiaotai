@@ -55,6 +55,7 @@ if(XIAOTAI_HOST_TESTS)
         add_test(NAME hal_display_ssd1306_retained COMMAND hal_display_ssd1306_idf retain)
         set_tests_properties(hal_display_ssd1306_retained PROPERTIES TIMEOUT 10 LABELS drivers)
     endif()
+    xiaotai_host_test(hal_gc2145 SOURCES gc2145/tests/contract.c gc2145/gc2145.c INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_camera_dvp SOURCES tests/camera_dvp_test.c camera/esp-idf/camera_dvp.c
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include camera/include assembly)
     xiaotai_host_test(hal_camera_unavailable SOURCES tests/camera_unavailable_test.c
