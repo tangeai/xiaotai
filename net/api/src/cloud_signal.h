@@ -36,7 +36,7 @@ static xiaotai_err_t reserve_request(Requests *set, uint32_t id)
 }
 #endif
 
-#if XIAOTAI_FEATURE_ROOM || CLOUD_DEVICE_CALL
+#if CLOUD_DEVICE_CALL
 static bool read_room(const xiaotai_json_doc_t *doc, int index, char room[64])
 {
     size_t n;
