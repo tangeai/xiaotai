@@ -4,6 +4,8 @@
  * test fire the SDK's callbacks as if from its threads. */
 #include "fake_tirtc.h"
 
+#undef NDEBUG
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -127,6 +129,21 @@ int TiRtcStop(void)
     fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
 #endif
     return 0;
+}
+
+int TiRtcServiceRequest(const char *path, const char *json, const char *token,
+                        void (*cb)(const char *, void *), void *ctx)
+{
+    assert(cb && path && *path);
+    fake_tirtc.get = !json;
+    fake_tirtc.device_auth = !token;
+    snprintf(fake_tirtc.path, sizeof fake_tirtc.path, "%s", path);
+    snprintf(fake_tirtc.body, sizeof fake_tirtc.body, "%s", json ? json : "");
+    snprintf(fake_tirtc.token, sizeof fake_tirtc.token, "%s", token ? token : "");
+    fake_tirtc.reply = cb;
+    fake_tirtc.reply_ctx = ctx;
+    if (fake_tirtc.inline_body) cb(fake_tirtc.inline_body, ctx);
+    return fake_tirtc.request_result;
 }
 
 int TiRtcConnect(const char *remote_id, const char *token, TIRTCCONNECTCALLBACK cb, void *user_data)

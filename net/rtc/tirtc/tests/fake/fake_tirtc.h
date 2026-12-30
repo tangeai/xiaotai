@@ -22,6 +22,12 @@ typedef struct {
     /* Services: TiRtcWhipConnect, TiRtcSendCommand, TiRtc(Un)SubscribeAudio. */
     int whip_result, command_result, subscribe_result;
     char service[64];
+    int request_result;
+    const char *inline_body;
+    void (*reply)(const char *, void *);
+    void *reply_ctx;
+    int get, device_auth;
+    char path[64], body[64], token[64];
     unsigned commands, subscribes;
     uint32_t command_word;
     uint8_t command_data[64];

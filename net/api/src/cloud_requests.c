@@ -824,8 +824,6 @@ xiaotai_cloud_service_peer_match xiaotai_cloud_service_match_peer(
 }
 
 #if XIAOTAI_FEATURE_WECHAT
-static const char reject_path[] = "/v1/wxvoip/reject";
-
 static xiaotai_err_t voip_result(const char *path, Request *r, xiaotai_err_t err)
 {
     if (err) {
@@ -833,13 +831,6 @@ static xiaotai_err_t voip_result(const char *path, Request *r, xiaotai_err_t err
         XIAOTAI_LOGW("cloud", "%s http_status=%d has_code=%d code=%lld transport=%d err=%d msg=%s",
                      path, res.status, res.has_code, (long long)res.code, (int)res.transport, (int)err,
                      r ? safe_message(r) : "no-http");
-    } else if (r && path == reject_path) {
-        const char *msg = safe_message(r);
-        if (!strcmp(msg, "redacted") && xiaotai_json_equals(&r->doc, member(&r->doc, 0, "msg"), "ok"))
-            msg = "ok";
-        XIAOTAI_LOGI("cloud", "%s http_status=%d has_code=%d code=%lld transport=%d err=0 msg=%s",
-                     path, r->result.status, r->result.has_code, (long long)r->result.code,
-                     (int)r->result.transport, msg);
     }
     return err;
 }
@@ -1164,36 +1155,11 @@ xiaotai_err_t xiaotai_cloud_service_voip_cancel(Session *s, uint64_t attempt)
 }
 
 #if XIAOTAI_FEATURE_WECHAT
-static xiaotai_err_t reject_http(Session *s, Request *r, size_t len)
+/* The RTC service owns HTTP authentication. Only encode the invitation
+ * here, without a session bearer or a media access token. */
+static xiaotai_err_t reject_http(Session *s, VoipRef ref, uint8_t reason)
 {
-    const char *base = service(s, "tirtc");
-    if (!base) return XIAOTAI_ERR_NOT_FOUND;
-    /* The device bearer authenticates this request. Never forward the media token. */
-    xiaotai_api_t api = {.transport = xiaotai_api_http_transport, .body = r->json,
-                         .capacity = sizeof r->json, .timeout_ms = s->data->opts.http_ms};
-    xiaotai_err_t e = cloud_session_request(s, &api, base, reject_path, r->body, len, &r->result);
-    /* The larger buffer held the escaped invitation. safe_message reads it
-     * as the response, so replace the request with the bounded reply first. */
-    memcpy(r->body, r->json, r->result.body_bytes);
-    switch (r->result.transport) {
-    case XIAOTAI_ERR_BUSY:
-    case XIAOTAI_ERR_NOT_SUPPORTED:
-    case XIAOTAI_ERR_NO_MEM:
-    case XIAOTAI_ERR_TIMEOUT:
-    case XIAOTAI_ERR_INVALID_RESPONSE:
-        return r->result.transport;
-    default:
-        break;
-    }
-    /* The caller's invitation and reason were validated before HTTP admission. */
-    if (e == XIAOTAI_ERR_INVALID_ARG) return XIAOTAI_FAIL;
-    if (e == XIAOTAI_ERR_INVALID_SIZE) return XIAOTAI_ERR_INVALID_RESPONSE;
-    return business_result(e, &r->result);
-}
-
-static xiaotai_err_t reject(Session *s, VoipRef ref, uint8_t reason, bool http)
-{
-    const char *path = http ? reject_path : "/v1/voip/device/reject";
+    const char *path = CLOUD_REJECT_PATH;
     if (reason != CLOUD(VOIP_DECLINED) && reason != CLOUD(VOIP_BUSY)) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e) return voip_result(path, NULL, e);
@@ -1214,14 +1180,14 @@ static xiaotai_err_t reject(Session *s, VoipRef ref, uint8_t reason, bool http)
         xiaotai_json_put_string(&w, "wx_session_token", v->data->server);
         xiaotai_json_put_string(&w, "wx_room_id", v->room);
         xiaotai_json_put_string(&w, "wx_payload", v->data->payload);
-        const int busy_reason = http ? 5 : 8;
-        xiaotai_json_put_int(&w, "hangup_reason", reason == CLOUD(VOIP_DECLINED) ? 7 : busy_reason);
+        const Invitation *out = &s->data->signals.outgoing;
+        const bool waiting = reason == CLOUD(VOIP_BUSY) && out->attempt && !*out->room;
+        xiaotai_json_put_int(&w, "hangup_reason", waiting ? 5 : 7);
         xiaotai_json_object_end(&w);
         e = xiaotai_json_writer_end(&w, &len);
-        if (!http) strcpy(r->json, v->data->access.token);
     }
     signal_unlock(s);
-    if (!e) e = http ? reject_http(s, r, len) : cloud_reject_invite(s, r->body, r->json, reason);
+    if (!e) e = cloud_reject_invite(s, r->body);
     /* Only contention allows the caller to retry. A failed notification
      * still terminates the local invitation, including on allocation failure. */
     if (e != XIAOTAI_ERR_BUSY) {
@@ -1233,7 +1199,7 @@ static xiaotai_err_t reject(Session *s, VoipRef ref, uint8_t reason, bool http)
         }
         signal_unlock(s);
     }
-    voip_result(path, r && r->result.path ? r : NULL, e);
+    voip_result(path, NULL, e);
     if (r) {
         erase(r, sizeof *r);
         xiaotai_mem_free(r);
@@ -1245,7 +1211,7 @@ static xiaotai_err_t reject(Session *s, VoipRef ref, uint8_t reason, bool http)
 xiaotai_err_t xiaotai_cloud_service_voip_reject(Session *s, VoipRef ref, uint8_t reason)
 {
 #if XIAOTAI_FEATURE_WECHAT
-    return reject(s, ref, reason, false);
+    return reject_http(s, ref, reason);
 #else
     (void)s;
     (void)ref;
@@ -1263,7 +1229,7 @@ xiaotai_err_t xiaotai_cloud_service_reject_invitation(
     const VoipRef ref = request->invitation;
     if (!ref.opaque[0] && !ref.opaque[1]) return XIAOTAI_ERR_INVALID_ARG;
     if (!ref.opaque[0] || !ref.opaque[1]) return XIAOTAI_ERR_INVALID_STATE;
-    return reject(s, ref, (uint8_t)request->reason, true);
+    return reject_http(s, ref, (uint8_t)request->reason);
 #else
     (void)s;
     (void)request;
@@ -1360,6 +1326,19 @@ static xiaotai_err_t publish_wx_locked(Session *s, const WxEvent *event, bool ou
     if (defer) *slot = *event;
     signal_unlock(s);
     return defer ? XIAOTAI_OK : emit_wx(s, event);
+}
+
+/* Preserve the RTC identity on local cancel. A peer terminal signal
+ * invalidates it before the business owner can react by requesting IDLE. */
+static void peer_ended_locked(Session *s, Invitation *v, bool outgoing)
+{
+    Signals *state = &s->data->signals;
+    if (state->rtc_invitation == v->id) state->rtc_invitation = 0;
+    if (outgoing) {
+        if (!*v->room) remember_cancel(s, v->openid);
+        retire_outgoing(state, v);
+    }
+    cloud_clear_invitation(v);
 }
 
 static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int obj, unsigned kind, const char *data,
@@ -1507,13 +1486,7 @@ static xiaotai_err_t wx_notice(Session *s, const xiaotai_json_doc_t *doc, int ob
     }
     event.ref = (VoipRef){{event.online_gen, v->id}};
     emit = true;
-    if (event.kind >= CLOUD(VOIP_CANCELLED)) {
-        if (outgoing) {
-            if (!*v->room) remember_cancel(s, v->openid);
-            retire_outgoing(state, v);
-        }
-        cloud_clear_invitation(v);
-    }
+    if (event.kind >= CLOUD(VOIP_CANCELLED)) peer_ended_locked(s, v, outgoing);
 done:
     if (pending) {
         if (emit) pending->event = event;

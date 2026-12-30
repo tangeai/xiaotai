@@ -43,6 +43,7 @@ _Static_assert(EARLY_SIGNAL_SLOTS * sizeof(EarlySignal) <= 2 * (PRESENCE_SIGNAL_
 typedef struct {
     Invitation incoming, secondary, outgoing;
     uint64_t next, last_attempt;
+    uint64_t rtc_invitation; /* Cleared by a matching peer terminal signal, preserved on local cancel. */
     char closed_room[64];
     struct {
         char call[65], room[129];
@@ -235,7 +236,8 @@ static inline void signal_lock(Session *s)
 static inline bool signal_try_lock(Session *s) { return xiaotai_mutex_lock(&s->signal_mutex, 0); }
 static inline void signal_unlock(Session *s) { xiaotai_mutex_unlock(&s->signal_mutex); }
 #if XIAOTAI_FEATURE_WECHAT
-xiaotai_err_t cloud_reject_invite(Session *s, const char *body, const char *token, uint8_t reason);
+#define CLOUD_REJECT_PATH "/v1/wxvoip/reject"
+xiaotai_err_t cloud_reject_invite(Session *s, const char *body);
 #endif
 #if XIAOTAI_FEATURE_ROOM
 xiaotai_err_t cloud_enter_renewal(Session *s, int64_t deadline);

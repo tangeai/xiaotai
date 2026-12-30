@@ -7,12 +7,15 @@
  * and uninit done once only; the services (WHIP connect, the command channel
  * with its own ring, audio subscription). Built twice: with the fake's jitter-buffer call
  * and (FAKE_TIRTC_NO_JITTER) without it, as the official 2.6.3 package is. */
+#undef NDEBUG
+#include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "fake_tirtc.h"
+#include "xiaotai_os_host.h"
 #ifndef XIAOTAI_RTC_EXTENDED_SDK
 #define XIAOTAI_RTC_EXTENDED_SDK 0
 #endif
@@ -2106,6 +2109,113 @@ static void fixed_audio_pair(void)
 }
 #endif
 
+typedef struct {
+    unsigned calls;
+    xiaotai_err_t result;
+    int detail;
+    char body[32];
+} Reply;
+
+static void receive_reply(void *ctx, xiaotai_err_t result, int detail, const char *body)
+{
+    Reply *r = ctx;
+    CHECK(!r->calls++ && (!body || *body));
+    r->result = result;
+    r->detail = detail;
+    snprintf(r->body, sizeof r->body, "%s", body ? body : "");
+}
+
+static void *race_reply(void *ctx)
+{
+    fake_tirtc.reply("late", ctx);
+    return NULL;
+}
+
+static void service_requests(void)
+{
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(NULL);
+    const xiaotai_rtc_backend_ops_t *ops = b.ops;
+    const xiaotai_rtc_service_request_t request = xiaotai_rtc_service_request_op(ops);
+    CHECK(request && ops->ops_version.major == 1 && ops->ops_version.minor == 1 &&
+          ops->ops_version.struct_size == sizeof(xiaotai_rtc_backend_v1_1_t));
+    const xiaotai_rtc_start_t start = {.device_id = "id", .device_secret = "key", .links = 1};
+    const xiaotai_rtc_upcalls_t up = {0};
+    int detail = 77;
+    Reply r = {0};
+    CHECK(request(b.self, "/p", NULL, NULL, receive_reply, &r, &detail) == XIAOTAI_ERR_INVALID_STATE && !detail);
+    fake_tirtc_reset();
+    fake_tirtc.start_inline = 1;
+    CHECK(!ops->start(b.self, &start, &up, &detail));
+    CHECK(request(b.self, "/p", NULL, NULL, receive_reply, &r, &detail) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(ops->poll(b.self));
+    CHECK(request(b.self, "", NULL, NULL, receive_reply, &r, &detail) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(request(b.self, NULL, NULL, NULL, receive_reply, &r, &detail) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(request(b.self, "/p", NULL, "", receive_reply, &r, &detail) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(request(b.self, "/p", NULL, NULL, NULL, &r, &detail) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(request(b.self, "/p", NULL, NULL, receive_reply, &r, NULL) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(!r.calls && !fake_tirtc.reply && !detail);
+    fake_tirtc.inline_body = "answer";
+    fake_tirtc.request_result = TIRTC_E_BUSY;
+    CHECK(request(b.self, "/p", NULL, NULL, receive_reply, &r, &detail) == XIAOTAI_ERR_BUSY);
+    CHECK(detail == TIRTC_E_BUSY && !r.calls);
+    const int codes[] = {0, 403, 40100};
+    for (unsigned i = 0; i < sizeof codes / sizeof *codes; ++i) {
+        r = (Reply){0};
+        fake_tirtc.request_result = codes[i];
+        CHECK(!request(b.self, "/p", "{}", NULL, receive_reply, &r, &detail) && !detail);
+        CHECK(fake_tirtc.device_auth && !fake_tirtc.get && !strcmp(fake_tirtc.path, "/p") &&
+              !strcmp(fake_tirtc.body, "{}"));
+        CHECK(r.calls == 1 && r.detail == codes[i] && !strcmp(r.body, "answer"));
+        CHECK(r.result == (codes[i] ? XIAOTAI_ERR_INVALID_RESPONSE : XIAOTAI_OK));
+    }
+    fake_tirtc.inline_body = NULL;
+    fake_tirtc.request_result = 0;
+    r = (Reply){0};
+    CHECK(!request(b.self, "/g", NULL, "client", receive_reply, &r, &detail));
+    CHECK(fake_tirtc.get && !strcmp(fake_tirtc.token, "client") && !r.calls);
+    fake_tirtc.reply("", fake_tirtc.reply_ctx);
+    fake_tirtc.reply("duplicate", fake_tirtc.reply_ctx);
+    CHECK(r.calls == 1 && !r.result && !r.detail && !*r.body);
+
+    r = (Reply){0};
+    CHECK(!request(b.self, "/silent", NULL, NULL, receive_reply, &r, &detail));
+    xiaotai_os_host_advance_us(31000000);
+    (void)ops->poll(b.self);
+    fake_tirtc.reply("expired", fake_tirtc.reply_ctx);
+    CHECK(r.calls == 1 && r.result == XIAOTAI_ERR_TIMEOUT && !r.detail && !*r.body);
+
+    void *old = NULL;
+    for (unsigned i = 0; i < 20; ++i) {
+        if (i) {
+            fake_tirtc_reset();
+            fake_tirtc.start_inline = 1;
+            CHECK(!ops->start(b.self, &start, &up, &detail) && ops->poll(b.self));
+        }
+        Reply a = {0}, other = {0};
+        CHECK(!request(b.self, "/a", NULL, NULL, receive_reply, &a, &detail));
+        if (old) fake_tirtc.reply("old", old);
+        CHECK(!request(b.self, "/b", NULL, NULL, receive_reply, &other, &detail));
+        old = fake_tirtc.reply_ctx;
+        pthread_t thread;
+        if (i >= 3) CHECK(!pthread_create(&thread, NULL, race_reply, old));
+        if (i != 1 && i != 2) {
+            CHECK(!ops->stop(b.self, &detail));
+            CHECK(a.calls == 1);
+        }
+        fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+        CHECK(request(b.self, "/p", NULL, NULL, receive_reply, &r, &detail) == XIAOTAI_ERR_INVALID_STATE);
+        if (i != 2) (void)ops->poll(b.self);
+        ops->uninit(b.self);
+        CHECK(fake_tirtc.uninits == 1 && a.calls == 1 && a.result == XIAOTAI_ERR_INVALID_STATE &&
+              !a.detail && !*a.body);
+        if (i >= 3) CHECK(!pthread_join(thread, NULL));
+        fake_tirtc.reply("stale", old);
+        CHECK(other.calls == 1 && !other.detail);
+        CHECK((other.result == XIAOTAI_ERR_INVALID_STATE && !*other.body) ||
+              (i >= 3 && !other.result && !strcmp(other.body, "late")));
+    }
+}
+
 int main(void)
 {
 #if XIAOTAI_TIRTC_FIXED_AUDIO
@@ -2132,6 +2242,7 @@ int main(void)
     late_stop_at_release();
     stopped_before_poll();
     stop_admission();
+    service_requests();
 #if XIAOTAI_TIRTC_FIXED_AUDIO
     fixed_audio_pair();
     fixed_start_budget();
