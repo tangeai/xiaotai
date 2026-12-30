@@ -62,6 +62,8 @@ if(XIAOTAI_HOST_SANITIZE)
              "-I${CMAKE_CURRENT_SOURCE_DIR}/../include" "-I${CMAKE_CURRENT_SOURCE_DIR}/../src"
              "${CMAKE_CURRENT_SOURCE_DIR}/../src/status_panel.c"
              "${CMAKE_CURRENT_SOURCE_DIR}/../src/touch_ui.c")
+    set_tests_properties(app_key_gesture_headers_c11 app_live_screen_headers_c11 app_status_panel_headers_c11
+                         PROPERTIES LABELS status_panel)
 endif()
 
 xiaotai_host_test(live_assembly_smoke SOURCES live_assembly_smoke_test.c
@@ -83,13 +85,16 @@ endif()
 # Keys through the real business: hanging up an answered call before it talks.
 xiaotai_host_test(app_live_call_hangup SOURCES live_call_hangup_test.c LINK xiaotai_status_panel xiaotai_desk
                   INCLUDE ../src ../../../core/live/src)
+# The standby CALL replay needs the product bindings in the classifier itself.
+target_sources(app_live_call_hangup PRIVATE ../../ui_core/src/key_gesture.c)
+ui_key_policy(app_live_call_hangup "${XIAOTAI_ROOT}/firmware/linux/xiaotai-linux-sample/generated")
 if(TEST app_live_call_hangup)
     set_tests_properties(app_live_call_hangup PROPERTIES TIMEOUT 60)
     # A hasty double press on 挂断, 拒接 or 结束: keys and a talk with 小钛, each long enough for its own run.
     add_test(NAME app_live_call_hangup_twice_key COMMAND app_live_call_hangup key)
     add_test(NAME app_live_call_hangup_twice_ai COMMAND app_live_call_hangup ai)
     set_tests_properties(app_live_call_hangup_twice_key
-                         app_live_call_hangup_twice_ai PROPERTIES TIMEOUT 60)
+                         app_live_call_hangup_twice_ai PROPERTIES LABELS status_panel TIMEOUT 60)
 endif()
 
 # Existing full-product replays assert call labels, key actions and session state.

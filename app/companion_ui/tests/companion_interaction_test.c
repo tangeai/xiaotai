@@ -67,10 +67,11 @@ xiaotai_err_t fixture_member(uint64_t rev, uint16_t i, xiaotai_ui_room_member_t 
 }
 
 static uint8_t peer_dir;
+static unsigned offline_count;
 xiaotai_err_t fixture_device(uint64_t book, uint16_t i, xiaotai_ui_contact_t *out)
 {
     assert(book == snap.contacts_generation && i < snap.device_count);
-    *out = (xiaotai_ui_contact_t){.name = "客厅", .video_dir = peer_dir};
+    *out = (xiaotai_ui_contact_t){.name = "客厅", .video_dir = peer_dir, .online_known = i < offline_count};
     return XIAOTAI_OK;
 }
 
@@ -108,19 +109,20 @@ static void sync_page(void)
     assert(xiaotai_companion_ui_sync() == XIAOTAI_OK);
 }
 
+static uint32_t gesture_ms;
+
 static void gesture(uint32_t down, uint32_t up, unsigned clicks, unsigned hold, uint8_t expected)
 {
-    static uint32_t ms;
     size_t n;
     posts = 0;
     for (unsigned i = 0; i < clicks; ++i) {
-        ms += 80;
-        assert(xiaotai_companion_ui_poll_keys(down, ms, &n) == XIAOTAI_OK);
-        ms += hold;
-        assert(xiaotai_companion_ui_poll_keys(up, ms, &n) == XIAOTAI_OK);
+        gesture_ms += 80;
+        assert(xiaotai_companion_ui_poll_keys(down, gesture_ms, &n) == XIAOTAI_OK);
+        gesture_ms += hold;
+        assert(xiaotai_companion_ui_poll_keys(up, gesture_ms, &n) == XIAOTAI_OK);
     }
-    ms += 350;
-    assert(xiaotai_companion_ui_poll_keys(0, ms, &n) == XIAOTAI_OK);
+    gesture_ms += 350;
+    assert(xiaotai_companion_ui_poll_keys(0, gesture_ms, &n) == XIAOTAI_OK);
     CHECK(expected ? posts == 1 && last.action == expected : posts == 0);
 }
 
@@ -248,25 +250,45 @@ static void verify(void *arg)
     CHECK(toasts == 1 && strstr(toast, "麦克风已关闭") && strstr(toast, "设置"));
     snap.mic_muted = false;
     main_key(1, XIAOTAI_UI_AI_START);
-    main_key(2, XIAOTAI_UI_ROOM_JOIN_ASSIGNED);
-    gesture(XIAOTAI_LIVE_KEY_PTT_PRESSED, XIAOTAI_LIVE_KEY_PTT_RELEASED, 1, 50, XIAOTAI_UI_ROOM_JOIN_ASSIGNED);
+    snap.wechat_contacts_revision = 3;
+    snap.actions = BIT(XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    main_key(2, XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    gesture(XIAOTAI_LIVE_KEY_PTT_PRESSED, XIAOTAI_LIVE_KEY_PTT_RELEASED, 1, 50, 0);
     snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
     snap.ai.generation = 7;
     snap.actions = BIT(XIAOTAI_UI_AI_SUBMIT) | BIT(XIAOTAI_UI_AI_INTERRUPT);
     sync_page();
     CHECK(!action("companion.ai.submit") && action("companion.ai.interrupt"));
+    snap.ai_phase = XIAOTAI_UI_AI_LISTENING;
+    main_key(1, 0);
+    snap.ai_phase = XIAOTAI_UI_AI_SPEAKING;
+    snap.ai.state = XIAOTAI_UI_SESSION_ENDING;
+    main_key(1, 0);
+    snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
     main_key(1, XIAOTAI_UI_AI_INTERRUPT);
     main_key(2, XIAOTAI_UI_AI_STOP);
-    gesture(XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED, 1, 700, XIAOTAI_UI_AI_STOP);
+    for (unsigned phase = XIAOTAI_UI_AI_LISTENING; phase <= XIAOTAI_UI_AI_SPEAKING; ++phase) {
+        snap.ai_phase = phase;
+        gesture(XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED, 1, 700, XIAOTAI_UI_AI_STOP);
+        CHECK(last.generation == 7);
+    }
     snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
     snap.room.generation = 8;
     snap.room.state = XIAOTAI_UI_SESSION_CONNECTING;
-    main_key(2, XIAOTAI_UI_ROOM_LEAVE);
+    main_key(2, 0);
     snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
     snap.actions = BIT(XIAOTAI_UI_ROOM_TALK);
     gesture(XIAOTAI_LIVE_KEY_PTT_PRESSED, XIAOTAI_LIVE_KEY_PTT_RELEASED, 1, 50, 0);
     snap.actions |= BIT(XIAOTAI_UI_ROOM_LISTEN);
-    main_key(2, XIAOTAI_UI_ROOM_LEAVE);
+    posts = 0;
+    size_t n;
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(!xiaotai_companion_ui_poll_keys(XIAOTAI_LIVE_KEY_PRESSED, gesture_ms += 50, &n));
+        CHECK(n == 1 && last.action == XIAOTAI_UI_ROOM_TALK && last.generation == 8);
+        assert(!xiaotai_companion_ui_poll_keys(XIAOTAI_LIVE_KEY_RELEASED, gesture_ms += 50, &n));
+        CHECK(n == 1 && last.action == XIAOTAI_UI_ROOM_LISTEN && last.generation == 8);
+    }
+    CHECK(posts == 4);
     snap.room.state = XIAOTAI_UI_SESSION_IDLE;
     snap.view.state = XIAOTAI_UI_SESSION_ACTIVE;
     main_key(1, XIAOTAI_UI_VIEW_CLOSE);
@@ -277,6 +299,9 @@ static void verify(void *arg)
     main_key(1, XIAOTAI_UI_ANSWER);
     main_key(2, XIAOTAI_UI_REJECT);
     gesture(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED, 2, 50, XIAOTAI_UI_REJECT);
+    snap.call.state = XIAOTAI_UI_CALL_DIALING;
+    main_key(1, XIAOTAI_UI_HANGUP);
+    snap.call.state = XIAOTAI_UI_CALL_RINGING;
     snap.call.video = true;
     snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_SENDONLY;
     sync_page();
@@ -413,7 +438,8 @@ static void verify_physical_call(void *arg)
     peer_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
     snap.actions = BIT(XIAOTAI_UI_WECHAT_VIDEO_DIAL) | BIT(XIAOTAI_UI_WECHAT_AUDIO_DIAL);
     sync_page();
-    gesture(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED, 1, 50, XIAOTAI_UI_WECHAT_VIDEO_DIAL);
+    gesture(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED, 1, 50, XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    main_key(2, XIAOTAI_UI_WECHAT_AUDIO_DIAL);
     CHECK(!last.value && last.generation == snap.contacts_generation);
     ++snap.contacts_generation;
     ++snap.wechat_contacts_revision;
@@ -424,9 +450,25 @@ static void verify_physical_call(void *arg)
     snap.wechat_count = 0;
     ++snap.contacts_generation;
     snap.actions = BIT(XIAOTAI_UI_DIAL);
+    snap.device_count = 2;
+    offline_count = 1;
+    sync_page();
+    main_key(2, XIAOTAI_UI_DIAL);
+    CHECK(last.value == 1 && last.generation == snap.contacts_generation);
+    offline_count = 2;
+    main_key(2, 0);
+    offline_count = 0;
+    snap.device_count = 0;
+    ++snap.contacts_generation;
     sync_page();
     gesture(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED, 1, 50, 0);
     CHECK(!strcmp(page.id, "guide.wechat"));
+    snap.wechat_count = 1;
+    ++snap.wechat_contacts_revision;
+    ++snap.contacts_generation;
+    sync_page();
+    CHECK(strcmp(page.id, "guide.wechat") && strstr(toast, "微信授权成功"));
+    CHECK(!posts || (posts == 1 && last.action == XIAOTAI_UI_CONTACTS_REFRESH));
     xiaotai_signal_give(&done);
 }
 
@@ -658,6 +700,7 @@ static void verify_keys(void *arg)
     snap.actions = BIT(XIAOTAI_UI_ROOM_TALK) | BIT(XIAOTAI_UI_ROOM_LISTEN);
     posts = 0;
     edge(XIAOTAI_LIVE_KEY_PRESSED, 500);
+    CHECK(posts == 1 && last.action == XIAOTAI_UI_ROOM_TALK);
     edge(0, 260);
     CHECK(posts == 1 && last.action == XIAOTAI_UI_ROOM_TALK);
     snap.call.state = XIAOTAI_UI_CALL_RINGING;

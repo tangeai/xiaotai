@@ -6,6 +6,12 @@
 #if __has_include("xiaotai_selected_policy.h")
 #include "xiaotai_selected_policy.h"
 #define HAS_GENERATED_POLICY 1
+#elif defined(XIAOTAI_BRANDING_POLICY_HEADER)
+#if __has_include(XIAOTAI_BRANDING_POLICY_HEADER)
+/* A standalone panel may own the classifier and the generated product header. */
+#include XIAOTAI_BRANDING_POLICY_HEADER
+#define HAS_GENERATED_POLICY 1
+#endif
 #endif
 #endif
 
@@ -43,6 +49,61 @@ static inline const xiaotai_key_binding_rule_t *binding(xiaotai_key_ctx_t ctx, x
             !strcmp(gestures[kind], r->gesture)) return r;
     }
     return NULL;
+}
+
+/* Bindings which need the owner's existing projection, release retry or
+ * cooldown must go back through that owner with the original edge identity.
+ * A zero policy never enables shortcuts or changes the PTT threshold. */
+typedef struct {
+    bool first_audio;
+    bool interrupt;
+    bool room_ptt;
+} key_action_policy_t;
+
+static inline key_action_policy_t key_actions(const xiaotai_key_binding_rule_t *rule)
+{
+    if (!rule || !rule->action) return (key_action_policy_t){0};
+    return (key_action_policy_t){
+        .first_audio = !strcmp(rule->action, "call_first_audio"),
+        .interrupt = !strcmp(rule->action, "ai_interrupt"),
+        .room_ptt = !strcmp(rule->action, "room_ptt"),
+    };
+}
+
+/* An absent binding preserves the default. An explicit null or another
+ * action must never acquire or prolong a room microphone hold. */
+static inline bool room_ptt_binding(xiaotai_key_ctx_t ctx, xiaotai_key_id_t id,
+                                    const xiaotai_key_binding_rule_t *hold)
+{
+    return ctx == XIAOTAI_KEY_CTX_ROOM_ACTIVE && (id == XIAOTAI_KEY_ID_MAIN || id == XIAOTAI_KEY_ID_PTT) &&
+           (!hold || key_actions(hold).room_ptt);
+}
+
+static inline bool immediate_ptt(xiaotai_key_ctx_t ctx, xiaotai_key_id_t id)
+{
+    if (ctx != XIAOTAI_KEY_CTX_ROOM_ACTIVE) return false;
+    if (id != XIAOTAI_KEY_ID_MAIN && id != XIAOTAI_KEY_ID_PTT) return false;
+    const xiaotai_key_binding_rule_t *hold = binding(ctx, id, XIAOTAI_KEY_GESTURE_HOLD_START);
+    if (!room_ptt_binding(ctx, id, hold)) return false;
+    if (id == XIAOTAI_KEY_ID_PTT) return true;
+    const xiaotai_key_binding_rule_t *twice = binding(ctx, id, XIAOTAI_KEY_GESTURE_DOUBLE);
+    return hold && twice && !twice->action;
+}
+
+static inline bool owner_gesture(xiaotai_key_ctx_t ctx, xiaotai_key_gesture_event_t ev,
+                                 const xiaotai_key_binding_rule_t *rule)
+{
+    const key_action_policy_t actions = key_actions(rule);
+    const bool main = ev.key == XIAOTAI_KEY_ID_MAIN;
+    if (ctx == XIAOTAI_KEY_CTX_IDLE &&
+        ((main && ev.kind == XIAOTAI_KEY_GESTURE_DOUBLE) ||
+         (ev.key == XIAOTAI_KEY_ID_CALL && ev.kind == XIAOTAI_KEY_GESTURE_SHORT)))
+        return actions.first_audio;
+    if (ctx == XIAOTAI_KEY_CTX_AI && main && ev.kind == XIAOTAI_KEY_GESTURE_SHORT)
+        return actions.interrupt;
+    if (ev.kind == XIAOTAI_KEY_GESTURE_HOLD_START || ev.kind == XIAOTAI_KEY_GESTURE_HOLD_END)
+        return room_ptt_binding(ctx, ev.key, rule) || !rule;
+    return !rule;
 }
 
 #ifdef HAS_GENERATED_POLICY

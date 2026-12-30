@@ -5,6 +5,16 @@
 
 static const char *const xiaotai_policy_apps[] = {"companion"};
 static const char *const xiaotai_policy_ntp[] = {"ntp.aliyun.com", "pool.ntp.org"};
+static const xiaotai_key_binding_rule_t xiaotai_policy_keys[] = {
+    {"idle", "main", "double", "call_first_audio"},
+    {"idle", "call", "short", "call_first_audio"},
+    {"idle", "ptt", "short", NULL},
+    {"ai", "main", "short", "ai_interrupt"},
+    {"room_active", "main", "double", NULL},
+    {"room_connecting", "main", "double", NULL},
+    {"room_active", "main", "hold", "room_ptt"},
+    {"room_active", "ptt", "hold", "room_ptt"},
+};
 
 /* New trailing policy fields may rely on implicit zero initialization. */
 #if defined(__GNUC__) || defined(__clang__)
@@ -23,7 +33,7 @@ static const xiaotai_product_policy_t g_xiaotai_product_policy = {
     },
     {XIAOTAI_ARB_POLICY_PHONE, {0, 0, 0, 0, 0, 0}},
     { /* interaction */
-        {20U, 700U, 320U, 250U, 3000U}, NULL, 0U,
+        {20U, 700U, 320U, 250U, 3000U}, xiaotai_policy_keys, 8U,
         {XIAOTAI_POLICY_ENABLED, 10000U, XIAOTAI_POLICY_ENABLED},
         {XIAOTAI_POLICY_ENABLED, XIAOTAI_POLICY_ENABLED,
          XIAOTAI_VOICE_INTENT_AI_TALK | XIAOTAI_VOICE_INTENT_CALL_CONTACT | XIAOTAI_VOICE_INTENT_CALL_ANSWER | XIAOTAI_VOICE_INTENT_CALL_REJECT | XIAOTAI_VOICE_INTENT_ROOM_JOIN, XIAOTAI_VOICE_INTENT_CALL_HANGUP | XIAOTAI_VOICE_INTENT_ROOM_LEAVE | XIAOTAI_VOICE_INTENT_ROOM_CREATE | XIAOTAI_VOICE_INTENT_ROOM_PTT | XIAOTAI_VOICE_INTENT_PROVISIONING | XIAOTAI_VOICE_INTENT_FACTORY_RESET,

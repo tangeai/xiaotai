@@ -8,6 +8,15 @@ static unsigned posts;
 static uint8_t last;
 static uint32_t keys;
 
+xiaotai_err_t xiaotai_ui_contact(uint64_t generation, uint16_t index, xiaotai_ui_contact_t *out)
+{
+    (void)generation;
+    (void)index;
+    (void)out;
+    assert(0);
+    return XIAOTAI_ERR_NOT_FOUND;
+}
+
 xiaotai_err_t fixture_snapshot(xiaotai_ui_snapshot_t *out)
 {
     *out = snap;
@@ -60,11 +69,22 @@ int main(void)
     snap.call = (xiaotai_ui_call_t){0};
     snap.call_is_wechat = false;
     snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+    snap.ai_phase = XIAOTAI_UI_AI_SPEAKING;
+    snap.actions = UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT;
     assert(!xiaotai_live_screen_draw(&screen, NULL));
     assert(screen.shown.ai_visible == XIAOTAI_FEATURE_AI_TALK);
     posts = 0;
     (void)xiaotai_live_screen_key(&screen);
-    assert(posts == XIAOTAI_FEATURE_AI_TALK && (!posts || last == XIAOTAI_UI_AI_SUBMIT));
+    assert(posts == XIAOTAI_FEATURE_AI_TALK && (!posts || last == XIAOTAI_UI_AI_INTERRUPT));
+    /* A stale speaking phase cannot turn cancellation into an interrupt. */
+    snap.ai.state = XIAOTAI_UI_SESSION_CONNECTING;
+    posts = 0;
+    (void)xiaotai_live_screen_key(&screen);
+    assert(posts == XIAOTAI_FEATURE_AI_TALK && (!posts || last == XIAOTAI_UI_AI_STOP));
+    snap.ai.state = XIAOTAI_UI_SESSION_ENDING;
+    posts = 0;
+    (void)xiaotai_live_screen_key(&screen);
+    assert(!posts);
     snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
     snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
     snap.room.generation = 5;

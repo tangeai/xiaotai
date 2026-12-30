@@ -220,7 +220,23 @@ class PolicyGenerationTest(unittest.TestCase):
                 assert(c.answer_mode == XIAOTAI_ANSWER_MANUAL && c.ring_timeout_s == 30);
                 assert(c.video_mismatch == XIAOTAI_VIDEO_MISMATCH_FALLBACK_AUDIO);
                 assert(i.voice.enabled_mode == XIAOTAI_POLICY_ENABLED && XIAOTAI_PRODUCT_VOICE_CONTROL);
-                assert(i.rescue_key.mode == XIAOTAI_POLICY_ENABLED && !i.key_binding_count);
+                assert(i.rescue_key.mode == XIAOTAI_POLICY_ENABLED && i.key_binding_count == 8);
+                const xiaotai_key_binding_rule_t expected[] = {
+                    {"idle", "main", "double", "call_first_audio"},
+                    {"idle", "call", "short", "call_first_audio"},
+                    {"idle", "ptt", "short", NULL},
+                    {"ai", "main", "short", "ai_interrupt"},
+                    {"room_active", "main", "double", NULL},
+                    {"room_connecting", "main", "double", NULL},
+                    {"room_active", "main", "hold", "room_ptt"},
+                    {"room_active", "ptt", "hold", "room_ptt"},
+                };
+                for (size_t j = 0; j < i.key_binding_count; ++j) {
+                    const xiaotai_key_binding_rule_t *a = &i.key_bindings[j], *e = &expected[j];
+                    assert(!strcmp(a->state, e->state) && !strcmp(a->key, e->key));
+                    assert(!strcmp(a->gesture, e->gesture));
+                    assert(e->action ? a->action && !strcmp(a->action, e->action) : !a->action);
+                }
                 assert(!strcmp(b.display_name, "小钛") && !strcmp(b.ap_ssid_prefix, "XiaoTai-"));
             """,
             "doorbell": """
