@@ -25,7 +25,7 @@ static bool context(const xiaotai_ui_snapshot_t *ui, xiaotai_key_ctx_t *ctx)
                                  ui->ai.state == XIAOTAI_UI_SESSION_CONNECTING);
 }
 
-static xiaotai_err_t post(const xiaotai_ui_snapshot_t *ui, xiaotai_ui_action_t action, uint64_t generation)
+static xiaotai_err_t post(const xiaotai_ui_snapshot_t *ui, uint8_t action, uint64_t generation)
 {
     if (!(ui->actions & (UINT64_C(1) << action))) return XIAOTAI_OK;
     const xiaotai_ui_request_t request = {
@@ -44,9 +44,11 @@ static xiaotai_err_t dispatch(const xiaotai_interaction_policy_t *policy, const 
         xiaotai_key_ctx_t ctx;
         bool twice;
         const char *state, *action;
-        xiaotai_ui_action_t command;
+        uint8_t command;
     } allowed[] = {
+        {XIAOTAI_KEY_CTX_IDLE, true, "idle", "call_first_wechat", XIAOTAI_UI_WECHAT_AUDIO_DIAL},
         {XIAOTAI_KEY_CTX_IDLE, false, "idle", "ai_start", XIAOTAI_UI_AI_START},
+        {XIAOTAI_KEY_CTX_AI, true, "ai", "call_first_wechat", XIAOTAI_UI_WECHAT_AUDIO_DIAL},
         {XIAOTAI_KEY_CTX_AI, false, "ai", "ai_stop", XIAOTAI_UI_AI_STOP},
         {XIAOTAI_KEY_CTX_RINGING, false, "ringing", "call_answer", XIAOTAI_UI_ANSWER},
         {XIAOTAI_KEY_CTX_RINGING, true, "ringing", "call_reject", XIAOTAI_UI_REJECT},
@@ -60,6 +62,10 @@ static xiaotai_err_t dispatch(const xiaotai_interaction_policy_t *policy, const 
             if (strcmp(r->state, allowed[i].state) || strcmp(r->key, "main") ||
                 strcmp(r->gesture, twice ? "double" : "short")) continue;
             if (!r->action || strcmp(r->action, allowed[i].action)) return XIAOTAI_OK;
+            /* Index zero belongs to the WeChat channel. The owner validates
+             * the book and independently binds any AI transfer to its session. */
+            if (allowed[i].command == XIAOTAI_UI_WECHAT_AUDIO_DIAL)
+                return post(ui, allowed[i].command, ui->contacts_generation);
             uint64_t generation = ctx == XIAOTAI_KEY_CTX_IDLE ? 0 :
                                   ctx == XIAOTAI_KEY_CTX_AI ? ui->ai.generation : ui->call.generation;
             return post(ui, allowed[i].command, generation);
@@ -150,7 +156,23 @@ xiaotai_err_t headless_key_poll(headless_key_t *key, const xiaotai_interaction_p
     key->context = ctx;
     key->ai_generation = ui.ai.generation;
     key->call_generation = ui.call.generation;
+    const bool press = edges == XIAOTAI_LIVE_KEY_PRESSED && !key->main.down;
     xiaotai_key_gesture_kind_t kind = advance(&key->main, &policy->key_timings, uptime_ms, edges);
+    /* A book change invalidates only the shortcut. Keep timing both
+     * releases so a canceled double cannot become a single AI stop. */
+    if (press && !key->main.pending_click) {
+        key->dial_book = ui.contacts_generation;
+        key->binding_state = ui.binding.state;
+        key->binding_generation = ui.binding.generation;
+    }
+    if (!ui.online || key->dial_book != ui.contacts_generation ||
+        key->binding_state != ui.binding.state || key->binding_generation != ui.binding.generation ||
+        ui.bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND ||
+        !(ui.actions & (UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL)) ||
+        (ctx == XIAOTAI_KEY_CTX_AI && (ui.ai.state != XIAOTAI_UI_SESSION_ACTIVE || !ui.wechat_count)))
+        key->dial_book = 0;
+    if (kind == XIAOTAI_KEY_GESTURE_DOUBLE && (ctx == XIAOTAI_KEY_CTX_IDLE || ctx == XIAOTAI_KEY_CTX_AI) &&
+        !key->dial_book) return XIAOTAI_OK;
     if (kind == XIAOTAI_KEY_GESTURE_NONE) return XIAOTAI_OK;
     return dispatch(policy, &ui, ctx, kind == XIAOTAI_KEY_GESTURE_DOUBLE);
 }

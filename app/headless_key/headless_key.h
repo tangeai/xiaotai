@@ -13,6 +13,9 @@ typedef struct {
     uint64_t ai_generation, call_generation;
     xiaotai_key_ctx_t context;
     bool ready;
+    uint8_t binding_state;
+    /* Pin only the gesture's authorization, never a contact or a route. */
+    uint64_t dial_book, binding_generation;
 } headless_key_t;
 
 /* Zero initialize once at boot. Call on serialized UI ticks with the

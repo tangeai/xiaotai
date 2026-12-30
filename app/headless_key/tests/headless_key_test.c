@@ -227,6 +227,121 @@ static void test_loaded_book_does_not_authorize_dial(void)
     assert(!posts);
 }
 
+static void ready_book(bool ai, uint16_t wechat)
+{
+    reset();
+    ui.online = 1;
+    ui.binding.state = XIAOTAI_UI_BOUND;
+    ui.binding.generation = 8;
+    ui.contacts_generation = UINT64_C(0x100000007);
+    ui.wechat_contacts_revision = 21;
+    ui.wechat_count = wechat;
+    ui.device_count = 1;
+    if (ai) {
+        ui.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+        ui.ai.generation = 90;
+    }
+}
+
+static void test_wechat_shortcut(void)
+{
+    for (unsigned ai = 0; ai <= 1; ++ai) {
+        for (unsigned gap = 319; gap <= 321; ++gap) {
+            ready_book(ai, 2);
+            click(4000);
+            click(4000 + gap);
+            tick(4700, 0);
+            if (gap <= 320)
+                expect(1, XIAOTAI_UI_WECHAT_AUDIO_DIAL, ui.contacts_generation);
+            else
+                expect(1, ai ? XIAOTAI_UI_AI_STOP : XIAOTAI_UI_AI_START, ui.ai.generation);
+        }
+        for (unsigned devices = 0; devices <= 1; ++devices) {
+            ready_book(ai, 0);
+            ui.device_count = devices;
+            click(4000);
+            click(4200);
+            tick(4700, 0);
+            if (ai) assert(!posts);
+            else expect(1, XIAOTAI_UI_WECHAT_AUDIO_DIAL, ui.contacts_generation);
+        }
+    }
+}
+
+static void test_wechat_guards(void)
+{
+    for (unsigned ai = 0; ai <= 1; ++ai) {
+        ready_book(ai, 1);
+        ui.contacts_generation = 0;
+        click(4000);
+        click(4200);
+        tick(4700, 0);
+        assert(!posts);
+
+        ready_book(ai, 1);
+        click(4000);
+        ++ui.contacts_generation;
+        click(4200);
+        tick(4700, 0);
+        assert(!posts);
+
+        ready_book(ai, 1);
+        click(4000);
+        tick(4160, DOWN);
+        if (ai) ++ui.ai.generation;
+        else ++ui.binding.generation;
+        tick(4200, UP);
+        tick(4700, 0);
+        assert(!posts);
+
+        ready_book(ai, 1);
+        click(4000);
+        ui.online = 0;
+        tick(4100, 0);
+        ui.online = 1;
+        click(4200);
+        tick(4700, 0);
+        assert(!posts);
+
+        ready_book(ai, 0);
+        ui.actions &= ~(UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+        click(4000);
+        click(4200);
+        tick(4700, 0);
+        assert(!posts);
+
+        ready_book(ai, 1);
+        click(4000);
+        ui.binding.state = XIAOTAI_UI_UNBOUND;
+        click(4200);
+        tick(4700, 0);
+        assert(!posts);
+
+        ready_book(ai, 2);
+        click(4000);
+        tick(4160, DOWN);
+        post_error = XIAOTAI_ERR_BUSY;
+        const xiaotai_err_t err = step(4200, MAIN, UP, false);
+        assert(err == XIAOTAI_ERR_BUSY);
+        tick(4700, 0);
+        expect(1, XIAOTAI_UI_WECHAT_AUDIO_DIAL, ui.contacts_generation);
+    }
+
+    ready_book(true, 1);
+    ui.ai.state = XIAOTAI_UI_SESSION_CONNECTING;
+    click(4000);
+    click(4200);
+    tick(4700, 0);
+    assert(!posts);
+
+    ready_book(false, 1);
+    policy.key_binding_count = 0;
+    click(4000);
+    click(4200);
+    tick(4700, 0);
+    assert(!posts);
+}
+
 static void test_isolation(void)
 {
     ringing();
@@ -464,6 +579,8 @@ int main(void)
     test_incoming();
     test_voice_and_ai();
     test_loaded_book_does_not_authorize_dial();
+    test_wechat_shortcut();
+    test_wechat_guards();
     test_isolation();
     test_failures();
     return 0;
