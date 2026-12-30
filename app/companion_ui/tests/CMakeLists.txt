@@ -214,6 +214,14 @@ target_compile_definitions(companion_contacts PRIVATE
     xiaotai_ui_contact_id=fixture_id xiaotai_ui_find_contact=fixture_find
     xiaotai_ui_recent_call=fixture_recent)
 
+# Replay the real product overrides, including when the library itself has no manifest.
+foreach(target companion_interaction companion_contacts companion_ui_e2e lcd480_companion)
+    if(TARGET ${target})
+        target_sources(${target} PRIVATE ../../ui_core/src/key_gesture.c)
+        ui_key_policy(${target} "${XIAOTAI_ROOT}/firmware/linux/xiaotai-linux-sample/generated")
+    endif()
+endforeach()
+
 get_property(replay_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(target IN LISTS replay_targets)
     if(NOT target STREQUAL "companion_trimmed")

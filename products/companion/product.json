@@ -20,6 +20,16 @@
   "interaction": {
     "profile": "touch-full",
     "layout": "large",
+    "key_bindings": {
+      "idle.main.double": "call_first_audio",
+      "idle.call.short": "call_first_audio",
+      "idle.ptt.short": null,
+      "ai.main.short": "ai_interrupt",
+      "room_active.main.double": null,
+      "room_connecting.main.double": null,
+      "room_active.main.hold": "room_ptt",
+      "room_active.ptt.hold": "room_ptt"
+    },
     "rescue_key": {
       "enabled": true,
       "hold_ms": 10000,

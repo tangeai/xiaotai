@@ -195,20 +195,26 @@ static void dial_detail(companion_ui_state_t *st, int32_t value, bool video)
     else xiaotai_view_toast("暂不可呼叫", 2000U);
 }
 
-#if XIAOTAI_FEATURE_WECHAT
-/* Shortcuts and recent calls refer to global indices, independent of the page. */
+/* Physical shortcuts use platform order, independent of the visible page.
+ * Stop on a stale or busy read rather than selecting a different peer. */
 bool companion_quick_call(companion_ui_state_t *st)
 {
-    if (!st->snap.wechat_count) {
+    const xiaotai_ui_snapshot_t *snap = &st->snap;
+    companion_contact_t *row = &s_contacts_stage.rows[0];
+#if XIAOTAI_FEATURE_WECHAT
+    if (snap->wechat_count)
+        return read_contact(snap, true, 0, row) && dial_peer(st, row, false);
+    if (!snap->device_count) {
         companion_open_wechat_guide(st);
         return true;
     }
-    companion_contact_t *row = &s_contacts_stage.rows[0];
-    if (!read_contact(&st->snap, true, 0, row)) return false;
-    const bool video = companion_dial_action(st->snap.actions, true, row->presence, true, row->dir) != 0;
-    return dial_peer(st, row, video);
-}
 #endif
+    for (uint16_t i = 0; i < snap->device_count; ++i) {
+        if (!read_contact(snap, false, i, row)) return false;
+        if (row->presence != COMP_PRESENCE_OFFLINE) return dial_peer(st, row, false);
+    }
+    return false;
+}
 
 bool companion_detail_intent(const char *intent)
 {

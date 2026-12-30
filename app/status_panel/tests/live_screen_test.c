@@ -8,6 +8,8 @@
 #include "xiaotai/key_gesture.h"
 #include "live_screen.h"
 #include "branding_fixture.h"
+#undef g_xiaotai_product_policy
+#include "../../../firmware/linux/xiaotai-linux-sample/generated/xiaotai_product_policy_gen.h"
 #include "status_panel_font.h"
 #include "xiaotai/ui_live.h"
 #include "xiaotai/port/log.h"
@@ -80,6 +82,20 @@ static xiaotai_ui_request_t g_last_post;
 static xiaotai_ui_request_t g_post_log[32];
 static unsigned g_post_count;
 static unsigned g_post_busy_left;
+
+xiaotai_err_t xiaotai_event_emit(const char *name, const xiaotai_args_t *args, const void *data, size_t size)
+{
+    (void)name; (void)args; (void)data; (void)size;
+    assert(0);
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+xiaotai_err_t xiaotai_ui_contact(uint64_t gen, uint16_t index, xiaotai_ui_contact_t *out)
+{
+    assert(gen == g_snap.contacts_generation && index < g_snap.device_count);
+    *out = (xiaotai_ui_contact_t){.online_known = 1, .online = index != 0};
+    return XIAOTAI_OK;
+}
 
 xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out)
 {
@@ -1093,16 +1109,18 @@ static void test_gesture_short_double_long_and_debounce(void)
     poll_keys_at(NULL, 0U, &acted);
     assert(!acted && g_post_count == 0U);
 
-    /* 4. Active AI: short -> AI_SUBMIT, double -> AI_STOP, 700ms long -> AI_STOP. */
+    /* 4. Active AI: short -> AI_INTERRUPT, double -> AI_STOP, 700ms long -> AI_STOP. */
     g_snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
     g_snap.ai.generation = 41U;
+    g_snap.ai_phase = XIAOTAI_UI_AI_SPEAKING;
+    g_snap.actions = UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT;
     g_post_count = 0U;
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
     advance_ms(60U);
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_RELEASED, &acted);
     advance_ms(340U);
     poll_keys_at(NULL, 0U, &acted);
-    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_AI_SUBMIT &&
+    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_AI_INTERRUPT &&
            g_last_post.generation == 41U);
 
     g_post_count = 0U;
@@ -1184,7 +1202,7 @@ static void test_gesture_short_double_long_and_debounce(void)
     xiaotai_live_ui_reset();
 }
 
-static void test_room_main_ptt_250ms_and_double_leave(void)
+static void test_room_unconfigured_ptt_and_no_leave(void)
 {
     xiaotai_live_ui_reset();
     g_fw_active = false;
@@ -1250,7 +1268,7 @@ static void test_room_main_ptt_250ms_and_double_leave(void)
            g_last_post.generation == 77U);
     g_snap.ptt = 0U;
 
-    /* 3. Quick double-click (< 250ms press, <= 320ms gap) leaves room without opening mic! */
+    /* 3. Quick double-click (< 250ms press, <= 320ms gap) neither leaves nor opens the mic. */
     g_post_count = 0U;
     advance_ms(40U);
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
@@ -1260,8 +1278,7 @@ static void test_room_main_ptt_250ms_and_double_leave(void)
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
     advance_ms(80U);
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_RELEASED, &acted);
-    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_LEAVE &&
-           g_last_post.generation == 77U);
+    assert(!acted && g_post_count == 0U && g_snap.room.generation == 77U);
 
     xiaotai_live_ui_reset();
 }
@@ -1576,12 +1593,11 @@ static void test_independent_ptt_and_call_keys(void)
     g_snap.contacts_generation = 88U;
     bool acted = false;
 
-    /* 1. Independent ptt in IDLE: short press triggers ROOM_JOIN_ASSIGNED (never ROOM_JOIN). */
+    /* 1. Independent ptt in IDLE: short press never joins a room. */
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PTT_PRESSED, &acted);
     advance_ms(60U);
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PTT_RELEASED, &acted);
-    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_JOIN_ASSIGNED &&
-           g_last_post.generation == 0U);
+    assert(!acted && g_post_count == 0U);
 
     /* 2. Independent ptt in active room: 0ms latency ROOM_TALK on press, immediate ROOM_LISTEN on release (with BUSY retry). */
     g_snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
@@ -1601,7 +1617,7 @@ static void test_independent_ptt_and_call_keys(void)
            g_last_post.generation == 91U);
     g_snap.ptt = 0U;
 
-    /* When independent ptt is declared, main hold in room does NOT open mic; main double-click leaves room. */
+    /* When independent ptt is declared, main hold in room does NOT open mic; unconfigured double-click stays inert. */
     g_post_count = 0U;
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
     advance_ms(400U);
@@ -1616,18 +1632,16 @@ static void test_independent_ptt_and_call_keys(void)
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_PRESSED, &acted);
     advance_ms(60U);
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_RELEASED, &acted);
-    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_ROOM_LEAVE &&
-           g_last_post.generation == 91U);
+    assert(!acted && g_post_count == 0U && g_snap.room.generation == 91U);
 
-    /* 3. Independent call key: IDLE short -> WECHAT_AUDIO_DIAL(contacts_generation). */
+    /* Without a shortcut policy a key must not place a call. */
     g_snap.room.state = XIAOTAI_UI_SESSION_IDLE;
     g_post_count = 0U;
     advance_ms(40U);
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_CALL_PRESSED, &acted);
     advance_ms(60U);
     poll_keys_at(NULL, XIAOTAI_LIVE_KEY_CALL_RELEASED, &acted);
-    assert(acted && g_post_count == 1U && g_last_post.action == XIAOTAI_UI_WECHAT_AUDIO_DIAL &&
-           g_last_post.generation == 88U);
+    assert(!acted && g_post_count == 0U);
 
     /* 4. Independent call key: RINGING double -> REJECT, 0.7s long -> REJECT, short -> ANSWER. */
     g_snap.call.ringing = 1U;
@@ -2020,29 +2034,58 @@ static bool call_sent(uint8_t action, uint64_t generation)
 
 static void test_idle_main_double_click(void)
 {
+    const xiaotai_product_policy_t *saved = fixture_policy;
+    fixture_policy = &g_xiaotai_product_policy;
     const uint32_t keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
                           XIAOTAI_LIVE_KEY_CAP_VOL_UP | XIAOTAI_LIVE_KEY_CAP_VOL_DOWN;
     for (unsigned has_call = 0; has_call < 2; ++has_call) {
         xiaotai_live_screen_t screen;
-        call_install(&screen, W, H, keys | (has_call ? XIAOTAI_LIVE_KEY_CAP_CALL : 0U));
-        g_snap = (xiaotai_ui_snapshot_t){.resident = true, .online = true, .contacts_generation = 88U};
+        call_install(&screen, W, H, keys | (has_call ? XIAOTAI_LIVE_KEY_CAP_CALL | XIAOTAI_LIVE_KEY_CAP_PTT : 0U));
+        g_snap = (xiaotai_ui_snapshot_t){.resident = true, .online = true, .contacts_generation = 88U,
+            .actions = (UINT64_C(1) << XIAOTAI_UI_DIAL) | (UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL)};
         for (unsigned click = 0; click < 2; ++click) {
             advance_ms(120U);
             assert(!call_poll(NULL, (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED}));
             advance_ms(60U);
             call_poll(NULL, (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED});
         }
-        if (!has_call && XIAOTAI_FEATURE_WECHAT) {
-            assert(g_post_count == 1U && call_sent(XIAOTAI_UI_WECHAT_AUDIO_DIAL, 88U));
-        } else if (XIAOTAI_FEATURE_ROOM) {
-            assert(g_post_count == 1U && call_sent(XIAOTAI_UI_ROOM_JOIN_ASSIGNED, 0U));
-        } else {
-            assert(g_post_count == 0U);
+        assert(g_post_count == XIAOTAI_FEATURE_WECHAT);
+        if (XIAOTAI_FEATURE_WECHAT) assert(call_sent(XIAOTAI_UI_WECHAT_AUDIO_DIAL, 88U));
+        g_snap.device_count = 2;
+        g_snap.wechat_count = XIAOTAI_FEATURE_WECHAT;
+        for (unsigned n = 0; n < 2; ++n) {
+            for (unsigned click = 0; click < 2; ++click) {
+                advance_ms(120U);
+                assert(!call_poll(NULL, (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED}));
+                advance_ms(60U);
+                assert(call_poll(NULL, (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED}) == click);
+            }
+            assert(g_last_post.action == (g_snap.wechat_count ? XIAOTAI_UI_WECHAT_AUDIO_DIAL : XIAOTAI_UI_DIAL));
+            assert(g_last_post.generation == 88U && g_last_post.value == !g_snap.wechat_count);
+            g_snap.wechat_count = 0;
         }
         advance_ms(XIAOTAI_KEY_DOUBLE_WINDOW_MS);
         assert(!call_poll(NULL, (xiaotai_live_input_t){0}));
+        if (has_call) {
+            assert(call_click(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED) == 1);
+            assert(g_last_post.action == XIAOTAI_UI_DIAL && g_last_post.value == 1);
+            assert(call_click(XIAOTAI_LIVE_KEY_PTT_PRESSED, XIAOTAI_LIVE_KEY_PTT_RELEASED) == 0);
+        }
+        if (XIAOTAI_FEATURE_ROOM) {
+            g_snap.room = (xiaotai_ui_session_t){.state = XIAOTAI_UI_SESSION_ACTIVE, .generation = 92};
+            g_snap.actions = (UINT64_C(1) << XIAOTAI_UI_ROOM_TALK) | (UINT64_C(1) << XIAOTAI_UI_ROOM_LISTEN);
+            for (unsigned click = 0; click < 2; ++click) {
+                advance_ms(80);
+                assert(call_poll(NULL, (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_PRESSED}) == 1);
+                assert(call_sent(XIAOTAI_UI_ROOM_TALK, 92));
+                advance_ms(40);
+                assert(call_poll(NULL, (xiaotai_live_input_t){.keys = XIAOTAI_LIVE_KEY_RELEASED}) == 1);
+                assert(call_sent(XIAOTAI_UI_ROOM_LISTEN, 92));
+            }
+        }
         xiaotai_live_ui_reset();
     }
+    fixture_policy = saved;
 }
 
 static void test_answered_call_hangs_up_by_key(void)
@@ -2224,7 +2267,9 @@ static void test_compact_status_priority(void)
     g_snap.room.state = XIAOTAI_UI_SESSION_IDLE;
     assert(xiaotai_live_screen_draw(&screen, NULL) == XIAOTAI_OK && !strcmp(lines[0].text, "AI ACTIVE"));
     assert(!strcmp(lines[1].text, "Hi"));
-    assert(xiaotai_live_screen_key(&screen) == XIAOTAI_OK && call_sent(XIAOTAI_UI_AI_SUBMIT, 7));
+    g_snap.ai_phase = XIAOTAI_UI_AI_SPEAKING;
+    g_snap.actions = UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT;
+    assert(xiaotai_live_screen_key(&screen) == XIAOTAI_OK && call_sent(XIAOTAI_UI_AI_INTERRUPT, 7));
     g_snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
     assert(xiaotai_live_screen_draw(&screen, NULL) == XIAOTAI_OK && !strcmp(lines[0].text, "BOUND"));
     assert(!strcmp(lines[1].text, "AI IDLE") && strstr(screen.shown.title, "ONLINE"));
@@ -2407,8 +2452,10 @@ int main(void)
     test_compact_key_display();
     test_volume_edges();
     test_declared_keys_validation_and_zero_response();
+    fixture_policy = &g_xiaotai_product_policy;
     test_gesture_short_double_long_and_debounce();
-    test_room_main_ptt_250ms_and_double_leave();
+    fixture_policy = &omitted;
+    test_room_unconfigured_ptt_and_no_leave();
     test_idle_3s_reprovision_and_10s_rescue_disambiguation();
     test_binding_page_keys();
     test_combo_vol_up_down_suppresses_single_keys_and_rescues();

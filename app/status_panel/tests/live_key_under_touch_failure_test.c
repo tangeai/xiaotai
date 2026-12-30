@@ -112,6 +112,15 @@ static unsigned s_posts[32], s_volume; /* s_volume: the last one asked for */
 bool xiaotai_framework_active(void) { return false; }
 xiaotai_err_t xiaotai_timer_start(uint32_t ms, xiaotai_timer_fn_t fn, void *ctx, uint32_t *id) { (void)ms; (void)fn; (void)ctx; *id = 1; return XIAOTAI_OK; }
 void xiaotai_timer_cancel(uint32_t id) { (void)id; }
+xiaotai_err_t xiaotai_ui_contact(uint64_t generation, uint16_t index, xiaotai_ui_contact_t *out)
+{
+    (void)generation;
+    (void)index;
+    (void)out;
+    assert(0);
+    return XIAOTAI_ERR_NOT_FOUND;
+}
+
 xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out)
 {
     *out = s_snap;

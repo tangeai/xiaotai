@@ -421,11 +421,17 @@ static void test_engine_layers_nav_power_and_gesture(void)
     run_on_owner(post_intent_cb, (void *)XIAOTAI_INTENT_UI_NEXT);
     wait_for_presents(&surf, 2U);
 
-    /* Double click: press/release at 1000/1040, press/release at 1120/1160 -> DOUBLE. */
+    /* An unconfigured standby double click must not enable a call. */
     assert(xiaotai_key_gesture_step(&g, XIAOTAI_LIVE_KEY_PRESSED, 1000U, XIAOTAI_KEY_CTX_IDLE, ev, 4) == 0U);
     assert(xiaotai_key_gesture_step(&g, XIAOTAI_LIVE_KEY_RELEASED, 1040U, XIAOTAI_KEY_CTX_IDLE, ev, 4) == 0U);
     assert(xiaotai_key_gesture_step(&g, XIAOTAI_LIVE_KEY_PRESSED, 1120U, XIAOTAI_KEY_CTX_IDLE, ev, 4) == 0U);
-    assert(xiaotai_key_gesture_step(&g, XIAOTAI_LIVE_KEY_RELEASED, 1160U, XIAOTAI_KEY_CTX_IDLE, ev, 4) == 1U);
+    assert(xiaotai_key_gesture_step(&g, XIAOTAI_LIVE_KEY_RELEASED, 1160U, XIAOTAI_KEY_CTX_IDLE, ev, 4) == 0U);
+    /* The ringing double click is still available without a standby shortcut. */
+    assert(xiaotai_key_gesture_idle(&g));
+    assert(!xiaotai_key_gesture_step(&g, XIAOTAI_LIVE_KEY_PRESSED, 1300U, XIAOTAI_KEY_CTX_RINGING, ev, 4));
+    assert(!xiaotai_key_gesture_step(&g, XIAOTAI_LIVE_KEY_RELEASED, 1340U, XIAOTAI_KEY_CTX_RINGING, ev, 4));
+    assert(!xiaotai_key_gesture_step(&g, XIAOTAI_LIVE_KEY_PRESSED, 1420U, XIAOTAI_KEY_CTX_RINGING, ev, 4));
+    assert(xiaotai_key_gesture_step(&g, XIAOTAI_LIVE_KEY_RELEASED, 1460U, XIAOTAI_KEY_CTX_RINGING, ev, 4) == 1U);
     assert(ev[0].key == XIAOTAI_KEY_ID_MAIN && ev[0].kind == XIAOTAI_KEY_GESTURE_DOUBLE);
     run_on_owner(post_intent_cb, (void *)XIAOTAI_INTENT_UI_CONFIRM);
     for (unsigned i = 0; i < 100U && atomic_load(&s_intent_hits) == 0U; ++i) xiaotai_delay_ms(10U);

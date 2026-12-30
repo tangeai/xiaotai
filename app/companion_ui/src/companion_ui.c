@@ -1263,10 +1263,6 @@ static const key_route_t key_routes[] = {
     {XIAOTAI_KEY_CTX_IN_CALL, CALL_KEYS, XIAOTAI_KEY_GESTURE_SHORT, XIAOTAI_UI_HANGUP},
 #endif
 #if XIAOTAI_FEATURE_ROOM
-    {XIAOTAI_KEY_CTX_IDLE, MAIN_KEY, XIAOTAI_KEY_GESTURE_DOUBLE, XIAOTAI_UI_ROOM_JOIN_ASSIGNED},
-    {XIAOTAI_KEY_CTX_IDLE, PTT_KEY, XIAOTAI_KEY_GESTURE_SHORT, XIAOTAI_UI_ROOM_JOIN_ASSIGNED},
-    {XIAOTAI_KEY_CTX_ROOM_ACTIVE, MAIN_KEY, XIAOTAI_KEY_GESTURE_DOUBLE, XIAOTAI_UI_ROOM_LEAVE},
-    {XIAOTAI_KEY_CTX_ROOM_CONNECTING, MAIN_KEY, XIAOTAI_KEY_GESTURE_DOUBLE, XIAOTAI_UI_ROOM_LEAVE},
     {XIAOTAI_KEY_CTX_ROOM_ACTIVE, MAIN_KEY | PTT_KEY, XIAOTAI_KEY_GESTURE_HOLD_START, XIAOTAI_UI_ROOM_TALK},
 #endif
 };
@@ -1328,16 +1324,20 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
                                      snap->view.generation, 0U, 0U, NULL) == XIAOTAI_OK;
     }
 #endif
-#if XIAOTAI_FEATURE_WECHAT
-    /* The physical shortcut dials the first WeChat peer. The home phone
-     * button instead opens the appropriate contact picker (#759). */
-    if (ctx == XIAOTAI_KEY_CTX_IDLE && ev->key == XIAOTAI_KEY_ID_CALL && short_press) {
+#if COMPANION_PHONE
+    /* The gesture classifier only forwards explicitly selected shortcuts. */
+    if (ctx == XIAOTAI_KEY_CTX_IDLE && ((main && ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE) ||
+        (ev->key == XIAOTAI_KEY_ID_CALL && short_press))) {
         const bool handled = companion_quick_call(st);
+#if XIAOTAI_FEATURE_WECHAT
         if (wechat_guide(st)) project_current_state(st);
+#endif
         return handled;
     }
 #endif
 #if COMPANION_PHONE || XIAOTAI_FEATURE_AI_TALK || XIAOTAI_FEATURE_ROOM
+    if (ctx == XIAOTAI_KEY_CTX_AI && short_press &&
+        (snap->ai.state != XIAOTAI_UI_SESSION_ACTIVE || snap->ai_phase != XIAOTAI_UI_AI_SPEAKING)) return false;
     for (size_t i = 0; i < sizeof key_routes / sizeof key_routes[0]; ++i) {
         const key_route_t *route = &key_routes[i];
         if (ctx == route->ctx && (route->keys & (1U << ev->key)) && ev->kind == route->gesture)

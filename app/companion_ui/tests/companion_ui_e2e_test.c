@@ -1650,7 +1650,7 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     }
     assert(distinct_hashes >= 5U);
 
-    /* Dedicated PTT joins on short release even outside the Room page. */
+    /* A dedicated PTT must not enter or refresh a room from standby. */
     if (!use_panel) {
         const unsigned before = s_mock.room_assign_calls;
         key_poll_arg_t k = {.raw_keys = XIAOTAI_LIVE_KEY_PTT_PRESSED, .now_ms = 100U};
@@ -1661,7 +1661,7 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
         assert(xiaotai_run(owner_key_cb, &k) == XIAOTAI_OK);
         assert(xiaotai_signal_take(&s_owner_done, 5000U));
         owner_settle();
-        assert(k.actions == 1U && s_mock.room_assign_calls > before);
+        assert(k.actions == 0U && s_mock.room_assign_calls == before);
     }
 
     xiaotai_framework_reset();

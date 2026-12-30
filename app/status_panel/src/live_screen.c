@@ -480,6 +480,24 @@ static xiaotai_err_t adjust_volume(const xiaotai_ui_snapshot_t *snap, bool up, b
     return err;
 }
 
+#if XIAOTAI_FEATURE_AI_TALK
+static xiaotai_err_t press_ai_key(const xiaotai_ui_snapshot_t *snap, bool *acted)
+{
+    /* Cancel a pending start through the same cooldown as other user exits.
+     * Once connected, only interrupt speech and leave the session running. */
+    if (snap->ai.state == XIAOTAI_UI_SESSION_CONNECTING) {
+        const xiaotai_err_t err = end_by_user(XIAOTAI_UI_AI_STOP, snap->ai.generation, XIAOTAI_LIVE_KEY_PRESSED);
+        if (!err && acted) *acted = true;
+        return err;
+    }
+    if (snap->ai.state != XIAOTAI_UI_SESSION_ACTIVE || snap->ai_phase != XIAOTAI_UI_AI_SPEAKING ||
+        !(snap->actions & (UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT))) return XIAOTAI_OK;
+    const xiaotai_err_t err = post_action(XIAOTAI_UI_AI_INTERRUPT, snap->ai.generation, 0U, 0U);
+    if (!err && acted) *acted = true;
+    return err;
+}
+#endif
+
 xiaotai_err_t xiaotai_live_screen_key(xiaotai_live_screen_t *screen)
 {
     if (!screen) return XIAOTAI_ERR_INVALID_ARG;
@@ -495,12 +513,7 @@ xiaotai_err_t xiaotai_live_screen_key(xiaotai_live_screen_t *screen)
     }
 #endif
 #if XIAOTAI_FEATURE_AI_TALK
-    if (snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
-        return post_action(XIAOTAI_UI_AI_SUBMIT, snap.ai.generation, 0U, 0U);
-    }
-    if (snap.ai.state != XIAOTAI_UI_SESSION_IDLE) {
-        return post_action(XIAOTAI_UI_AI_STOP, snap.ai.generation, 0U, 0U);
-    }
+    if (snap.ai.state != XIAOTAI_UI_SESSION_IDLE) return press_ai_key(&snap, NULL);
     return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
 #else
     return XIAOTAI_ERR_NOT_SUPPORTED;
@@ -839,13 +852,8 @@ static xiaotai_err_t dispatch_main_key(const xiaotai_live_screen_t *screen, uint
 #endif
 #if XIAOTAI_FEATURE_AI_TALK
     if (!snap.resident) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (snap.ai.state != XIAOTAI_UI_SESSION_IDLE) return press_ai_key(&snap, acted);
     if (acted) *acted = true;
-    if (snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
-        return post_action(XIAOTAI_UI_AI_SUBMIT, snap.ai.generation, 0U, 0U);
-    }
-    if (snap.ai.state != XIAOTAI_UI_SESSION_IDLE) {
-        return end_by_user(XIAOTAI_UI_AI_STOP, snap.ai.generation, XIAOTAI_LIVE_KEY_PRESSED);
-    }
     return post_action(XIAOTAI_UI_AI_START, 0U, 0U, 0U);
 #else
     return XIAOTAI_OK;
@@ -898,11 +906,28 @@ static xiaotai_err_t end_by_key(uint8_t action, uint64_t generation, xiaotai_key
 }
 #endif
 
-#if XIAOTAI_FEATURE_WECHAT
-static xiaotai_err_t dial_wechat(const xiaotai_ui_snapshot_t *snap, bool *acted)
+#if XIAOTAI_FEATURE_WECHAT || XIAOTAI_FEATURE_CALL
+static xiaotai_err_t dial_first_audio(const xiaotai_ui_snapshot_t *snap, bool *acted)
 {
-    if (snap->contacts_generation == 0U) return XIAOTAI_OK;
-    return post_with_acted(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap->contacts_generation, 0U, 0U, acted);
+    if (!snap->contacts_generation || snap->view.state != XIAOTAI_UI_SESSION_IDLE) return XIAOTAI_OK;
+#if XIAOTAI_FEATURE_WECHAT
+    /* An empty book and index zero request authorization guidance. */
+    if (snap->wechat_count || !snap->device_count) {
+        if (!(snap->actions & (UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL))) return XIAOTAI_OK;
+        return post_with_acted(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap->contacts_generation, 0U, 0U, acted);
+    }
+#endif
+#if XIAOTAI_FEATURE_CALL
+    if (!(snap->actions & (UINT64_C(1) << XIAOTAI_UI_DIAL))) return XIAOTAI_OK;
+    for (uint16_t i = 0; i < snap->device_count; ++i) {
+        xiaotai_ui_contact_t device = {0};
+        const xiaotai_err_t err = xiaotai_ui_contact(snap->contacts_generation, i, &device);
+        if (err) return err;
+        if (!device.online_known || device.online)
+            return post_with_acted(XIAOTAI_UI_DIAL, snap->contacts_generation, i, 0U, acted);
+    }
+#endif
+    return XIAOTAI_OK;
 }
 #endif
 
@@ -960,102 +985,36 @@ static xiaotai_err_t dispatch_gesture_event(const xiaotai_ui_snapshot_t *snap, x
         return XIAOTAI_OK;
     }
 
-#if XIAOTAI_FEATURE_ROOM
-    if (ev->key == XIAOTAI_KEY_ID_PTT) {
-        if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT && ctx == XIAOTAI_KEY_CTX_IDLE) {
-            return post_with_acted(XIAOTAI_UI_ROOM_JOIN_ASSIGNED, 0U, 0U, 0U, acted);
-        }
-        return XIAOTAI_OK;
-    }
-#endif
-
+    const bool main = ev->key == XIAOTAI_KEY_ID_MAIN;
+    const bool single = ev->kind == XIAOTAI_KEY_GESTURE_SHORT;
+    if (!main && ev->key != XIAOTAI_KEY_ID_CALL) return XIAOTAI_OK;
 #if PANEL_PHONE
-    if (ev->key == XIAOTAI_KEY_ID_CALL) {
-        if (ctx == XIAOTAI_KEY_CTX_RINGING) {
-            if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
-                return post_with_acted(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U, acted);
-            }
-            if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE || ev->kind == XIAOTAI_KEY_GESTURE_LONG_700) {
-                return end_by_key(XIAOTAI_UI_REJECT, snap->call.generation, ev->key, acted);
-            }
-        } else if (ctx == XIAOTAI_KEY_CTX_IN_CALL) {
-            if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
-                return end_by_key(XIAOTAI_UI_HANGUP, snap->call.generation, ev->key, acted);
-            }
-#if XIAOTAI_FEATURE_WECHAT
-        } else if (ctx == XIAOTAI_KEY_CTX_IDLE && ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
-            return dial_wechat(snap, acted);
+    if (ctx == XIAOTAI_KEY_CTX_RINGING) {
+        if (single) return post_with_acted(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U, acted);
+        if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE || ev->kind == XIAOTAI_KEY_GESTURE_LONG_700)
+            return end_by_key(XIAOTAI_UI_REJECT, snap->call.generation, ev->key, acted);
+    }
+    if (ctx == XIAOTAI_KEY_CTX_IN_CALL && single)
+        return end_by_key(XIAOTAI_UI_HANGUP, snap->call.generation, ev->key, acted);
 #endif
-        }
-        return XIAOTAI_OK;
+#if XIAOTAI_FEATURE_WECHAT || XIAOTAI_FEATURE_CALL
+    if (ctx == XIAOTAI_KEY_CTX_IDLE && ((main && ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE) || (!main && single)))
+        return dial_first_audio(snap, acted);
+#endif
+    if (!main) return XIAOTAI_OK;
+    if (ctx == XIAOTAI_KEY_CTX_BIND_CONFIRM && single)
+        return post_with_acted(XIAOTAI_UI_BIND_CONFIRM, snap->binding.generation, 0U, 0U, acted);
+#if XIAOTAI_FEATURE_AI_TALK
+    if (ctx == XIAOTAI_KEY_CTX_AI) {
+        if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE || ev->kind == XIAOTAI_KEY_GESTURE_LONG_700)
+            return end_by_key(XIAOTAI_UI_AI_STOP, snap->ai.generation, ev->key, acted);
+        if (single) return press_ai_key(snap, acted);
+    }
+    if (ctx == XIAOTAI_KEY_CTX_IDLE && single) {
+        if (!snap->resident) return XIAOTAI_ERR_NOT_SUPPORTED;
+        return post_with_acted(XIAOTAI_UI_AI_START, 0U, 0U, 0U, acted);
     }
 #endif
-
-    if (ev->key == XIAOTAI_KEY_ID_MAIN) {
-        switch (ctx) {
-        case XIAOTAI_KEY_CTX_BIND_CONFIRM:
-            if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
-                return post_with_acted(XIAOTAI_UI_BIND_CONFIRM, snap->binding.generation, 0U, 0U, acted);
-            }
-            break;
-#if PANEL_PHONE
-        case XIAOTAI_KEY_CTX_RINGING:
-            if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
-                return post_with_acted(XIAOTAI_UI_ANSWER, snap->call.generation, 0U, 0U, acted);
-            }
-            if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE || ev->kind == XIAOTAI_KEY_GESTURE_LONG_700) {
-                return end_by_key(XIAOTAI_UI_REJECT, snap->call.generation, ev->key, acted);
-            }
-            break;
-        case XIAOTAI_KEY_CTX_IN_CALL:
-            if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
-                return end_by_key(XIAOTAI_UI_HANGUP, snap->call.generation, ev->key, acted);
-            }
-            break;
-#endif
-#if XIAOTAI_FEATURE_ROOM
-        case XIAOTAI_KEY_CTX_ROOM_ACTIVE:
-        case XIAOTAI_KEY_CTX_ROOM_CONNECTING:
-            if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE) {
-                return post_with_acted(XIAOTAI_UI_ROOM_LEAVE, snap->room.generation, 0U, 0U, acted);
-            }
-            break;
-#endif
-#if XIAOTAI_FEATURE_AI_TALK
-        case XIAOTAI_KEY_CTX_AI:
-            if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE || ev->kind == XIAOTAI_KEY_GESTURE_LONG_700) {
-                return end_by_key(XIAOTAI_UI_AI_STOP, snap->ai.generation, ev->key, acted);
-            }
-            if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
-                if (snap->ai.state != XIAOTAI_UI_SESSION_ACTIVE) {
-                    return end_by_key(XIAOTAI_UI_AI_STOP, snap->ai.generation, ev->key, acted);
-                }
-                return post_with_acted(XIAOTAI_UI_AI_SUBMIT, snap->ai.generation, 0U, 0U, acted);
-            }
-            break;
-#endif
-        case XIAOTAI_KEY_CTX_IDLE:
-#if XIAOTAI_FEATURE_WECHAT
-            if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE && !(s_ui_display.declared_keys & XIAOTAI_LIVE_KEY_CAP_CALL)) {
-                return dial_wechat(snap, acted);
-            }
-#endif
-#if XIAOTAI_FEATURE_ROOM
-            if (ev->kind == XIAOTAI_KEY_GESTURE_DOUBLE) {
-                return post_with_acted(XIAOTAI_UI_ROOM_JOIN_ASSIGNED, 0U, 0U, 0U, acted);
-            }
-#endif
-#if XIAOTAI_FEATURE_AI_TALK
-            if (ev->kind == XIAOTAI_KEY_GESTURE_SHORT) {
-                if (!snap->resident) return XIAOTAI_ERR_NOT_SUPPORTED;
-                return post_with_acted(XIAOTAI_UI_AI_START, 0U, 0U, 0U, acted);
-            }
-#endif
-            break;
-        default:
-            break;
-        }
-    }
     return XIAOTAI_OK;
 }
 
