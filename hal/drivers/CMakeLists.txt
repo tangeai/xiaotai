@@ -14,6 +14,7 @@ if(ESP_PLATFORM)
              "${dir}/ft6336/ft6336.c"
              "${dir}/axp2101/axp2101.c"
              "${dir}/ili9342c/ili9342c.c"
+             "${dir}/sh1106/sh1106.c"
              "${dir}/esp-idf/power_gpio.c" "${dir}/../adapters/network_wifi.c" "${dir}/esp-idf/display_spi_lcd.c"
              "${dir}/esp-idf/display_st7789.c" "${dir}/esp-idf/display_ssd1306.c"
              "${dir}/esp-idf/display_ili9342c.c"
@@ -28,6 +29,8 @@ endif()
 
 # Standalone projects keep their own port and project setup.
 if(XIAOTAI_HOST_TESTS)
+    xiaotai_host_test(hal_sh1106 SOURCES sh1106/tests/contract.c sh1106/sh1106.c
+                      INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_ili9342c SOURCES ili9342c/tests/contract.c ili9342c/ili9342c.c
                       INCLUDE_ONLY xiaotai_port LINK pthread)
     xiaotai_host_test(hal_axp2101 SOURCES axp2101/tests/contract.c axp2101/axp2101.c LINK xiaotai_port)

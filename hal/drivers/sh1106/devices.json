@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "sh1106": {
+      "role": "display",
+      "models": ["SH1106"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address"],
+      "optional_parameters": ["col", "mirror_x", "mirror_y", "contrast", "invert"],
+      "capabilities": ["mono_128x64", "page_write", "contrast", "invert", "sleep"],
+      "sdk_components": [],
+      "targets": ["esp32c3", "esp32s3", "host"]
+    }
+  }
+}
