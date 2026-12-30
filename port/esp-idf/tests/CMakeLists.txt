@@ -101,6 +101,11 @@ xiaotai_host_test(port_codec_jpeg_idf SOURCES codec_jpeg_idf_test.c ../../common
                   INCLUDE codec_jpeg_idf ../../common ../../tests LINK xiaotai_port)
 target_compile_definitions(port_codec_jpeg_idf PRIVATE BUS_CODEC_JPEG=1)
 
+xiaotai_host_test(port_codec_jpeg_length_idf SOURCES codec_jpeg_length_idf_test.c ../../common/chip.c
+                  ../../common/codec_stream.c ../codec_jpeg.c
+                  INCLUDE codec_jpeg_idf ../../common ../../tests LINK xiaotai_port)
+target_compile_definitions(port_codec_jpeg_length_idf PRIVATE BUS_CODEC_JPEG=1)
+
 xiaotai_host_test(port_codec_aec_idf SOURCES ../../tests/codec_aec_test.c ../../common/chip.c
                   ../../common/codec_stream.c ../codec_aec.c aec_stub.c
                   INCLUDE codec_aec_idf ../../common LINK xiaotai_port)
