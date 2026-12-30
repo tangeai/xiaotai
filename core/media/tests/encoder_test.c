@@ -7,9 +7,15 @@
 static const uint8_t key[] = {0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 9};
 static const uint8_t delta[] = {0, 0, 1, 0x41, 7};
 static unsigned loans, releases, opens, closes, attempts;
-enum { LATE_FRAME = 19, PACED_FRAMES = LATE_FRAME + 1004 + 1 };
+enum { LATE_FRAME = 19, LOAD_FRAME = LATE_FRAME + 1005, PACED_FRAMES = LOAD_FRAME + 5 };
 static int64_t stamps[PACED_FRAMES];
 static unsigned pictures;
+
+static void slow_return(void)
+{
+    /* The transport and camera loan can outlast the post-encode gap. */
+    if (pictures == LOAD_FRAME + 1 || pictures == LOAD_FRAME + 2) xiaotai_delay_ms(25);
+}
 
 static void late_camera(void)
 {
@@ -132,6 +138,7 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
     if (camera_desc.formats) {
         if (pictures < (raw->format == XIAOTAI_CAMERA_YUV422 ? PACED_FRAMES : 2U)) {
             stamps[pictures++] = xiaotai_time_us();
+            if (pictures == LOAD_FRAME + 1 || pictures == LOAD_FRAME + 2) xiaotai_delay_ms(65);
             /* Overrun one 12 fps period on the controlled capture clock. */
             if (pictures == 13 && raw->format == XIAOTAI_CAMERA_YUV422) xiaotai_delay_ms(100);
         }
@@ -378,10 +385,12 @@ int main(void)
     cfg = (xiaotai_media_config_t){.video = XIAOTAI_VIDEO_MJPEG, .decode_audio = true};
     use_camera_clock = true;
     on_camera_borrow = late_camera;
+    on_camera_release = slow_return;
     assert(!xiaotai_media_prepare(4, &cfg) && !xiaotai_media_start(4));
     for (unsigned i = 0; i < PACED_FRAMES; ++i) assert(!poll_video(4, sink));
     assert(!xiaotai_media_stop(4, 0));
     on_camera_borrow = NULL;
+    on_camera_release = NULL;
     use_camera_clock = false;
     assert(pictures == PACED_FRAMES);
 #if defined(XIAOTAI_MJPEG_VIEW_FPS) && XIAOTAI_MJPEG_VIEW_FPS == 12
@@ -398,6 +407,10 @@ int main(void)
      * At 1004 both round to 83667 ms, so check both sides of the drift. */
     assert(stamps[LATE_FRAME + 1003] - stamps[LATE_FRAME] == 83584000);
     assert(stamps[LATE_FRAME + 1004] - stamps[LATE_FRAME] == 83667000);
+    /* Two expensive encodes must leave headroom after both loans are
+     * returned. A fast frame immediately restores the live cadence. */
+    assert(stamps[LOAD_FRAME + 2] - stamps[LOAD_FRAME + 1] == 90000 + 42000);
+    assert(stamps[LOAD_FRAME + 3] - stamps[LOAD_FRAME + 2] == 83000);
 #else
     for (unsigned i = 1; i < PACED_FRAMES; ++i)
         assert(stamps[i] - stamps[i - 1] == 125000 + (i == 16 ? 178000 : i == LATE_FRAME ? 20000 : 0));

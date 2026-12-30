@@ -68,7 +68,14 @@ static xiaotai_err_t start(xiaotai_gpio_expander_pca9557_t *e, const xiaotai_gpi
     err = xiaotai_i2c_bus_esp_add_device(e->bus, e->address, xiaotai_i2c_bus_hz(e->bus), &e->dev);
     if (err == XIAOTAI_OK) {
         const pca9557_config_t chip = {.address = e->address, .outputs = e->outputs, .levels = config->levels};
-        err = pca9557_driver.open(&e->chip, bus_query, (xiaotai_i2c_t *)e, &chip, XIAOTAI_WAIT_FOREVER);
+        /* A warm reset can interrupt a transfer while the expander stays
+         * powered. On NACK or timeout, replay from tri-state, not just the
+         * last write. The driver clears its bus binding on failed open. */
+        for (unsigned attempt = 0; attempt < 3; ++attempt) {
+            if (attempt) xiaotai_delay_ms(5);
+            err = pca9557_driver.open(&e->chip, bus_query, (xiaotai_i2c_t *)e, &chip, XIAOTAI_WAIT_FOREVER);
+            if (err != XIAOTAI_ERR_INVALID_RESPONSE && err != XIAOTAI_ERR_TIMEOUT) break;
+        }
         if (err == XIAOTAI_OK) return XIAOTAI_OK;
         (void)xiaotai_i2c_bus_esp_rm_device(e->bus, e->dev);
         e->dev = NULL;

@@ -822,6 +822,7 @@ static void stream(media_session_t *s, capture_run_t *run)
 {
     const xiaotai_camera_t *c = s->camera;
     const int64_t pace_us = mjpeg_pace_us(s);
+    bool previous_heavy = false;
     const bool h264_throttle = s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
     const bool native_h264 = !s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
     int64_t next_us = 0;
@@ -838,6 +839,7 @@ static void stream(media_session_t *s, capture_run_t *run)
             if (!reopen_locked(s, run, capture_error)) break;
             capture_error = XIAOTAI_OK;
             next_us = 0;
+            previous_heavy = false;
             has_last_h264_us = false;
             has_key_req_us = false;
             s->key = true;
@@ -953,6 +955,19 @@ static void stream(media_session_t *s, capture_run_t *run)
         media_unlock();
         const bool failed = loan && s->ops->release(s->encoder, &packet);
         capture_error = c->release(c->self, &raw);
+        /* At the higher live rate, repeated encodes taking over half a
+         * period can keep both cores busy with encoding and transport.
+         * Publication and release can consume the entire encode gap.
+         * Reserve the other half after returning both loans, without
+         * slowing a single late frame or carrying debt into fast frames. */
+        if (pace_us && pace_us < MEDIA_MJPEG_DUPLEX_INTERVAL_US) {
+            const bool heavy = good && duration >= pace_us / 2;
+            if (heavy && previous_heavy) {
+                next_us = xiaotai_time_us() + pace_us / 2;
+                fraction = 0;
+            }
+            previous_heavy = heavy;
+        }
         if (capture_error) {
             media_fault(s);
         } else if (failed || (!good && !awaiting_key)) {
