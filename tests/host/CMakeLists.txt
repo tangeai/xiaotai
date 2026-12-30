@@ -32,6 +32,10 @@ if(NOT XIAOTAI_HOST_SANITIZE)
     return()
 endif()
 
+if(XIAOTAI_HOST_TESTS)
+    add_subdirectory("${XIAOTAI_ROOT}/app/headless_key/tests" "${CMAKE_BINARY_DIR}/components/app/headless_key/tests")
+endif()
+
 if(UNIX AND XIAOTAI_HOST_TESTS)
     add_test(NAME platform_features
         COMMAND "${Python3_EXECUTABLE}" "${XIAOTAI_ROOT}/firmware/esp-idf/app/tests/test_platform_features.py")
