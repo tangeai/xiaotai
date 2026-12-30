@@ -26,6 +26,7 @@ void live_sess_cancel_ai_handshake_timer_locked(void)
 
 void live_sess_clear_ai_handoff_locked(void)
 {
+    const bool draining = g_live.ai.transfer == AI_DRAIN;
     g_live.ai.transfer = AI_FREE;
     g_live.ai.reply = AI_EMPTY;
     g_live.ai.handoff_reply_failed = false;
@@ -33,6 +34,7 @@ void live_sess_clear_ai_handoff_locked(void)
     g_live.ai.handoff_cancel_biz_gen = 0U;
     g_live.ai.handoff_remote_end_rtc_gen = 0U;
     xiaotai_live_wipe(&g_live.ai.handoff, sizeof g_live.ai.handoff);
+    if (draining) live_publish_locked(); /* Reopen dial actions even if the target was cancelled. */
 }
 
 void live_sess_clear_ai_handoff_target_locked(void)
