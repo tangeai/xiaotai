@@ -238,7 +238,21 @@ def _scan_i2c(bus, handle, quote):
 
 def render(board, quote):
     if "sdk_managed" in board:
-        return _render_beken(board, quote)
+        if board["platform"] == "beken":
+            return _render_beken(board, quote)
+        if board["platform"] == "byle":
+            # Only identity is available before the runtime providers are attached.
+            return "\n".join([
+                *BOARD_PREAMBLE,
+                '#include "xiaotai/board_ops.h"',
+                "static const xiaotai_board_ops_t s_board = {",
+                f'    .identity = {{.model = {quote(board["id"])}, .revision = {quote(board.get("revision") or "")},',
+                f'                 .profile_model = {quote(board.get("profile_model", board["model"]))},'
+                f' .profile_chip = {quote(board["target"].upper())}}},',
+                "};",
+                "const xiaotai_board_ops_t *xiaotai_board_selected(void) { return &s_board; }", "",
+            ]).encode("ascii")
+        raise ValueError("unsupported SDK-managed platform")
     wiring, parts = board["wiring"], board["peripherals"]
     buses, devices = wiring["buses"], wiring["devices"]
     probe = buses.get("i2c_probe")

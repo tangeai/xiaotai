@@ -3,8 +3,13 @@
 #include "system/includes.h"
 #include "asm/spi.h"
 #include "byle_startup.h"
+#include "xiaotai_product_config.h"
+#include "xiaotai_sdk_managed.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
+
+_Static_assert(XIAOTAI_BOARD_KEY_COUNT == 1 && XIAOTAI_SDK_BUTTONS_ACTIVE_LOW &&
+               XIAOTAI_SDK_BUTTONS_PULLUP, "expected the single active-low boot key");
 
 _Static_assert(CPU_CORE_NUM == 2 && sizeof(OS_STK) == 4, "BR28 task ABI");
 _Static_assert(TCFG_UART0_ENABLE && TCFG_UART0_RX_PORT == NO_CONFIG_PORT,
@@ -67,6 +72,6 @@ __attribute__((noinline)) void app_main(void)
     }
     xiaotai_mem_stats_t heap;
     xiaotai_mem_stats(XIAOTAI_MEM_INTERNAL, &heap);
-    XIAOTAI_LOGI("boot", "BR28 minimal heap_free=%u heap_min=%u",
-                 (unsigned)heap.free, (unsigned)heap.minimum_free);
+    XIAOTAI_LOGI("boot", "BR28 minimal heap_free=%u heap_min=%u board=%s product=%s",
+                 (unsigned)heap.free, (unsigned)heap.minimum_free, XIAOTAI_BOARD_ID, XIAOTAI_PRODUCT_ID);
 }

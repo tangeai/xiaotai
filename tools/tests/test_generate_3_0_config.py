@@ -1279,7 +1279,7 @@ class WiringTests(unittest.TestCase):
     def test_unknown_platform_never_falls_through_to_pin_validation(self):
         from firmware import board_wiring
 
-        for platform in ("byle", "host", "rtos", "unknown", None, ["linux"]):
+        for platform in ("unregistered", "host", "rtos", "unknown", None, ["linux"]):
             with self.subTest(platform=platform):
                 board = dict(self.board, platform=platform)
                 self.assertIsNone(board_wiring.button_capacity(board))
@@ -2274,6 +2274,102 @@ class DeclarativeBoardTests(unittest.TestCase):
             self.assertIn("project_dir", log)
 
 
+class ByleGenerationTests(unittest.TestCase):
+    board = REPO / "boards/byle/ace86s-baseboard-v3/board.json"
+    product = REPO / "products/voice-companion/product.json"
+
+    def test_managed_audio_only(self):
+        files = gen.render(REPO, self.board, self.product)
+        sdk = files["xiaotai_sdk_managed.h"].decode()
+        self.assertIn('#define XIAOTAI_SDK_BUTTONS_PIN "PB1"', sdk)
+        self.assertIn('#define XIAOTAI_SDK_AUDIO_AEC_REFERENCE "dac"', sdk)
+        self.assertIn('#define XIAOTAI_SDK_NETWORK_MODULE "BK7238"', sdk)
+        board = files["xiaotai_board_gen.c"].decode()
+        self.assertIn("xiaotai_board_selected", board)
+        self.assertIn('"ace86s-baseboard-v3"', board)
+        self.assertNotIn("beken", board.lower())
+        header = files[gen.HEADER_NAME].decode()
+        macros = dict(re.findall(r"^#define XIAOTAI_(\w+)[ \t]+(.+)$", header, re.M))
+        self.assertEqual(macros["PRODUCT_ID"], '"voice-companion"')
+        self.assertEqual(macros["PRODUCT_RING_TIMEOUT_S"], "45")
+        self.assertEqual(macros["PRODUCT_INTERACTION"], '"headless-key"')
+        self.assertEqual(macros["UI_STACK"], '"none"')
+        self.assertEqual(macros["BOARD_DISPLAY_COUNT"], "0")
+        self.assertEqual(set(re.findall(r"XIAOTAI_NEED_(\w+)", header)),
+                         {"KEY", "AUDIO_IN", "AUDIO_OUT", "NETWORK"})
+        for key in ("AI_TALK", "CALL", "WECHAT"):
+            self.assertEqual(macros["FEATURE_" + key], "1")
+        for key in ("ROOM", "LIVE_VIEW", "VIDEO_CALL", "REMOTE_CONTROL"):
+            self.assertEqual(macros["FEATURE_" + key], "0")
+        cmake = files[gen.CMAKE_NAME].decode()
+        self.assertEqual(macros["PRODUCT_HOME"], '"headless_key"')
+        for name in ("xiaotai_call", "xiaotai_ai_chat", "xiaotai_port"):
+            self.assertIn("    " + name + "\n", cmake)
+        for name in ("intercom", "camera", "status_panel", "console", "xiaotai_at", "esp_app",
+                     "xiaotai_desk", "xiaotai_contacts", "xiaotai_bridge"):
+            self.assertNotIn(name, cmake)
+        self.assertFalse(any("CONSOLE" in key or key.startswith("SCREEN_") for key in macros))
+
+    def test_boot_consumes_generated_headers(self):
+        # Stop at the real main.c compile command. No SDK/toolchain or hardware required.
+        from importlib.util import module_from_spec, spec_from_file_location
+        spec = spec_from_file_location("boot_link", REPO / "firmware/byle/app/link.py")
+        boot = module_from_spec(spec)
+        spec.loader.exec_module(boot)
+        run = subprocess.run
+        main = boot.APP / "main/main.c"
+
+        def prepare(repo, sdk):
+            (sdk / "build").mkdir()
+            (sdk / "build/include_dir.mk").touch()
+
+        def compile_unit(argv, **kwargs):
+            if Path(argv[-1]).name == "sdk.used":
+                Path(argv[-1]).write_text("sdfile_vfs_ops")
+            if main not in argv:
+                return
+            include = Path(argv[argv.index("-I") + 1])
+            self.assertEqual(include.name, "generated")
+            run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsyntax-only",
+                 "-I", REPO / "hal/include", "-I", REPO / "port/include",
+                 include / "xiaotai_board_gen.c"], check=True)
+            # Only preprocess the SDK-facing entry. Keep all generated headers real.
+            for name in ("system/includes.h", "asm/spi.h", "byle_startup.h",
+                         "xiaotai/port/log.h", "xiaotai/port/mem.h"):
+                path = tmp / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            expanded = run(["cc", "-E", "-P", "-I", include, "-I", tmp, main],
+                           check=True, capture_output=True, text=True).stdout
+            self.assertIn('"ace86s-baseboard-v3", "voice-companion"', expanded)
+            self.assertNotIn("XIAOTAI_SDK_BUTTONS_", expanded)
+            raise RuntimeError("host probe complete")
+
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            tmp = Path(folder)
+            stack.enter_context(mock.patch.object(boot, "prepare", prepare))
+            stack.enter_context(mock.patch.object(boot, "verify_toolchain", return_value=(tmp, tmp)))
+            stack.enter_context(mock.patch.object(boot, "flags", return_value=[]))
+            stack.enter_context(mock.patch.object(boot.subprocess, "run", compile_unit))
+            with self.assertRaisesRegex(RuntimeError, "host probe complete"):
+                boot.build(tmp, tmp, tmp / "out", board=self.board, product=self.product)
+            self.assertFalse((tmp / "out").exists())
+
+    def test_invalid_hardware_before_emission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "board.json"
+            for key, value in (("buttons.pin", "PB2"), ("buttons.pullup", 1), ("buttons.active_low", 1),
+                               ("network.module", "other"), ("audio.aec_reference", "adc"),
+                               ("sdk.version", "wrong"), ("sdk.name", "other")):
+                data = gen.read_json(self.board)
+                group, field = key.split(".")
+                section = data["sdk"] if group == "sdk" else data["sdk_managed"][group]
+                section[field] = value
+                path.write_text(json.dumps(data), encoding="utf-8")
+                with self.subTest(field=key), self.assertRaises(gen.ConfigError):
+                    gen.render(REPO, path, self.product)
+
+
 class RepositoryTargets(unittest.TestCase):
     def test_committed_outputs_match_manifests(self):
         code, out = quiet_main(["--all", "--check"])
@@ -2281,7 +2377,8 @@ class RepositoryTargets(unittest.TestCase):
         shared = [b for b in gen.board_registry.load_boards(REPO)
                   if b.project_dir == f"firmware/{b.data['platform']}/app"]
         for board in shared:
-            self.assertIn(f"OK   {board.id} + companion", out)
+            product = "voice-companion" if board.data["platform"] == "byle" else "companion"
+            self.assertIn(f"OK   {board.id} + {product}", out)
         total = len(gen.TARGETS) + len(shared)
         self.assertIn(f"PASS：{total}/{total}", out)
 
@@ -2379,7 +2476,8 @@ class RepositoryTargets(unittest.TestCase):
             model = board.data.get("profile_model")
             if board.id in deployed:
                 self.assertEqual(model, deployed.pop(board.id))
-            cmake = gen.render(REPO, board.manifest_path, REPO / gen.COMPANION)[gen.CMAKE_NAME].decode("utf-8")
+            product = gen.board_registry.default_product(board)
+            cmake = gen.render(REPO, board.manifest_path, REPO / product)[gen.CMAKE_NAME].decode("utf-8")
             values = re.findall(r"^set\(XIAOTAI_PROFILE_MODEL (.*)\)$", cmake, re.M)
             self.assertEqual(values, [gen.cmake_string(model)] if model else [], board.id)
         self.assertFalse(deployed)
@@ -2933,7 +3031,8 @@ class Platforms(unittest.TestCase):
 
     def test_registry_never_takes_host_or_rtos_boards(self):
         """注册表只纳入实板平台。host/linux 虚拟板和 rtos 接入期板仍须隔离。"""
-        self.assertEqual(set(gen.board_registry.PLATFORM_TARGETS), {"esp-idf", "beken", "linux"})
+        self.assertEqual(set(gen.board_registry.PLATFORM_TARGETS), {"esp-idf", "beken", "linux", "byle"})
+        self.assertEqual(gen.registered_platform("br28"), "byle")
         self.assertEqual(gen.board_registry.PLATFORM_TARGETS["linux"], {"rv1106"})
         self.assertIsNone(gen.registered_platform("linux"))
         for platform in ("host", "rtos"):

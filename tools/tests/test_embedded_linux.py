@@ -384,7 +384,16 @@ class LinuxBoard(unittest.TestCase):
         with patch.object(sys, "argv", ["package_validation_firmware.py"]), \
                 patch.object(packages, "package_candidates", return_value=[]) as collect:
             self.assertEqual(packages.main(), 0)
-            self.assertEqual(collect.call_args.args[2], [b for b in registry if b != found])
+            # History preservation still needs the full registry, including non-image boards.
+            self.assertEqual(collect.call_args.args[1], registry)
+            images = [b for b in registry if b.data["platform"] in ("esp-idf", "beken")]
+            self.assertEqual(collect.call_args.args[2], images)
+            self.assertNotIn(found, images)
+            self.assertNotIn(boards.find_board(registry, "ace86s-baseboard-v3"), images)
+        with patch.object(sys, "argv", ["package_validation_firmware.py", "--output", "unused"]), \
+                patch.object(packages, "package_boards", return_value=[]) as export:
+            self.assertEqual(packages.main(), 0)
+            self.assertEqual([board for board, _ in export.call_args.args[1]], images)
         with tempfile.TemporaryDirectory() as folder:
             destination = Path(folder) / "unused"
             with self.assertRaisesRegex(ValueError, "build_linux.py"):

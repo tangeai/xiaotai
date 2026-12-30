@@ -1,8 +1,8 @@
 # 百里 ACE86S Module + Baseboard V3
 
-[板表样本](board.sample.json) 描述 JL701N（BR28）的无屏接法，供 Schema v2 单文件校验使用。
-样本使用 `bring-up` 状态、单个 `default` 变体和共享工程根 `firmware/byle/app`。
-构建工具会扫描 `boards/*/*/board.json`，包括 `bring-up` 板卡。请保留样本文件名，避免将未装配的工程加入构建清单。
+[板表](board.json) 描述 JL701N（BR28）的无屏接法，状态为 `bring-up`。
+唯一变体 `default` 使用[共享诊断工程](../../../firmware/byle/app/README.md)。
+[同内容的测试样本](board.sample.json) 供独立 HAL 主机测试读取，构建工具只登记 `board.json`。
 
 因不同版次的引脚不兼容，目录名和板卡 ID 按[板卡命名规则](../../../docs/boards/README.md)保留 `-v3` 后缀。
 
@@ -11,13 +11,15 @@
 在仓库根目录使用 Python 3 和 `jsonschema >= 4.10` 运行以下命令。
 
 ```sh
-python3 tools/build.py --validate-only boards/byle/ace86s-baseboard-v3/board.sample.json --json
+python3 tools/build.py --validate-only boards/byle/ace86s-baseboard-v3/board.json --json
 python3 tools/tests/test_byle_ace86s.py
 python3 tools/build.py --list-boards
+python3 tools/build.py --board ace86s-baseboard-v3 --product voice-companion --dry-run
+python3 tools/generate_3_0_config.py --all --check
 ```
 
 单文件校验成功时返回空数组 `[]`。测试还会在临时目录中按 `boards/byle/ace86s-baseboard-v3/board.json`
-复核同一份内容，检查错误引脚、极性和平台组合的 JSON 诊断。构建清单中应无该板 ID。
+复核同一份内容，检查错误引脚、极性和平台组合的 JSON 诊断。构建预览应显示百里原生入口 `firmware/byle/app/link.py`，只打印命令，不调用工具链。
 
 ## 硬件依据与验证范围
 
@@ -38,7 +40,7 @@ python3 tools/build.py --list-boards
 
 ## 回声参考与回声消除
 
-样本中的 `aec` 是板级能力声明，`aec_reference` 表示 DAC 回读路径。
+板表中的 `aec` 是板级能力声明，`aec_reference` 表示 DAC 回读路径。
 
 [历史采集代码](https://github.com/tangeai/xiaotai/blob/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/platforms/byle/src/xiaotai_ans194.inc#L281-L389)
 将 16 kHz 单麦和参考各 256 点交给独占的原厂 SSP 任务。旧工程与唤醒通路共享算法实例。

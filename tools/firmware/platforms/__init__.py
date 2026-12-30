@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: MIT
 """Built-in platform plugins. Manifest values select a key, never a Python import."""
 
-from . import beken, esp_idf, esp_idf_budget, esp_idf_project, linux
+from . import beken, byle, esp_idf, esp_idf_budget, esp_idf_project, linux
 
 # Each plugin provides validate_drivers(board) and button_capacity(board).
 # This registry does not grant build or release support to a platform.
 WIRING_PLUGINS = {
     "esp-idf": esp_idf,
     "beken": beken,
+    "byle": byle,
     "linux": linux,
 }
 

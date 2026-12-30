@@ -14,6 +14,8 @@ from . import board_wiring
 
 GENERIC_APP = "firmware/esp-idf/app"
 BEKEN_APP = "firmware/beken/app"
+BYLE_APP = "firmware/byle/app"
+BYLE_PRODUCT = "products/voice-companion/product.json"
 COMPANION = "products/companion/product.json"
 
 # Original board ID -> (schema, manifest, project). An entry only grants
@@ -34,6 +36,7 @@ PLATFORM_TARGETS = {
     "linux": {"rv1106"},
     "esp-idf": {"esp32c3", "esp32c6", "esp32s3", "esp32p4", "esp32s31"},
     "beken": {"bk7258", "bk7259"},
+    "byle": {"br28"},
 }
 MIGRATION_STAGES = {"legacy-project", "platform-project", "board-adapter"}
 # Deployed storage a board may declare (boards/schema/README.md): every field is required.
@@ -94,6 +97,10 @@ class Board:
     def project_path(self, root: Path) -> Path:
         """Return the validated project directory for this board."""
         return _resolve_inside(root, self.project_dir, "project_dir")
+
+
+def default_product(board: Board) -> Path:
+    return Path(BYLE_PRODUCT if board.project_dir == BYLE_APP else COMPANION)
 
 
 def _require_type(data: dict[str, Any], name: str, expected: type) -> Any:
@@ -471,7 +478,7 @@ def validate_manifest(
     version = data.get("schema_version")
     if type(version) is not int or version not in SCHEMA_VERSIONS:
         raise ManifestError("schema_version must be 1 or 2")
-    managed = version == 2 and data.get("platform") == "beken"
+    managed = version == 2 and data.get("platform") in ("beken", "byle")
     if version == 2:
         required |= {"tier", "peripherals"}
         optional |= {"keys", "coprocessors", "profile_model"}
@@ -539,8 +546,11 @@ def validate_manifest(
         raise ManifestError(f"unsupported platform: {platform}")
     if target not in PLATFORM_TARGETS[platform]:
         raise ManifestError(f"target {target} does not belong to platform {platform}")
-    if managed != (data["project_dir"] == BEKEN_APP):
+    if (managed and platform == "beken") != (data["project_dir"] == BEKEN_APP):
         raise ManifestError(f"{BEKEN_APP} requires a schema 2 Beken board and vice versa")
+    if (platform == "byle" or data["project_dir"] == BYLE_APP) and not (
+            platform == "byle" and version == 2 and data["project_dir"] == BYLE_APP):
+        raise ManifestError(f"{BYLE_APP} requires a schema 2 Byle board and vice versa")
     if target == "esp32c6" and (version != 2 or "wiring" not in data):
         raise ManifestError("esp32c6 requires schema 2 wiring", "/wiring")
     if version == 2 and (managed or "wiring" in data):
@@ -629,8 +639,9 @@ def validate_manifest(
         project_dir = root / data["project_dir"]
         if not project_dir.is_dir():
             raise ManifestError(f"project_dir does not exist: {data['project_dir']}")
-        if not (project_dir / "CMakeLists.txt").is_file():
-            raise ManifestError("project_dir is missing CMakeLists.txt")
+        entry = "link.py" if platform == "byle" else "CMakeLists.txt"
+        if not (project_dir / entry).is_file():
+            raise ManifestError(f"project_dir is missing {entry}")
         if platform == "beken" and not (project_dir / "tools" / "build.sh").is_file():
             raise ManifestError("Beken project is missing tools/build.sh")
     if data["project_dir"] == GENERIC_APP:
@@ -678,7 +689,7 @@ def load_boards(root: Path) -> list[Board]:
                 f"{board.manifest_path.relative_to(root)}"
             )
         seen[board.id] = board.manifest_path
-        if board.project_dir not in (GENERIC_APP, BEKEN_APP, LINUX_APP) and board.project_dir in projects:
+        if board.project_dir not in (GENERIC_APP, BEKEN_APP, BYLE_APP, LINUX_APP) and board.project_dir in projects:
             errors.append(
                 f"project_dir {board.project_dir} is registered by multiple boards; "
                 "use a platform-project manifest only after it selects one board adapter"
@@ -724,8 +735,17 @@ def build_command(
 ) -> tuple[list[str], Path]:
     if product is not None and board.project_dir == LINUX_APP:
         raise ManifestError("embedded Linux currently supports only the default product (omit --product)")
-    if product is not None and board.project_dir not in (BEKEN_APP, GENERIC_APP):
+    if product is not None and board.project_dir not in (BEKEN_APP, BYLE_APP, GENERIC_APP):
         raise ManifestError("--product requires a schema 2 shared-app board")
+    if board.project_dir == BYLE_APP:
+        if release or factory_updater is not None or tirtc_dir is not None:
+            raise ManifestError("Byle supports only local diagnostic linking without OTA or TiRTC")
+        if not board.has_variant(variant):
+            raise ManifestError(f"{board.id}: unknown variant {variant}")
+        selected = product or default_product(board)
+        output = out or root / "build" / "byle" / board.id / selected.parent.name
+        return [sys.executable, f"{BYLE_APP}/link.py", "--board", str(board.manifest_path.resolve()),
+                "--product", selected.as_posix(), "--out", str(output.absolute())], root
     if (out is not None or factory_updater is not None) and board.project_dir != GENERIC_APP:
         raise ManifestError("--out and --factory-updater require a schema 2 ESP-IDF shared-app board")
     if tirtc_dir is not None and str(tirtc_dir) != "" and (
