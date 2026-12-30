@@ -2039,6 +2039,7 @@ static void domain_room_cases(Session *s)
     assert(CS(rtc_send)(s, &q) == XIAOTAI_ERR_INVALID_ARG);
     room_push("{\"id\":101,\"result\":{}}");
     assert(signal_count == count);
+    unsigned snapshots = snapshot_requests;
     char reply[384];
     snprintf(reply, sizeof reply, "{\"id\":%u,\"result\":{\"room_id\":\"wrong\"}}", rpc_id);
     room_push(reply);
@@ -2055,10 +2056,10 @@ static void domain_room_cases(Session *s)
     room_push(reply);
     wait_count(&signal_count, ++count);
     assert(domain_event.request_id == 200 && domain_event.result == XIAOTAI_ERR_INVALID_RESPONSE);
-    unsigned snapshots = snapshot_requests;
+    assert(snapshot_requests == snapshots);
     q.request_id = 102;
     assert(!CS(rtc_send)(s, &q));
-    snprintf(reply, sizeof reply, "{\"id\":%u,\"result\":{\"session_id\":\"s\","
+    snprintf(reply, sizeof reply, "{\"id\":%u,\"result\":{\"room_id\":\"room:abc\",\"session_id\":\"s\","
              "\"input_audio\":{\"codec\":\"g711a\",\"channels\":1,\"sample_rate\":8000},"
              "\"output_audio\":{\"codec\":\"g711a\",\"channels\":1,\"sample_rate\":8000}}}", rpc_id);
     room_push(reply);
@@ -2070,7 +2071,7 @@ static void domain_room_cases(Session *s)
     q.action = RTC(SET_MIC);
     q.speaking = true;
     assert(!CS(rtc_send)(s, &q));
-    snprintf(reply, sizeof reply, "{\"id\":%u,\"result\":{\"room_id\":\"abc\"}}", rpc_id);
+    snprintf(reply, sizeof reply, "{\"id\":%u,\"result\":{\"room_id\":\"a:b:abc\"}}", rpc_id);
     room_push(reply);
     wait_count(&signal_count, ++count);
     assert(domain_event.kind == RTC(MIC_RESULT) && domain_event.request_id == 103 && !domain_event.result);
@@ -2090,6 +2091,26 @@ static void domain_room_cases(Session *s)
     wait_count(&signal_count, ++count);
     assert(domain_event.kind == RTC(MEMBERS_CHANGED) && !domain_event.request_id);
     CS(room_member) m;
+    const char *wrong[] = {":abc", "room:", "room:ab", "room:abcd"};
+    for (unsigned i = 0; i < sizeof wrong / sizeof *wrong; ++i) {
+        snprintf(reply, sizeof reply, "{\"method\":\"room_snapshot\",\"params\":{\"room_id\":\"%s\","
+                 "\"participants\":[{\"device_id\":\"wrong\"}]}}", wrong[i]);
+        room_push(reply);
+        assert(!CS(room_member_read)(s, 90, 0, 0, &m) && !strcmp(m.name, "p"));
+    }
+    room_push("{\"method\":\"room_snapshot\",\"params\":{\"participants\":["
+              "{\"participant_id\":null,\"device_id\":\"x\",\"device_name\":null},"
+              "{\"participant_id\":\"\",\"device_id\":\"y\",\"device_name\":\"\"}]}}");
+    assert(!CS(room_member_read)(s, 90, 0, 0, &m) && m.count == 2 && !strcmp(m.name, "x"));
+    assert(!CS(room_member_read)(s, 90, 0, 1, &m) && !strcmp(m.name, "y"));
+    room_push("{\"method\":\"room_snapshot\",\"params\":{\"participants\":["
+              "{\"device_id\":\"z\",\"device_name\":\"   \"},"
+              "{\"device_id\":\"w\",\"device_name\":\"01234567890123456789012345678901234567890123456789012345678901234\"}]}}");
+    assert(!CS(room_member_read)(s, 90, 0, 0, &m) && !strcmp(m.name, "z"));
+    assert(!CS(room_member_read)(s, 90, 0, 1, &m) && !strcmp(m.name, "w"));
+    room_push("{\"method\":\"room_snapshot\",\"params\":{\"room_id\":\"012345678901234567890123456789"
+              "0123456789012345678901234567890:abc\",\"participants\":[{\"device_id\":\"long\"}]}}");
+    assert(!CS(room_member_read)(s, 90, 0, 0, &m) && !strcmp(m.name, "long"));
     room_push("{\"method\":\"room_snapshot\",\"params\":{\"room_id\":\"room:abc\","
               "\"participants\":[{\"device_id\":\"a\",\"name\":\"Alice\"},{\"device_id\":\"b\"}]}}");
     assert(!CS(room_member_read)(s, 90, 0, 0, &m) && m.count == 2 && !strcmp(m.name, "Alice"));
@@ -2098,6 +2119,16 @@ static void domain_room_cases(Session *s)
               "{\"device_id\":\"b\",\"name\":\"\",\"device_name\":\"Bob\",\"mic_state\":\"speaking\"}]}}");
     assert(!CS(room_member_read)(s, 90, 0, 0, &m) && m.count == 2 && !m.speaking && !strcmp(m.name, "Alice"));
     assert(!CS(room_member_read)(s, 90, 0, 1, &m) && m.speaking && !strcmp(m.name, "Bob"));
+    const char *changes[] = {"", ",\"mic_state\":null", ",\"mic_state\":42", ",\"mic_state\":\"\"",
+                             ",\"mic_state\":\"muted\"", ",\"mic_state\":\"speaking\"", ",\"mic_state\":\"off\""};
+    const bool expected[] = {true, true, true, true, false, true, false};
+    for (unsigned i = 0; i < sizeof changes / sizeof *changes; ++i) {
+        snprintf(reply, sizeof reply, "{\"method\":\"participant_mic_state_changed\","
+                 "\"params\":{\"device_id\":\"b\"%s}}", changes[i]);
+        room_push(reply);
+        wait_count(&snapshot_requests, ++snapshots);
+        assert(!CS(room_member_read)(s, 90, 0, 1, &m) && m.speaking == expected[i]);
+    }
     room_push("{\"method\":\"participant_left\",\"params\":{\"room_id\":\"room:other\",\"device_id\":\"b\"}}");
     assert(!CS(room_member_read)(s, 90, 0, 1, &m) && m.count == 2 && snapshot_requests == snapshots);
     room_push("{\"method\":\"participant_left\",\"params\":{\"room_id\":\"room:abc\",\"device_id\":\"b\"}}");

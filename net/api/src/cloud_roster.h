@@ -31,7 +31,8 @@ typedef struct Roster {
 static void request_snapshot(Run *r, xiaotai_rtc_backend_t b)
 {
     static const uint8_t request[] = "{\"jsonrpc\":\"2.0\",\"method\":\"get_room_snapshot\"}";
-    if (!r->roster || !r->roster->request_pending || !r->joined || !current(r, r->conn)) return;
+    if (!b.ops || !b.ops->command || !r->roster || !r->roster->request_pending ||
+        !r->joined || !current(r, r->conn)) return;
     r->roster->request_pending = false;
     int detail = 0;
     if (b.ops->command(b.self, r->conn, ROOM_WORD, request, sizeof request - 1, &detail))
@@ -72,7 +73,8 @@ static bool prepare_members(Roster *book, Members *m, unsigned needed)
 static bool member_text(const xiaotai_json_doc_t *doc, int key, char dst[65])
 {
     size_t n;
-    return key >= 0 && !xiaotai_json_string(doc, key, dst, 65, &n) && n && n == strlen(dst);
+    return key >= 0 && !xiaotai_json_string(doc, key, dst, 65, &n) && n == strlen(dst) &&
+           strspn(dst, " \t\r\n\v\f") < n;
 }
 
 static bool participant(const xiaotai_json_doc_t *doc, int obj, Members *m, bool left, bool mic)
@@ -80,7 +82,7 @@ static bool participant(const xiaotai_json_doc_t *doc, int obj, Members *m, bool
     char id[65] = {0}, name[65] = {0};
     int key = xiaotai_json_get(doc, obj, "participant_id");
     int device = xiaotai_json_get(doc, obj, "device_id");
-    if (!member_text(doc, key >= 0 ? key : device, id)) return false;
+    if (!member_text(doc, key, id) && !member_text(doc, device, id)) return false;
     unsigned i = 0;
     while (i < m->count && strcmp(id, m->items[i].id))
         i++;
@@ -93,7 +95,8 @@ static bool participant(const xiaotai_json_doc_t *doc, int obj, Members *m, bool
     if (i == m->capacity || (mic && i == m->count)) return false;
     int state = xiaotai_json_get(doc, obj, "mic_state");
     bool speaking = xiaotai_json_equals(doc, state, "speaking");
-    if (mic && !speaking && !xiaotai_json_equals(doc, state, "off")) return false;
+    if (mic && (state < 0 || doc->tokens[state].type != XIAOTAI_JSON_STRING ||
+                doc->tokens[state].start == doc->tokens[state].end)) return false;
     Participant *p = &m->items[i];
     if (!mic) {
         if (!member_text(doc, xiaotai_json_get(doc, obj, "name"), name) &&
