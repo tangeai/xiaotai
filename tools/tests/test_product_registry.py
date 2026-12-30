@@ -2,9 +2,12 @@
 
 import copy
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -238,6 +241,54 @@ class ProductRegistryTest(unittest.TestCase):
         mandatory = dict(PRODUCT, required_features=["video_call"], optional_features=[])
         with self.assertRaisesRegex(ValueError, "camera"):
             resolve_product(mandatory, HEADLESS_BOARD, REGISTRY)
+
+    def test_receive_only_video_requires_audio_color_display_and_matching_decoder(self):
+        product = dict(PRODUCT, required_features=[], optional_features=["video_call", "live_view"],
+                       interaction=dict(profile="display-key", layout="compact", voice_control=False))
+        display = dict(presence="optional", kind="color-lcd", width=320, height=240, color_bits=16)
+        board = dict(OLED_BOARD, platform="sample", target="device", peripherals={"display": display})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("firmware.product_registry.SCHEMA_DIR", Path(tmp)):
+            catalog = Path(tmp) / "chips.json"
+            catalog.write_text(json.dumps({"video_decoders": {"sample/device": ["mjpeg"]}}), encoding="utf-8")
+            self.assertEqual(resolve_product(product, board, REGISTRY)["features"], ["video_call"])
+            required = dict(product, schema_version=3, interaction={}, required_features=["video_call"],
+                            optional_features=[], arbitration={})
+            self.assertEqual(resolve_product(required, board, REGISTRY)["features"], ["video_call"])
+            with self.assertRaisesRegex(ValueError, "video_call"):
+                resolve_product(dict(required, interaction={"display_content": "none"}), board, REGISTRY)
+            for change in (dict(platform="other"), dict(target="other"),
+                           dict(capabilities=["buttons", "display", "wifi"]),
+                           dict(capabilities=["audio", "buttons", "wifi"], peripherals={}),
+                           dict(peripherals=OLED_BOARD["peripherals"]),
+                           dict(peripherals={"display": dict(display, color_bits=1)}),
+                           dict(peripherals={"display": {"presence": "absent"}})):
+                with self.subTest(change=change):
+                    self.assertEqual(resolve_product(product, dict(board, **change), REGISTRY)["features"], [])
+            headless = dict(product, interaction=dict(profile="headless-key", layout="none", voice_control=False))
+            self.assertEqual(resolve_product(headless, board, REGISTRY)["features"], [])
+            required = dict(product, required_features=["live_view"], optional_features=[])
+            with self.assertRaisesRegex(ValueError, "camera"):
+                resolve_product(required, board, REGISTRY)
+
+        for data in ({}, {"video_decoders": {}}, {"video_decoders": {"sample/device": []}}):
+            with self.subTest(catalog=data), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch("firmware.product_registry.SCHEMA_DIR", Path(tmp)):
+                (Path(tmp) / "chips.json").write_text(json.dumps(data), encoding="utf-8")
+                self.assertEqual(resolve_product(product, board, REGISTRY)["features"], [])
+
+    def test_decoder_catalog_size_change_with_same_mtime(self):
+        display = dict(presence="required", kind="color-lcd", width=320, height=240, color_bits=16)
+        board = dict(OLED_BOARD, platform="sample", target="device", peripherals={"display": display})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("firmware.product_registry.SCHEMA_DIR", Path(tmp)):
+            catalog = Path(tmp) / "chips.json"
+            catalog.write_text(json.dumps({"video_decoders": {"sample/device": ["mjpeg"]}}), encoding="utf-8")
+            st = catalog.stat()
+            self.assertIn("video_call", resolve_product(PRODUCT, board, REGISTRY)["features"])
+            catalog.write_text(json.dumps({"video_decoders": {"sample/device": []}}), encoding="utf-8")
+            os.utime(catalog, ns=(st.st_atime_ns, st.st_mtime_ns))
+            self.assertEqual(catalog.stat().st_mtime_ns, st.st_mtime_ns)
+            self.assertNotEqual(catalog.stat().st_size, st.st_size)
+            self.assertNotIn("video_call", resolve_product(PRODUCT, board, REGISTRY)["features"])
 
     def test_headless(self):
         result = resolve_product(PRODUCT, HEADLESS_BOARD, REGISTRY)

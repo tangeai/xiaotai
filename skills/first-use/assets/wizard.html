@@ -373,8 +373,8 @@ function featuresStep() {
   <div class="head"><div><h1 tabindex="-1" id="title">选功能</h1><p class="muted">“必须有”的功能缺硬件就不能导出；“有就更好”的缺硬件时会自动略过。</p></div></div>
   ${shared && html`<p class="${TONE[shared]}">${T.software_all[shared]}</p>`}
   <div class="rows">${C.features.map(f => {
-    const level = plan.features[f.id], state = Rules.featureState(C, plan, f.id, board), fact = board && board.features[f.id];
-    return html`<div class="row"><label class="pick"><input type="checkbox" id="feature-${f.id}" data-act="feature" data-id="${f.id}" ${level && new Raw("checked")}><span><strong>${f.name}</strong>　${f.about}</span><span class="small muted">需要${names(f.needs)}${f.setup && "；" + f.setup}</span>${state !== shared && html`<span class="small ${TONE[state]}">${state === "missing" && fact ? `这块板没有${names(fact.missing)}` : T.software[state]}</span>`}</label>
+    const level = plan.features[f.id], state = Rules.featureState(C, plan, f.id, board), fact = board && Rules.featureFact(C, plan, f.id, board);
+    return html`<div class="row"><label class="pick"><input type="checkbox" id="feature-${f.id}" data-act="feature" data-id="${f.id}" ${level && new Raw("checked")}><span><strong>${f.name}</strong>　${f.about}</span><span class="small muted">需要${names((fact || f).needs)}${f.setup && "；" + f.setup}</span>${state !== shared && html`<span class="small ${TONE[state]}">${state === "missing" && fact ? `这块板没有${names(fact.missing)}` : T.software[state]}</span>`}</label>
       ${level && html`<span class="switch" role="radiogroup" aria-label="${f.name}的要求">${[["required", "必须有"], ["optional", "有就更好"]].map(([v, n]) => html`<label><input type="radio" name="level-${f.id}" id="level-${f.id}-${v}" data-act="level" data-id="${f.id}" value="${v}" ${level === v && new Raw("checked")}>${n}</label>`)}</span>`}</div>`;
   })}</div>
   <section class="group"><div class="group-title"><h2>怎么操作</h2><span class="muted small">不选时按板子推荐：${Rules.words(C, "profiles", auto.profile)}，${Rules.words(C, "layouts", auto.layout)}。</span></div>

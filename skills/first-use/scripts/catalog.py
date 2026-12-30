@@ -276,9 +276,8 @@ def budget_failures(gen, board: dict[str, Any], features: list[str], plugins: li
         messages = [item["message"] for item in build.errors(report)]
         return "；".join(messages) or None
 
-    fits = [f for f in features if all(registry.has_capability(set(board["capabilities"]), need)
-                                       for need in registry.FEATURE_CAPABILITIES[f])]
     for ui in uis:
+        fits = [f for f in features if not registry.feature_requirements(f, board, ui)[1]]
         if not test(fits, plugins, ui):
             continue
         for mask in range(1 << (len(fits) + len(plugins))):
@@ -383,10 +382,19 @@ def read_boards(reader: Reader, gen, copy: dict[str, Any], registry: dict[str, A
             "before": cautions(reader, info.get("fits", ""), f"docs/boards/{board_id}/README.md" if reader.data(f"docs/boards/{board_id}/README.md") else None),
             "switches": sorted(name for name, on in config.items() if on and re.match(r"CONFIG_(STARTER|XIAOTAI)_", name)),
         }
-        for feature, needs in rules.FEATURE_CAPABILITIES.items():
-            missing = [need for need in needs if not rules.has_capability(set(caps), need)]
+        if problem:
+            # 不用未通过校验的硬件字段推断功能，保留板表错误供向导展示。
+            selected = {"capabilities": [], "peripherals": {}}
+        else:
+            selected = gen.board_registry.select_variant(data) if product_board else data
+        for feature in rules.FEATURE_CAPABILITIES:
+            needs, missing = rules.feature_requirements(feature, selected, {})
             words = copy["features"].get(feature, {}).get("readme", [])
-            entry["features"][feature] = {"missing": missing, **released(reader, words, entry["abilities"], entry["guide"])}
+            fact = {"needs": needs, "missing": missing, **released(reader, words, entry["abilities"], entry["guide"])}
+            headless = rules.feature_requirements(feature, selected, {"profile": "headless-key"})
+            if headless != (needs, missing):
+                fact["headless"] = {"needs": headless[0], "missing": headless[1]}
+            entry["features"][feature] = fact
         entry["video"] = video_way(reader, entry["guide"]) if entry["download"] else {"way": None, "proof": None}
         if (entry["features"].get("video_call") or {}).get("listed") and not entry["video"]["way"]:
             reader.gap("缺说明", entry["guide"] or board_id, "写有视频通话，但认不出是单向还是双向，页面会请用户先看说明")
@@ -744,6 +752,7 @@ def build(root: Path) -> dict[str, Any]:
     rules = gen.product_registry
     copy = json.loads(COPY.read_text(encoding="utf-8"))
     registry = reader.json("product/interaction/profiles.json") or {"profiles": {}, "layouts": {}}
+    reader.data("boards/schema/chips.json")  # 下行解码能力变更也会使旧方案的来源指纹失效。
     tracked = repo_files(root)
     boards = read_boards(reader, gen, copy, registry)
     products = []

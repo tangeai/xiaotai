@@ -87,7 +87,7 @@ PERIPHERAL_NEEDS = {
     "camera": ("CAMERA",),
 }
 # 产品选择 → 需求位（产品要的必须是板子给得起的，P4 已经查过能力）。
-FEATURE_NEEDS = {"audio": ("AUDIO_IN", "AUDIO_OUT"), "camera": ("CAMERA",)}
+FEATURE_NEEDS = {"audio": ("AUDIO_IN", "AUDIO_OUT"), "camera": ("CAMERA",), "display": ("DISPLAY",)}
 PROFILE_NEEDS = {"display": ("DISPLAY",), "touch": ("TOUCH",), "buttons": ("KEY",)}
 
 # 3.0 组件按固定顺序列出；满足条件的才编进来。条件读板子的 platform 和 capabilities。
@@ -140,7 +140,7 @@ class BoardFacts:
     def __init__(self, data: dict[str, Any]) -> None:
         self.caps = set(data["capabilities"])
         self.device = data["platform"] != "host"
-        self.camera = any(item.startswith("camera-") for item in self.caps)
+        self.camera = product_registry.has_capability(self.caps, "camera")
         self.network = product_registry.has_capability(self.caps, "network")
 
         self.plugin = CONFIG_PLUGINS.get(data["platform"])
@@ -365,11 +365,12 @@ def product_needs(root: Path, board: dict[str, Any], product: dict[str, Any]) ->
             names.update(PERIPHERAL_NEEDS.get(name, ()))
     if BoardFacts(board).network:
         names.add("NETWORK")
+    interaction = product["interaction"]
     for feature in product["features"]:
-        for need in product_registry.FEATURE_CAPABILITIES[feature]:
+        needs, _ = product_registry.feature_requirements(feature, board, interaction)
+        for need in needs:
             names.update(FEATURE_NEEDS.get(need, ()))
     registry = product_registry.load_interaction_registry(root) or {}
-    interaction = product["interaction"]
     for table, key in (("profiles", "profile"), ("layouts", "layout")):
         for cap in registry.get(table, {}).get(interaction[key], {}).get("required_capabilities", []):
             names.update(PROFILE_NEEDS.get(cap, ()))
