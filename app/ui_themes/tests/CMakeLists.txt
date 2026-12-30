@@ -12,6 +12,13 @@ if(TARGET lvgl::lvgl)
             target_link_options(ui_theme_lifecycle PRIVATE "LINKER:--wrap=${fn}")
         endforeach()
     endif()
+    xiaotai_host_test(lcd_face_live
+        SOURCES lcd_face_live_test.c ../lcd_kit/src/lcd_face_live.c
+        INCLUDE ../lcd_kit/src LINK xiaotai_theme_lcd_kit)
+    target_compile_definitions(lcd_face_live PRIVATE
+        xiaotai_ui_host_painter_ex=fixture_painter
+        xiaotai_ui_host_paint=fixture_paint
+        xiaotai_time_us=fixture_time_us)
     xiaotai_host_test(lcd480_contract
         SOURCES lcd480_contract_test.c
         LINK xiaotai_theme_lcd480)
