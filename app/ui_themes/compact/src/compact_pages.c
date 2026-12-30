@@ -373,7 +373,7 @@ static void home_build(cp_layer_t *l, const xiaotai_view_t *v)
     if (!talk) {
         const lv_font_t *font = small ? s->digits_large : s->digits_huge;
         const int32_t clock_y = small ? cp_px(s, 64) : cp_px(s, 58);
-        const int32_t date_y = small ? clock_y + lv_font_get_line_height(font) : cp_px(s, 160);
+        const int32_t date_y = small ? clock_y + lv_font_get_line_height(font) + 2 : cp_px(s, 160);
         if (small) {
             /* The caption stays above both plain corners and labelled rounds. */
             const int32_t foot = cp_px(s, 14) + cp_px(s, 68) +
