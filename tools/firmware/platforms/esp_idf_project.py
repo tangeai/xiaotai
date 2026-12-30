@@ -74,8 +74,32 @@ S3_PARTITIONS = {
 FACTORY_SLOT_BYTES = 0x1F0000
 
 
-def write_declared_partitions(project, board):
-    """Write the dual-slot table declared under wiring.p4 or wiring.s3, if any."""
+def _write_factory_partition(project, resources):
+    # Keep any reserved tail outside the factory image, aligned to an erase sector.
+    reserved = resources.get("reserved_bytes", {}).get("flash_bytes", 0)
+    factory = resources["flash_bytes"] - reserved - partition_overhead(reserved)
+    if factory <= 0:
+        raise ValueError("No space for factory partition")
+    (project / "partitions.csv").write_text(
+        "# Name, Type, SubType, Offset, Size\n"
+        "nvs, data, nvs, 0x9000, 0x6000\n"
+        "phy_init, data, phy, 0xf000, 0x1000\n"
+        f"factory, app, factory, {FACTORY_OFFSET:#x}, {factory:#x}\n")
+
+
+def supports_s31_single_slot(board):
+    # Launcher settings live in a separate NVS partition absent from the single-slot table.
+    wiring = board.get("wiring")
+    return board["target"] == "esp32s31" and bool(wiring) and "launcher_wifi" not in wiring
+
+
+def write_declared_partitions(project, board, *, s31_single_slot=False):
+    """Leave the chip profile intact unless a layout was explicitly selected."""
+    if s31_single_slot:
+        if not supports_s31_single_slot(board):
+            raise ValueError("Incompatible S31 single-slot layout")
+        _write_factory_partition(project, board["resources"])
+        return True
     for section, tables in (("p4", P4_PARTITIONS), ("s3", S3_PARTITIONS)):
         layout = board.get("wiring", {}).get(section, {}).get("partition_layout")
         if layout:
@@ -132,10 +156,8 @@ def psram_defaults(text, resources):
     return text
 
 
-def configure(project, board):
-    """Use a factory-only layout for new projects. Never replace registered layouts."""
+def configure_memory(project, board):
     resources = board["resources"]
-    flash = resources["flash_bytes"]
     size = flash_size(board)
     if not size:
         raise ValueError("Unsupported flash capacity")
@@ -143,15 +165,13 @@ def configure(project, board):
     text = defaults.read_text(encoding="utf-8").replace("FLASHSIZE_16MB", "FLASHSIZE_" + size)
     text = text.replace('FLASHSIZE="16MB"', f'FLASHSIZE="{size}"')
     defaults.write_text(psram_defaults(text, resources), encoding="utf-8")
+
+
+def configure(project, board):
+    """Use a factory-only layout for new projects. Never replace registered layouts."""
+    configure_memory(project, board)
     if not write_declared_partitions(project, board):
-        # Keep any reserved tail outside the factory image, aligned to an erase sector.
-        reserved = resources.get("reserved_bytes", {}).get("flash_bytes", 0)
-        factory = flash - reserved - partition_overhead(reserved)
-        (project / "partitions.csv").write_text(
-            "# Name, Type, SubType, Offset, Size\n"
-            "nvs, data, nvs, 0x9000, 0x6000\n"
-            "phy_init, data, phy, 0xf000, 0x1000\n"
-            f"factory, app, factory, {FACTORY_OFFSET:#x}, {factory:#x}\n", encoding="utf-8")
+        _write_factory_partition(project, board["resources"])
     devices = board["wiring"]["devices"]
     panel = devices.get("display", {}).get("driver")
     # The standalone startup does not install the signalling engine.
