@@ -158,7 +158,7 @@ static struct {
     size_t stash_pos;
     size_t stash_len;
     bool close_pending;
-    uint32_t reads, bytes;
+    uint32_t reads, bytes, varying;
     xiaotai_audio_stats_t stats;
 } s_audio_in;
 
@@ -345,7 +345,7 @@ static xiaotai_err_t audio_in_open(void *self)
         aec_ref_clear_and_maybe_free(!audio_out_is_open());
         return err;
     }
-    s_audio_in.reads = s_audio_in.bytes = 0U;
+    s_audio_in.reads = s_audio_in.bytes = s_audio_in.varying = 0U;
     s_audio_in.pcm = pcm;
     s_audio_in.stream = stream;
     s_audio_in.stash = stash;
@@ -428,6 +428,15 @@ static xiaotai_err_t audio_in_read(void *self, void *data, size_t capacity, size
     }
 
     int16_t *dst_samples = (int16_t *)data;
+    /* Count nonconstant microphone blocks before mixing in the reference.
+     * No samples or amplitude values leave the audio path. */
+    const int16_t *mic = dst_samples + total_frames;
+    for (size_t i = 1; i < total_frames; ++i) {
+        if (mic[i] != mic[0]) {
+            ++s_audio_in.varying;
+            break;
+        }
+    }
     aec_ref_interleave_inplace(dst_samples, dst_samples + total_frames, total_frames);
     ++s_audio_in.reads;
     s_audio_in.bytes += (uint32_t)mic_bytes;
@@ -441,8 +450,9 @@ static xiaotai_err_t audio_in_close(void *self)
     if (!s_audio_in.stream || !s_audio_in.pcm) return XIAOTAI_OK;
     const xiaotai_err_t err = s_audio_in.pcm->close(s_audio_in.stream, 1000U);
     s_audio_in.close_pending = err != XIAOTAI_OK;
-    XIAOTAI_LOGI("bk_pcm", "capture close reads=%lu mic_bytes=%lu rc=%d",
-                 (unsigned long)s_audio_in.reads, (unsigned long)s_audio_in.bytes, (int)err);
+    XIAOTAI_LOGI("bk_pcm", "capture close reads=%lu mic_bytes=%lu rc=%d varying=%lu",
+                 (unsigned long)s_audio_in.reads, (unsigned long)s_audio_in.bytes, (int)err,
+                 (unsigned long)s_audio_in.varying);
     if (err == XIAOTAI_OK) {
         s_audio_in.stream = NULL;
         xiaotai_mem_free(s_audio_in.stash);

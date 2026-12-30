@@ -183,9 +183,14 @@ if ! git -C "$sdk_dir" apply --reverse --check "$sta_patch" 2>/dev/null; then
 fi
 
 # DMA can pause with complete frames after coalesced notifications.
+# The FIFO fix builds on the drain patch already in existing SDK trees.
 dma_patch="$project_dir/tools/patches/bk-avdk-mic-dma-drain.patch"
-if ! git -C "$sdk_dir" apply --reverse --check --ignore-whitespace "$dma_patch" 2>/dev/null; then
-    git -C "$sdk_dir" apply --ignore-whitespace "$dma_patch"
+fifo_patch="$project_dir/tools/patches/bk-avdk-mic-fifo-rearm.patch"
+if ! git -C "$sdk_dir" apply --reverse --check --ignore-whitespace "$fifo_patch" 2>/dev/null; then
+    if ! git -C "$sdk_dir" apply --reverse --check --ignore-whitespace "$dma_patch" 2>/dev/null; then
+        git -C "$sdk_dir" apply --ignore-whitespace "$dma_patch"
+    fi
+    git -C "$sdk_dir" apply --ignore-whitespace "$fifo_patch"
 fi
 
 if [ -d "$python_bin" ]; then
