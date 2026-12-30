@@ -272,19 +272,21 @@ uint32_t lcd_face_live_tick(lcd_state_t *s, uint32_t now_ms)
     const bool show = live->attached && image && !s->asleep && !s->layers[XIAOTAI_LAYER_OVERLAY].root;
     lcd_face_rect_t regions[LCD_FACE_REGIONS];
     if (show) sense(live, image);
+    /* step accepts a frame up to 1 ms early. Even a due frame can have no dirty regions. */
+    const bool due = show && lcd_face_delay(live->face, now) <= 1;
     const int64_t began = xiaotai_time_us();
     const size_t count = lcd_face_step(live->face, now, show, regions);
     if (!show) {
         lcd_visible(image, false);
         return 0;
     }
+    lcd_visible(image, true);
     if (count) {
         live->canvas_dirty = true;
         show_regions(s, live, image, regions, count);
     }
     if (!live->direct) prepare_canvas(live);
-    lcd_visible(image, true);
-    keep_pace(live, (uint32_t)(xiaotai_time_us() - began));
+    if (due) keep_pace(live, (uint32_t)(xiaotai_time_us() - began));
     return lcd_face_delay(live->face, now);
 }
 
