@@ -35,6 +35,7 @@
     "xiaotai/discovery.h": "net",
     "xiaotai/drivers/audio_aw88298.h": "drivers",
     "xiaotai/drivers/audio_es8311.h": "drivers",
+    "xiaotai/drivers/audio_es8389.h": "drivers",
     "xiaotai/drivers/audio_inmp441_max98357a.h": "drivers",
     "xiaotai/drivers/button_gpio.h": "drivers",
     "xiaotai/drivers/camera_csi.h": "drivers",
