@@ -442,9 +442,14 @@ static xiaotai_err_t fake_pcm_wait(xiaotai_job_t *job, uint32_t ms, xiaotai_err_
     return XIAOTAI_OK;
 }
 
+static unsigned capture_close_timeouts;
 static xiaotai_err_t fake_pcm_close(xiaotai_stream_t *stream, uint32_t ms)
 {
     (void)ms;
+    if (stream == &s_pcm_cap_stream && capture_close_timeouts) {
+        --capture_close_timeouts;
+        return XIAOTAI_ERR_TIMEOUT;
+    }
     if (stream) stream->open = false;
     return XIAOTAI_OK;
 }
@@ -831,6 +836,9 @@ static void test_sdk_ops_common_audio_and_camera(void)
     for (size_t i = 0U; i < 320U; ++i) tx[i] = 2222;
     assert(aout->write(aout->self, tx, sizeof(tx)) == XIAOTAI_OK);
     assert(aout->close(aout->self) == XIAOTAI_OK);
+    capture_close_timeouts = 2;
+    assert(ain->close(ain->self) == XIAOTAI_ERR_TIMEOUT);
+    assert(ain->open(ain->self) == XIAOTAI_ERR_TIMEOUT);
     assert(ain->close(ain->self) == XIAOTAI_OK);
     assert(ain->open(ain->self) == XIAOTAI_OK);
     push_pcm_chunk(555, 640U);

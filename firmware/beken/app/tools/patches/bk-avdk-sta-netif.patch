@@ -1,0 +1,19 @@
+BK-AVDK SMP release/v3.1.1.10 (398cab28b938e69ba2071a597daf00845dd080b6).
+Local fix, not submitted upstream. Drop when STA start/stop balance netif
+ownership upstream. Removing the station on stop leaves it absent from
+lwIP enumeration after a successful rejoin. Leave AP and driver init alone.
+
+--- a/ap/components/bk_wifi/src/wifi_api.c
++++ b/ap/components/bk_wifi/src/wifi_api.c
+@@ -291,9 +291,8 @@
+         WDRV_LOGD("%s failed, ret=%d\n",__func__, ret);
+     }
+ 
+-#if CONFIG_LWIP
+-    host_wlan_remove_netif();
+-#endif
++    /* The netif belongs to bk_wifi_init(), not STA_START. Disconnect
++     * already brought IP down. Keep the interface listed for rejoin. */
+ 
+     wifi_clear_state_bit(WIFI_STA_STARTED_BIT);
+     WDRV_LOGI("sta stopped(%x)\n", s_wifi_state_bits);

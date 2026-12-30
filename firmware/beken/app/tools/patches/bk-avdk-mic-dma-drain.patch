@@ -1,0 +1,89 @@
+BK-AVDK 398cab28, local fix for ADC overrun and coalesced mic DMA events. Not submitted upstream.
+
+--- a/ap/components/audio_record/src/onboard_mic_record.c
++++ b/ap/components/audio_record/src/onboard_mic_record.c
+@@ -206,17 +206,66 @@
+         /* read mic data and write to ringbuffer */
+         if (mic_data_write_handle->running)
+         {
+-            if (BK_OK != rtos_get_semaphore(&mic_data_write_handle->can_process, 20 / portTICK_RATE_MS)) //portMAX_DELAY, 25 / portTICK_RATE_MS
++            /* The binary semaphore can coalesce completions. DMA pauses at
++             * the ring limit and cannot wake us again until a read advances
++             * the pause address. Check actual fill even on a timed wait.
++             * Bound the drain so IDLE and EXIT are still serviced. */
++            int wake = rtos_get_semaphore(&mic_data_write_handle->can_process, 20 / portTICK_RATE_MS);
++            for (unsigned i = 0; i < mic_data_write_handle->frame_num; ++i)
+             {
+-                //return -1;
+-                //player_log(LOG_ERR, "%s, %d, rtos_get_semaphore fail\n", __func__, __LINE__);
+-            }
+-            else
+-            {
+-                /* read mic data from dac fifo, and write to ringbuffer */
++                if (!bk_dma_get_enable_status(mic_data_write_handle->adc_dma_id))
++                    break;
++                uint32_t fill = ring_buffer_get_fill_size(&mic_data_write_handle->dma_rb);
++                if (fill < mic_data_write_handle->frame_size)
++                {
++                    /* Under camera load the ADC can stay full with DMA
++                     * enabled but no further requests. Only after a missed
++                     * completion, lower the FIFO below its request level.
++                     * Bound work and never forward the overrun as PCM. */
++                    uint32_t status;
++                    if (i == 0 && wake != BK_OK &&
++                        bk_aud_adc_get_status(&status) == BK_OK &&
++                        (status & AUD_ADCL_FIFO_FULL_MASK))
++                    {
++                        unsigned dropped = 0;
++                        while ((status & AUD_ADCL_NEAR_FULL_MASK) && dropped < 32)
++                        {
++                            uint32_t discarded;
++                            if (bk_aud_adc_get_fifo_data(&discarded) != BK_OK)
++                                break;
++                            ++dropped;
++                            if (bk_aud_adc_get_status(&status) != BK_OK)
++                                break;
++                        }
++                        /* A full FIFO can leave the DMA handshake stuck
++                         * even after the level drops. Restart just this
++                         * channel and discard the partial DMA frame. The
++                         * enabled check and rearm must not race close. */
++                        uint32_t flags = rtos_enter_critical();
++                        int rc = BK_OK;
++                        if (bk_dma_get_enable_status(mic_data_write_handle->adc_dma_id))
++                        {
++                            rc = bk_dma_stop(mic_data_write_handle->adc_dma_id);
++                            if (rc == BK_OK)
++                            {
++                                ring_buffer_clear(&mic_data_write_handle->dma_rb);
++                                rc = bk_dma_start(mic_data_write_handle->adc_dma_id);
++                            }
++                        }
++                        rtos_exit_critical(flags);
++                        LOGW("mic fifo overrun dropped=%u rearm=%d\n", dropped, rc);
++                    }
++                    break;
++                }
++
+                 ONBOARD_MIC_RECORD_READ_FIFO_START();
+-                ring_buffer_read(&mic_data_write_handle->dma_rb, mic_data_write_handle->write_buff, mic_data_write_handle->frame_size);
++                uint32_t n = ring_buffer_read(&mic_data_write_handle->dma_rb, mic_data_write_handle->write_buff, mic_data_write_handle->frame_size);
+                 ONBOARD_MIC_RECORD_READ_FIFO_END();
++                if (n != mic_data_write_handle->frame_size)
++                {
++                    LOGW("short mic dma read bytes=%u\n", (unsigned)n);
++                    break;
++                }
+ 
+                 if (rb_bytes_available(mic_data_write_handle->rb) >= mic_data_write_handle->frame_size)
+                 {
+@@ -445,7 +494,8 @@
+     os_memset(&dma_config, 0, sizeof(dma_config_t));
+ 
+ 	dma_config.mode = DMA_WORK_MODE_REPEAT;
+-	dma_config.chan_prio = 1;
++	/* Service the small ADC FIFO ahead of bulk camera transfers. */
++	dma_config.chan_prio = 2;
+ 	dma_config.src.dev = DMA_DEV_AUDIO_RX;
+ 	dma_config.dst.dev = DMA_DEV_DTCM;
+ 	switch (onboard_mic->config.nChans) {
