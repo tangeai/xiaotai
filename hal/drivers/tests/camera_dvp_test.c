@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <string.h>
 #include "camera_query.h"
@@ -76,46 +79,70 @@ int main(void)
     const xiaotai_camera_t *cam = NULL;
 #define CREATE() xiaotai_camera_dvp_create(&config, &cam)
     api.major = 2;
-    assert(CREATE() == XIAOTAI_ERR_NOT_SUPPORTED);
+    int rc = CREATE();
+    assert(rc == XIAOTAI_ERR_NOT_SUPPORTED);
     api.major = 1;
     cap.features = XIAOTAI_CAMERA_CAPTURE;
     cap.ops_size = sizeof(xiaotai_camera_ops_t);
-    assert(CREATE() == XIAOTAI_ERR_NOT_SUPPORTED);
+    rc = CREATE();
+    assert(rc == XIAOTAI_ERR_NOT_SUPPORTED);
     cap.features |= XIAOTAI_CAMERA_DVP_CAPTURE;
-    assert(CREATE() == XIAOTAI_ERR_INVALID_SIZE);
+    rc = CREATE();
+    assert(rc == XIAOTAI_ERR_INVALID_SIZE);
     cap.ops_size = sizeof(ops);
     ops.open_dvp = NULL;
-    assert(CREATE() == XIAOTAI_ERR_NOT_SUPPORTED);
+    rc = CREATE();
+    assert(rc == XIAOTAI_ERR_NOT_SUPPORTED);
     ops.open_dvp = start;
-    assert(!CREATE() && cam && cam->desc.rotation == 2);
+    rc = CREATE();
+    assert(!rc && cam && cam->desc.rotation == 2);
     config.buffers = 4;
     void *d = cam->self;
     xiaotai_camera_mode_t mode = {.width = 320, .height = 240, .format = XIAOTAI_CAMERA_YUV422};
-    assert(cam->open(d, &mode) == XIAOTAI_ERR_INVALID_STATE);
-    assert(!cam->set_power(d, true));
+    rc = cam->open(d, &mode);
+    assert(rc == XIAOTAI_ERR_INVALID_STATE);
+    rc = cam->set_power(d, true);
+    assert(!rc);
     error = XIAOTAI_ERR_NOT_FOUND;
-    assert(cam->open(d, &mode) == error && !cam->close(d));
+    rc = cam->open(d, &mode);
+    assert(rc == error);
+    rc = cam->close(d);
+    assert(!rc);
     error = 0;
-    assert(!cam->open(d, &mode) && opens == 2);
+    rc = cam->open(d, &mode);
+    assert(!rc && opens == 2);
     xiaotai_camera_frame_t f = {0};
     error = XIAOTAI_ERR_TIMEOUT;
-    assert(cam->borrow(d, &f) == XIAOTAI_ERR_NOT_FOUND && !f.data);
+    rc = cam->borrow(d, &f);
+    assert(rc == XIAOTAI_ERR_NOT_FOUND && !f.data);
     error = 0;
-    assert(!cam->borrow(d, &f) && f.data == pixels && f.size == sizeof(pixels));
+    rc = cam->borrow(d, &f);
+    assert(!rc && f.data == pixels && f.size == sizeof(pixels));
     assert(f.sequence == 1 && f.captured_us == 1234567 && f.rows == 240);
     xiaotai_camera_frame_t copy = f;
-    assert(cam->release(d, &copy) == XIAOTAI_ERR_INVALID_ARG);
-    assert(cam->close(d) == XIAOTAI_ERR_INVALID_STATE);
+    rc = cam->release(d, &copy);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
+    rc = cam->close(d);
+    assert(rc == XIAOTAI_ERR_INVALID_STATE);
     error = XIAOTAI_FAIL;
-    assert(cam->release(d, &f) == error && f.data == pixels && !returned);
+    rc = cam->release(d, &f);
+    assert(rc == error && f.data == pixels && !returned);
     error = 0;
-    assert(!cam->release(d, &f) && returned == 1);
-    assert(cam->release(d, &f) == XIAOTAI_ERR_INVALID_ARG);
+    rc = cam->release(d, &f);
+    assert(!rc && returned == 1);
+    rc = cam->release(d, &f);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     error = XIAOTAI_FAIL;
-    assert(cam->close(d) == error);
-    assert(cam->set_power(d, false) == XIAOTAI_ERR_INVALID_STATE);
-    assert(cam->borrow(d, &f) == XIAOTAI_ERR_INVALID_STATE);
+    rc = cam->close(d);
+    assert(rc == error);
+    rc = cam->set_power(d, false);
+    assert(rc == XIAOTAI_ERR_INVALID_STATE);
+    rc = cam->borrow(d, &f);
+    assert(rc == XIAOTAI_ERR_INVALID_STATE);
     error = 0;
-    assert(!cam->close(d) && !cam->set_power(d, false) && !powered);
+    rc = cam->close(d);
+    assert(!rc);
+    rc = cam->set_power(d, false);
+    assert(!rc && !powered);
     return 0;
 }

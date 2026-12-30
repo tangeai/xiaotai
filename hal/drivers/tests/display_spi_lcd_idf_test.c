@@ -6,6 +6,9 @@
  * - external CS hook ordering for cs_pin < 0 (including Mode 2 clock warmup)
  *   and rollback deselection before close;
  * - native CS (cs_pin >= 0) never invoking the external CS hook. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include "xiaotai/port/gpio.h"
 #include "xiaotai/port/pwm.h"
@@ -345,10 +348,12 @@ static void test_active_low_gpio_and_ext_cs_sequence(void)
     xiaotai_display_spi_lcd_config_t cfg = base_config();
     cfg.reset_pin = 18;
     const xiaotai_display_t *disp = NULL;
-    assert(xiaotai_display_st7789_create(&cfg, &disp) == XIAOTAI_OK);
+    int rc = xiaotai_display_st7789_create(&cfg, &disp);
+    assert(rc == XIAOTAI_OK);
     assert((disp->desc.flags & XIAOTAI_DISPLAY_DIMMABLE) == 0u);
 
-    assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_OK);
     assert(!s_hw.pwm_opens);
     assert(s_hw.gpio_configs == 1 && s_hw.gpio_pin == 42 && s_hw.gpio_level == 1u);
     assert(s_hw.ext_cs_calls == 1 && s_hw.ext_cs_selected);
@@ -368,13 +373,17 @@ static void test_active_low_gpio_and_ext_cs_sequence(void)
     assert(s_hw.panel_resets == 1 && !s_hw.waits);
 
     /* Active-low GPIO42: percent > 0 drives solid LOW (0), percent == 0 drives solid HIGH (1). */
-    assert(disp->set_backlight(disp->self, 100u) == XIAOTAI_OK);
+    rc = disp->set_backlight(disp->self, 100u);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.gpio_pin == 42 && s_hw.gpio_level == 0u);
-    assert(disp->set_backlight(disp->self, 1u) == XIAOTAI_OK);
+    rc = disp->set_backlight(disp->self, 1u);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.gpio_level == 0u);
-    assert(disp->set_backlight(disp->self, 0u) == XIAOTAI_OK);
+    rc = disp->set_backlight(disp->self, 0u);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.gpio_level == 1u);
-    assert(disp->set_backlight(disp->self, 101u) == XIAOTAI_ERR_INVALID_ARG);
+    rc = disp->set_backlight(disp->self, 101u);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     free(disp->self);
 }
 
@@ -384,20 +393,24 @@ static void test_st7789_external_cs_without_reset_pin(void)
     xiaotai_display_spi_lcd_config_t cfg = base_config();
     assert(cfg.cs_pin < 0 && cfg.reset_pin == -1 && cfg.spi_mode == 2);
     const xiaotai_display_t *disp = NULL;
-    assert(xiaotai_display_st7789_create(&cfg, &disp) == XIAOTAI_OK);
+    int rc = xiaotai_display_st7789_create(&cfg, &disp);
+    assert(rc == XIAOTAI_OK);
     s_hw.fail_reset_at = 1;
-    assert(disp->open(disp->self, NULL) == XIAOTAI_FAIL);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_FAIL);
     assert(!s_hw.ext_cs_calls && find_event(EV_PANEL_INIT) < 0 && find_event(EV_SPI_FREE) >= 0);
 
     reset_hw();
     s_hw.fail_reset_at = 2;
-    assert(disp->open(disp->self, NULL) == XIAOTAI_FAIL);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_FAIL);
     assert(!s_hw.waits && find_event(EV_PANEL_INIT) < 0);
     assert(find_event(EV_EXT_CS_OFF) > find_event(EV_EXT_CS_ON) && !s_hw.ext_cs_selected);
     assert(find_event(EV_SPI_FREE) > find_event(EV_EXT_CS_OFF));
 
     reset_hw();
-    assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_OK);
     const int sequence[] = {EV_PANEL_NEW, EV_PANEL_RESET, EV_EXT_CS_ON, EV_PANEL_RESET,
                             EV_WAIT, EV_PANEL_INIT, EV_PANEL_DISP_ON};
     const int start = find_event(EV_PANEL_NEW);
@@ -408,8 +421,10 @@ static void test_st7789_external_cs_without_reset_pin(void)
 
     reset_hw();
     cfg.spi_mode = 0;
-    assert(xiaotai_display_st7789_create(&cfg, &disp) == XIAOTAI_OK);
-    assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
+    rc = xiaotai_display_st7789_create(&cfg, &disp);
+    assert(rc == XIAOTAI_OK);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.ext_cs_calls == 1 && find_event(EV_EXT_CS_ON) < find_event(EV_PANEL_RESET));
     assert(s_hw.panel_resets == 1 && !s_hw.waits && find_event(EV_PANEL_RESET) < find_event(EV_PANEL_INIT));
     free(disp->self);
@@ -423,28 +438,36 @@ static void test_active_low_pwm_no_double_invert(void)
     cfg.backlight_timer = 0;
     cfg.backlight_channel = 0;
     const xiaotai_display_t *disp = NULL;
-    assert(xiaotai_display_st7789_create(&cfg, &disp) == XIAOTAI_OK);
+    int rc = xiaotai_display_st7789_create(&cfg, &disp);
+    assert(rc == XIAOTAI_OK);
     assert((disp->desc.flags & XIAOTAI_DISPLAY_DIMMABLE) != 0u);
 
-    assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.pwm_opens == 1 && s_hw.route.active_low && !s_hw.route.timer && !s_hw.route.channel);
     s_hw.fail_set = true;
-    assert(disp->set_backlight(disp->self, 50) == XIAOTAI_ERR_TIMEOUT && !s_hw.last_duty);
+    rc = disp->set_backlight(disp->self, 50);
+    assert(rc == XIAOTAI_ERR_TIMEOUT && !s_hw.last_duty);
     s_hw.fail_set = false;
 
-    assert(disp->set_backlight(disp->self, 100u) == XIAOTAI_OK);
+    rc = disp->set_backlight(disp->self, 100u);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.last_duty == 1000000u);
-    assert(disp->set_backlight(disp->self, 50u) == XIAOTAI_OK);
+    rc = disp->set_backlight(disp->self, 50u);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.last_duty == 500000u);
-    assert(disp->set_backlight(disp->self, 0u) == XIAOTAI_OK);
+    rc = disp->set_backlight(disp->self, 0u);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.last_duty == 0u);
     free(disp->self);
 
     /* Rollback on active-low PWM must stop at physical HIGH (idle_level = 1). */
     reset_hw();
     s_hw.fail_panel_init = true;
-    assert(xiaotai_display_st7789_create(&cfg, &disp) == XIAOTAI_OK);
-    assert(disp->open(disp->self, NULL) == XIAOTAI_FAIL);
+    rc = xiaotai_display_st7789_create(&cfg, &disp);
+    assert(rc == XIAOTAI_OK);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_FAIL);
     assert(s_hw.pwm_closes == 1 && s_hw.last_stop_idle == 1u);
     assert(!s_hw.ext_cs_selected);
     assert(find_event(EV_EXT_CS_OFF) >= 0 && find_event(EV_EXT_CS_OFF) < find_event(EV_SPI_FREE));
@@ -452,10 +475,13 @@ static void test_active_low_pwm_no_double_invert(void)
 
     reset_hw();
     s_hw.fail_close = s_hw.fail_panel_init = true;
-    assert(!xiaotai_display_st7789_create(&cfg, &disp));
-    assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_INVALID_STATE);
+    rc = xiaotai_display_st7789_create(&cfg, &disp);
+    assert(!rc);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_ERR_INVALID_STATE);
     assert(s_hw.pwm_closes == 2 && s_hw.last_stop_idle == 1);
-    assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_BUSY && s_hw.pwm_opens == 1);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_ERR_BUSY && s_hw.pwm_opens == 1);
     free(disp->self);
 }
 
@@ -473,20 +499,25 @@ static void test_active_high_pwm_and_native_cs(void)
     cfg.backlight_timer = 1;
     cfg.backlight_channel = 1;
     const xiaotai_display_t *disp = NULL;
-    assert(xiaotai_display_st7796_create(&cfg, &disp) == XIAOTAI_OK);
+    int rc = xiaotai_display_st7796_create(&cfg, &disp);
+    assert(rc == XIAOTAI_OK);
     assert((disp->desc.flags & XIAOTAI_DISPLAY_DIMMABLE) != 0u);
 
-    assert(disp->open(disp->self, NULL) == XIAOTAI_OK);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.ext_cs_calls == 0);
     assert(dma.config.profile == XIAOTAI_SPI_PANEL_ST7796 && dma.config.max_bytes == 38400);
     test_dma_lifetime(disp, false);
     assert(!s_hw.route.active_low && s_hw.route.timer == 1 && s_hw.route.channel == 1);
 
-    assert(disp->set_backlight(disp->self, 100u) == XIAOTAI_OK);
+    rc = disp->set_backlight(disp->self, 100u);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.last_duty == 1000000u);
-    assert(disp->set_backlight(disp->self, 50u) == XIAOTAI_OK);
+    rc = disp->set_backlight(disp->self, 50u);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.last_duty == 500000u);
-    assert(disp->set_backlight(disp->self, 0u) == XIAOTAI_OK);
+    rc = disp->set_backlight(disp->self, 0u);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.last_duty == 0u);
     xiaotai_mem_free(s_hw.strip);
     free(disp->self);
@@ -494,8 +525,10 @@ static void test_active_high_pwm_and_native_cs(void)
     /* Rollback on active-high PWM must stop at physical LOW (idle_level = 0) and never touch external CS. */
     reset_hw();
     s_hw.fail_panel_init = true;
-    assert(xiaotai_display_st7796_create(&cfg, &disp) == XIAOTAI_OK);
-    assert(disp->open(disp->self, NULL) == XIAOTAI_FAIL);
+    rc = xiaotai_display_st7796_create(&cfg, &disp);
+    assert(rc == XIAOTAI_OK);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_FAIL);
     assert(s_hw.ext_cs_calls == 0);
     assert(s_hw.pwm_closes == 1 && s_hw.last_stop_idle == 0u);
     free(disp->self);
@@ -507,8 +540,10 @@ static void test_ext_cs_failure_skips_panel_init(void)
     s_hw.fail_ext_cs = true;
     const xiaotai_display_spi_lcd_config_t cfg = base_config();
     const xiaotai_display_t *disp = NULL;
-    assert(xiaotai_display_st7789_create(&cfg, &disp) == XIAOTAI_OK);
-    assert(disp->open(disp->self, NULL) == XIAOTAI_FAIL);
+    int rc = xiaotai_display_st7789_create(&cfg, &disp);
+    assert(rc == XIAOTAI_OK);
+    rc = disp->open(disp->self, NULL);
+    assert(rc == XIAOTAI_FAIL);
     assert(find_event(EV_PANEL_INIT) < 0);
     assert(find_event(EV_EXT_CS_OFF) < 0);
     assert(s_hw.gpio_level == 1u);
@@ -532,41 +567,56 @@ static void test_board_switch(void)
     cfg.backlight_ctx = &s_hw;
     const xiaotai_display_t sentinel = {0};
     const xiaotai_display_t *d = &sentinel;
-    assert(xiaotai_display_st7789_create(&cfg, &d) == XIAOTAI_ERR_INVALID_ARG && d == &sentinel);
+    int rc = xiaotai_display_st7789_create(&cfg, &d);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG && d == &sentinel);
     cfg.backlight_hz = 5000;
-    assert(xiaotai_display_st7796_create(&cfg, &d) == XIAOTAI_ERR_INVALID_ARG);
+    rc = xiaotai_display_st7796_create(&cfg, &d);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     cfg.backlight_pin = -1;
-    assert(xiaotai_display_st7789_create(&cfg, &d) == XIAOTAI_OK);
+    rc = xiaotai_display_st7789_create(&cfg, &d);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.count == 0 && !(d->desc.flags & XIAOTAI_DISPLAY_DIMMABLE));
-    assert(d->set_backlight(d->self, 1) == XIAOTAI_ERR_INVALID_STATE);
+    rc = d->set_backlight(d->self, 1);
+    assert(rc == XIAOTAI_ERR_INVALID_STATE);
     s_hw.fail_light = true;
     s_hw.fail_panel_init = true;
-    assert(d->open(d->self, NULL) == XIAOTAI_FAIL);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_FAIL);
     assert(s_hw.warnings && find_event(EV_PANEL_INIT) > 0 && find_event(EV_SPI_FREE) > 0);
     assert(s_hw.events[0] == EV_LIGHT_OFF && s_hw.events[s_hw.count - 1] == EV_LIGHT_OFF);
     reset_hw();
     s_hw.fail_light = true;
-    assert(d->open(d->self, NULL) == XIAOTAI_OK && s_hw.warnings && find_event(EV_PANEL_DISP_ON) > 0);
-    assert(d->set_backlight(d->self, 100) == XIAOTAI_ERR_TIMEOUT && find_event(EV_LIGHT_ON) < 0);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK && s_hw.warnings && find_event(EV_PANEL_DISP_ON) > 0);
+    rc = d->set_backlight(d->self, 100);
+    assert(rc == XIAOTAI_ERR_TIMEOUT && find_event(EV_LIGHT_ON) < 0);
     free(d->self);
     reset_hw();
-    assert(xiaotai_display_st7789_create(&cfg, &d) == XIAOTAI_OK);
-    assert(d->open(d->self, NULL) == XIAOTAI_OK);
+    rc = xiaotai_display_st7789_create(&cfg, &d);
+    assert(rc == XIAOTAI_OK);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.events[0] == EV_LIGHT_OFF && find_event(EV_PANEL_INIT) > 0 && find_event(EV_LIGHT_ON) < 0);
     assert(!s_hw.gpio_configs && !s_hw.pwm_opens);
     /* One column on a panel with a >= 64K-pixel transfer budget. */
     const xiaotai_rect_t dot = {.width = 1, .height = 1};
     const uint16_t pixel = 0;
     s_hw.fail_dma = true;
-    assert(d->present(d->self, &dot, &pixel) == XIAOTAI_ERR_NO_MEM && !s_hw.draws);
+    rc = d->present(d->self, &dot, &pixel);
+    assert(rc == XIAOTAI_ERR_NO_MEM && !s_hw.draws);
     s_hw.fail_dma = false;
-    assert(d->present(d->self, &dot, &pixel) == XIAOTAI_OK && s_hw.draws == 1);
+    rc = d->present(d->self, &dot, &pixel);
+    assert(rc == XIAOTAI_OK && s_hw.draws == 1);
     test_dma_lifetime(d, false);
-    assert(d->set_backlight(d->self, 1) == XIAOTAI_OK && s_hw.events[s_hw.count - 1] == EV_LIGHT_ON);
-    assert(d->set_backlight(d->self, 0) == XIAOTAI_OK && s_hw.events[s_hw.count - 1] == EV_LIGHT_OFF);
+    rc = d->set_backlight(d->self, 1);
+    assert(rc == XIAOTAI_OK && s_hw.events[s_hw.count - 1] == EV_LIGHT_ON);
+    rc = d->set_backlight(d->self, 0);
+    assert(rc == XIAOTAI_OK && s_hw.events[s_hw.count - 1] == EV_LIGHT_OFF);
     s_hw.fail_light = true;
-    assert(d->set_backlight(d->self, 100) == XIAOTAI_ERR_TIMEOUT);
-    assert(d->set_backlight(d->self, 101) == XIAOTAI_ERR_INVALID_ARG);
+    rc = d->set_backlight(d->self, 100);
+    assert(rc == XIAOTAI_ERR_TIMEOUT);
+    rc = d->set_backlight(d->self, 101);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     xiaotai_mem_free(s_hw.strip);
     free(d->self);
 }
@@ -583,50 +633,61 @@ static void test_ili9342c(void)
     xiaotai_display_ili9342c_config_t cfg = base_config();
     const xiaotai_display_t sentinel = {0};
     const xiaotai_display_t *d = &sentinel;
-    assert(xiaotai_display_ili9342c_create(NULL, &d) == XIAOTAI_ERR_INVALID_ARG);
+    int rc = xiaotai_display_ili9342c_create(NULL, &d);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     cfg.native_height = 240;
-    assert(xiaotai_display_ili9342c_create(&cfg, &d) == XIAOTAI_ERR_INVALID_ARG);
+    rc = xiaotai_display_ili9342c_create(&cfg, &d);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     cfg.native_width = 320;
     cfg.native_height = 320;
-    assert(xiaotai_display_ili9342c_create(&cfg, &d) == XIAOTAI_ERR_INVALID_ARG);
+    rc = xiaotai_display_ili9342c_create(&cfg, &d);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     cfg.native_height = 240;
     cfg.bgr = true;
     cfg.cs_pin = 3;
     cfg.backlight = switch_light;
     cfg.backlight_ctx = &s_hw;
     cfg.transfer_pixels = 240;
-    assert(xiaotai_display_ili9342c_create(&cfg, &d) == XIAOTAI_ERR_INVALID_ARG && d == &sentinel);
+    rc = xiaotai_display_ili9342c_create(&cfg, &d);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG && d == &sentinel);
     cfg.backlight_pin = -1;
-    assert(xiaotai_display_ili9342c_create(&cfg, &d) == XIAOTAI_OK && !s_hw.count);
+    rc = xiaotai_display_ili9342c_create(&cfg, &d);
+    assert(rc == XIAOTAI_OK && !s_hw.count);
     cfg.backlight_ctx = NULL;
     assert(d->desc.width == 240 && d->desc.height == 320 && !d->read_touch);
     assert(!(d->desc.flags & XIAOTAI_DISPLAY_DIMMABLE));
     for (unsigned i = 0; i < 100; ++i) {
         reset_hw();
         s_hw.fail_cmd = 0xb0;
-        assert(d->open(d->self, NULL) == XIAOTAI_ERR_TIMEOUT);
+        rc = d->open(d->self, NULL);
+        assert(rc == XIAOTAI_ERR_TIMEOUT);
         assert(s_hw.sent == 5 && find_event(EV_PANEL_DISP_ON) < 0);
         assert(find_event(EV_IO_DEL) > 0 && find_event(EV_SPI_FREE) > 0);
         assert(s_hw.events[0] == EV_LIGHT_OFF && s_hw.events[s_hw.count - 1] == EV_LIGHT_OFF);
     }
     reset_hw();
     xiaotai_display_handles_t handles;
-    assert(d->open(d->self, &handles) == XIAOTAI_OK);
+    rc = d->open(d->self, &handles);
+    assert(rc == XIAOTAI_OK);
     assert(handles.panel && handles.panel_io && handles.swap_xy && handles.mirror_x);
     const uint8_t init[] = {0xc8,0xc0,0xc1,0xc5,0xb0,0xf6,0xe0,0xe1,0xb6,0x38,0x11,0x3a};
     assert(s_hw.sent == sizeof(init) && memcmp(s_hw.commands, init, sizeof(init)) == 0);
     assert(find_event(EV_PANEL_INIT) < 0 && find_event(EV_PANEL_RESET) < find_event(EV_WAIT));
     assert(s_hw.waits == 2 && find_event(EV_WAIT) < find_event(EV_CMD));
     assert(find_event(EV_PANEL_DISP_ON) > find_event(EV_CMD) && find_event(EV_LIGHT_ON) < 0);
-    assert(d->open(d->self, NULL) == XIAOTAI_OK && s_hw.sent == sizeof(init));
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK && s_hw.sent == sizeof(init));
     uint16_t pixels[480] = {0};
     pixels[240] = 0xabcd;
     xiaotai_rect_t area = {.y = 318, .width = 240, .height = 2};
-    assert(d->present(d->self, &area, pixels) == XIAOTAI_OK);
+    rc = d->present(d->self, &area, pixels);
+    assert(rc == XIAOTAI_OK);
     assert(s_hw.draws == 2 && s_hw.last_y == 319 && !memcmp(s_hw.last_pixels, pixels + 240, 480));
     ++area.y;
-    assert(d->present(d->self, &area, pixels) == XIAOTAI_ERR_INVALID_ARG && s_hw.draws == 2);
-    assert(d->set_backlight(d->self, 100) == XIAOTAI_OK && find_event(EV_LIGHT_ON) > 0);
+    rc = d->present(d->self, &area, pixels);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG && s_hw.draws == 2);
+    rc = d->set_backlight(d->self, 100);
+    assert(rc == XIAOTAI_OK && find_event(EV_LIGHT_ON) > 0);
     bool reported = false;
     xiaotai_display_ili9342c_report(d, check_report, &reported);
     assert(reported);
@@ -639,9 +700,11 @@ static void test_ili9342c(void)
     cfg.backlight_ctx = &s_hw;
     cfg.swap_xy = false;
     cfg.transfer_pixels = 320;
-    assert(xiaotai_display_ili9342c_create(&cfg, &d) == XIAOTAI_OK);
+    rc = xiaotai_display_ili9342c_create(&cfg, &d);
+    assert(rc == XIAOTAI_OK);
     s_hw.fail_cmd = 0x3a;
-    assert(d->open(d->self, NULL) == XIAOTAI_ERR_TIMEOUT);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_ERR_TIMEOUT);
     assert(find_event(EV_EXT_CS_ON) >= 0 && find_event(EV_EXT_CS_ON) < find_event(EV_PANEL_RESET));
     assert(find_event(EV_EXT_CS_OFF) > find_event(EV_CMD) && !s_hw.ext_cs_selected);
     assert(find_event(EV_PANEL_DISP_ON) < 0 && find_event(EV_LIGHT_ON) < 0);
@@ -665,15 +728,19 @@ static xiaotai_err_t bind_display(void *ctx, const xiaotai_display_handles_t *h,
     ++b->calls;
     assert(h->panel && h->panel_io && !h->touch && h->touch_error == b->touch_error);
     assert(!*released);
-    assert(d->open(d->self, NULL) == XIAOTAI_ERR_BUSY);
-    assert(d->open_bound(d->self, bind_display, ctx) == XIAOTAI_ERR_BUSY);
+    int rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_ERR_BUSY);
+    rc = d->open_bound(d->self, bind_display, ctx);
+    assert(rc == XIAOTAI_ERR_BUSY);
     if (b->touch_error != XIAOTAI_OK) assert(s_hw.removes == s_hw.adds);
     if (!b->borrowed) {
-        assert(d->set_backlight(d->self, 100) == XIAOTAI_ERR_INVALID_STATE);
+        rc = d->set_backlight(d->self, 100);
+        assert(rc == XIAOTAI_ERR_INVALID_STATE);
         if (d->read_touch) {
             const unsigned reads = s_hw.reads;
             size_t count = 9;
-            assert(d->read_touch(d->self, NULL, 0, &count) == XIAOTAI_ERR_INVALID_STATE);
+            rc = d->read_touch(d->self, NULL, 0, &count);
+            assert(rc == XIAOTAI_ERR_INVALID_STATE);
             assert(count == 0 && s_hw.reads == reads);
         }
     }
@@ -697,36 +764,49 @@ static void test_ili9342c_degraded_bind(void)
     cfg.touch_bus = (xiaotai_i2c_bus_t *)&s_hw;
     cfg.touch_reset_pin = -1;
     const xiaotai_display_t *d = NULL;
-    assert(xiaotai_display_ili9342c_create(&cfg, &d) == XIAOTAI_OK && d->open_bound);
+    int rc = xiaotai_display_ili9342c_create(&cfg, &d);
+    assert(rc == XIAOTAI_OK && d->open_bound);
     binding_t b = {.d = d, .touch_error = XIAOTAI_ERR_TIMEOUT};
-    assert(d->open_bound(d->self, NULL, NULL) == XIAOTAI_ERR_INVALID_ARG && !s_hw.count);
+    rc = d->open_bound(d->self, NULL, NULL);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG && !s_hw.count);
     s_hw.fail_touch = true;
     s_hw.fail_light = true;
-    assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_OK);
+    rc = d->open_bound(d->self, bind_display, &b);
+    assert(rc == XIAOTAI_OK);
     assert(b.calls == 1 && s_hw.reads == 2 && s_hw.removes == 1 && s_hw.draws == 1 && s_hw.warnings);
-    assert(d->desc.touch && d->set_backlight(d->self, 100) == XIAOTAI_ERR_TIMEOUT);
+    assert(d->desc.touch);
+    rc = d->set_backlight(d->self, 100);
+    assert(rc == XIAOTAI_ERR_TIMEOUT);
     s_hw.fail_touch = false;
     xiaotai_display_handles_t out = {.panel = &b, .touch_error = XIAOTAI_FAIL};
-    assert(d->open(d->self, &out) == XIAOTAI_ERR_TIMEOUT);
+    rc = d->open(d->self, &out);
+    assert(rc == XIAOTAI_ERR_TIMEOUT);
     assert(out.panel == &b && out.touch_error == XIAOTAI_FAIL);
     size_t count = 7;
     xiaotai_touch_point_t pt;
-    assert(d->read_touch(d->self, &pt, 1, &count) != XIAOTAI_OK && !count && s_hw.reads == 2);
+    rc = d->read_touch(d->self, &pt, 1, &count);
+    assert(rc != XIAOTAI_OK && !count && s_hw.reads == 2);
     b.borrowed = true;
     b.release = true;
     b.result = XIAOTAI_FAIL;
-    assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_FAIL);
-    assert(d->present(d->self, &dot, &first) == XIAOTAI_OK);
+    rc = d->open_bound(d->self, bind_display, &b);
+    assert(rc == XIAOTAI_FAIL);
+    rc = d->present(d->self, &dot, &first);
+    assert(rc == XIAOTAI_OK);
     b.result = XIAOTAI_OK;
-    assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_OK);
+    rc = d->open_bound(d->self, bind_display, &b);
+    assert(rc == XIAOTAI_OK);
     assert(b.calls == 3 && s_hw.adds == 1 && find_event(EV_PANEL_DEL) < 0);
     dma.hold = true;
-    assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_ERR_TIMEOUT);
-    assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_ERR_TIMEOUT && b.calls == 4);
+    rc = d->open_bound(d->self, bind_display, &b);
+    assert(rc == XIAOTAI_ERR_TIMEOUT);
+    rc = d->open_bound(d->self, bind_display, &b);
+    assert(rc == XIAOTAI_ERR_TIMEOUT && b.calls == 4);
     assert(dma.pending == s_hw.strip && find_event(EV_PANEL_DEL) < 0);
     dma_complete();
     dma.hold = false;
-    assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_OK && b.calls == 5);
+    rc = d->open_bound(d->self, bind_display, &b);
+    assert(rc == XIAOTAI_OK && b.calls == 5);
     xiaotai_mem_free(s_hw.strip);
     free(d->self);
 }
@@ -744,7 +824,8 @@ static const xiaotai_display_t *new_touch_panel(void)
     cfg.touch_bus = (xiaotai_i2c_bus_t *)&s_hw;
     cfg.touch_reset_pin = 29;
     const xiaotai_display_t *d = NULL;
-    assert(xiaotai_display_st7796_create(&cfg, &d) == XIAOTAI_OK);
+    int rc = xiaotai_display_st7796_create(&cfg, &d);
+    assert(rc == XIAOTAI_OK);
     assert(d->open_bound && d->read_touch);
     return d;
 }
@@ -763,7 +844,8 @@ static void expect_contact(const xiaotai_display_t *d, uint16_t x, uint16_t y, u
     set_contact(x, y);
     size_t count = 0;
     xiaotai_touch_point_t pt;
-    assert(d->read_touch(d->self, &pt, 1, &count) == XIAOTAI_OK && count == 1);
+    int rc = d->read_touch(d->self, &pt, 1, &count);
+    assert(rc == XIAOTAI_OK && count == 1);
     assert(pt.x == out_x && pt.y == out_y);
 }
 
@@ -773,7 +855,8 @@ static void expect_bad_contact(const xiaotai_display_t *d, uint16_t x, uint16_t 
     size_t count = 1;
     xiaotai_touch_point_t pt = {.x = 42, .y = 73};
     /* Mid-press, OK with zero points would commit a release, not cancel. */
-    assert(d->read_touch(d->self, &pt, 1, &count) == XIAOTAI_ERR_INVALID_RESPONSE);
+    int rc = d->read_touch(d->self, &pt, 1, &count);
+    assert(rc == XIAOTAI_ERR_INVALID_RESPONSE);
     assert(count == 0 && pt.x == 42 && pt.y == 73);
 }
 
@@ -782,7 +865,8 @@ static void test_ft5x06_native_bounds(void)
     /* Waveshare P4 3.5: mirror Y, then swap. */
     reset_hw();
     const xiaotai_display_t *d = new_touch_panel();
-    assert(d->open(d->self, NULL) == XIAOTAI_OK);
+    int rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK);
     expect_contact(d, 319, 479, 0, 319);
     expect_bad_contact(d, 320, 479);
     expect_bad_contact(d, 4095, 100);
@@ -790,7 +874,8 @@ static void test_ft5x06_native_bounds(void)
     s_hw.touch_frame[0] = 0; /* A real lift ignores stale coordinates. */
     size_t count = 1;
     xiaotai_touch_point_t pt;
-    assert(d->read_touch(d->self, &pt, 1, &count) == XIAOTAI_OK && count == 0);
+    rc = d->read_touch(d->self, &pt, 1, &count);
+    assert(rc == XIAOTAI_OK && count == 0);
     expect_contact(d, 0, 0, 479, 0);
     free(d->self);
 
@@ -801,8 +886,10 @@ static void test_ft5x06_native_bounds(void)
     cfg.touch_reset_pin = -1;
     cfg.touch_mirror_x = true;
     cfg.touch_swap_xy = true;
-    assert(xiaotai_display_st7789_create(&cfg, &d) == XIAOTAI_OK);
-    assert(d->open(d->self, NULL) == XIAOTAI_OK);
+    rc = xiaotai_display_st7789_create(&cfg, &d);
+    assert(rc == XIAOTAI_OK);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK);
     expect_contact(d, 239, 319, 319, 0);
     expect_bad_contact(d, 240, 10);
     expect_bad_contact(d, 10, 320);
@@ -816,8 +903,10 @@ static void test_ft5x06_native_bounds(void)
     cfg.swap_xy = false;
     cfg.touch_swap_xy = false;
     cfg.touch_mirror_y = true;
-    assert(xiaotai_display_ili9342c_create(&cfg, &d) == XIAOTAI_OK);
-    assert(d->open(d->self, NULL) == XIAOTAI_OK);
+    rc = xiaotai_display_ili9342c_create(&cfg, &d);
+    assert(rc == XIAOTAI_OK);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_OK);
     expect_contact(d, 10, 20, 309, 219);
     expect_bad_contact(d, 320, 20);
     expect_bad_contact(d, 10, 240);
@@ -829,26 +918,32 @@ static void test_bound_retry(void)
     reset_hw();
     const xiaotai_display_t *d = new_touch_panel();
     s_hw.fail_touch = true;
-    assert(d->open(d->self, NULL) == XIAOTAI_ERR_TIMEOUT);
+    int rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_ERR_TIMEOUT);
     assert(s_hw.reset_waits == 2);
     assert(s_hw.removes == 1 && find_event(EV_SPI_FREE) > 0);
     binding_t b = {.d = d, .result = XIAOTAI_FAIL, .release = true};
     for (unsigned i = 0; i < 100; ++i) {
         reset_hw();
-        assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_FAIL);
+        rc = d->open_bound(d->self, bind_display, &b);
+        assert(rc == XIAOTAI_FAIL);
         assert(s_hw.removes == 1 && !s_hw.strip && find_event(EV_SPI_FREE) > 0);
     }
     reset_hw();
     s_hw.fail_reset_high = true;
     b.touch_error = XIAOTAI_FAIL;
-    assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_FAIL && !s_hw.adds);
+    rc = d->open_bound(d->self, bind_display, &b);
+    assert(rc == XIAOTAI_FAIL && !s_hw.adds);
     reset_hw();
     s_hw.fail_light = true;
     b.touch_error = b.result = XIAOTAI_OK;
-    assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_OK && s_hw.warnings);
-    assert(d->set_backlight(d->self, 70) == XIAOTAI_ERR_TIMEOUT && find_event(EV_PWM_SET) < 0);
+    rc = d->open_bound(d->self, bind_display, &b);
+    assert(rc == XIAOTAI_OK && s_hw.warnings);
+    rc = d->set_backlight(d->self, 70);
+    assert(rc == XIAOTAI_ERR_TIMEOUT && find_event(EV_PWM_SET) < 0);
     xiaotai_display_handles_t h;
-    assert(d->open(d->self, &h) == XIAOTAI_OK && !h.touch && h.touch_error == XIAOTAI_OK);
+    rc = d->open(d->self, &h);
+    assert(rc == XIAOTAI_OK && !h.touch && h.touch_error == XIAOTAI_OK);
     expect_contact(d, 123, 234, 245, 123);
     xiaotai_mem_free(s_hw.strip);
     free(d->self);
@@ -860,7 +955,8 @@ static void test_deferred_rollback_failure(bool pwm)
     const xiaotai_display_t *d = new_touch_panel();
     binding_t b = {.d = d, .release = true};
     dma.hold = true;
-    assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_ERR_TIMEOUT);
+    int rc = d->open_bound(d->self, bind_display, &b);
+    assert(rc == XIAOTAI_ERR_TIMEOUT);
     assert(dma.pending && !s_hw.removes && !s_hw.pwm_closes);
     dma_complete();
     dma.hold = false;
@@ -868,7 +964,8 @@ static void test_deferred_rollback_failure(bool pwm)
     /* The first retry can drain the strip, but cannot retire every device. */
     s_hw.fail_close = pwm;
     s_hw.fail_remove = !pwm;
-    assert(d->open(d->self, NULL) == XIAOTAI_ERR_BUSY);
+    rc = d->open(d->self, NULL);
+    assert(rc == XIAOTAI_ERR_BUSY);
     assert(!dma.pending && !s_hw.strip && find_event(EV_SPI_FREE) > 0);
     assert(s_hw.removes == 1 && s_hw.pwm_closes == (pwm ? 2u : 1u));
 
@@ -876,8 +973,10 @@ static void test_deferred_rollback_failure(bool pwm)
     s_hw.reset_waits = 0;
     const size_t events = s_hw.count;
     for (unsigned i = 0; i < 3; ++i) {
-        assert(d->open(d->self, NULL) == XIAOTAI_ERR_BUSY);
-        assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_ERR_BUSY);
+        rc = d->open(d->self, NULL);
+        assert(rc == XIAOTAI_ERR_BUSY);
+        rc = d->open_bound(d->self, bind_display, &b);
+        assert(rc == XIAOTAI_ERR_BUSY);
     }
     assert(b.calls == 1 && s_hw.count == events && s_hw.pwm_opens == 1);
     assert(s_hw.adds == 1 && s_hw.removes == 1 && s_hw.pwm_closes == (pwm ? 2u : 1u));
@@ -905,17 +1004,22 @@ static void test_failed_bind_quarantine(void)
         }
         if (dma.hold) {
             assert(dma.pending == s_hw.strip && dma.pending != &first && !memcmp(dma.pending, &first, 2));
-            assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_ERR_BUSY);
+            int rc = d->open_bound(d->self, bind_display, &b);
+            assert(rc == XIAOTAI_ERR_BUSY);
             dma_complete();
             dma.hold = false;
             s_hw.reset_waits = 0;
-            assert(!d->open(d->self, NULL) && !dma.pending && !s_hw.strip);
+            rc = d->open(d->self, NULL);
+            assert(!rc && !dma.pending && !s_hw.strip);
             free(d->self);
             continue;
         }
-        assert(d->open(d->self, NULL) == XIAOTAI_ERR_BUSY);
-        assert(d->open_bound(d->self, bind_display, &b) == XIAOTAI_ERR_BUSY);
-        assert(d->present(d->self, &dot, &first) == XIAOTAI_ERR_INVALID_STATE);
+        int rc = d->open(d->self, NULL);
+        assert(rc == XIAOTAI_ERR_BUSY);
+        rc = d->open_bound(d->self, bind_display, &b);
+        assert(rc == XIAOTAI_ERR_BUSY);
+        rc = d->present(d->self, &dot, &first);
+        assert(rc == XIAOTAI_ERR_INVALID_STATE);
         assert(s_hw.adds == 1);
         xiaotai_mem_free(s_hw.strip);
         free(d->self);
@@ -928,21 +1032,26 @@ int main(void)
     const xiaotai_display_t *display = NULL;
     xiaotai_display_spi_lcd_config_t large = cfg;
     large.transfer_pixels = UINT32_MAX;
-    assert(xiaotai_display_st7789_create(&large, &display) == XIAOTAI_ERR_INVALID_SIZE && !display);
+    int rc = xiaotai_display_st7789_create(&large, &display);
+    assert(rc == XIAOTAI_ERR_INVALID_SIZE && !display);
     panel_ops.open_panel = lcd_open;
     panel_ops.close_panel = lcd_close;
     panel_ops.init = lcd_init;
     panel_ops.control = lcd_control;
     panel_ops.submit = lcd_submit;
-    assert(!xiaotai_display_st7789_create(&cfg, &display));
+    rc = xiaotai_display_st7789_create(&cfg, &display);
+    assert(!rc);
     panel_cap.features = 0;
-    assert(display->open(display->self, NULL) == XIAOTAI_ERR_NOT_SUPPORTED);
+    rc = display->open(display->self, NULL);
+    assert(rc == XIAOTAI_ERR_NOT_SUPPORTED);
     panel_cap.features = XIAOTAI_SPI_PANEL;
     --panel_cap.ops_size;
-    assert(display->open(display->self, NULL) == XIAOTAI_ERR_INVALID_SIZE);
+    rc = display->open(display->self, NULL);
+    assert(rc == XIAOTAI_ERR_INVALID_SIZE);
     ++panel_cap.ops_size;
     panel_ops.cancel = NULL;
-    assert(display->open(display->self, NULL) == XIAOTAI_ERR_NOT_SUPPORTED);
+    rc = display->open(display->self, NULL);
+    assert(rc == XIAOTAI_ERR_NOT_SUPPORTED);
     panel_ops.cancel = fake_cancel;
     assert(!s_hw.count);
     free(display->self);

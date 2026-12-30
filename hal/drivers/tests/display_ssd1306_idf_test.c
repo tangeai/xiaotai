@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* Drive the real OLED part with a synchronous I2C recorder. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <string.h>
 
@@ -33,10 +36,13 @@ static xiaotai_err_t bind_frame(void *ctx, const xiaotai_display_handles_t *hand
     assert(!handles->touch && handles->touch_error == XIAOTAI_OK && released && !*released);
     ++binds;
     void *self = display->self;
-    assert(display->open(self, NULL) == XIAOTAI_ERR_BUSY);
-    assert(display->open_bound(self, bind_frame, ctx) == XIAOTAI_ERR_BUSY);
+    int rc = display->open(self, NULL);
+    assert(rc == XIAOTAI_ERR_BUSY);
+    rc = display->open_bound(self, bind_frame, ctx);
+    assert(rc == XIAOTAI_ERR_BUSY);
     if (!borrowed) {
-        assert(display->set_backlight(self, 100) == XIAOTAI_ERR_INVALID_STATE);
+        rc = display->set_backlight(self, 100);
+        assert(rc == XIAOTAI_ERR_INVALID_STATE);
         assert(bus.last_pixel == 0);
     }
     if (fail_draw) bus.fail_at = bus.writes + 2; /* Window accepted, pixel write fails. */
@@ -48,38 +54,51 @@ static xiaotai_err_t bind_frame(void *ctx, const xiaotai_display_handles_t *hand
 int main(int argc, char **argv)
 {
     const xiaotai_display_ssd1306_config_t config = {.bus = &bus, .width = 128, .height = 64};
-    assert(xiaotai_display_ssd1306_create(&config, &display) == XIAOTAI_OK);
+    int rc = xiaotai_display_ssd1306_create(&config, &display);
+    assert(rc == XIAOTAI_OK);
     assert(display && display->open_bound && !display->desc.touch && !bus.writes);
     void *self = display->self;
     const int64_t allocated = xiaotai_mem_host_outstanding();
-    assert(display->open_bound(self, NULL, NULL) == XIAOTAI_ERR_INVALID_ARG && !bus.writes);
+    rc = display->open_bound(self, NULL, NULL);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG && !bus.writes);
     bus.fail_at = 3; /* Built-in clear fails before binding. */
-    assert(display->open_bound(self, bind_frame, &bus) == XIAOTAI_ERR_TIMEOUT && !binds);
-    assert(display->present(self, &area, &white) == XIAOTAI_ERR_INVALID_STATE);
+    rc = display->open_bound(self, bind_frame, &bus);
+    assert(rc == XIAOTAI_ERR_TIMEOUT && !binds);
+    rc = display->present(self, &area, &white);
+    assert(rc == XIAOTAI_ERR_INVALID_STATE);
 
     fail_draw = true;
     release_handles = argc == 1;
-    assert(display->open_bound(self, bind_frame, &bus) == XIAOTAI_ERR_TIMEOUT);
+    rc = display->open_bound(self, bind_frame, &bus);
+    assert(rc == XIAOTAI_ERR_TIMEOUT);
     assert(binds == 1 && bus.starts == 2 && xiaotai_mem_host_outstanding() == allocated);
-    assert(display->present(self, &area, &white) == XIAOTAI_ERR_INVALID_STATE);
+    rc = display->present(self, &area, &white);
+    assert(rc == XIAOTAI_ERR_INVALID_STATE);
     if (!release_handles) {
         assert(argc == 2 && !strcmp(argv[1], "retain"));
         const unsigned before = bus.writes;
-        assert(display->open(self, NULL) == XIAOTAI_ERR_BUSY);
-        assert(display->open_bound(self, bind_frame, &bus) == XIAOTAI_ERR_BUSY);
+        rc = display->open(self, NULL);
+        assert(rc == XIAOTAI_ERR_BUSY);
+        rc = display->open_bound(self, bind_frame, &bus);
+        assert(rc == XIAOTAI_ERR_BUSY);
         assert(binds == 1 && bus.writes == before);
         return 0;
     }
 
     fail_draw = false;
-    assert(display->open_bound(self, bind_frame, &bus) == XIAOTAI_OK);
+    rc = display->open_bound(self, bind_frame, &bus);
+    assert(rc == XIAOTAI_OK);
     assert(binds == 2 && bus.starts == 3 && bus.last_pixel == 1);
-    assert(display->set_backlight(self, 100) == XIAOTAI_OK);
+    rc = display->set_backlight(self, 100);
+    assert(rc == XIAOTAI_OK);
     borrowed = true;
     fail_draw = true;
-    assert(display->open_bound(self, bind_frame, &bus) == XIAOTAI_ERR_TIMEOUT);
-    assert(display->open(self, NULL) == XIAOTAI_OK);
-    assert(display->present(self, &area, &white) == XIAOTAI_OK);
+    rc = display->open_bound(self, bind_frame, &bus);
+    assert(rc == XIAOTAI_ERR_TIMEOUT);
+    rc = display->open(self, NULL);
+    assert(rc == XIAOTAI_OK);
+    rc = display->present(self, &area, &white);
+    assert(rc == XIAOTAI_OK);
     assert(binds == 3 && bus.starts == 3 && xiaotai_mem_host_outstanding() == allocated);
     return 0;
 }

@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -124,41 +127,55 @@ const xiaotai_chip_query_t xiaotai_output_query = query;
 int main(void)
 {
     xiaotai_power_gpio_config_t rail = {.pin = 60, .ramp_ms = 50, .ramp_timer = 1, .ramp_channel = 2};
-    assert(xiaotai_power_gpio_on(&rail) == XIAOTAI_ERR_INVALID_ARG);
+    int rc = xiaotai_power_gpio_on(&rail);
+    assert(rc == XIAOTAI_ERR_INVALID_ARG);
     rail.ramp_hz = 100000;
     cap.minor = 0;
-    assert(xiaotai_power_gpio_on(&rail) == XIAOTAI_ERR_NOT_SUPPORTED);
+    rc = xiaotai_power_gpio_on(&rail);
+    assert(rc == XIAOTAI_ERR_NOT_SUPPORTED);
     cap.minor = 1;
     cap.ops_size = sizeof(pwm.base);
-    assert(xiaotai_power_gpio_on(&rail) == XIAOTAI_ERR_NOT_SUPPORTED);
+    rc = xiaotai_power_gpio_on(&rail);
+    assert(rc == XIAOTAI_ERR_NOT_SUPPORTED);
     cap.ops_size = sizeof(pwm);
     cap.features = 0;
-    assert(xiaotai_power_gpio_on(&rail) == XIAOTAI_ERR_NOT_SUPPORTED && !opens);
+    rc = xiaotai_power_gpio_on(&rail);
+    assert(rc == XIAOTAI_ERR_NOT_SUPPORTED && !opens);
     cap.features = XIAOTAI_PWM_CONFIG;
     fail_open = true;
-    assert(xiaotai_power_gpio_on(&rail) == XIAOTAI_ERR_BUSY && !closes && !gpio_opens);
+    rc = xiaotai_power_gpio_on(&rail);
+    assert(rc == XIAOTAI_ERR_BUSY && !closes && !gpio_opens);
     fail_open = false;
     for (unsigned i = 0; i < 100; ++i) {
         low = rail.active_low = i % 2;
         unsigned before = closes;
-        assert(!xiaotai_power_gpio_on(&rail) && steps == 25 && delays == 25);
+        rc = xiaotai_power_gpio_on(&rail);
+        assert(!rc && steps == 25 && delays == 25);
         assert(closes == before + 1 && level == !low && !claimed && !gpio_opens);
         fail_set = true;
-        assert(xiaotai_power_gpio_on(&rail) == XIAOTAI_ERR_TIMEOUT);
+        rc = xiaotai_power_gpio_on(&rail);
+        assert(rc == XIAOTAI_ERR_TIMEOUT);
         assert(level == low && steps == 3 && delays == 2 && !claimed);
         fail_set = false;
     }
     fail_close = 1;
-    assert(xiaotai_power_gpio_on(&rail) == XIAOTAI_FAIL && !claimed && level == low);
+    rc = xiaotai_power_gpio_on(&rail);
+    assert(rc == XIAOTAI_FAIL && !claimed && level == low);
     fail_close = 2;
-    assert(xiaotai_power_gpio_on(&rail) == XIAOTAI_FAIL && claimed);
-    assert(!xiaotai_power_gpio_off(&rail) && !claimed && level == low);
-    assert(!xiaotai_power_gpio_on(&rail) && level == !low);
-    assert(!xiaotai_power_gpio_off(&rail) && level == low);
+    rc = xiaotai_power_gpio_on(&rail);
+    assert(rc == XIAOTAI_FAIL && claimed);
+    rc = xiaotai_power_gpio_off(&rail);
+    assert(!rc && !claimed && level == low);
+    rc = xiaotai_power_gpio_on(&rail);
+    assert(!rc && level == !low);
+    rc = xiaotai_power_gpio_off(&rail);
+    assert(!rc && level == low);
     const xiaotai_power_gpio_config_t codec = {.pin = 56};
     unsigned before = gpio_opens;
-    assert(!xiaotai_power_gpio_on(&codec) && level == 1);
-    assert(!xiaotai_power_gpio_off(&codec) && !level && gpio_opens == before + 1);
+    rc = xiaotai_power_gpio_on(&codec);
+    assert(!rc && level == 1);
+    rc = xiaotai_power_gpio_off(&codec);
+    assert(!rc && !level && gpio_opens == before + 1);
 
     /* Exercise the actual board route and revision-specific codec supply. */
     expected_channel = 1;
@@ -174,7 +191,8 @@ int main(void)
     before = codec_writes;
     for (bus_port = 0; bus_port <= 1; ++bus_port) {
         unsigned count = opens;
-        assert(!xiaotai_board_hook_init((xiaotai_i2c_bus_t *)&bus_port));
+        rc = xiaotai_board_hook_init((xiaotai_i2c_bus_t *)&bus_port);
+        assert(!rc);
         assert(opens == count + 1 && delays == 25 && !level && !claimed);
         assert(codec_writes == before + 1);
     }
