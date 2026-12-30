@@ -867,9 +867,11 @@ static xiaotai_ui_control_t wait_for(const char *label, unsigned focus)
     for (unsigned attempt = 0; attempt < 300; ++attempt) {
         xiaotai_ui_control_t controls[16];
         size_t n;
-        assert(!xiaotai_ui_controls(0, controls, 16, &n, 5000) && n <= 16);
+        /* A focus change can scroll the list between the two queries.
+         * Request clipped geometry only after observing the target focus. */
         xiaotai_ui_info_t info;
         assert(!xiaotai_ui_inspect(0, &info) && !info.truncated);
+        assert(!xiaotai_ui_controls(0, controls, 16, &n, 5000) && n <= 16);
         if (attempt == 299) {
             fprintf(stderr, "page=%s focus=%u posted=%u ignored=%u\n", info.page, info.focus, info.posted, info.ignored);
             for (size_t i = 0; i < n; ++i)

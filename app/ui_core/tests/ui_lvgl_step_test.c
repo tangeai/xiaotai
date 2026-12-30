@@ -29,6 +29,8 @@ static bool threaded, partial;
 static unsigned busy, busy_after;
 static bool check_preview;
 static bool flush_busy;
+static int present_error, fence_error;
+static unsigned failures;
 static uint8_t previous[64 * 64 * 3];
 static lv_obj_t *held;
 static atomic_bool armed, released, shown;
@@ -60,6 +62,10 @@ static int present(void *ctx, const xiaotai_ui_surface_rect_t *area, const xiaot
         --busy;
         return XIAOTAI_UI_SURFACE_ERR_BUSY;
     }
+    if (failures && p->frames >= busy_after) {
+        --failures;
+        return present_error;
+    }
     if (partial) assert(area->x == 0 && area->y == (p->frames % 2U) * 32U);
     if (threaded && p == panels) {
         assert(atomic_load(&released));
@@ -76,7 +82,7 @@ static int flush(void *ctx, uint32_t timeout_ms)
 {
     (void)ctx;
     (void)timeout_ms;
-    return flush_busy ? XIAOTAI_UI_SURFACE_ERR_BUSY : XIAOTAI_UI_SURFACE_OK;
+    return flush_busy ? XIAOTAI_UI_SURFACE_ERR_BUSY : fence_error;
 }
 
 static void refresh(lv_event_t *event)
@@ -264,8 +270,102 @@ static void partial_replay(void)
     assert(!busy && a->frames == 7);
     ui_driver_step(ui_display_at(0), ui_now_ms());
     assert(a->frames == 8);
+    ui_display_t *display = ui_display_at(0);
+    assert(!display->frame.errors);
+
+    /* Fail the final strip, including the job collected by settle. */
+    busy_after = 9;
+    failures = 1;
+    present_error = XIAOTAI_UI_SURFACE_ERR_TIMEOUT;
+    lv_obj_invalidate(a->screen);
+    ui_driver_step(display, ui_now_ms());
+    assert(a->frames == 9 && display->frame.errors == 1);
+    ui_driver_step(display, ui_now_ms());
+    assert(a->frames == 10 && display->frame.errors == 1);
+
+    present_error = XIAOTAI_UI_SURFACE_ERR_FAIL;
+    failures = 1;
+    assert(!xiaotai_ui_host_paint(a->host, image, &area, 1));
+    assert(display->frame.errors == 2);
     xiaotai_ui_reset();
     partial = false;
+}
+
+static void partial_error_replay(bool prefix, bool interleave)
+{
+    partial = true;
+    register_panels(1);
+    assert(!xiaotai_engine_ui_init() && !register_theme());
+    xiaotai_engine_ui_start();
+    ui_display_t *display = ui_display_at(0);
+    busy_after = prefix ? 1 : 0;
+    present_error = XIAOTAI_UI_SURFACE_ERR_FAIL;
+    failures = 10;
+    ui_driver_step(display, ui_now_ms());
+    assert(failures == 9 && display->frame.errors == 1 && ui_lvgl_busy(display));
+    if (interleave) {
+        /* Retry the whole frame: an accepted prefix and BUSY tail are
+         * not a completed frame and must not renew the two redraws. */
+        busy_after = 1;
+        busy = 1;
+        ui_driver_step(display, ui_now_ms());
+        assert(!busy && panels->frames == 1 && display->frame.errors == 1 && ui_lvgl_busy(display));
+    }
+    present_error = XIAOTAI_UI_SURFACE_ERR_TIMEOUT;
+    for (unsigned i = 0; i < 5; ++i) ui_driver_step(display, ui_now_ms());
+    assert(panels->frames == busy_after && failures == 7);
+    assert(display->flushes == 3 + busy_after + (unsigned)interleave);
+    assert(display->frame.errors == 3 && !ui_lvgl_busy(display));
+    failures = busy_after = 0;
+    xiaotai_ui_reset();
+    partial = false;
+}
+
+static void error_replay(void)
+{
+    register_panels(1);
+    assert(!xiaotai_engine_ui_init() && !register_theme());
+    xiaotai_engine_ui_start();
+    ui_display_t *display = ui_display_at(0);
+    busy_after = 0;
+    present_error = XIAOTAI_UI_SURFACE_ERR_FAIL;
+    failures = 1;
+    ui_driver_step(display, ui_now_ms());
+    assert(!panels->frames && display->frame.errors == 1);
+    ui_driver_step(display, ui_now_ms());
+    assert(panels->frames == 1 && display->frame.errors == 1);
+
+    fence_error = XIAOTAI_UI_SURFACE_ERR_TIMEOUT;
+    lv_obj_invalidate(panels->screen);
+    ui_driver_step(display, ui_now_ms());
+    assert(panels->frames == 2 && display->frame.errors == 2);
+    fence_error = XIAOTAI_UI_SURFACE_OK;
+    ui_driver_step(display, ui_now_ms());
+    assert(panels->frames == 3 && display->frame.errors == 2);
+
+    /* One attempt plus two redraws, then idle until a new invalidation. */
+    failures = 10;
+    lv_obj_invalidate(panels->screen);
+    for (unsigned i = 0; i < 8; ++i) ui_driver_step(display, ui_now_ms());
+    assert(failures == 7 && display->frame.errors == 5 && !ui_lvgl_busy(display));
+    failures = 0;
+    lv_obj_invalidate(panels->screen);
+    ui_driver_step(display, ui_now_ms());
+    assert(panels->frames == 4 && display->frame.errors == 5);
+
+    /* Idle fence polls still report failures but cannot request more draws. */
+    fence_error = XIAOTAI_UI_SURFACE_ERR_FAIL;
+    lv_obj_invalidate(panels->screen);
+    for (unsigned i = 0; i < 5; ++i) ui_driver_step(display, ui_now_ms());
+    assert(panels->frames == 7 && display->frame.errors == 10 && !ui_lvgl_busy(display));
+    fence_error = XIAOTAI_UI_SURFACE_OK;
+
+    /* LVGL adds the display offset before calling the flush callback. */
+    lv_display_set_offset(display->host.root, 1, 0);
+    lv_obj_invalidate(panels->screen);
+    ui_driver_step(display, ui_now_ms());
+    assert(panels->frames == 7 && display->frame.errors == 11 && !ui_lvgl_busy(display));
+    xiaotai_ui_reset();
 }
 
 static void preview_replay(bool stall_fence)
@@ -466,6 +566,10 @@ int main(void)
 {
     framework_replay();
     partial_replay();
+    error_replay();
+    partial_error_replay(false, true);
+    partial_error_replay(false, false);
+    partial_error_replay(true, false);
     preview_replay(false);
     preview_replay(true);
     landscape_replay(false, false);

@@ -9,11 +9,14 @@
 #include <string.h>
 
 enum { PORT_STRIP_ROWS = 16, HOST_PREVIEW_DISPLAYS = 2, PRESENT_TASK_STACK_BYTES = 4096 };
+enum { MAX_REDRAWS = 2 };
 
 typedef struct {
     void *buf1;
     void *buf2;
     void *rotated;
+    uint8_t redraws;
+    bool failed, presented, deferred;
 #if XIAOTAI_UI_PRESENT_TASK
     bool async_active;
     bool in_flight;
@@ -257,6 +260,39 @@ static xiaotai_err_t present_buffer(const xiaotai_ui_surface_t *desc, xiaotai_ui
     return XIAOTAI_OK;
 }
 
+static void count_error(ui_display_t *display)
+{
+    (void)xiaotai_mutex_lock(&g_ui.lock, XIAOTAI_WAIT_FOREVER);
+    ++display->frame.errors;
+    xiaotai_mutex_unlock(&g_ui.lock);
+}
+
+/* Only the LVGL owner queues redraws. Charge the budget at settle, not
+ * per strip: a successful prefix must not mask a repeatedly failing tail. */
+static void present_result(ui_display_t *display, port_display_state_t *st,
+                           const lv_area_t *area, xiaotai_err_t err)
+{
+    if (err == XIAOTAI_OK) {
+        if (st) st->presented = true;
+        return;
+    }
+    if (err == XIAOTAI_ERR_BUSY) {
+        if (st) st->deferred = true;
+    } else {
+        count_error(display);
+        if (!st || !display->lvgl || (err != XIAOTAI_ERR_TIMEOUT && err != XIAOTAI_FAIL)) return;
+        st->failed = true;
+        if (st->redraws >= MAX_REDRAWS) return;
+    }
+    (void)ui_lvgl_defer_if_busy(display, area, true);
+}
+
+static bool skip_strip(ui_display_t *display, const port_display_state_t *st, const lv_area_t *area)
+{
+    /* Join skipped areas to a pending redraw, but never start one on the last attempt. */
+    return ui_lvgl_defer_if_busy(display, area, false) || (st && st->failed);
+}
+
 #if XIAOTAI_UI_PRESENT_TASK
 static void present_worker(void *arg)
 {
@@ -275,11 +311,6 @@ static void present_worker(void *arg)
         ui_count_flush(display, st->job_pixels, (size_t)st->job_pixels * 2U,
                        elapsed_us > 0 ? (uint64_t)elapsed_us : 0U);
         st->job_err = err;
-        if (err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY) {
-            (void)xiaotai_mutex_lock(&g_ui.lock, XIAOTAI_WAIT_FOREVER);
-            ++display->frame.errors;
-            xiaotai_mutex_unlock(&g_ui.lock);
-        }
         xiaotai_signal_give(&st->done);
     }
     xiaotai_signal_give(&st->exited);
@@ -293,9 +324,7 @@ static void wait_inflight(lv_display_t *root, port_display_state_t *st)
     st->in_flight = false;
     /* Async is unrotated RGB565. The worker has restored byte order. */
     preview_store(st->job_display, &st->job_lv_area, st->job_src.pixels, 2U, false, st->job_err);
-    if (st->job_err == XIAOTAI_ERR_BUSY) {
-        (void)ui_lvgl_defer_if_busy(st->job_display, &st->job_lv_area, true);
-    }
+    present_result(st->job_display, st, &st->job_lv_area, st->job_err);
     lv_display_flush_ready(root);
 }
 
@@ -319,8 +348,11 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
     const uint32_t row = (uint32_t)width * bpp;
     const lv_draw_buf_t *active = lv_display_get_buf_active(root);
     const uint32_t stride = active ? active->header.stride : 0;
-    if (!active || !data || !bpp || !width || !height || stride < row || (uint64_t)stride * height > active->data_size ||
+    if (lv_area->x1 < 0 || lv_area->y1 < 0 || lv_area->x2 >= desc->width || lv_area->y2 >= desc->height ||
+        lv_area->x2 < lv_area->x1 || lv_area->y2 < lv_area->y1 ||
+        !active || !data || !bpp || stride < row || (uint64_t)stride * height > active->data_size ||
         (bpp != 3U && ((uintptr_t)data % bpp || stride % bpp))) {
+        count_error(display);
         lv_display_flush_ready(root);
         return;
     }
@@ -328,10 +360,8 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
         for (uint16_t y = 1; y < height; ++y)
             memmove(data + (size_t)y * row, data + (size_t)y * stride, row);
     }
-    if (lv_area->x1 >= 0 && lv_area->y1 >= 0 && lv_area->x2 < desc->width &&
-        lv_area->y2 < desc->height && width && height &&
-        !ui_lvgl_capture_flush(display, lv_area, data, (size_t)width * bpp) &&
-        !ui_lvgl_defer_if_busy(display, lv_area, false)) {
+    if (!ui_lvgl_capture_flush(display, lv_area, data, (size_t)width * bpp) &&
+        !skip_strip(display, st, lv_area)) {
         xiaotai_ui_surface_rect_t area = {.x = (uint16_t)lv_area->x1, .y = (uint16_t)lv_area->y1,
                                           .width = width, .height = height};
         const uint32_t pixels = (uint32_t)width * height;
@@ -359,7 +389,7 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
 #if XIAOTAI_UI_PRESENT_TASK
         if (st && st->async_active) {
             wait_inflight(root, st);
-            if (ui_lvgl_defer_if_busy(display, lv_area, false)) {
+            if (skip_strip(display, st, lv_area)) {
                 lv_display_flush_ready(root);
                 return;
             }
@@ -384,13 +414,7 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
         /* A standalone synchronous port has no driver step to settle it. */
         if (!display->lvgl && !desc->ops.flush && lv_display_flush_is_last(root)) preview_publish(display, true);
         ui_count_flush(display, pixels, (size_t)pixels * bpp, elapsed_us > 0 ? (uint64_t)elapsed_us : 0U);
-        if (err == XIAOTAI_ERR_BUSY) {
-            (void)ui_lvgl_defer_if_busy(display, lv_area, true);
-        } else if (err != XIAOTAI_OK) {
-            (void)xiaotai_mutex_lock(&g_ui.lock, XIAOTAI_WAIT_FOREVER);
-            ++display->frame.errors;
-            xiaotai_mutex_unlock(&g_ui.lock);
-        }
+        present_result(display, st, lv_area, err);
     }
     lv_display_flush_ready(root);
 }
@@ -398,13 +422,12 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
 bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
     const xiaotai_ui_surface_t *desc = &display->surface;
-#if XIAOTAI_UI_PRESENT_TASK
     lv_display_t *root = display->host.root;
-    if (root) {
-        wait_inflight(root, lv_display_get_driver_data(root));
-    }
+    port_display_state_t *st = root ? lv_display_get_driver_data(root) : NULL;
+#if XIAOTAI_UI_PRESENT_TASK
+    wait_inflight(root, st);
 #endif
-    if (ui_lvgl_defer_if_busy(display, area, false)) return false;
+    if (skip_strip(display, st, area)) return false;
     const xiaotai_ui_surface_rect_t rect = {.x = (uint16_t)area->x1, .y = (uint16_t)area->y1,
         .width = (uint16_t)lv_area_get_width(area), .height = (uint16_t)lv_area_get_height(area)};
     const uint32_t count = (uint32_t)rect.width * rect.height;
@@ -419,7 +442,7 @@ bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pi
     };
     const xiaotai_err_t err = present_buffer(desc, rect, src);
     preview_store(display, area, pixels, 2U, swap, err);
-    if (err == XIAOTAI_ERR_BUSY) (void)ui_lvgl_defer_if_busy(display, area, true);
+    present_result(display, st, area, err);
     ui_count_flush(display, count, (size_t)count * 2U, 0U);
     return err == XIAOTAI_OK;
 }
@@ -594,15 +617,35 @@ bool ui_lvgl_port_ready(lv_display_t *root)
 
 void ui_lvgl_port_settle(lv_display_t *root)
 {
+    if (!root) return;
+    port_display_state_t *st = lv_display_get_driver_data(root);
 #if XIAOTAI_UI_PRESENT_TASK
-    port_display_state_t *st = root ? lv_display_get_driver_data(root) : NULL;
     wait_inflight(root, st);
 #endif
     ui_display_t *display = lv_display_get_user_data(root);
-    if (!display) return;
-    const bool settled = !display->surface.ops.flush ||
-                         display->surface.ops.flush(display->surface.ctx, 1000U) == XIAOTAI_UI_SURFACE_OK;
-    preview_publish(display, settled);
+    if (!display || !st) return;
+    const xiaotai_ui_surface_t *desc = &display->surface;
+    const xiaotai_err_t err = desc->ops.flush ? ui_surface_status_to_err(desc->ops.flush(desc->ctx, 1000U))
+                                              : XIAOTAI_OK;
+    if (err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY) {
+        /* A fence covers every accepted strip, but an idle poll must
+         * never start another refresh after the budget is exhausted. */
+        if (st->presented) {
+            const lv_area_t screen = {0, 0, desc->width - 1, desc->height - 1};
+            present_result(display, st, &screen, err);
+        } else {
+            count_error(display);
+        }
+    }
+    if (st->failed) {
+        st->redraws = st->redraws < MAX_REDRAWS ? st->redraws + 1 : 0;
+        st->failed = false;
+    } else if (!st->deferred && st->presented && err == XIAOTAI_OK) {
+        st->redraws = 0;
+    }
+    st->deferred = false;
+    if (err != XIAOTAI_ERR_BUSY) st->presented = false;
+    preview_publish(display, err == XIAOTAI_OK);
 }
 
 void ui_lvgl_port_reset(void) {}
