@@ -221,10 +221,64 @@ typedef struct {
     /* Both optional, NULL means NOT_SUPPORTED. Like subscribe_audio for video. */
     xiaotai_err_t (*subscribe_video)(void *self, xiaotai_rtc_conn_t conn, uint8_t stream, bool on, int *detail);
     /* Internal to ④a only. Reject the specified service invitation without
-     * opening a connection. Borrow strings until return, never log them. */
+     * opening a connection. Borrow strings until return, never log them.
+     * Retained for v1.0 compatibility. Prefer service_request for new uses. */
     xiaotai_err_t (*reject_service)(void *self, const char *service, const char *token, uint8_t reason, int *detail);
     xiaotai_ops_version_t ops_version;
 } xiaotai_rtc_backend_ops_t;
+
+/* Completion, including remote errors known inline. XIAOTAI_OK with
+ * detail 0 means transport success. The caller interprets application data.
+ * Non-2xx HTTP status or a platform error reported by the stack yields
+ * XIAOTAI_ERR_INVALID_RESPONSE with the original status or code in detail.
+ * Transport failures use a mapped error (XIAOTAI_FAIL if unknown) and the
+ * stack code, or 0 if unavailable. An absent or empty body is NULL even on
+ * success. Otherwise response is NUL-terminated and borrowed only during
+ * this callback. Never log the response. */
+typedef void (*xiaotai_rtc_service_callback_t)(void *ctx, xiaotai_err_t result, int detail,
+                                               const char *response);
+
+/* Owner task after on_system(STARTED), with or without a media connection.
+ * Reject new work before readiness, once stop is accepted or STOPPED is
+ * latched, and during teardown with XIAOTAI_ERR_INVALID_STATE.
+ * NULL json_body selects GET, otherwise POST. NULL token uses the device
+ * identity supplied at start. An empty token, missing or empty path, or
+ * missing callback yields XIAOTAI_ERR_INVALID_ARG. Borrow NUL-terminated
+ * strings until return only. Never log their contents.
+ *
+ * Return value and *detail (detail must be non-NULL) report local admission
+ * only. Failure sets the local stack code or 0 and never calls back.
+ * XIAOTAI_OK sets *detail to 0 and guarantees exactly one completion,
+ * possibly inline or on a backend thread. Keep ctx valid through completion.
+ * The callback may only post the result. It must not block, reenter any
+ * backend operation or release backend state.
+ *
+ * On accepted stop, unexpected STOPPED or uninit, cancel outstanding work
+ * with XIAOTAI_ERR_INVALID_STATE, detail 0 and NULL response. Complete once
+ * even if a reply races cancellation. Drain callbacks before uninit returns. */
+typedef xiaotai_err_t (*xiaotai_rtc_service_request_t)(
+    void *self, const char *path, const char *json_body, const char *token,
+    xiaotai_rtc_service_callback_t callback, void *ctx, int *detail);
+
+/* Publish &base with ops_version = {1, 1, sizeof(xiaotai_rtc_backend_v1_1_t)}.
+ * Keep the entire object alive. The original table retains its size and
+ * version offset. Later minor versions must embed the
+ * actual xiaotai_rtc_backend_v1_1_t as their first member (recursively
+ * through prior versions) and retain standard layout in C++. Repeating
+ * the fields alone does not permit conversion from the base pointer. */
+typedef struct {
+    xiaotai_rtc_backend_ops_t base;
+    xiaotai_rtc_service_request_t service_request;
+} xiaotai_rtc_backend_v1_1_t;
+
+/* NULL means NOT_SUPPORTED. Never read past a legacy or unversioned table. */
+static inline xiaotai_rtc_service_request_t xiaotai_rtc_service_request_op(const xiaotai_rtc_backend_ops_t *ops)
+{
+    if (!ops || ops->ops_version.major != 1 || ops->ops_version.minor < 1 ||
+        ops->ops_version.struct_size < sizeof(xiaotai_rtc_backend_v1_1_t))
+        return NULL;
+    return ((const xiaotai_rtc_backend_v1_1_t *)ops)->service_request;
+}
 
 /* A backend: its ops and its state. */
 typedef struct {
