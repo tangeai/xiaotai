@@ -5,6 +5,7 @@
 #include "ui_lvgl_input.h"
 #include "xiaotai/port/mem.h"
 #include "src/display/lv_display_private.h"
+#include "src/misc/cache/instance/lv_image_cache.h"
 #include "src/misc/lv_area_private.h"
 #include "src/core/lv_refr_private.h"
 
@@ -26,6 +27,7 @@ typedef struct {
     void (*release)(void);
     uint32_t generation, due;
     bool polled, placed, present_busy;
+    uint8_t draw_deferrals;
     lv_area_t retry;
     lv_area_t picture, around;   /* where the picture stands, and the region it was placed in */
 #if XIAOTAI_UI_CAPTURE
@@ -578,6 +580,8 @@ bool ui_lvgl_defer_if_busy(ui_display_t *display, const lv_area_t *area, bool bu
 enum {
     UI_DRAW_GUARD_MIN_FREE = 16U * 1024U,
     UI_DRAW_GUARD_MIN_LARGEST = 4096U,
+    UI_DRAW_FAST_RETRIES = 2,
+    UI_DRAW_RETRY_MS = 50, /* Below the driver's 100 ms timer cutoff. */
 };
 
 static bool draw_headroom(const lv_display_t *root)
@@ -620,10 +624,24 @@ void ui_lvgl_step(ui_display_t *display, uint32_t now)
         lv_display_set_default(backend->root);
     }
     display->lvgl_delay = lv_timer_get_time_until_next();
-    /* Leave dirty areas intact on deferral. ui_lvgl_busy schedules a retry. */
-    if (display->power.awake && !display->refresh_holder && ui_lvgl_port_ready(backend->root) &&
-        draw_headroom(backend->root))
-        lv_display_refr_timer(lv_display_get_refr_timer(backend->root));
+    if (display->power.awake && !display->refresh_holder && ui_lvgl_port_ready(backend->root)) {
+        bool ready = draw_headroom(backend->root);
+        if (!ready && !backend->draw_deferrals) {
+            /* Reclaim once per pressure episode, not on every wakeup. */
+            lv_image_cache_drop(NULL);
+            ready = draw_headroom(backend->root);
+        }
+        if (ready) {
+            backend->draw_deferrals = 0;
+            lv_display_refr_timer(lv_display_get_refr_timer(backend->root));
+        } else if (backend->draw_deferrals <= UI_DRAW_FAST_RETRIES) {
+            ++backend->draw_deferrals;
+        }
+    }
+    /* Keep dirty areas and retry on any earlier wake, including LVGL timers. */
+    if (!display->refresh_holder && backend->draw_deferrals > UI_DRAW_FAST_RETRIES &&
+        display->lvgl_delay > UI_DRAW_RETRY_MS)
+        display->lvgl_delay = UI_DRAW_RETRY_MS;
     /* What runs between steps (a direct painter, power, a capture) finds the panel idle,
      * and any async present task reports BUSY before deferred strips are re-invalidated. */
     ui_lvgl_port_settle(backend->root);
@@ -642,7 +660,8 @@ bool ui_lvgl_busy(const ui_display_t *display)
     (void)xiaotai_mutex_lock(&g_ui.lock, XIAOTAI_WAIT_FOREVER);
     const bool gesture = display->pointer.mode != UI_POINTER_IDLE;
     xiaotai_mutex_unlock(&g_ui.lock);
-    return gesture || backend->input.coast.obj || (!display->refresh_holder && backend->root->inv_p) ||
+    const bool dirty = !display->refresh_holder && backend->root->inv_p;
+    return gesture || backend->input.coast.obj || (dirty && backend->draw_deferrals <= UI_DRAW_FAST_RETRIES) ||
            lv_anim_count_running() ||
            (backend->source.pending && video_scene(display));
 }
