@@ -335,18 +335,41 @@ static bool figure_build(cp_layer_t *l, const xiaotai_view_t *v, bool talk)
     return true;
 }
 
+static bool has_round_button(const cp_layer_t *l, const xiaotai_view_t *v)
+{
+    for (size_t i = 0; i < v->action_count && i < XIAOTAI_VIEW_ACTIONS_MAX; ++i)
+        if (spot(v, &v->actions[i], l->index) == SPOT_ROUND) return true;
+    return false;
+}
+
 static void home_build(cp_layer_t *l, const xiaotai_view_t *v)
 {
     cp_state_t *s = l->s;
     const bool talk = talking(v);
     if (s->actor && figure_build(l, v, talk)) return;
     status_row(l, v);
+    const bool small = s->unit < 256;
+    const int32_t line = lv_font_get_line_height(s->small);
+    int32_t orb_y = cp_px(s, 196), note_y = cp_px(s, 330), note_h = cp_px(s, 44);
+    int32_t d = cp_px(s, talk ? 128 : 124);
     if (!talk) {
+        const lv_font_t *font = small ? s->digits_large : s->digits_huge;
+        const int32_t clock_y = small ? cp_px(s, 64) : cp_px(s, 58);
+        const int32_t date_y = small ? clock_y + lv_font_get_line_height(font) : cp_px(s, 160);
+        if (small) {
+            /* The caption stays above both plain corners and labelled rounds. */
+            const int32_t foot = cp_px(s, 14) + cp_px(s, 68) +
+                                 (has_round_button(l, v) ? cp_px(s, 8) + line : 0);
+            orb_y = LV_MAX(orb_y, date_y + line + 2);
+            note_h = line;
+            note_y = LV_MIN(note_y, s->height - foot - line - 2);
+            d = LV_MIN(d, note_y - orb_y - 2);
+        }
         l->clock = cp_label(l->root, NULL);
-        lv_obj_set_style_text_font(l->clock, s->digits_huge, 0);
-        lv_obj_align(l->clock, LV_ALIGN_TOP_MID, 0, cp_px(s, 58));
+        lv_obj_set_style_text_font(l->clock, font, 0);
+        lv_obj_align(l->clock, LV_ALIGN_TOP_MID, 0, clock_y);
         l->date = cp_label(l->root, &s->st.muted);
-        lv_obj_align(l->date, LV_ALIGN_TOP_MID, 0, cp_px(s, 160));
+        lv_obj_align(l->date, LV_ALIGN_TOP_MID, 0, date_y);
     } else {
         /* Rings around the orb, the outer ones lighting up with the voice. */
         static const int16_t rings[3] = {156, 184, 212};
@@ -358,10 +381,9 @@ static void home_build(cp_layer_t *l, const xiaotai_view_t *v)
             lv_obj_set_style_border_width(l->ring[k], cp_px(s, 2), 0);
         }
     }
-    const int32_t d = cp_px(s, talk ? 128 : 124);
     l->orb = cp_obj(l->root, &s->st.badge);
     lv_obj_set_size(l->orb, d, d);
-    lv_obj_align(l->orb, LV_ALIGN_TOP_MID, 0, talk ? cp_px(s, 136) - d / 2 : cp_px(s, 196));
+    lv_obj_align(l->orb, LV_ALIGN_TOP_MID, 0, talk ? cp_px(s, 136) - d / 2 : orb_y);
     lv_obj_set_style_bg_opa(l->orb, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_grad_dir(l->orb, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_border_width(l->orb, cp_px(s, 7), 0);
@@ -379,7 +401,7 @@ static void home_build(cp_layer_t *l, const xiaotai_view_t *v)
     /* Two whole lines of speech between the rings and the buttons. */
     const int32_t two = 2 * lv_font_get_line_height(s->text) + cp_px(s, 4);
     if (talk) place(l->note, cp_px(s, 18), cp_px(s, 328) - two, s->width - 2 * cp_px(s, 18), two);
-    else place(l->note, cp_px(s, 24), cp_px(s, 330), s->width - 2 * cp_px(s, 24), cp_px(s, 44));
+    else place(l->note, cp_px(s, 24), note_y, s->width - 2 * cp_px(s, 24), note_h);
     l->text = cp_label(l->note, talk ? &s->st.title : &s->st.muted);
     lv_obj_set_width(l->text, lv_pct(100));
     lv_obj_set_style_text_align(l->text, LV_TEXT_ALIGN_CENTER, 0);
@@ -449,29 +471,36 @@ static void home_update(cp_layer_t *l, const xiaotai_ui_layer_t *layer, const xi
 static void clock_build(cp_layer_t *l, const xiaotai_view_t *v)
 {
     cp_state_t *s = l->s;
-    bool worded = false;
-    for (size_t i = 0; i < v->action_count && i < XIAOTAI_VIEW_ACTIONS_MAX; ++i)
-        worded |= spot(v, &v->actions[i], l->index) == SPOT_ROUND;
+    const bool worded = has_round_button(l, v);
+    const bool small = s->unit < 256;
+    const int32_t date_y = small ? cp_px(s, 64) : cp_px(s, 62);
+    int32_t note_y = s->height - cp_px(s, worded ? 168 : 64);
+    const int32_t note_h = small ? lv_font_get_line_height(s->small) : cp_px(s, 48);
     status_row(l, v);
     l->date = cp_label(l->root, &s->st.title);
     lv_obj_set_style_text_color(l->date, lv_color_hex(CP_MUTED), 0);
-    lv_obj_set_pos(l->date, cp_px(s, 28), cp_px(s, 62));
+    lv_obj_set_pos(l->date, cp_px(s, 28), date_y);
     l->clock = cp_label(l->root, NULL);
     if (worded) {
-        lv_obj_set_style_text_font(l->clock, s->digits_huge, 0);
+        lv_obj_set_style_text_font(l->clock, small ? s->digits_large : s->digits_huge, 0);
         lv_obj_align(l->clock, LV_ALIGN_TOP_MID, 0, cp_px(s, 120));
     } else {
-        lv_obj_set_style_text_font(l->clock, s->digits_giant, 0);
-        lv_obj_set_pos(l->clock, cp_px(s, 20), cp_px(s, 86));
+        const lv_font_t *font = small ? s->digits_huge : s->digits_giant;
+        const int32_t y = small ? date_y + lv_font_get_line_height(s->text) : cp_px(s, 86);
+        const int32_t minutes = y + lv_font_get_line_height(font) - (small ? 0 : cp_px(s, 28));
+        if (small) note_y = LV_MAX(note_y, minutes + lv_font_get_line_height(font) + 2);
+        lv_obj_set_style_text_font(l->clock, font, 0);
+        lv_obj_set_pos(l->clock, cp_px(s, 20), y);
         l->timer = cp_label(l->root, NULL);   /* the minutes */
-        lv_obj_set_style_text_font(l->timer, s->digits_giant, 0);
+        lv_obj_set_style_text_font(l->timer, font, 0);
         lv_obj_set_style_text_color(l->timer, lv_color_hex(CP_ACCENT), 0);
-        lv_obj_set_pos(l->timer, cp_px(s, 20), cp_px(s, 86) + lv_font_get_line_height(s->digits_giant) - cp_px(s, 28));
+        lv_obj_set_pos(l->timer, cp_px(s, 20), minutes);
     }
     l->note = cp_obj(l->root, NULL);
-    place(l->note, cp_px(s, 28), s->height - cp_px(s, worded ? 168 : 64), s->width - 2 * cp_px(s, 28), cp_px(s, 48));
+    place(l->note, cp_px(s, 28), note_y, s->width - 2 * cp_px(s, 28), note_h);
     l->text = cp_label(l->note, &s->st.muted);
     lv_obj_set_width(l->text, lv_pct(100));
+    if (small) lv_obj_set_height(l->text, note_h);
     lv_label_set_long_mode(l->text, LV_LABEL_LONG_DOT);
     bottom_row(l, v, true);
 }
@@ -585,8 +614,13 @@ void cp_frame(cp_layer_t *l, const xiaotai_view_t *v)
 {
     cp_state_t *s = l->s;
     const bool overlay = l->index == XIAOTAI_LAYER_OVERLAY;
+    bool keypad = false;
+    if (v->kind == XIAOTAI_VIEW_FORM)
+        for (size_t i = 0; i < v->field_count; ++i) keypad |= v->fields[i].kind == XIAOTAI_FIELD_DIGITS;
     if (overlay) {
         l->box = cp_obj(l->root, &s->st.sheet);
+        /* A keypad sheet needs a definite inner height for its flex body. */
+        if (keypad) lv_obj_set_height(l->box, lv_obj_get_style_max_height(l->box, 0));
         lv_obj_align(l->box, LV_ALIGN_BOTTOM_MID, 0, -cp_px(s, 10));
         lv_obj_add_flag(l->box, LV_OBJ_FLAG_CLICKABLE);   /* a tap on the card is not one outside it */
     } else {
@@ -611,9 +645,11 @@ void cp_frame(cp_layer_t *l, const xiaotai_view_t *v)
     lv_obj_set_scrollbar_mode(l->body, LV_SCROLLBAR_MODE_AUTO);
     lv_obj_add_style(l->body, &s->st.scrollbar, LV_PART_SCROLLBAR);
     if (overlay) {
-        lv_obj_set_style_flex_grow(l->body, 0, 0);
-        lv_obj_set_height(l->body, LV_SIZE_CONTENT);
-        lv_obj_set_style_max_height(l->body, s->height - cp_px(s, 200), 0);
+        if (!keypad) {
+            lv_obj_set_style_flex_grow(l->body, 0, 0);
+            lv_obj_set_height(l->body, LV_SIZE_CONTENT);
+            lv_obj_set_style_max_height(l->body, s->height - cp_px(s, 200), 0);
+        }
         lv_obj_set_style_pad_left(l->body, cp_px(s, 22), 0);
         lv_obj_set_style_pad_right(l->body, cp_px(s, 22), 0);
     }

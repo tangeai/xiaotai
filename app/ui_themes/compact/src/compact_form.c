@@ -371,7 +371,7 @@ static void build_field(cp_form_t *form, field_t *f, const xiaotai_view_field_t 
         lv_obj_t *card = field_card(f, form->digits_row, digits_event);
         lv_obj_set_width(card, LV_SIZE_CONTENT);
         lv_obj_set_flex_grow(card, 1);
-        lv_obj_set_style_pad_all(card, cp_px(s, 12), 0);
+        lv_obj_set_style_pad_all(card, cp_px(s, s->unit < 256 ? 4 : 12), 0);
         lv_obj_set_style_pad_row(card, cp_px(s, 2), 0);
         f->name = cp_label(card, &s->st.muted);
         f->value = cp_label(card, &s->st.title);
@@ -393,28 +393,60 @@ static void build_keypad(cp_form_t *form)
 {
     cp_layer_t *l = form->l;
     cp_state_t *s = l->s;
+    const bool small = s->unit < 256 || (l->footer && lv_obj_get_child_count(l->footer) > 2);
+    if (small) {
+        lv_obj_set_height(l->header, cp_px(s, 60));
+        lv_obj_set_style_pad_bottom(l->body, cp_px(s, 4), 0);
+        if (l->footer) {
+            lv_obj_set_style_pad_ver(l->footer, cp_px(s, 4), 0);
+            lv_obj_set_style_pad_row(l->footer, cp_px(s, 4), 0);
+            for (uint32_t i = 0; i < lv_obj_get_child_count(l->footer); ++i)
+                lv_obj_set_height(lv_obj_get_child(l->footer, i), cp_px(s, 48));
+        }
+    }
     form->pad = cp_obj(l->box, NULL);
     lv_obj_move_to_index(form->pad, (int32_t)lv_obj_get_index(l->body) + 1);
     lv_obj_set_size(form->pad, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(form->pad, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_style_pad_left(form->pad, cp_px(s, 14), 0);
     lv_obj_set_style_pad_right(form->pad, cp_px(s, 14), 0);
-    lv_obj_set_style_pad_bottom(form->pad, cp_px(s, 14), 0);
-    lv_obj_set_style_pad_row(form->pad, cp_px(s, 8), 0);
+    lv_obj_set_style_pad_bottom(form->pad, cp_px(s, small ? 4 : 10), 0);
+    lv_obj_set_style_pad_row(form->pad, cp_px(s, small ? 4 : 8), 0);
     lv_obj_set_style_pad_column(form->pad, cp_px(s, 8), 0);
     /* Four rows under the fields: 1 2 3 / 4 5 6 / 7 8 9 / erase 0 confirm. */
-    const int32_t height = (s->height - cp_px(s, 80) - cp_px(s, 100) - cp_px(s, 14) - 3 * cp_px(s, 8)) / 4;
+    const lv_font_t *icons = small ? s->icons_small : s->icons;
+    const lv_font_t *digits = small ? s->small : s->text;
     for (uint8_t i = 0; i < KEYS; ++i) {
         pad_key_t *key = &form->key[i];
         key->form = form;
         key->number = i;
         key->obj = cp_obj(form->pad, &s->st.key);
-        lv_obj_set_height(key->obj, height);
+        lv_obj_set_style_min_height(key->obj, lv_font_get_line_height(digits), 0);
+        lv_obj_set_size(key->obj, lv_pct(30), 0);   /* until the first fit */
         lv_obj_add_flag(key->obj, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_style(key->obj, &s->st.pressed, LV_STATE_PRESSED);
-        cp_draw_glyph(key->obj, key_text[i], i == KEY_BACKSPACE || i == KEY_CONFIRM ? s->icons : s->text);
+        cp_draw_glyph(key->obj, key_text[i], i == KEY_BACKSPACE || i == KEY_CONFIRM ? icons : digits);
         lv_obj_add_event_cb(key->obj, key_event, LV_EVENT_ALL, key);
     }
+}
+
+/* Measure after the primary action has moved to confirm. Only visible footer
+ * rows consume space; the sheet's content box already excludes its insets. */
+static void fit_keypad(cp_form_t *form)
+{
+    cp_layer_t *l = form->l;
+    lv_obj_t *pad = form->pad;
+    lv_obj_update_layout(l->box);
+    int32_t available = lv_obj_get_content_height(l->box);
+    if (!lv_obj_has_flag(l->header, LV_OBJ_FLAG_HIDDEN)) available -= lv_obj_get_height(l->header);
+    if (l->footer && !lv_obj_has_flag(l->footer, LV_OBJ_FLAG_HIDDEN)) available -= lv_obj_get_height(l->footer);
+    available -= lv_obj_get_height(form->digits_row) + lv_obj_get_style_pad_bottom(l->body, 0);
+    if (!lv_obj_has_flag(l->status, LV_OBJ_FLAG_HIDDEN))
+        available -= lv_obj_get_height(l->status) + lv_obj_get_style_pad_row(l->body, 0);
+    available -= lv_obj_get_style_pad_bottom(pad, 0) + 3 * lv_obj_get_style_pad_row(pad, 0);
+    const int32_t width = (lv_obj_get_content_width(pad) - 2 * lv_obj_get_style_pad_column(pad, 0)) / 3;
+    for (size_t i = 0; i < KEYS; ++i)
+        lv_obj_set_size(form->key[i].obj, width, LV_MAX(0, available / 4));
 }
 
 void cp_form_build(cp_layer_t *l, const xiaotai_view_t *v)
@@ -585,7 +617,11 @@ void cp_form_update(cp_layer_t *l, const xiaotai_ui_layer_t *layer)
     }
     cp_rows_update(l, layer, false);
     if (l->empty) cp_show(l->empty, false);
-    if (form->keypad) sync_keypad(form);
+    if (form->keypad) {
+        sync_keypad(form);
+        if (layer->changed & (XIAOTAI_CHANGED_ACTIONS | XIAOTAI_CHANGED_FIELDS | XIAOTAI_CHANGED_TITLE))
+            fit_keypad(form);
+    }
 }
 
 void cp_form_free(cp_layer_t *l)

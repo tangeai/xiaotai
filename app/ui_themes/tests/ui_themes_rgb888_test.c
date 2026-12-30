@@ -37,6 +37,7 @@ typedef struct {
     lv_area_t clock_box;
     atomic_bool check_settings, check_incoming_call, watch_ring;
     atomic_bool check_caption, caption_seen;
+    atomic_uint geometry_seen;
     atomic_uint settings_seen, incoming_call_checked, ringing_frames;
     atomic_int incoming_card_height;
     atomic_uint presents;
@@ -224,6 +225,50 @@ static void capture_clock(capture_surface_t *s, lv_obj_t *obj)
         capture_clock(s, lv_obj_get_child(obj, i));
 }
 
+/* The title identifies the fixture. Inspect actual bounds before clipping:
+ * the public control list omits fully clipped widgets. */
+static void check_compact_geometry(capture_surface_t *s, lv_obj_t *obj)
+{
+    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return;
+    if (!lv_obj_check_type(obj, &lv_label_class)) {
+        for (uint32_t i = 0; i < lv_obj_get_child_count(obj); ++i)
+            check_compact_geometry(s, lv_obj_get_child(obj, i));
+        return;
+    }
+    const char *title = lv_label_get_text(obj);
+    static const char *const fixtures[] = {"Clock", "Time", "Home", "PIN", "Sheet"};
+    const unsigned next = atomic_load(&s->geometry_seen);
+    if (next >= sizeof(fixtures) / sizeof(fixtures[0]) || strcmp(title, fixtures[next])) return;
+    lv_obj_t *box = lv_obj_get_parent(lv_obj_get_parent(obj));
+    lv_area_t screen, bounds;
+    lv_obj_get_coords(lv_screen_active(), &screen);
+    lv_obj_get_content_coords(box, &bounds);
+    assert(area_inside(&bounds, &screen));
+    int32_t bottom = bounds.y1 - 1;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(box); ++i) {
+        lv_obj_t *child = lv_obj_get_child(box, i);
+        lv_area_t area;
+        lv_obj_get_coords(child, &area);
+        assert(area_inside(&area, &bounds));
+        assert(area.y1 > bottom);
+        bottom = area.y2;
+    }
+    if (!strcmp(title, "PIN") || !strcmp(title, "Sheet")) {
+        lv_obj_t *body = lv_obj_get_child(box, 1), *pad = lv_obj_get_child(box, 2);
+        assert(lv_obj_get_scroll_bottom(body) <= 0);
+        assert(lv_obj_get_child_count(pad) == 12);
+        assert(lv_obj_get_height(lv_obj_get_child(pad, 0)) >= 20);
+        assert(lv_obj_get_y(lv_obj_get_child(pad, 0)) == lv_obj_get_y(lv_obj_get_child(pad, 2)));
+        assert(lv_obj_get_y(lv_obj_get_child(pad, 2)) < lv_obj_get_y(lv_obj_get_child(pad, 3)));
+        assert(lv_obj_is_visible(lv_obj_get_child(box, 3)));
+        if (!strcmp(title, "Sheet")) {
+            lv_obj_t *footer = lv_obj_get_child(box, 3);
+            assert(lv_obj_get_y(lv_obj_get_child(footer, 0)) < lv_obj_get_y(lv_obj_get_child(footer, 3)));
+        }
+    }
+    atomic_fetch_add(&s->geometry_seen, 1);
+}
+
 static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
                         const xiaotai_ui_surface_buffer_t *src)
 {
@@ -235,6 +280,7 @@ static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
         return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
     }
 
+    if (s->width == 300) check_compact_geometry(s, lv_screen_active());
     if (atomic_exchange(&s->watch_ring, false))
         lv_display_add_event_cb(lv_display_get_default(), slow_frame, LV_EVENT_RENDER_START, s);
     if (atomic_load(&s->check_settings))
@@ -582,6 +628,19 @@ static void verify_resolution(uint16_t width, uint16_t height,
         assert(atomic_load(&surf.caption_seen));
     }
 
+    if (width == 300) {
+        xiaotai_view_t clock = {.kind = XIAOTAI_VIEW_CLOCK, .id = "clock", .title = "Clock", .text = "Next"};
+        show_and_settle(&surf, &clock, true);
+        clock.title = "Time";
+        clock.actions = home_actions + 2;
+        clock.action_count = 1;
+        show_and_settle(&surf, &clock, true);
+        xiaotai_view_t home = views[0];
+        home.title = "Home";
+        home.text = "Ready";
+        show_and_settle(&surf, &home, true);
+        assert(atomic_load(&surf.geometry_seen) == 3);
+    }
     if (width == 368 && height == 448 && !lcd_fallback) {
         atomic_store(&surf.check_settings, true);
         for (unsigned first = 0; first < 3; ++first) {
@@ -804,6 +863,23 @@ static void verify_resolution(uint16_t width, uint16_t height,
         }
         assert(ov_reject_x >= 0 && ov_accept_x >= 0 && ov_reject_x < ov_accept_x);
     }
+    if (width == 300) {
+        const xiaotai_view_field_t pin = {.kind = XIAOTAI_FIELD_DIGITS, .label = "Code", .max = 4, .intent = "pin"};
+        const xiaotai_view_action_t actions[] = {
+            {.label = "OK", .role = XIAOTAI_ROLE_PRIMARY, .intent = "submit"},
+            {.label = "Back", .role = XIAOTAI_ROLE_BACK, .intent = "back"},
+            {.label = "A", .intent = "a"}, {.label = "B", .intent = "b"}, {.label = "C", .intent = "c"},
+        };
+        xiaotai_view_t form = {.kind = XIAOTAI_VIEW_FORM, .id = "pin", .title = "PIN",
+            .fields = &pin, .field_count = 1, .actions = actions, .action_count = 2, .status = "Enter code"};
+        show_and_settle(&surf, &form, true);
+        form.layer = XIAOTAI_LAYER_OVERLAY;
+        form.title = "Sheet";
+        form.status = NULL;
+        form.action_count = 5;
+        show_and_settle(&surf, &form, true);
+        assert(atomic_load(&surf.geometry_seen) == 5);
+    }
     xiaotai_ui_reset();
     xiaotai_framework_reset();
     /* After teardown, preview must cleanly report unavailable without UAF. */
@@ -935,6 +1011,7 @@ int main(void)
     verify_resolution(480, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd480-square", true);
     verify_resolution(368, 448, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD320_NAME, true);
     verify_resolution(360, 360, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
+    verify_resolution(300, 300, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(128, 64, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, "test_frame", false);
     test_host_preview_concurrent_lifecycle();
     return 0;
