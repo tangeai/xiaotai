@@ -97,7 +97,7 @@ xiaotai_host_test(framework_caller_owner SOURCES caller_owner_test.c LINK xiaota
 xiaotai_host_test(framework_owner_publication SOURCES owner_publication_test.c LINK xiaotai_framework)
 target_link_options(framework_owner_publication PRIVATE "LINKER:--wrap=xiaotai_task_create"
     "LINKER:--wrap=xiaotai_task_wait_notify" "LINKER:--wrap=xiaotai_signal_init"
-    "LINKER:--wrap=xiaotai_signal_deinit")
+    "LINKER:--wrap=xiaotai_signal_deinit" "LINKER:--wrap=xiaotai_signal_take")
 xiaotai_host_test(framework_tagged_queue SOURCES queue_tagged_test.c INCLUDE ../src LINK xiaotai_framework)
 target_link_options(framework_tagged_queue PRIVATE "LINKER:--wrap=xiaotai_queue_init"
     "LINKER:--wrap=xiaotai_queue_send" "LINKER:--wrap=xiaotai_delay_ms")

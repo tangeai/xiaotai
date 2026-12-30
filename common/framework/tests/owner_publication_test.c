@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "xiaotai/framework.h"
+#include "xiaotai/port/kv.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai_mem_host.h"
 
@@ -14,11 +15,22 @@ static atomic_bool s_at_start_gate;
 static atomic_uint s_initializations;
 static bool s_fail_create, s_fail_init;
 static unsigned s_signal_failure, s_signal_inits, s_signal_releases;
+static enum { NORMAL, LATE_OWNER, BLOCKED_INIT, READY_RACE } s_timeout;
+static atomic_bool s_init_returned;
 
 xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task);
 bool __real_xiaotai_task_wait_notify(uint32_t timeout_ms);
 xiaotai_err_t __real_xiaotai_signal_init(xiaotai_signal_t *signal);
 void __real_xiaotai_signal_deinit(xiaotai_signal_t *signal);
+bool __real_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms);
+
+bool __wrap_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
+{
+    if (ms != 60000U || s_timeout == NORMAL) return __real_xiaotai_signal_take(signal, ms);
+    /* Expire at a deterministic boundary, including ready racing the deadline. */
+    assert(__real_xiaotai_signal_take(s_timeout == READY_RACE ? signal : &s_startup_job_done, 2000));
+    return false;
+}
 
 static void unpublished_job(void *context)
 {
@@ -47,6 +59,10 @@ bool __wrap_xiaotai_task_wait_notify(uint32_t timeout_ms)
 {
     atomic_store(&s_at_start_gate, true);
     xiaotai_signal_give(&s_child_entered);
+    if (s_timeout == LATE_OWNER) {
+        assert(__real_xiaotai_task_wait_notify(timeout_ms));
+        xiaotai_signal_give(&s_startup_job_done);
+    }
     return __real_xiaotai_task_wait_notify(timeout_ms);
 }
 
@@ -91,10 +107,58 @@ static void check_unpublished(void)
     assert(xiaotai_mem_host_outstanding() == 0);
 }
 
+static void unexpected_event(const xiaotai_event_t *event, void *ctx)
+{
+    (void)event;
+    unpublished_job(ctx);
+}
+
+static xiaotai_err_t fill_queue(void)
+{
+    assert(s_timeout != LATE_OWNER);
+    const unsigned value = 42;
+    assert(!xiaotai_event_subscribe("startup.payload", unexpected_event, NULL));
+    assert(!xiaotai_run(unpublished_job, NULL));
+    assert(!xiaotai_event_emit_owner_terminal("startup.payload", NULL, &value, sizeof value));
+    assert(xiaotai_run(unpublished_job, NULL) == XIAOTAI_ERR_NO_MEM);
+    if (s_timeout == BLOCKED_INIT) {
+        xiaotai_signal_give(&s_startup_job_done);
+        /* A cooperative initializer can sleep until the bootstrap cancels it. */
+        assert(__real_xiaotai_task_wait_notify(XIAOTAI_WAIT_FOREVER));
+    }
+    atomic_store(&s_init_returned, true);
+    return XIAOTAI_OK;
+}
+
+static void after_init(void) { assert(s_timeout == READY_RACE); }
+
+static void check_timeouts(void)
+{
+    static const xiaotai_module_t module = {.name = "startup", .init = fill_queue, .start = after_init};
+    const xiaotai_module_t *modules[] = {&module};
+    const xiaotai_framework_config_t config = {
+        .modules = modules, .module_count = 1, .queue_depth = 2, .reserve_owner_terminal = true
+    };
+    for (int mode = LATE_OWNER; mode <= READY_RACE; ++mode) {
+        s_timeout = mode;
+        atomic_store(&s_init_returned, false);
+        assert(xiaotai_framework_start(&config) == XIAOTAI_ERR_TIMEOUT);
+        assert(atomic_load(&s_init_returned) == (mode != LATE_OWNER));
+        assert(!xiaotai_framework_active());
+        check_unpublished();
+        s_timeout = NORMAL;
+        assert(!xiaotai_framework_start(&s_config));
+        assert(xiaotai_signal_take(&s_startup_job_done, 2000));
+        xiaotai_framework_reset();
+        check_unpublished();
+    }
+}
+
 int main(int argc, char **argv)
 {
     assert(xiaotai_signal_init(&s_child_entered) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&s_startup_job_done) == XIAOTAI_OK);
+    assert(!xiaotai_kv_init()); /* Boot-lifetime storage worker predates the runtime ledger. */
     xiaotai_mem_host_clear();
     if (argc == 1 || strcmp(argv[1], "failure") == 0) {
         const xiaotai_framework_config_t invalid = {.module_count = 1};
@@ -107,7 +171,7 @@ int main(int argc, char **argv)
             xiaotai_mem_host_fail_nth(0);
             check_unpublished(); /* before reset, not after it */
         }
-        for (unsigned nth = 1; nth <= 2; ++nth) {
+        for (unsigned nth = 1; nth <= 3; ++nth) {
             s_signal_failure = nth;
             s_signal_inits = s_signal_releases = 0;
             assert(xiaotai_framework_start(&s_config) == XIAOTAI_FAIL);
@@ -129,6 +193,7 @@ int main(int argc, char **argv)
         assert(!xiaotai_module_present("startup"));
         assert(xiaotai_run(unpublished_job, NULL) == XIAOTAI_ERR_INVALID_STATE);
     }
+    if (argc == 1 || strcmp(argv[1], "timeout") == 0) check_timeouts();
     /* All failures may be retried at the framework boundary without reset. */
     assert(xiaotai_framework_start(&s_config) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&s_startup_job_done, 2000));

@@ -52,7 +52,9 @@ void __wrap_xiaotai_delay_ms(uint32_t ms)
 
 bool xiaotai_task_wait_notify(uint32_t ms)
 {
-    assert(ms == 100 && f.txn.active && f.cleanup && f.sleeps < f.aborts);
+    static const uint32_t delays[] = {100, 1000, 2000, 4000, 8000, 16000, 32000, 32000};
+    assert(f.sleeps < sizeof delays / sizeof delays[0] && ms == delays[f.sleeps]);
+    assert(f.txn.active && f.cleanup && f.sleeps < f.aborts);
     ++f.sleeps;
     return f.sleeps == 1; /* interrupted once, then a real retry deadline */
 }
@@ -247,6 +249,11 @@ int main(void)
     f.abort_failures = 2;
     run(LIVE_OTA_WRITE_ERROR);
     assert(f.writes == 1 && !f.verifies && f.sleeps == 2);
+    reset();
+    f.write_error = XIAOTAI_FAIL;
+    f.abort_failures = 8;
+    run(LIVE_OTA_WRITE_ERROR);
+    assert(f.begins == 1 && f.downloads == 1 && f.writes == 1 && f.sleeps == 8);
     reset();
     f.expire_write = true;
     run(LIVE_OTA_TIMEOUT);

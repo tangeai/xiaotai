@@ -6,7 +6,7 @@
 #include <string.h>
 
 #define TRANSFER_MS 600000U
-#define ABORT_RETRY_MS 100U
+enum { ABORT_FAST_MS = 100, ABORT_BACKOFF_MS = 1000, ABORT_MAX_MS = 32000 };
 
 typedef struct {
     const xiaotai_ota_writer_t *writer;
@@ -148,11 +148,14 @@ live_ota_result_t live_ota_transfer(xiaotai_cloud_service_session *session,
 
     live_ota_result_t result = download_and_stage(&t, session, candidate);
     if (result != LIVE_OTA_STAGED) {
-        /* The transaction and grant outlive the deadline until abort succeeds. */
+        /* One fast retry. The same internal-stack worker then owns only
+         * abort and its transaction until recovery, even across stop. */
+        uint32_t delay = ABORT_FAST_MS;
         while (writer->abort(t.txn) != XIAOTAI_OK) {
             notify(LIVE_OTA_CLEANUP, progress(&t), ctx);
-            /* A stop can expedite the next attempt, never skip cleanup. */
-            (void)xiaotai_task_wait_notify(ABORT_RETRY_MS);
+            (void)xiaotai_task_wait_notify(delay);
+            if (delay == ABORT_FAST_MS) delay = ABORT_BACKOFF_MS;
+            else if (delay < ABORT_MAX_MS) delay *= 2;
         }
     }
     return result;

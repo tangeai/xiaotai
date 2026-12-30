@@ -10,13 +10,14 @@
 
 #if defined(XIAOTAI_DESK_OTA) && XIAOTAI_DESK_OTA
 #include "live_ota_transfer.h"
+#include "xiaotai/port/log.h"
 
 enum { POLL_MS = 20, DRAIN_MS = 5000, QUERY_MS = 15000, RESTART_RETRY_MS = 1000, TRIAL_POLL_MS = 1000 };
 enum { PROBE_FIRST_MS = 250, PROBE_MAX_MS = 4000 };
 typedef enum { PROBE, OBSERVE, QUERY, PREPARE, INSTALL } job_t;
 
 typedef struct {
-    bool running, cancelling, cancelled, listening;
+    bool running, cancelling, cancelled, listening, abort_deferred;
     xiaotai_task_t listener;
     live_ota_step_t step;
     uint8_t percent;
@@ -214,6 +215,18 @@ static bool report(live_ota_step_t step, uint8_t percent, void *ctx)
     for (;;) {
         live_lock_acquire();
         s.io.percent = percent;
+        if (step == LIVE_OTA_CLEANUP) {
+            const bool deferred = s.io.step == LIVE_OTA_CLEANUP && !s.io.abort_deferred;
+            s.io.step = step;
+            if (deferred) {
+                s.io.abort_deferred = true;
+                s.io.listening = false; /* Repeated stops must not defeat backoff. */
+                wake_stops_locked();
+            }
+            live_lock_release();
+            if (deferred) XIAOTAI_LOGW(LIVE_TAG, "OTA abort pending, retaining transaction and grant");
+            return false;
+        }
         s.io.step = step;
         const bool proceed = !s.stopping && !s.io.cancelled && !s.pending &&
                              online_locked() && !occupied_locked();
@@ -262,7 +275,12 @@ static void worker(void *ctx)
     s.io.transfer_result = outcome;
     s.io.listening = false;
     s.io.running = false;
-    if (s.stopping) wake_stops_locked();
+    if (s.stopping) {
+        /* Reset may have removed the owner timer during deferred cleanup. */
+        if (s.io.abort_deferred && !s.io.cancelling && !s.owner_busy && !xiaotai_framework_active())
+            xiaotai_live_wipe(&s, sizeof s);
+        wake_stops_locked();
+    }
     live_lock_release();
     xiaotai_task_exit();
 }
@@ -568,6 +586,16 @@ static void finish_probe_locked(void)
 static void poll_owner(void *ctx)
 {
     live_lock_acquire();
+    if (s.epoch == (uintptr_t)ctx && s.stopping && s.job == INSTALL) {
+        /* Retain this timer slot across stop, even if the action queue is
+         * full. Only the owner may return the grant after the worker exits. */
+        s.timer = 0;
+        if (s.io.running || s.io.cancelling)
+            (void)xiaotai_timer_start(RESET_WATCHDOG_MS, poll_owner, ctx, &s.timer);
+        else close_owner_locked();
+        live_lock_release();
+        return;
+    }
     if (!current_locked((uintptr_t)ctx)) {
         live_lock_release();
         return;
@@ -617,7 +645,7 @@ static void request_owner(void *ctx)
         s.io.cancelled = true;
         /* Even without a control stack the sink stays closed. Wait for the
          * bounded request and abort before releasing this ticket. */
-        if (s.io.running) (void)launch_locked(true);
+        if (s.io.running && s.io.step != LIVE_OTA_CLEANUP) (void)launch_locked(true);
     } else if (occupied_locked() || xiaotai_quiesced() || xiaotai_restart_pending()) {
         fail_locked(XIAOTAI_UI_OTA_FAILURE_BUSY);
     } else if (action == XIAOTAI_UI_OTA_CONFIRM_INSTALL) {
@@ -666,7 +694,7 @@ void live_ota_start(xiaotai_cloud_service_session *session, const xiaotai_ota_wr
         !writer->verify || !writer->stage || !writer->abort || !local || !local->build_number ||
         !valid_version(local->firmware_version, sizeof local->firmware_version)) return;
     live_lock_acquire();
-    if (!s.session && s_epoch < UINTPTR_MAX && prepare_stops_locked()) {
+    if (!s.epoch && s_epoch < UINTPTR_MAX && prepare_stops_locked()) {
         s.epoch = ++s_epoch;
         s.session = session;
         s.writer = writer;
@@ -710,9 +738,11 @@ void live_ota_stop(void)
         live_lock_release();
         return;
     }
-    if (first && s.io.running && !s.io.cancelling && s.query_gen && owner) {
+    const bool cancel = first && s.io.running && !s.io.cancelling && s.query_gen &&
+                        s.io.step != LIVE_OTA_CLEANUP;
+    if (cancel && owner) {
         (void)launch_locked(true);
-    } else if (first && s.io.running && !s.io.cancelling && s.query_gen) {
+    } else if (cancel) {
         xiaotai_cloud_service_session *session = s.session;
         const uint64_t generation = s.query_gen;
         s.io.cancelling = true;
@@ -723,6 +753,12 @@ void live_ota_stop(void)
         wake_stops_locked();
     }
     while (s.epoch == epoch) {
+        /* Cloud calls have returned. The worker retains the static writer,
+         * transaction and ticket; leave the failed snapshot observable. */
+        if (s.io.abort_deferred && s.io.running && !s.io.cancelling) {
+            s.session = NULL;
+            break;
+        }
         if (!s.owner_busy && !s.io.running && !s.io.cancelling) {
             if (!xiaotai_framework_active() || (!s.ticket && !s.timer && !s.idle_timer)) {
                 xiaotai_live_wipe(&s, sizeof s);
@@ -750,8 +786,16 @@ void live_ota_stop(void)
 static xiaotai_err_t copy_view(xiaotai_ui_ota_snapshot_t *out)
 {
     if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
-    const bool enabled = s.view.generation && !s.stopping;
+    const bool pending = s.io.abort_deferred && s.io.running;
+    const bool enabled = s.view.generation && (!s.stopping || pending);
     if (enabled) *out = s.view;
+    if (enabled && pending && out->stage != XIAOTAI_UI_OTA_FAILED) {
+        ++out->revision; /* Same transition as progress_locked if the owner is stopping. */
+        out->stage = XIAOTAI_UI_OTA_FAILED;
+        out->failure = XIAOTAI_UI_OTA_FAILURE_WRITE;
+        out->progress_percent = 0;
+        out->actions = 0;
+    }
     live_lock_release();
     return enabled ? XIAOTAI_OK : XIAOTAI_ERR_NOT_SUPPORTED;
 }
