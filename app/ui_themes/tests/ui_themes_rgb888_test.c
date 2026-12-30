@@ -256,13 +256,30 @@ static void check_compact_geometry(capture_surface_t *s, lv_obj_t *obj)
     lv_obj_get_coords(lv_screen_active(), &screen);
     lv_obj_get_content_coords(box, &bounds);
     assert(area_inside(&bounds, &screen));
+    const bool home = !strcmp(title, "Home");
+    if (home) {
+        /* Read the rendered clock, date, orb and caption before clipping. */
+        lv_obj_t *clock = lv_obj_get_child(box, 1);
+        lv_obj_t *orb = lv_obj_get_child(box, 3);
+        assert(strchr(lv_label_get_text(clock), ':'));
+        assert(lv_obj_get_width(orb) == lv_obj_get_height(orb) && lv_obj_get_height(orb) > 0);
+        lv_obj_t *note = lv_obj_get_child(box, 4);
+        lv_obj_t *text = lv_obj_get_child(note, 0);
+        lv_area_t caption, frame;
+        assert(!strcmp(lv_label_get_text(text), "Ready"));
+        lv_obj_get_coords(text, &caption);
+        lv_obj_get_content_coords(note, &frame);
+        assert(area_inside(&caption, &frame));
+    }
     int32_t bottom = bounds.y1 - 1;
     for (uint32_t i = 0; i < lv_obj_get_child_count(box); ++i) {
         lv_obj_t *child = lv_obj_get_child(box, i);
         lv_area_t area;
         lv_obj_get_coords(child, &area);
         assert(area_inside(&area, &bounds));
-        assert(area.y1 > bottom);
+        /* Leave at least one blank row between the home content bands. */
+        const int gap = home && i >= 2 && i <= 4 ? 1 : 0;
+        assert(area.y1 > bottom + gap);
         bottom = area.y2;
     }
     if (!strcmp(title, "PIN") || !strcmp(title, "Sheet")) {
@@ -1124,6 +1141,8 @@ int main(void)
     verify_resolution(368, 448, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD320_NAME, true);
     verify_resolution(360, 360, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(300, 300, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
+    assert(!xiaotai_theme_compact.match(&(xiaotai_ui_surface_t){
+        .width = 240, .height = 240, .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565}));
     verify_resolution(128, 64, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, "test_frame", false);
     test_host_preview_concurrent_lifecycle();
     return 0;
