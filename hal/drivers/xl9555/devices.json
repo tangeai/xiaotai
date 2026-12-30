@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "xl9555": {
+      "role": "gpio_expander",
+      "models": ["XL9555", "PCA9555"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address"],
+      "optional_parameters": ["outputs", "levels", "invert"],
+      "capabilities": ["gpio_input", "gpio_output", "polarity_inversion"],
+      "sdk_components": [],
+      "targets": ["esp32s3", "esp32p4", "host"]
+    }
+  }
+}
