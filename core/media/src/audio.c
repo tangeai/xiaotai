@@ -400,9 +400,10 @@ static void capture(void *arg)
         const int64_t read_start = xiaotai_time_us();
         xiaotai_err_t err = m->read(m->self, s->input, bytes, &got);
         bool bad = err || got != bytes;
-        /* A backlog can make every read immediately ready. Bound the run
-         * of synchronous AEC work without delaying normally paced reads. */
-        const bool immediate = !bad && transmit && s->aec && xiaotai_time_us() - read_start < 1000;
+        /* A queued read can spend several ms copying without blocking.
+         * Allow half a frame for that work before treating it as paced. */
+        const int64_t half_frame_us = 500000LL * XIAOTAI_MEDIA_BOARD_FRAME / XIAOTAI_MEDIA_BOARD_RATE;
+        const bool immediate = !bad && transmit && s->aec && xiaotai_time_us() - read_start < half_frame_us;
         immediate_reads = immediate ? immediate_reads + 1U : 0U;
         bool settling = settle != 0;
         uint32_t delta = 0;

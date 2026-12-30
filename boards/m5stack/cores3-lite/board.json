@@ -51,7 +51,7 @@
       "display": {"driver": "ili9342c", "cs_pin": 3, "dc_pin": 35, "reset_pin": -1, "spi_mode": 0,
                   "transfer_pixels": 3200, "bgr": true, "invert": true, "mirror_x": true, "mirror_y": true,
                   "backlight_pin": -1, "touch_address": 56, "touch_mirror_x": true, "touch_mirror_y": true},
-      "audio": {"driver": "aw88298", "address": 54, "amp_gain_db": 15, "mic_gain_db": 30},
+      "audio": {"driver": "aw88298", "address": 54, "amp_gain_db": 15, "mic_gain_db": 24},
       "adc": {"driver": "es7210", "addresses": [64], "tdm_slots": 4, "mic_slot": 0, "reference_slot": 1},
       "camera": {"driver": "dvp", "xclk_pin": -1, "xclk_hz": 24000000, "xclk_timer": 0, "xclk_channel": 0,
                  "data_pins": [39, 40, 41, 42, 15, 16, 48, 47], "vsync_pin": 46, "href_pin": 38, "pclk_pin": 45,
