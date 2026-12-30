@@ -260,7 +260,7 @@ def build(repo, tc, out, *, board=BOARD, product=PRODUCT):
         stage = Path(temp) / "artifacts"
         stage.mkdir()
         try:
-            drift = gen.run(ROOT, board, product, stage / "generated", False)
+            drift = gen.run(gen.ROOT, board, product, stage / "generated", False)
         except gen.ConfigError as exc:
             raise SystemExit(str(exc)) from None
         require(not drift, "; ".join(drift))

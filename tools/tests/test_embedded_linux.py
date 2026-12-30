@@ -54,23 +54,26 @@ class LinuxBoard(unittest.TestCase):
         import build
         registered = boards.load_boards(ROOT)
         linux = next(b for b in registered if b.id == "luckfox-pico-ultra-w")
-        others = [b for b in registered if b.data["platform"] != "linux"]
+        byle = next(b for b in registered if b.id == "ace86s-baseboard-v3")
+        others = [b for b in registered if b not in (byle, linux)]
         with patch.dict("os.environ", XIAOTAI_BUILD_PROFILE=""), \
              patch.object(sys, "argv", ["build.py", "--all", "--dry-run"]), \
              patch.object(build, "print_build", return_value=([], ROOT)) as plan, \
              patch("builtins.print"):
             self.assertEqual(build.main(), 0)
         self.assertEqual([c.args[1].id for c in plan.call_args_list],
-                         [b.id for b in others] + [linux.id])
+                         [b.id for b in others] + [byle.id, linux.id])
 
         for flags, profile in ((["--release"], ""), ([], "release")):
             with self.subTest(profile=profile), \
                  patch.dict("os.environ", XIAOTAI_BUILD_PROFILE=profile), \
-                 patch.object(build, "load_boards", return_value=[linux]), \
+                 patch.object(build, "load_boards", return_value=[byle, linux]), \
                  patch.object(build.subprocess, "run") as invoke, \
-                 patch("builtins.print"):
+                 patch("builtins.print") as output:
                 with patch.object(sys, "argv", ["build.py", "--all", *flags]):
                     self.assertEqual(build.main(), 0)
+                    output.assert_any_call(f"Skipping {byle.id}: Byle supports diagnostic links only.")
+                    output.assert_any_call(f"Skipping {linux.id}: Linux application builds are local only.")
                 with patch.object(sys, "argv", ["build.py", "--board", linux.id, *flags]):
                     self.assertEqual(build.main(), 2)
                 invoke.assert_not_called()

@@ -325,8 +325,9 @@ def main() -> int:
             print(f"validated {len(boards)} board manifests")
             return 0
 
-        # An optional Linux SDK must not prevent existing firmware builds.
-        selected = (sorted(boards, key=lambda b: b.data["platform"] == "linux")
+        # Keep firmware order stable and defer targets that need optional local SDKs.
+        deferred = {"byle": 1, "linux": 2}
+        selected = (sorted(boards, key=lambda b: deferred.get(b.data["platform"], 0))
                     if args.all else [find_board(boards, args.board)])
         if args.all and args.variant:
             raise ManifestError("--variant can only be used with --board")

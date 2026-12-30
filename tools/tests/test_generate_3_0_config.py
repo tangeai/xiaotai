@@ -2351,9 +2351,13 @@ class ByleGenerationTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(boot, "verify_toolchain", return_value=(tmp, tmp)))
             stack.enter_context(mock.patch.object(boot, "flags", return_value=[]))
             stack.enter_context(mock.patch.object(boot.subprocess, "run", compile_unit))
-            with self.assertRaisesRegex(RuntimeError, "host probe complete"):
-                boot.build(tmp, tmp, tmp / "out", board=self.board, product=self.product)
-            self.assertFalse((tmp / "out").exists())
+            # check_link.py redirects only the port sources for its same-basename probes.
+            (tmp / "port").mkdir()
+            for root in (REPO, tmp):
+                with self.subTest(port_root=root), mock.patch.object(boot, "ROOT", root):
+                    with self.assertRaisesRegex(RuntimeError, "host probe complete"):
+                        boot.build(tmp, tmp, tmp / "out", board=self.board, product=self.product)
+                    self.assertFalse((tmp / "out").exists())
 
     def test_invalid_hardware_before_emission(self):
         with tempfile.TemporaryDirectory() as tmp:
