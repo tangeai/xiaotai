@@ -32,6 +32,7 @@ endif()
 
 # Standalone projects keep their own port and project setup.
 if(XIAOTAI_HOST_TESTS)
+    xiaotai_host_test(hal_sc2336 SOURCES sc2336/tests/contract.c sc2336/sc2336.c LINK xiaotai_port)
     xiaotai_host_test(hal_st7735 SOURCES st7735/tests/contract.c st7735/st7735.c
                       INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_sh1106 SOURCES sh1106/tests/contract.c sh1106/sh1106.c
