@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "lcd_internal.h"
+#include "../../internal/lcd_caption_format.h"
 #include "lcd_clock.h"
 #include "lcd_face.h"
 #include "lcd_face_live.h"
@@ -635,9 +636,13 @@ static const char *missing(uint32_t cp, char code[16])
     return code;
 }
 
-static void format_caption(char *out, size_t capacity, const char *text, const lv_font_t *font)
+void lcd_format_caption(char *out, size_t capacity, const char *text, const lv_font_t *font)
 {
-    if (!capacity) return;
+    if (!out || !capacity) return;
+    if (!text) {
+        out[0] = '\0';
+        return;
+    }
     size_t used = 0;
     while (*text) {
         uint32_t cp;
@@ -654,7 +659,7 @@ static void format_caption(char *out, size_t capacity, const char *text, const l
             piece = " ";
             len = 1;
         } else if (cp == 0xfffd || (cp > 0x7f &&
-                   (!lv_font_get_glyph_dsc(font, &glyph, cp, 0) || glyph.is_placeholder))) {
+                   (!font || !lv_font_get_glyph_dsc(font, &glyph, cp, 0) || glyph.is_placeholder))) {
             piece = missing(cp, code);
             len = strlen(piece);
         }
@@ -685,7 +690,7 @@ void lcd_home_update(lcd_state_t *s, lcd_layer_t *out, const xiaotai_ui_layer_t 
     if (layer->changed & (XIAOTAI_CHANGED_IDENTITY | XIAOTAI_CHANGED_ACTIONS | XIAOTAI_CHANGED_TEXT)) {
         const char *text = view->text;
         if (view->kind == XIAOTAI_VIEW_TALK && text) {
-            format_caption(s->caption_text, sizeof s->caption_text, text, s->m.text);
+            lcd_format_caption(s->caption_text, sizeof s->caption_text, text, s->m.text);
             text = s->caption_text;
         }
         const lcd_box_t box = caption_box(s, view);
