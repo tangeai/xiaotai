@@ -49,6 +49,28 @@ static void ota_confirm_if_pending(const esp_partition_t *running)
     }
 }
 
+static void ota_rollback_if_pending(const esp_partition_t *running)
+{
+#if defined(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE) && CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+    if (!ota_partition_needs_confirm(running)) {
+        ESP_LOGW(OTA_CONFIRM_TAG, "startup failed: no pending ota image verified, skipping rollback");
+        return;
+    }
+    if (xiaotai_require_internal_stack("ota_rollback") != XIAOTAI_OK) {
+        ESP_LOGW(OTA_CONFIRM_TAG, "skipping ota rollback: stack is not internal RAM");
+        return;
+    }
+    ESP_LOGW(OTA_CONFIRM_TAG, "ota image %s startup failed, requesting rollback and reboot", running->label);
+    const esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
+    if (err != ESP_OK) {
+        ESP_LOGW(OTA_CONFIRM_TAG, "ota rollback failed: 0x%x", (unsigned)err);
+    }
+#else
+    (void)running;
+    ESP_LOGW(OTA_CONFIRM_TAG, "startup failed: ota rollback disabled");
+#endif
+}
+
 static void ota_confirm_worker(void *arg)
 {
     const esp_partition_t *running = (const esp_partition_t *)arg;
@@ -59,6 +81,8 @@ static void ota_confirm_worker(void *arg)
     }
     if (health == XIAOTAI_APP_OTA_READY) {
         ota_confirm_if_pending(running);
+    } else if (health == XIAOTAI_APP_OTA_START_FAILED) {
+        ota_rollback_if_pending(running);
     }
     xiaotai_task_exit();
 }
