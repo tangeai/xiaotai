@@ -188,11 +188,11 @@ typedef struct {
 
 typedef struct {
     ui_power_request_t *request;
-    uint32_t active_at, retry_due;
+    uint32_t active_at, retry_due, light_retry_due;
     /* The theme's farewell (xiaotai_theme_t.farewell): until when, and when the backlight begins to fade; the rise
      * of the backlight after a wake: from when. `lit` is the level last given to the backlight. */
     uint32_t leave_until, fade_at, rise_at;
-    uint8_t brightness, lit;
+    uint8_t brightness, lit, light_failures;
     bool awake, activity_pending, retry, pointer, suppressed, redraw, force_frame, leaving, rising, farewelled;
 } ui_power_t;
 
