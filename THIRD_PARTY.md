@@ -10,6 +10,7 @@
 
 | 资产 | 分发 | 许可证（SPDX 标识） | 来源 |
 | --- | --- | --- | --- |
+| `hal/drivers/gc0308/settings.h` | 随仓库分发，保留[许可文本](hal/drivers/gc0308/LICENSE-Apache-2.0.txt)与版权声明 | Apache-2.0 | [Espressif esp_cam_sensor 2.6.0](https://components.espressif.com/components/espressif/esp_cam_sensor/versions/2.6.0)，展开 `sensors/gc0308/private_include/gc0308_settings.h` 的 QVGA 子采样表，选择 YUYV，分离复位；原头文件 SHA-256：`c074d8b9f052a73a95e18e78e0d12ec6e0b25ee75f333e06cb65a0bf2ff03225` |
 | `platforms/**/third_party/tirtc/` 和 `firmware/**/components/tirtc_sdk/` 内的 TiRTC 静态库及头文件 | 自有，允许再分发 | 待确认 | 各 SDK 包的 README/manifest；ESP32-S3、ESP32-P4 和 BK7258 包均为 2.6.3 |
 | `platforms/esp-idf/components/starter_voice/vendor/` | 随仓库分发 | 待确认 | Voicute onnx-wakeword 的 ESP32 前处理/后处理子集，提交见下文 |
 | `product/assets/models/nihaoxiaotai/` 及固件工程中的目标模型副本 | 自有，允许再分发 | 待确认 | 项目唤醒模型及配套 head 数据 |

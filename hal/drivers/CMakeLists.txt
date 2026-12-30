@@ -41,6 +41,7 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_es8389 SOURCES es8389/tests/contract.c es8389/es8389.c LINK xiaotai_port)
     xiaotai_host_test(hal_es7210 SOURCES es7210/tests/contract.c es7210/es7210.c LINK xiaotai_port)
     xiaotai_host_test(hal_gt911 SOURCES gt911/tests/contract.c gt911/gt911.c LINK xiaotai_port)
+    xiaotai_host_test(hal_gc0308 SOURCES gc0308/tests/contract.c gc0308/gc0308.c LINK xiaotai_port)
     set(audio_sources esp-idf/audio_es8311.c es8311/es8311.c es7210/es7210.c)
     xiaotai_host_test(hal_audio_es8311_idf SOURCES tests/audio_es8311_idf_test.c ${audio_sources}
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly LINK pthread)
