@@ -42,6 +42,9 @@ def function(path: str, name: str) -> str:
 
 
 COMMON = r'''
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -637,8 +640,18 @@ int main(void) {
     int total=0; int64_t at=1000;
     for (int frame=0; frame<80; ++frame) {
         for (int i=0;i<512;++i) pcm[i]=(int16_t)((total+i)%30000);
-        wake_window_append(&w,pcm,512,at); total+=512; at+=32;
-        if(frame==30) assert(!wake_window_snapshot(&w,out));
+        wake_window_append(&w,pcm,512,at); total+=512;
+        if(frame==30) {
+            assert(!wake_window_snapshot(&w,out));
+            continue; /* Next DMA block wraps the ring in the same millisecond. */
+        }
+        at+=32;
+        if(frame==31) {
+            assert(w.epoch==0 && w.count==WAKE_WINDOW_SAMPLES);
+            assert(wake_window_snapshot(&w,out));
+            for(size_t i=0;i<WAKE_WINDOW_SAMPLES;++i)
+                assert(out[i]==(int16_t)(total-WAKE_WINDOW_SAMPLES+i));
+        }
     }
     assert(wake_window_snapshot(&w,out));
     for(size_t i=0;i<WAKE_WINDOW_SAMPLES;++i)
@@ -650,7 +663,7 @@ int main(void) {
     assert(wake_window_snapshot(&w,out));
     uint32_t epoch=w.epoch;
     wake_window_reset(&w);
-    assert(w.epoch!=epoch && !wake_window_snapshot(&w,out));
+    assert(w.epoch!=epoch && w.captured_ms==0 && !wake_window_snapshot(&w,out));
     assert(wake_result_check(true,false,epoch,w.epoch,1000,1100,0)==WAKE_REJECT_EPOCH);
     assert(wake_result_check(false,false,1,1,1000,1100,0)==WAKE_REJECT_EPOCH);
     assert(wake_result_check(true,true,1,1,1000,1100,0)==WAKE_REJECT_EPOCH);
@@ -658,11 +671,14 @@ int main(void) {
     assert(wake_result_check(true,false,1,1,1000,999,0)==WAKE_REJECT_AGE);
     assert(wake_result_check(true,false,1,1,1000,1100,1101)==WAKE_REJECT_COOLDOWN);
     assert(wake_result_check(true,false,1,1,1000,1100,1100)==WAKE_ACCEPT);
-    wake_window_append(&w,pcm,512,5000); epoch=w.epoch;
+    epoch=w.epoch;
+    wake_window_append(&w,pcm,512,5000);
+    wake_window_append(&w,pcm,512,5100);
+    assert(w.epoch==epoch && w.count==1024);
+    wake_window_append(&w,pcm,512,5201);
+    assert(w.epoch==epoch+1 && w.count==512 && w.fresh==512);
     wake_window_append(&w,pcm,512,5200);
-    assert(w.epoch!=epoch && w.count==512);
-    epoch=w.epoch; wake_window_append(&w,pcm,512,5100);
-    assert(w.epoch!=epoch && w.count==512);
+    assert(w.epoch==epoch+2 && w.count==512 && w.fresh==512);
     return 0;
 }
 ''')

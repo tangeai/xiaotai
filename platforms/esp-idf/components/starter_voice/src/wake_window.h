@@ -30,7 +30,7 @@ static inline void wake_window_reset(wake_window_t *w)
 }
 static inline void wake_window_append(wake_window_t *w, const int16_t *pcm, size_t n, int64_t at)
 {
-    if (w->captured_ms && (at <= w->captured_ms || at - w->captured_ms > 100))
+    if (w->captured_ms && (at < w->captured_ms || at - w->captured_ms > 100))
         wake_window_reset(w);
     for (size_t i = 0; i < n; ++i) {
         w->pcm[w->write++] = pcm[i];
