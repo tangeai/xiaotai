@@ -32,3 +32,25 @@ esp_err_t nvs_open_from_partition(const char *part_name, const char *namespace_n
                                   nvs_open_mode_t open_mode, nvs_handle_t *out_handle);
 esp_err_t nvs_get_str(nvs_handle_t handle, const char *key, char *out_value, size_t *length);
 void nvs_close(nvs_handle_t handle);
+
+typedef enum { NVS_TYPE_STR, NVS_TYPE_BLOB } nvs_type_t;
+esp_err_t nvs_open(const char *, nvs_open_mode_t, nvs_handle_t *);
+esp_err_t nvs_find_key(nvs_handle_t, const char *, nvs_type_t *);
+esp_err_t nvs_get_blob(nvs_handle_t, const char *, void *, size_t *);
+esp_err_t nvs_set_blob(nvs_handle_t, const char *, const void *, size_t);
+esp_err_t nvs_set_str(nvs_handle_t, const char *, const char *);
+esp_err_t nvs_erase_key(nvs_handle_t, const char *);
+esp_err_t nvs_erase_all(nvs_handle_t);
+esp_err_t nvs_commit(nvs_handle_t);
+#define NVS_INT(name, type) \
+    esp_err_t nvs_get_##name(nvs_handle_t, const char *, type *); \
+    esp_err_t nvs_set_##name(nvs_handle_t, const char *, type)
+NVS_INT(u8, uint8_t);
+NVS_INT(i8, int8_t);
+NVS_INT(u16, uint16_t);
+NVS_INT(i16, int16_t);
+NVS_INT(u32, uint32_t);
+NVS_INT(i32, int32_t);
+NVS_INT(u64, uint64_t);
+NVS_INT(i64, int64_t);
+#undef NVS_INT

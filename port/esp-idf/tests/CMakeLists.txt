@@ -50,6 +50,9 @@ xiaotai_host_test(port_gpio_kvro_idf
                   INCLUDE gpio_kvro_idf ../include ../../common ../../tests)
 target_link_options(port_gpio_kvro_idf PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
 
+xiaotai_host_test(port_storage_idf SOURCES storage_idf_test.c ../kv_nvs.c ../scratch.c
+                  INCLUDE_ONLY xiaotai_port INCLUDE storage_idf gpio_kvro_idf ../../common)
+
 xiaotai_host_test(port_video_decoder_jpeg_idf
                   SOURCES video_decoder_jpeg_idf_test.c ../video_decoder_jpeg.c
                           ../../../hal/src/video_decoder.c ../../../hal/src/hal.c

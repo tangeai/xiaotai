@@ -13,6 +13,17 @@
 #include "esp_lcd_st7796.h"
 #endif
 #include <limits.h>
+#include <string.h>
+#include "xiaotai/port/mem.h"
+
+/* Each claimed controller has one transfer task. Only one of staging and
+ * pending owns memory; pending must not be reused until the SPI queue drains. */
+typedef struct {
+    uint8_t *staging, *pending;
+    size_t capacity;
+} panel_dma_t;
+
+static panel_dma_t dma[BUS_PORTS];
 
 static int translate(esp_err_t err)
 {
@@ -185,16 +196,34 @@ int panel_hw_init(xiaotai_spi_panel_t *p, const xiaotai_spi_panel_cmd_t *cmds, u
 int panel_hw_draw(xiaotai_spi_panel_t *p)
 {
     const xiaotai_spi_panel_rect_t r = p->area;
+    panel_dma_t *buf = &dma[p->cfg.controller];
+    if (buf->pending) {
+        esp_err_t err = fence(p);
+        if (err) return translate(err);
+        xiaotai_mem_free(buf->pending);
+        buf->pending = NULL;
+    }
+    const size_t bytes = 2U * r.width * r.height;
+    if (bytes > buf->capacity) {
+        /* Release the smaller strip first to avoid doubling peak DMA RAM. */
+        xiaotai_mem_free(buf->staging);
+        buf->staging = xiaotai_mem_alloc(XIAOTAI_MEM_DMA, bytes);
+        buf->capacity = buf->staging ? bytes : 0;
+        if (!buf->staging) return XIAOTAI_ERR_NO_MEM;
+    }
+    memcpy(buf->staging, p->pixels, bytes);
     (void)xiaotai_signal_take(&p->irq, 0);
-    /* Direct PSRAM DMA is disabled. IDF stages unaligned or inaccessible
-     * buffers in DMA memory and frees staging when the result is reaped. */
-    esp_err_t err = esp_lcd_panel_draw_bitmap(p->device, r.x, r.y, r.x + r.width, r.y + r.height, p->pixels);
+    esp_err_t err = esp_lcd_panel_draw_bitmap(p->device, r.x, r.y, r.x + r.width, r.y + r.height, buf->staging);
     if (!err) (void)xiaotai_signal_take(&p->irq, 20);
-    /* A duplicate ISR, missing ISR or a partial enqueue cannot release
-     * pixels. Reap even on errors; the owner can time out independently. */
-    esp_err_t drain;
-    while ((drain = fence(p)) != ESP_OK) {
+    /* Reap even after a partial enqueue. Do not trust a duplicate ISR. */
+    for (unsigned attempt = 0; ; ++attempt) {
+        esp_err_t drain = fence(p);
+        if (!drain) break;
         if (!err) err = drain;
+        if (attempt == 3) {
+            *buf = (panel_dma_t){.pending = buf->staging};
+            return translate(err);
+        }
         xiaotai_delay_ms(1);
     }
     return translate(err);
@@ -213,6 +242,10 @@ int panel_hw_close(xiaotai_spi_panel_t *p, bus_budget b)
         err = esp_lcd_panel_io_del(p->io);
         if (err) return translate(err);
         p->io = NULL;
+        panel_dma_t *buf = &dma[p->cfg.controller];
+        xiaotai_mem_free(buf->staging);
+        xiaotai_mem_free(buf->pending);
+        *buf = (panel_dma_t){0};
     }
     if (expired(b)) return XIAOTAI_ERR_TIMEOUT;
     if (p->bus_ready) {

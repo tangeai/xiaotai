@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MIT
 /* Real discovery, stream state, controller and pin reservations. Only SDK,
  * GPIO/PWM hardware and time are simulated. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include "bus_idf.h"
 #include "bus_internal.h"
+#include "dvp_internal.h"
 #include "streams_idf.h"
 #include "driver/i2c_master.h"
 #include "esp_camera.h"
@@ -17,7 +22,7 @@
 #define HZ 20000000
 #endif
 static bool master, ready, missing, fail_lock, external = true, direct_dma;
-static int init_error, deinit_error, order = 2, reads, inits, stops, gets, returns;
+static int init_error, deinit_error, order = 2, reads, inits, stops, fb_gets, returns;
 static int64_t now, deinit_us;
 static int reset_error;
 static xiaotai_mutex_t *locked;
@@ -56,7 +61,7 @@ sensor_t *esp_camera_sensor_get(void) { return missing ? NULL : &sensor; }
 bool esp_camera_get_psram_mode(void) { assert(locked); return direct_dma; }
 esp_err_t esp_camera_deinit(void) { assert(locked); ++stops; now += deinit_us; return deinit_error; }
 bool esp_camera_available_frames(void) { assert(!locked); return ready; }
-camera_fb_t *esp_camera_fb_get(void) { assert(!locked && ready); ready = false; ++gets; return &fb; }
+camera_fb_t *esp_camera_fb_get(void) { assert(!locked && ready); ready = false; ++fb_gets; return &fb; }
 void esp_camera_fb_return(camera_fb_t *f) { assert(!locked && f == &fb); ++returns; }
 bool xiaotai_mem_is_external(const void *ptr) { return external && ptr == pixels; }
 int64_t xiaotai_time_us(void) { return now; }
@@ -116,6 +121,8 @@ int bus_wave_set(xiaotai_pwm_t *d, uint32_t hz, uint32_t duty, uint32_t *f, uint
 int bus_wave_stop(xiaotai_pwm_t *d) { (void)d; return 0; }
 const xiaotai_kv_ro_ops_t bus_kv_ro = {0};
 
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
+
 int main(void)
 {
     const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_CAMERA);
@@ -128,16 +135,16 @@ int main(void)
     xiaotai_stream_t *s = (void *)&a;
     uint32_t align = 77, pid = 88;
 #define OPEN() ops->open_dvp(&c, &a, &s, &align, &pid)
-    assert(OPEN() == XIAOTAI_ERR_INVALID_STATE && !locked);
+    CHECK(OPEN() == XIAOTAI_ERR_INVALID_STATE && !locked);
     const xiaotai_i2c_shared_ops_t *shared = xiaotai_chip_query(XIAOTAI_CHIP_I2C)->ops;
     xiaotai_i2c_t *wire = NULL;
     const xiaotai_i2c_config_t cfg = {sizeof(cfg), 1, 1, 2, 100000, 1};
-    assert(!shared->open_config(&cfg, &wire));
+    CHECK(!shared->open_config(&cfg, &wire));
     fail_lock = true;
-    assert(OPEN() == XIAOTAI_ERR_TIMEOUT && !inits);
+    CHECK(OPEN() == XIAOTAI_ERR_TIMEOUT && !inits);
     fail_lock = false;
     a.xclk_hz--;
-    assert(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED && !inits);
+    CHECK(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED && !inits);
     a.xclk_hz++;
     const int native[] = {ESP_ERR_NO_MEM, ESP_ERR_CAMERA_NOT_DETECTED, ESP_ERR_INVALID_RESPONSE,
                           ESP_ERR_CAMERA_FAILED_TO_SET_FRAME_SIZE, ESP_FAIL};
@@ -145,131 +152,138 @@ int main(void)
                             XIAOTAI_ERR_NOT_SUPPORTED, XIAOTAI_FAIL};
     for (unsigned i = 0; i < sizeof(native)/sizeof(native[0]); ++i) {
         init_error = native[i];
-        assert(OPEN() == expected[i] && !locked && !stops);
+        CHECK(OPEN() == expected[i] && !locked && !stops);
     }
     init_error = 0;
     missing = true;
-    assert(OPEN() == XIAOTAI_ERR_INVALID_RESPONSE && stops == 1);
+    CHECK(OPEN() == XIAOTAI_ERR_INVALID_RESPONSE && stops == 1);
     missing = false;
     sensor.id.PID = 0;
     sensor.status.framesize = 0;
-    assert(OPEN() == XIAOTAI_ERR_INVALID_RESPONSE);
+    CHECK(OPEN() == XIAOTAI_ERR_INVALID_RESPONSE);
     sensor.id.PID = 65536;
-    assert(OPEN() == XIAOTAI_ERR_INVALID_RESPONSE);
+    CHECK(OPEN() == XIAOTAI_ERR_INVALID_RESPONSE);
     sensor.id.PID = GC2145_PID;
-    assert(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED && !reads);
+    CHECK(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED && !reads);
     sensor.status.framesize = FRAMESIZE_QVGA;
     sensor.xclk_freq_hz++;
-    assert(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED && !reads);
+    CHECK(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED && !reads);
     sensor.xclk_freq_hz--;
     sensor.pixformat = PIXFORMAT_JPEG;
-    assert(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED && !reads);
+    CHECK(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED && !reads);
     sensor.pixformat = PIXFORMAT_YUV422;
 #ifndef EXTERNAL_XCLK
     LCD_CAM.cam_ctrl.cam_clkm_div_num = 7;
-    assert(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED && !reads);
+    CHECK(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED && !reads);
     LCD_CAM.cam_ctrl.cam_clkm_div_num = 8;
 #endif
     order = -1;
-    assert(OPEN() == XIAOTAI_ERR_INVALID_RESPONSE);
+    CHECK(OPEN() == XIAOTAI_ERR_INVALID_RESPONSE);
     order = 3;
-    assert(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED);
+    CHECK(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED);
     order = 2;
     direct_dma = true;
-    assert(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED);
+    CHECK(OPEN() == XIAOTAI_ERR_NOT_SUPPORTED);
     direct_dma = false;
     a.sensor_id = 1;
     deinit_error = ESP_ERR_INVALID_STATE;
-    assert(OPEN() == XIAOTAI_FAIL && !locked);
+    CHECK(OPEN() == XIAOTAI_FAIL && !locked);
     int probes = inits;
-    assert(OPEN() == XIAOTAI_FAIL && inits == probes && !locked);
+    CHECK(OPEN() == XIAOTAI_FAIL && inits == probes && !locked);
     assert(s == (void *)&a && align == 77 && pid == 88);
-    assert(shared->base.close(wire) == XIAOTAI_ERR_BUSY);
+    CHECK(shared->base.close(wire) == XIAOTAI_ERR_BUSY);
     deinit_error = 0;
     a.sensor_id = GC2145_PID;
-    assert(!OPEN() && pid == GC2145_PID && !locked);
-    assert(!io->close(s, UINT32_MAX));
+    CHECK(!OPEN() && pid == GC2145_PID && !locked);
+    CHECK(!io->close(s, UINT32_MAX));
     xiaotai_pwm_config_t pwm = {.explicit_route = 1};
     xiaotai_pwm_t *wave;
 #ifndef EXTERNAL_XCLK
     pwm.timer = pwm.channel = 1;
 #endif
-    assert(!bus_pwm.open_config(30, &pwm, &wave));
+    CHECK(!bus_pwm.open_config(30, &pwm, &wave));
     sensor.id.PID = GC0308_PID;
 #ifndef EXTERNAL_XCLK
-    assert(OPEN() == XIAOTAI_ERR_BUSY);
-    assert(!bus_pwm.base.close(wave));
+    CHECK(OPEN() == XIAOTAI_ERR_BUSY);
+    CHECK(!bus_pwm.base.close(wave));
 #endif
-    assert(!OPEN() && pid == GC0308_PID && !locked);
+    CHECK(!OPEN() && pid == GC0308_PID && !locked);
     const xiaotai_i2c_config_t conflict = {sizeof(conflict), 0, 46, 10, 100000, 1};
     xiaotai_i2c_t *other = NULL;
-    assert(shared->open_config(&conflict, &other) == XIAOTAI_ERR_BUSY && !other);
-    assert(bus_route_camera(NULL) == XIAOTAI_ERR_BUSY && shared->base.close(wire) == XIAOTAI_ERR_BUSY);
+    CHECK(shared->open_config(&conflict, &other) == XIAOTAI_ERR_BUSY && !other);
+    CHECK(bus_route_camera(NULL) == XIAOTAI_ERR_BUSY && shared->base.close(wire) == XIAOTAI_ERR_BUSY);
     xiaotai_buffer_t b = {.struct_size = sizeof(b)};
     xiaotai_loan_t *loan = NULL;
     const uint8_t *data = NULL;
 #define POLL() io->acquire(s, &loan, &data, &b, 0)
-    assert(POLL() == XIAOTAI_ERR_TIMEOUT && !gets);
-    assert(io->acquire(s, &loan, &data, &b, 2) == XIAOTAI_ERR_TIMEOUT && now == 2000);
+    CHECK(POLL() == XIAOTAI_ERR_TIMEOUT && !fb_gets);
+    CHECK(io->acquire(s, &loan, &data, &b, 2) == XIAOTAI_ERR_TIMEOUT && now == 2000);
     fb.len--;
     ready = true;
-    assert(POLL() == XIAOTAI_ERR_INVALID_RESPONSE && returns == 1 && !loan && !data);
+    CHECK(POLL() == XIAOTAI_ERR_INVALID_RESPONSE && returns == 1 && !loan && !data);
     fb.len++;
     ready = true;
-    assert(!POLL() && data == pixels && b.timestamp_us == 1234567 && b.bytes == sizeof(pixels));
-    assert(io->close(s, 0) == XIAOTAI_ERR_BUSY);
+    CHECK(!POLL() && data == pixels && b.timestamp_us == 1234567 && b.bytes == sizeof(pixels));
+    CHECK(io->close(s, 0) == XIAOTAI_ERR_BUSY);
     missing = true;
-    assert(io->release(loan) == XIAOTAI_FAIL && returns == 1);
+    CHECK(io->release(loan) == XIAOTAI_FAIL && returns == 1);
     missing = false;
-    assert(!io->release(loan) && returns == 2 && io->release(loan) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(!io->release(loan) && returns == 2 && io->release(loan) == XIAOTAI_ERR_INVALID_STATE);
     fail_lock = true;
-    assert(io->close(s, 0) == XIAOTAI_ERR_TIMEOUT);
+    CHECK(io->close(s, 0) == XIAOTAI_ERR_TIMEOUT);
     fail_lock = false;
     deinit_error = ESP_FAIL;
-    assert(io->close(s, UINT32_MAX) == XIAOTAI_FAIL && !locked);
-    assert(POLL() == XIAOTAI_ERR_INVALID_STATE && OPEN() == XIAOTAI_ERR_BUSY);
+    CHECK(io->close(s, UINT32_MAX) == XIAOTAI_FAIL && !locked);
+    CHECK(POLL() == XIAOTAI_ERR_INVALID_STATE && OPEN() == XIAOTAI_ERR_BUSY);
     deinit_error = 0;
     int before = stops;
-    assert(io->close(s, 0) == XIAOTAI_ERR_TIMEOUT && stops == before);
+    CHECK(io->close(s, 0) == XIAOTAI_ERR_TIMEOUT && stops == before);
     deinit_us = 2000;
-    assert(io->close(s, 1) == XIAOTAI_ERR_TIMEOUT && stops == before + 1);
-    assert(shared->base.close(wire) == XIAOTAI_ERR_BUSY && POLL() == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(io->close(s, 1) == XIAOTAI_ERR_TIMEOUT && stops == before + 1);
+    CHECK(shared->base.close(wire) == XIAOTAI_ERR_BUSY && POLL() == XIAOTAI_ERR_INVALID_STATE);
 #ifndef EXTERNAL_XCLK
     reset_error = ESP_FAIL;
-    assert(io->close(s, UINT32_MAX) == XIAOTAI_FAIL && stops == before + 1);
-    assert(bus_pwm.open_config(30, &pwm, &wave) == XIAOTAI_ERR_BUSY);
+    CHECK(io->close(s, UINT32_MAX) == XIAOTAI_FAIL && stops == before + 1);
+    CHECK(bus_pwm.open_config(30, &pwm, &wave) == XIAOTAI_ERR_BUSY);
     reset_error = 0;
 #endif
-    assert(!io->close(s, UINT32_MAX) && stops == before + 1 && !shared->base.close(wire));
-    assert(!shared->open_config(&cfg, &wire));
+    CHECK(!io->close(s, UINT32_MAX) && stops == before + 1 && !shared->base.close(wire));
+    CHECK(!shared->open_config(&cfg, &wire));
     deinit_us = 0;
-    assert(!OPEN());
+    CHECK(!OPEN());
     fb.width--;
     missing = ready = true;
-    assert(POLL() == XIAOTAI_FAIL && POLL() == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(POLL() == XIAOTAI_FAIL && POLL() == XIAOTAI_ERR_INVALID_STATE);
     missing = false;
-    assert(!io->close(s, UINT32_MAX) && returns == 3);
+    CHECK(!io->close(s, UINT32_MAX) && returns == 3);
     fb.width++;
-    assert(!OPEN());
+    CHECK(!OPEN());
     external = false;
     ready = true;
-    assert(POLL() == XIAOTAI_FAIL && returns == 4);
-    assert(POLL() == XIAOTAI_ERR_INVALID_STATE);
-    assert(!io->close(s, UINT32_MAX) && returns == 4);
+    CHECK(POLL() == XIAOTAI_FAIL && returns == 4);
+    CHECK(POLL() == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(!io->close(s, UINT32_MAX) && returns == 4);
     external = true;
-    assert(!OPEN());
+    CHECK(!OPEN());
     fb.buf = NULL;
     ready = true;
-    assert(POLL() == XIAOTAI_FAIL && returns == 5);
-    assert(POLL() == XIAOTAI_ERR_INVALID_STATE);
-    assert(!io->close(s, UINT32_MAX) && returns == 5);
+    CHECK(POLL() == XIAOTAI_FAIL && returns == 5);
+    CHECK(POLL() == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(!io->close(s, UINT32_MAX) && returns == 5);
     fb.buf = pixels;
+    /* Bypass the stream's normal loan guard to exercise native teardown. */
+    CHECK(!OPEN());
+    dvp_frame_t frame;
+    ready = true;
+    CHECK(!dvp_device_poll(&frame));
+    CHECK(!io->close(s, UINT32_MAX));
+    CHECK(dvp_device_return() == XIAOTAI_FAIL && returns == 5);
 #ifdef EXTERNAL_XCLK
-    assert(!bus_pwm.base.close(wave));
+    CHECK(!bus_pwm.base.close(wave));
 #endif
     bus_camera_route_t r = {.format = XIAOTAI_FORMAT_YUYV, .width = 320, .height = 240, .stride = 640};
-    assert(!bus_route_camera(&r) && !io->open(&c, &s, &align));
-    assert(OPEN() == XIAOTAI_ERR_BUSY && !io->close(s, 0) && !bus_route_camera(NULL));
-    assert(!shared->base.close(wire) && !master);
+    CHECK(!bus_route_camera(&r) && !io->open(&c, &s, &align));
+    CHECK(OPEN() == XIAOTAI_ERR_BUSY && !io->close(s, 0) && !bus_route_camera(NULL));
+    CHECK(!shared->base.close(wire) && !master);
     return 0;
 }

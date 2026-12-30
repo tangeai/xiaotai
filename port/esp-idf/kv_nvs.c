@@ -45,10 +45,8 @@ xiaotai_err_t xiaotai_kv_backend_init(void)
 
 xiaotai_err_t xiaotai_kv_backend_open(const char *space, bool write, xiaotai_kv_handle_t *handle)
 {
-    if (write) {
-        const xiaotai_err_t stack = xiaotai_require_internal_stack("nvs_open(write)");
-        if (stack != XIAOTAI_OK) return stack;
-    }
+    const xiaotai_err_t stack = xiaotai_require_internal_stack(write ? "nvs_open(write)" : "nvs_open(read)");
+    if (stack != XIAOTAI_OK) return stack;
     nvs_handle_t nvs = 0;
     const esp_err_t err = nvs_open(space, write ? NVS_READWRITE : NVS_READONLY, &nvs);
     if (err == ESP_ERR_NVS_NOT_FOUND) return XIAOTAI_ERR_NOT_FOUND;
