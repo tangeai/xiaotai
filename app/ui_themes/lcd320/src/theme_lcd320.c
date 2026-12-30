@@ -52,6 +52,7 @@ const xiaotai_theme_t xiaotai_theme_lcd320 = {
     .render = xiaotai_theme_lcd_render, .tick = xiaotai_theme_lcd_tick, .sleep = xiaotai_theme_lcd_sleep,
     .controls = xiaotai_theme_lcd_controls, .stop = xiaotai_theme_lcd_stop, .report = xiaotai_theme_lcd_report,
     .stack_bytes = XIAOTAI_THEME_LCD_STACK_BYTES, .clock_on_home = true,
+    .farewell = xiaotai_theme_lcd_farewell, .sleep_sooner = xiaotai_theme_lcd_sleep_sooner,
 };
 
 xiaotai_err_t xiaotai_engine_theme_lcd320_init(void)

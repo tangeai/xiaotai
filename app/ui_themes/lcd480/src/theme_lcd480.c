@@ -89,7 +89,7 @@ static int match_square(const xiaotai_ui_surface_t *d)
 xiaotai_err_t xiaotai_theme_lcd480_video_area(const xiaotai_ui_surface_t *d, xiaotai_ui_surface_rect_t *out)
 {
     if (!d || !out || !d->width || !d->height || d->rotation > 3) return XIAOTAI_ERR_INVALID_ARG;
-    if (!match(d)) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!match(d) && !match_square(d)) return XIAOTAI_ERR_NOT_SUPPORTED;
     uint32_t top = 0, bottom = d->height;
     if (d->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_XRGB8888) {
         top = 82U * d->height / XIAOTAI_THEME_LCD480_SQUARE_DESIGN;
@@ -123,8 +123,7 @@ static void *video_region(void *self, const xiaotai_ui_host_t *host, void *paren
     lcd480_t *s = self;
     const xiaotai_ui_surface_t *desc = xiaotai_ui_host_display(host);
     xiaotai_ui_surface_rect_t area;
-    if (match_square(desc)) area = (xiaotai_ui_surface_rect_t){0, 0, desc->width, desc->height};
-    else if (xiaotai_theme_lcd480_video_area(desc, &area)) return NULL;
+    if (xiaotai_theme_lcd480_video_area(desc, &area)) return NULL;
     if (!s->video.data) {
         /* A true-size image gives the video painter its complete destination
          * without a scaling transform or a second full-colour frame. */

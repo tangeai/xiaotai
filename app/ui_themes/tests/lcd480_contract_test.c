@@ -92,6 +92,15 @@ int main(void)
     assert(xiaotai_theme_lcd480.match(&other) == 100);
     assert(!xiaotai_theme_lcd480_video_area(&other, &area));
     assert(!area.x && !area.y && area.width == 480 && area.height == 320);
+    other.width = other.height = other.phys_width = other.phys_height = 480;
+    assert(xiaotai_theme_lcd480_video_area(&other, &area) == XIAOTAI_ERR_NOT_SUPPORTED);
+    other.flags = XIAOTAI_UI_SURFACE_FULL_UI_CAPABLE;
+    assert(!xiaotai_theme_lcd480.match(&other)); /* Separate lcd480-square registration. */
+    assert(!xiaotai_theme_lcd480_video_area(&other, &area));
+    assert(!area.x && !area.y && area.width == 480 && area.height == 480);
+    other.flags |= XIAOTAI_UI_SURFACE_FULL_UI_LIMITED;
+    assert(xiaotai_theme_lcd480_video_area(&other, &area) == XIAOTAI_ERR_NOT_SUPPORTED);
+    assert(!area.x && !area.y && area.width == 480 && area.height == 480);
     assert(xiaotai_ui_surface_register(&s, NULL, &index) == XIAOTAI_OK && index == 0);
     assert(xiaotai_ui_video_set(index, NULL, 1) == XIAOTAI_ERR_INVALID_ARG);
     const xiaotai_ui_video_source_t empty = {0};
