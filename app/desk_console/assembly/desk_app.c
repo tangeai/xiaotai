@@ -26,6 +26,7 @@
 #include "xiaotai/desk_console.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/mem.h"
+#include "../src/desk_console_internal.h"
 
 static void print_line(const char *line, void *ctx)
 {
@@ -56,11 +57,15 @@ int xiaotai_app_run_console(const xiaotai_app_info_t *info)
         return 1;
     }
     xiaotai_err_t err = xiaotai_desk_assembly_start(info, &front, &chat);
-    if (err == XIAOTAI_OK) err = xiaotai_desk_console_init(print_line, NULL);
     if (err != XIAOTAI_OK) {
         /* INVALID_ARG: the bridge refused the device profile. */
         puts(err == XIAOTAI_ERR_INVALID_ARG ? "启动失败：信令桥或联系人" : "启动失败");
         return 1;
+    }
+    int result = 1;
+    if (xiaotai_desk_console_init(print_line, NULL) != XIAOTAI_OK) {
+        puts("启动失败");
+        goto cleanup;
     }
     /* A virtual board has no parts to probe; its manifest satisfies the
      * product's needs (the generator checks that). One memory stage: the
@@ -74,7 +79,7 @@ int xiaotai_app_run_console(const xiaotai_app_info_t *info)
     if (xiaotai_desk_console_diag(&diag) != XIAOTAI_OK ||
         xiaotai_at_diag_mem_stage("framework start", internal.minimum_free) != XIAOTAI_OK) {
         puts("启动失败：诊断控制台");
-        return 1;
+        goto cleanup;
     }
     printf("manifest: product %s on board %s, tier %s, needs 0x%08X\n", info->product, info->board, info->tier,
            (unsigned)info->needs);
@@ -91,7 +96,10 @@ int xiaotai_app_run_console(const xiaotai_app_info_t *info)
         if (!strcmp(line, "quit")) break;
         if (!xiaotai_desk_console_run(line)) puts("  不认识的命令");
     }
+    result = 0;
+cleanup:
     xiaotai_framework_reset();
-    puts("已退出");
-    return 0;
+    xiaotai_desk_console_deinit();
+    if (result == 0) puts("已退出");
+    return result;
 }
