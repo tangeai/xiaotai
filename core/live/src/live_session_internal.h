@@ -355,6 +355,13 @@ bool live_sess_room_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
 void live_sess_room_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev);
 
 /* AI chat & AI voice intent handoff domain (live_session_ai.c, ai_*.c). */
+static inline bool live_sess_ai_offline_locked(void)
+{
+    /* A standalone local session needs no network. Cloud login can arrive
+     * before the first link snapshot, and a link alone does not imply login. */
+    return (g_live.business_installed || g_live.has_cloud_ops) && !g_live.net_connected && !g_live.cloud_online;
+}
+
 typedef enum { OPEN_ACCEPT, OPEN_BEGIN, OPEN_END, OPEN_CUT, OPEN_CHECK } live_open_event_t;
 #if LIVE_LOCAL_WORKERS && XIAOTAI_FEATURE_AI_TALK
 bool live_opening_owner(uint64_t rtc, live_open_event_t event);
@@ -370,7 +377,8 @@ static inline void live_opening_reset_locked(void) {}
 #endif
 
 void live_sess_fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const char *stage, xiaotai_err_t err,
-                                     bool stop_rtc);
+                                     bool stop_rtc, xiaotai_ui_ai_start_error_t fallback);
+xiaotai_ui_ai_start_error_t live_sess_ai_media_error(xiaotai_media_status_t status);
 void live_sess_cancel_ai_connect_timer_locked(void);
 void live_sess_cancel_ai_handshake_timer_locked(void);
 void live_sess_clear_ai_handoff_locked(void);

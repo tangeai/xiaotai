@@ -469,6 +469,10 @@ static void owner_drain_queue(void *ctx)
             has = true;
         }
         const bool held = live_ota_held_locked();
+#if XIAOTAI_FEATURE_AI_TALK
+        if (has && held && item.req.action == XIAOTAI_UI_AI_START)
+            live_view_ai_start_error_locked(XIAOTAI_UI_AI_START_ERROR_RESOURCE);
+#endif
         live_lock_release();
         if (!has) break;
         if (held) {
@@ -505,13 +509,23 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
     if (live_action_disabled(request->action)) return XIAOTAI_ERR_NOT_SUPPORTED;
     const xiaotai_err_t profile_err = live_check_profile(request, profile);
     if (profile_err != XIAOTAI_OK) return profile_err;
-    if (!live_lock_try_acquire()) return XIAOTAI_ERR_BUSY;
+    if (!live_lock_try_acquire()) {
+#if XIAOTAI_FEATURE_AI_TALK
+        if (request->action == XIAOTAI_UI_AI_START) live_view_ai_start_contended();
+#endif
+        return XIAOTAI_ERR_BUSY;
+    }
     if (ota) {
         const xiaotai_err_t result = live_ota_post_locked(request);
         live_lock_release();
         return result;
     }
     xiaotai_err_t err = check_target_locked(request);
+#if XIAOTAI_FEATURE_AI_TALK
+    const bool ai_start = request->action == XIAOTAI_UI_AI_START && g_live.registered;
+    xiaotai_err_t queue_error = XIAOTAI_OK;
+    if (ai_start) live_view_ai_start_error_locked(XIAOTAI_UI_AI_START_ERROR_NONE);
+#endif
     if (err == XIAOTAI_ERR_NOT_SUPPORTED &&
         (request->action == XIAOTAI_UI_VIDEO_DIAL || request->action == XIAOTAI_UI_WECHAT_VIDEO_DIAL ||
          request->action == XIAOTAI_UI_DEVICE_VIDEO_SENDONLY || request->action == XIAOTAI_UI_DEVICE_VIDEO_SENDRECV)) {
@@ -532,6 +546,9 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
             ++g_live.q_count;
             const xiaotai_err_t run_err = xiaotai_run(owner_drain_queue, NULL);
             if (run_err != XIAOTAI_OK) {
+#if XIAOTAI_FEATURE_AI_TALK
+                queue_error = run_err;
+#endif
                 --g_live.q_count;
                 if (profile) live_clear_profile_locked();
                 xiaotai_live_wipe(&g_live.queue[tail], sizeof(g_live.queue[tail]));
@@ -549,7 +566,17 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
             }
         }
     }
+#if XIAOTAI_FEATURE_AI_TALK
+    /* A disabled target or a full owner queue never reaches dispatch. */
+    if (ai_start && err)
+        live_view_ai_start_error_locked(err == XIAOTAI_ERR_INVALID_STATE || err == XIAOTAI_ERR_BUSY
+                                            ? XIAOTAI_UI_AI_START_ERROR_RESOURCE : XIAOTAI_UI_AI_START_ERROR_OTHER);
+#endif
     live_lock_release();
+#if XIAOTAI_FEATURE_AI_TALK
+    if (ai_start && err)
+        XIAOTAI_LOGW(LIVE_BIZ_TAG, "ai start admission failed: err=%d queue=%d", (int)err, (int)queue_error);
+#endif
     return err;
 }
 

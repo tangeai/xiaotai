@@ -290,6 +290,9 @@ static void replay_held_start_owner(void)
     if (late && is_dial(action) && held.call_state == XIAOTAI_UI_CALL_IDLE) {
         failed = live_alloc_gen_locked();
     } else if (late) {
+        if (action == XIAOTAI_UI_AI_START)
+            live_view_ai_start_error_locked(live_sess_ai_offline_locked() ? XIAOTAI_UI_AI_START_ERROR_OFFLINE
+                                                                        : XIAOTAI_UI_AI_START_ERROR_TIMEOUT);
         live_view_count_last_failures_locked();
         live_publish_locked();
     }

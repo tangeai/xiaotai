@@ -503,7 +503,7 @@ void live_sess_ai_start_pump_owner(uint64_t rtc_gen)
     if (live_sess_busy_later_owner(LIVE_BUSY_PUMP, rtc_gen, perr)) return;
     if (perr != XIAOTAI_OK) {
         live_diag_record_media_failure(biz_gen, XIAOTAI_MEDIA_IO, XIAOTAI_MEDIA_OK, XIAOTAI_OK, perr);
-        live_sess_fail_ai_session_owner(biz_gen, rtc_gen, "pump_start", perr, true);
+        live_sess_fail_ai_session_owner(biz_gen, rtc_gen, "pump_start", perr, true, XIAOTAI_UI_AI_START_ERROR_MEDIA);
         return;
     }
     bool activated = false;
@@ -657,11 +657,12 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         break;
     }
     case XIAOTAI_CLOUD_AI_REFUSED:
-        live_sess_fail_ai_session_owner(biz_gen, ev->generation, "start_session_refused", XIAOTAI_ERR_INVALID_RESPONSE, true);
+        live_sess_fail_ai_session_owner(biz_gen, ev->generation, "start_session_refused",
+                                        XIAOTAI_ERR_INVALID_RESPONSE, true, XIAOTAI_UI_AI_START_ERROR_CONNECT);
         break;
     case XIAOTAI_CLOUD_AI_UNSUPPORTED:
         live_sess_fail_ai_session_owner(biz_gen, ev->generation, "start_session_unsupported_audio",
-                              XIAOTAI_ERR_NOT_SUPPORTED, true);
+                                        XIAOTAI_ERR_NOT_SUPPORTED, true, XIAOTAI_UI_AI_START_ERROR_MEDIA);
         break;
     case XIAOTAI_CLOUD_AI_CAPTION:
         if (!handshake_acked) break;
@@ -704,9 +705,14 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
             finish_ai_round_owner(biz_gen, ev->generation, s_wire_msg.kind == XIAOTAI_CLOUD_AI_INTERRUPT);
         break;
     case XIAOTAI_CLOUD_AI_END:
+        if (!handshake_acked) {
+            live_sess_fail_ai_session_owner(biz_gen, ev->generation, "early_end", XIAOTAI_ERR_INVALID_RESPONSE,
+                                            true, XIAOTAI_UI_AI_START_ERROR_CONNECT);
+            break;
+        }
         XIAOTAI_LOGI(LIVE_TAG, "ai remote end_session: gen=%llu rtc_gen=%llu", (unsigned long long)biz_gen,
                      (unsigned long long)ev->generation);
-        if (handshake_acked && live_local_drain_ai_owner(ev->generation)) break;
+        if (live_local_drain_ai_owner(ev->generation)) break;
         (void)live_sess_teardown_fg_activity_owner();
         break;
     case XIAOTAI_CLOUD_AI_INVALID:

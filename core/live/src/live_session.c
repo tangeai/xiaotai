@@ -12,14 +12,9 @@ static void dispatch_action(const xiaotai_ui_request_t *req, bool external)
 {
     switch (req->action) {
 #if XIAOTAI_FEATURE_AI_TALK
-    case XIAOTAI_UI_AI_START: {
-        live_lock_acquire();
-        const bool busy = live_sess_system_busy_locked() || live_snap_locked()->mic_muted != 0U;
-        if (g_live.ai.transfer == AI_DRAIN) live_sess_clear_ai_handoff_locked();
-        live_lock_release();
-        if (!busy) live_sess_start_ai_owner();
+    case XIAOTAI_UI_AI_START:
+        live_sess_start_ai_owner();
         break;
-    }
     case XIAOTAI_UI_AI_INTERRUPT:
         live_sess_ai_interrupt_action_owner(req->generation);
         break;
