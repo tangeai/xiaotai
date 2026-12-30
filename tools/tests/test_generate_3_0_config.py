@@ -761,6 +761,33 @@ class UiRoutingTests(unittest.TestCase):
 
 
 class BuilderOutputTests(unittest.TestCase):
+    def test_environment_release_reaches_command_and_child(self):
+        with mock.patch.object(sys, "argv", ["build.py", "--board", "lckfb-szpi-esp32s3"]), \
+             mock.patch.dict(os.environ, {"XIAOTAI_BUILD_PROFILE": "release", "IDF_PATH": "idf"}), \
+             mock.patch.object(dispatcher.tirtc_policy, "resolve_tirtc_dir",
+                               return_value=(None, None, "unsupported")), \
+             mock.patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(dispatcher.main(), 0)
+        self.assertEqual(run.call_args.kwargs["env"].get("XIAOTAI_BUILD_PROFILE"), "release")
+        self.assertIn("--release", run.call_args.args[0])
+
+    def test_external_product_directory_is_not_an_esp_product_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            product = Path(tmp) / "custom-folder" / "product.json"
+            product.parent.mkdir()
+            shutil.copyfile(P4_PRODUCT, product)
+            for board, expected in (("lckfb-szpi-esp32s3", 0), ("lckfb-bk7258", 2)):
+                argv = ["build.py", "--board", board, "--product", str(product), "--dry-run"]
+                with self.subTest(board=board), mock.patch.object(sys, "argv", argv), \
+                     mock.patch.dict(os.environ, {"XIAOTAI_BUILD_PROFILE": "", "XIAOTAI_TIRTC_DIR": ""}), \
+                     contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(dispatcher.main(), expected, err.getvalue())
+                    if expected == 0:
+                        self.assertIn(product.as_posix(), out.getvalue())
+                    else:
+                        self.assertIn("directory must match", err.getvalue())
+
     def test_redirected_output_preserves_unicode_paths(self):
         # GBK can represent Chinese, but not every valid Windows filename.
         with tempfile.TemporaryDirectory() as tmp:
@@ -790,15 +817,28 @@ class BoardCapabilityTests(unittest.TestCase):
         self.path = MOSAICO_BOARD
         self.board = gen.read_json(self.path)
 
-    def use_unwired_fixture(self):
+    def use_unwired_fixture(self, directory=None):
         # The registered S31 now has one physical screen and one routed input.
         # Capacity-only tests need a draft without a concrete wiring limit.
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(dir=directory)
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "board.json"
         self.path.with_name("README.md").touch()
         del self.board["wiring"]
         self.board.update(id="fixture-unwired", project_dir="tools/firmware/project")
+
+    def test_shared_unwired_esp_does_not_require_board_source(self):
+        self.use_unwired_fixture(REPO)
+        self.path.write_text(json.dumps(self.board), encoding="utf-8")
+        self.assertEqual(gen.check_shared(REPO, self.path, P4_PRODUCT), [])
+
+    def test_shared_generated_board_source_must_not_be_empty(self):
+        for board in (SZPI_BOARD, REPO / "boards/lckfb/bk7258/board.json"):
+            with self.subTest(board=board):
+                files = gen.render(REPO, board, P4_PRODUCT)
+                files["xiaotai_board_gen.c"] = b""
+                with mock.patch.object(gen, "render", return_value=files):
+                    self.assertIn("xiaotai_board_gen.c", " ".join(gen.check_shared(REPO, board, P4_PRODUCT)))
 
     def validate(self, data):
         gen.board_registry.validate_manifest(REPO, self.path, data, {}, {})

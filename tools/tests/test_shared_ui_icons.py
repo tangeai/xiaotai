@@ -2,17 +2,19 @@
 import hashlib
 import json
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from test_s3_product_regressions import ROOT, function, run_c
 
 ASSETS = ROOT / 'product/assets/icons/wechat_call'
 ESP = ROOT / 'platforms/esp-idf/components/starter_product/src/starter_product.c'
+ICON_HEADERS = ''.join(f'#include "{(ASSETS / name).as_posix()}"\n' for name in ('icon_small.h', 'icon_big.h'))
 
 class SharedUiIcons(unittest.TestCase):
     def test_native_vector_sizes_are_current(self):
         import xml.etree.ElementTree as ET
-        manifest=json.loads((ASSETS / 'manifest.json').read_text())
+        manifest=json.loads((ASSETS / 'manifest.json').read_text(encoding="utf-8"))
         self.assertEqual(manifest['source'],'icon.svg')
         source=(ASSETS / manifest['source']).read_bytes()
         self.assertEqual(hashlib.sha256(source).hexdigest(),manifest['source_sha256'])
@@ -22,12 +24,11 @@ class SharedUiIcons(unittest.TestCase):
         self.assertEqual(len((ASSETS / 'icon_small.a4').read_bytes()),392)
         for directory in ('tools', 'tools/legacy'):
             with self.subTest(directory=directory):
-                subprocess.run(['python3', '-I', str(ROOT / directory / 'generate_ui_icons.py'), '--check'], check=True)
+                subprocess.run([sys.executable, '-I', str(ROOT / directory / 'generate_ui_icons.py'), '--check'], check=True)
         self.assertEqual(manifest['variants'],{'small':[28,28],'big':[56,56]})
 
     def test_shared_alpha_access_and_native_size_selection(self):
-        run_c('#include "'+str(ASSETS / 'icon_small.h')+'"\n' +
-              '#include "'+str(ASSETS / 'icon_big.h')+'"\n' + r'''
+        run_c(ICON_HEADERS + r'''
 #include <assert.h>
 int main(void){
     assert(sizeof(xiaotai_wechat_call_small)==392);
@@ -46,7 +47,7 @@ int main(void){
     assert(!xiaotai_wechat_call_use_big(240));
 }
 ''')
-        source=ESP.read_text()
+        source=ESP.read_text(encoding="utf-8")
         button=function(source,'make_home_wechat_button')
         self.assertIn('xiaotai_wechat_call_use_big(display_driver_height())',button)
         self.assertIn('lv_img_set_src(icon, &s_wechat_call_icon_big)',button)
@@ -55,8 +56,7 @@ int main(void){
         self.assertNotIn('s_wechat_call_icon_map[]',source)
 
     def test_native_vector_has_crisp_outline_and_open_handset(self):
-        run_c('#include "'+str(ASSETS / 'icon_small.h')+'"\n'+
-              '#include "'+str(ASSETS / 'icon_big.h')+'"\n'+r'''
+        run_c(ICON_HEADERS + r'''
 #include <assert.h>
 static unsigned big(unsigned x,unsigned y){
     return xiaotai_icon_alpha4(xiaotai_wechat_call_big,56,56,x,y);

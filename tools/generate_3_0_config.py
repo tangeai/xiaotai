@@ -726,7 +726,12 @@ def check_shared(root: Path, board: Path, product: Path) -> list[str]:
     """共享工程没有可供比对的固定生成目录，逐板验证生成结果，不写入工程。"""
     files = render(root, board, product)
     drift = main_component_drift(root, board)
-    for name in (HEADER_NAME, POLICY_NAME, CMAKE_NAME, "xiaotai_board_gen.c"):
+    required = [HEADER_NAME, POLICY_NAME, CMAKE_NAME]
+    data = read_json(board)
+    plugin = CONFIG_PLUGINS.get(data["platform"])
+    if plugin is not None and ("wiring" in data or not plugin.pin_wiring):
+        required.append("xiaotai_board_gen.c")
+    for name in required:
         if not files.get(name):
             drift.append(f"{name}: 共享工程缺少生成内容")
     return drift
