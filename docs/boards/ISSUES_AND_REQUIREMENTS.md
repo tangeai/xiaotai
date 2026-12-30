@@ -131,7 +131,7 @@ QVGA/15 fps/200 kbit/s。两个业务各自的高、低拥塞档位参数相同�
 - P4：`test_p4_video_quality.py`、`test_p4_board_probe.py`、`test_p4_sdk_link.py`；
 - S3：`test_s3_sdk_link.py`、`test_s3_opus_media.py`、`test_s3_voip_audio.py`；
 - UI/绑定：`test_ui_alignment.py`、`test_bk_settings_status.py`、`test_binding_countdown.py`、`test_onboarding_faults.py`；
-- BK：工程 `tools/test_contract.py` 及统一入口中的播放、断连、关闭回调与房间回归。
+- BK：`firmware/beken/app/tests/`（构建工具与界面装配）、`tools/tests/test_bk7258.py`（组件注册）及统一入口中的播放、断连、关闭回调与房间回归。
 
 统一检查入口为 `bash tools/check.sh`，完整说明见[测试与硬件验证](../../tests/README.md)。
 主机通过仅说明对应接口与合同通过；声学效果、流畅度、真实调度、网络和长稳须实板证明。

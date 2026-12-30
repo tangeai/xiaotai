@@ -4,8 +4,9 @@
 其中记录生产代码边界、已复现问题和板级验证范围，避免用简化的测试替身掩盖真实缺陷。
 
 行为修改从受影响的公共接口开始写失败用例，再修改实现。公共产品状态机和协议优先放在
-`product/tests/`；BK7258 适配边界放在板级 `tools/test_*.c` 或
-`tools/test_contract.py`。新增测试必须由根目录 `tools/check.sh` 覆盖。
+`product/tests/`；BK7258 构建工具与界面装配测试放在 `firmware/beken/app/tests/`，
+组件注册测试见 `tools/tests/test_bk7258.py`，跨板音频与摄像头驱动合同测试见
+`tools/tests/test_board_driver_contracts.py`。新增测试必须由根目录 `tools/check.sh` 覆盖。
 
 ## 统一入口
 
