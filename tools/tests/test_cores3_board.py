@@ -71,10 +71,13 @@ struct xiaotai_i2c_bus { int unused; };
 static struct xiaotai_i2c_bus bus;
 static uint8_t regs[128][256];
 static int held, fail_at, writes, initialized;
+static bool fail_mutex, fail_cleanup;
 xiaotai_err_t xiaotai_mutex_init(xiaotai_mutex_t *m) {
-    assert(!initialized); initialized=1; return XIAOTAI_OK;
+    assert(!initialized);
+    if (fail_mutex) return XIAOTAI_ERR_NO_MEM;
+    initialized=1; return XIAOTAI_OK;
 }
-void xiaotai_mutex_deinit(xiaotai_mutex_t *m) { assert(!held); initialized=0; }
+void xiaotai_mutex_deinit(xiaotai_mutex_t *m) { assert(initialized && !held); initialized=0; }
 bool xiaotai_mutex_lock(xiaotai_mutex_t *m, uint32_t ms) {
     assert(initialized && !held); held=1; return true;
 }
@@ -85,15 +88,41 @@ void xiaotai_delay_ms(uint32_t ms) {
 }
 xiaotai_err_t xiaotai_i2c_bus_write(xiaotai_i2c_bus_t *b,uint8_t addr,const uint8_t *p,size_t n) {
     assert(b==&bus && (addr==0x34 || addr==0x58) && n==2);
-    if (++writes==fail_at) return XIAOTAI_ERR_TIMEOUT;
+    if (++writes==fail_at) {
+        /* A timed-out init write may already have reached the device. */
+        if (!held) regs[addr][p[0]]=p[1];
+        return XIAOTAI_ERR_TIMEOUT;
+    }
+    if (fail_cleanup && writes==fail_at+1) return XIAOTAI_FAIL;
     regs[addr][p[0]]=p[1];
     return XIAOTAI_OK;
 }
 int main(void) {
     assert(xiaotai_board_hook_backlight(&bus,true)==XIAOTAI_ERR_INVALID_STATE);
-    fail_at=2;
+    for (fail_at=18; fail_at>=1; --fail_at) {
+        writes=0;
+        assert(xiaotai_board_hook_init(&bus)==XIAOTAI_ERR_TIMEOUT);
+        assert(regs[0x34][0x90]==0 && regs[0x58][3]==0);
+        assert(writes==fail_at+(fail_at>=2)+(fail_at>=12));
+        assert(!initialized && !held);
+        assert(xiaotai_board_hook_backlight(&bus,true)==XIAOTAI_ERR_INVALID_STATE);
+    }
+    writes=0;
+    fail_mutex=true;
+    assert(xiaotai_board_hook_init(&bus)==XIAOTAI_ERR_NO_MEM);
+    assert(!writes && !initialized);
+    fail_mutex=false;
+    fail_at=13;
+    fail_cleanup=true;
     assert(xiaotai_board_hook_init(&bus)==XIAOTAI_ERR_TIMEOUT);
+    assert(writes==15 && !initialized && regs[0x58][3]==0);
+    fail_cleanup=false;
+    fail_at=writes=0;
     assert(xiaotai_board_hook_init(&bus)==0);
+    struct xiaotai_i2c_bus other;
+    assert(xiaotai_board_hook_init(&bus)==0);
+    assert(xiaotai_board_hook_init(&other)==XIAOTAI_ERR_INVALID_STATE);
+    assert(initialized && writes==18);
     assert(regs[0x34][0x90]==0x2b && regs[0x58][3]==0x82 && regs[0x58][2]==5);
     if (CAMERA_FIRST) {
         assert(xiaotai_board_hook_camera_power(&bus,true)==0);

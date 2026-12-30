@@ -163,6 +163,15 @@ int main(void)
     /* Exercise the actual board route and revision-specific codec supply. */
     expected_channel = 1;
     before = codec_writes;
+    bus_port = 0;
+    fail_open = true;
+    assert(xiaotai_board_hook_init((xiaotai_i2c_bus_t *)&bus_port) == XIAOTAI_ERR_BUSY);
+    assert(codec_writes == before + 2 && !level);
+    bus_port = 1;
+    assert(xiaotai_board_hook_init((xiaotai_i2c_bus_t *)&bus_port) == XIAOTAI_ERR_BUSY);
+    assert(codec_writes == before + 2);
+    fail_open = false;
+    before = codec_writes;
     for (bus_port = 0; bus_port <= 1; ++bus_port) {
         unsigned count = opens;
         assert(!xiaotai_board_hook_init((xiaotai_i2c_bus_t *)&bus_port));
