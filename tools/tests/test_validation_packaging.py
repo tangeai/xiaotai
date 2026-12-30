@@ -72,6 +72,12 @@ class Python39ScriptTests(unittest.TestCase):
 
 class ValidationPackagingTests(unittest.TestCase):
     def test_default_repackage_archives_old_delivery_only_after_success(self):
+        self._repackage(windows=False)
+
+    def test_windows_repackage_and_rollback(self):
+        self._repackage(windows=True)
+
+    def _repackage(self, *, windows):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             board = Board(root / 'bk.json', {
@@ -123,7 +129,28 @@ class ValidationPackagingTests(unittest.TestCase):
                 self.assertTrue(notes.is_file())
                 self.assertFalse((previous.parent / ota).exists())
                 build.side_effect = write_package
-                self.assertEqual(packaging.main(), 0)
+                fail_move = True
+                rename = Path.rename
+
+                def move(source, target):
+                    if windows and target.exists():
+                        raise FileExistsError(17, "Cannot create a file when that file already exists",
+                                              str(target), 183)
+                    if fail_move and target.name == source.name == candidate.name:
+                        raise PermissionError("staged move failed")
+                    return rename(source, target)
+
+                with mock.patch.object(Path, "rename", move):
+                    with self.assertRaisesRegex(PermissionError, "staged move failed"):
+                        packaging.main()
+                    self.assertEqual(previous.read_bytes(), b'previous')
+                    self.assertEqual(notes.read_text(encoding="utf-8"), 'previous delivery')
+                    self.assertEqual(other_image.read_bytes(), b'other board')
+                    self.assertEqual(list(history.iterdir()), [])
+                    self.assertFalse((previous.parent / ota).exists())
+                    fail_move = False
+                    self.assertEqual(packaging.main(), 0)
+                self.assertFalse(list((root / ".local").glob("2.0.0-candidate-*")))
                 ota_bytes = b'different bytes for the same build'
                 with self.assertRaisesRegex(ValueError, 'identity already exists'):
                     packaging.main()

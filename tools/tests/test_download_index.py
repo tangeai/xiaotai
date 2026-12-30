@@ -93,6 +93,25 @@ class DownloadIndexTests(unittest.TestCase):
         validate_release_notes(data["body"])
         return validate_release(data["tag_name"], data, self.boards)
 
+    def test_publisher_uses_utf8_with_gbk_default(self):
+        notes = "发布说明 🚀"
+        payload = notes.encode("utf-8")
+
+        def command(args, *, cwd, encoding="gbk", input=None, **kwargs):
+            if input is not None:
+                self.assertEqual(input.encode(encoding), payload)
+                self.assertIn("中文标题", args)
+            return payload.decode(encoding)
+
+        with patch.object(subprocess, "check_output", side_effect=command) as output:
+            with self.subTest(operation="release"):
+                self.assertEqual(publish_release.run(ROOT, "gh", "release", "view"), notes)
+            with self.subTest(operation="indexes"):
+                self.assertEqual(publish_release.pages_at(ROOT, "main"), (notes,) * len(INDEX_PATHS))
+            with self.subTest(operation="body"):
+                self.assertEqual(publish_release.create_pr(ROOT, "branch", "中文标题", notes), notes)
+                self.assertEqual(output.call_args.kwargs["input"], notes)
+
     def test_repository_indexes_agree(self):
         chinese, english = (
             read_page((ROOT / path).read_text(encoding="utf-8"), self.boards)
