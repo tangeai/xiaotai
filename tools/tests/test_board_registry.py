@@ -639,6 +639,30 @@ class BoardContractTest(unittest.TestCase):
             next(iter(data[name].values()))["typo"] = 42
             self.assertFalse(validator.is_valid(data))
 
+    def test_video_decoder_catalog(self):
+        data = json.loads((self.schema / "chips.json").read_text())
+        decoders = data.get("video_decoders", {})
+        self.assertEqual(decoders, {
+            "esp-idf/esp32s31": ["mjpeg"],
+            "esp-idf/esp32p4": ["mjpeg"],
+            "linux/rv1106": ["mjpeg"],
+        })
+        registered = {f"{b.data['platform']}/{b.data['target']}" for b in load_boards(self.root)}
+        self.assertFalse(set(decoders) - registered)
+
+    def test_video_decoder_schema(self):
+        validator = self.validator("chips")
+        data = json.loads((self.schema / "chips.json").read_text())
+        data.pop("video_decoders", None)
+        validator.validate(data)
+        key = "esp-idf/esp32s31"
+        for codecs in ([], ["mjpeg"]):
+            validator.validate(dict(data, video_decoders={key: codecs}))
+        for invalid in ([], {"esp32s31": []}, {key + "\n": []}, {key + "/extra": []},
+                        {key: "mjpeg"}, {key: ["h264"]}, {key: ["mjpeg", "mjpeg"]}):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(validator.is_valid(dict(data, video_decoders=invalid)))
+
     def test_indexed_straps_are_exact(self):
         validator = self.validator("chips")
         data = json.loads((self.schema / "chips.json").read_text())

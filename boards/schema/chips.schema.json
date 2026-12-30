@@ -81,6 +81,12 @@
         }
       }
     },
+    "video_decoders": {
+      "description": "Supported downlink video codecs by registered platform/target. A missing entry or an empty array means no downlink video decoding.",
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*(?![\\s\\S])"},
+      "additionalProperties": {"type": "array", "uniqueItems": true, "items": {"type": "string", "enum": ["mjpeg"]}}
+    },
     "chips": {
       "type": "object",
       "minProperties": 1,
