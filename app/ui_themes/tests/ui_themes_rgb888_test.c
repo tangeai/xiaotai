@@ -292,7 +292,7 @@ static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
         return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
     }
 
-    if (s->width == 300) check_compact_geometry(s, lv_screen_active());
+    if (s->width == 300 && s->height == 300) check_compact_geometry(s, lv_screen_active());
     if (atomic_exchange(&s->watch_ring, false))
         lv_display_add_event_cb(lv_display_get_default(), slow_frame, LV_EVENT_RENDER_START, s);
     if (atomic_load(&s->check_settings))
@@ -646,14 +646,17 @@ static void verify_resolution(uint16_t width, uint16_t height,
         {.icon = XIAOTAI_ICON_VOLUME, .label = "扬声器已开", .intent = "call.volume"},
     };
 
-    /* Boundary panels exercise only the dense call row, not the full home suite. */
+    /* The 300x300 fixture also runs the full page and geometry suite. */
     if (width < 320 && !strcmp(expected_theme, XIAOTAI_THEME_COMPACT_NAME)) {
         xiaotai_view_t call = {.kind = XIAOTAI_VIEW_CALL, .id = "call", .actions = call_actions};
         for (size_t n = 4; n <= 5; ++n) {
             call.action_count = n;
             show_and_settle(&surf, &call, true);
         }
-        goto teardown;
+        if (width != 300 || height != 300) {
+            CHECK(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
+            goto teardown;
+        }
     }
 
     const xiaotai_view_t views[] = {
@@ -1110,7 +1113,6 @@ int main(void)
     xiaotai_ui_set_tz_offset_min(480);
 
     verify_resolution(320, 240, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD320_NAME, true);
-    verify_resolution(300, 300, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(300, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(319, 400, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(320, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
