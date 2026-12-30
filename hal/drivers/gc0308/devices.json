@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "gc0308": {
+      "role": "camera",
+      "models": ["GC0308"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": [],
+      "optional_parameters": [],
+      "capabilities": ["qvga_yuyv", "standby"],
+      "sdk_components": [],
+      "targets": ["esp32s3", "esp32s31", "host"]
+    }
+  }
+}
