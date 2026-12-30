@@ -16,6 +16,7 @@ if(ESP_PLATFORM)
              "${dir}/st7701/st7701.c" "${dir}/../adapters/display_st7701.c"
              "${dir}/ft6336/ft6336.c"
              "${dir}/ov5647/ov5647.c"
+             "${dir}/cst820/cst820.c"
              "${dir}/axp2101/axp2101.c"
              "${dir}/ili9341/ili9341.c"
              "${dir}/ili9342c/ili9342c.c"
@@ -50,6 +51,8 @@ if(XIAOTAI_HOST_TESTS)
                       INCLUDE_ONLY xiaotai_port LINK pthread)
     xiaotai_host_test(hal_xl9555 SOURCES xl9555/tests/contract.c xl9555/xl9555.c INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_ch422g SOURCES ch422g/tests/contract.c ch422g/ch422g.c LINK xiaotai_port)
+    xiaotai_host_test(hal_cst820 SOURCES cst820/tests/contract.c cst820/cst820.c
+                      INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_ili9342c SOURCES ili9342c/tests/contract.c ili9342c/ili9342c.c
                       INCLUDE_ONLY xiaotai_port LINK pthread)
     xiaotai_host_test(hal_axp2101 SOURCES axp2101/tests/contract.c axp2101/axp2101.c LINK xiaotai_port)

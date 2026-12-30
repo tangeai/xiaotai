@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "cst820": {
+      "role": "touch",
+      "models": ["CST820", "CST816S", "CST816D", "CST816T"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address", "width", "height"],
+      "optional_parameters": ["auto_sleep", "reset"],
+      "capabilities": ["single_point", "poll", "sleep", "wake"],
+      "sdk_components": [],
+      "targets": ["esp32c6", "host"]
+    }
+  }
+}
