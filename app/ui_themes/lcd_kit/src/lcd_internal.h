@@ -102,6 +102,7 @@ struct lcd_state {
     lcd_layer_t layers[3];
     lcd_move_t moves[LCD_MOVES];
     char page_id[32];
+    char caption_text[XIAOTAI_VIEW_TEXT_MAX]; /* Per-display scratch; labels copy the text. */
     uint32_t moved_ms;          /* the last step of something moving, 0: nothing moved then */
     bool template_toast, video_bound, asleep, slow;
 };
