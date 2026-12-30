@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/desk_console.h"
+#include "desk_console_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #define HANDLED_WAIT_MS 2000U
 
 static xiaotai_signal_t s_done;
+static bool s_done_ready;
 static xiaotai_desk_console_write_fn s_write;
 static void *s_write_ctx;
 /* What the desk said and the bridge sent since the last command, for the
@@ -134,9 +136,12 @@ static void done(void *ctx)
 
 xiaotai_err_t xiaotai_desk_console_init(xiaotai_desk_console_write_fn write, void *ctx)
 {
+    xiaotai_err_t err = xiaotai_signal_init(&s_done);
+    if (err != XIAOTAI_OK) return err;
+    s_done_ready = true;
     s_write = write;
     s_write_ctx = ctx;
-    return xiaotai_signal_init(&s_done);
+    return XIAOTAI_OK;
 }
 
 void xiaotai_desk_console_say(const char *text, void *ctx)
@@ -313,7 +318,23 @@ static void handled_so_far(void)
 
 /* ------------------------------------------------------- the API self-test */
 
-static xiaotai_desk_console_api_t s_api = {.version = "3.0.0-dev", .chip = "host", .board = "virtual"};
+#define DESK_API_DEFAULTS {.version = "3.0.0-dev", .chip = "host", .board = "virtual"}
+static xiaotai_desk_console_api_t s_api = DESK_API_DEFAULTS;
+
+void xiaotai_desk_console_deinit(void)
+{
+    if (s_done_ready) xiaotai_signal_deinit(&s_done);
+    s_done_ready = false;
+    s_write = NULL;
+    s_write_ctx = NULL;
+    s_heard[0] = '\0';
+    s_bridge_base = (xiaotai_bridge_stats_t){0};
+    if (s_diag) xiaotai_at_diag_reset();
+    s_diag = false;
+    s_diag_needs = s_diag_present = 0;
+    s_contacts = (xiaotai_desk_ui_contacts_t){0};
+    s_api = (xiaotai_desk_console_api_t)DESK_API_DEFAULTS;
+}
 
 void xiaotai_desk_console_api_config(const xiaotai_desk_console_api_t *config)
 {

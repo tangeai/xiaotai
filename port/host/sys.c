@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: MIT
 /* xiaotai/port/sys.h on the host. */
+#if defined(_WIN32) && !defined(_CRT_RAND_S)
+#ifdef _INC_STDLIB
+/* The sample force-includes the MinGW compatibility header, which already
+ * included stdlib.h without its opt-in rand_s declaration. */
+_SECIMP errno_t __cdecl rand_s(unsigned int *value);
+#else
+#define _CRT_RAND_S
+#endif
+#endif
 #include "xiaotai/port/sys.h"
 
 #include <stdatomic.h>
@@ -38,11 +47,18 @@ void xiaotai_firmware(xiaotai_firmware_t *info)
 
 uint32_t xiaotai_random(void)
 {
+#ifdef _WIN32
+    unsigned int value;
+    /* This interface cannot report a failed OS random source. */
+    if (rand_s(&value) != 0) abort();
+    return value;
+#else
     uint32_t value = 0;
     FILE *source = fopen("/dev/urandom", "rb");
     if (!source || fread(&value, sizeof(value), 1, source) != 1) value = (uint32_t)rand();
     if (source) fclose(source);
     return value;
+#endif
 }
 
 void xiaotai_restart(void)

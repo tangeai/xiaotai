@@ -11,13 +11,19 @@
 _Static_assert(XIAOTAI_PRODUCT_NEEDS == XIAOTAI_PRODUCT_NEEDS_MASK, "generated needs disagree with xiaotai/needs.h");
 
 #ifdef _WIN32
-__declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned code_page);
+#include <stdio.h>
+#include <windows.h>
 #endif
 
 int main(void)
 {
 #ifdef _WIN32
-    SetConsoleOutputCP(65001);
+    /* Code pages belong to the shared console, even when stdio is piped. */
+    DWORD mode;
+    const UINT input = GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) ? GetConsoleCP() : 0;
+    const UINT output = GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode) ? GetConsoleOutputCP() : 0;
+    const BOOL restore_input = input && input != CP_UTF8 && SetConsoleCP(CP_UTF8);
+    const BOOL restore_output = output && output != CP_UTF8 && SetConsoleOutputCP(CP_UTF8);
 #endif
     const xiaotai_app_info_t info = {
         .heading = "小钛 3.0 命令行样例",
@@ -32,5 +38,13 @@ int main(void)
         .build = XIAOTAI_FIRMWARE_BUILD,
         .needs = XIAOTAI_PRODUCT_NEEDS_MASK,
     };
-    return xiaotai_app_run_console(&info);
+    const int result = xiaotai_app_run_console(&info);
+#ifdef _WIN32
+    if (restore_output) {
+        fflush(stdout);
+        SetConsoleOutputCP(output);
+    }
+    if (restore_input) SetConsoleCP(input);
+#endif
+    return result;
 }

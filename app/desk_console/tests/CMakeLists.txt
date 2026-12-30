@@ -44,4 +44,7 @@ if(TEST live_console_at)
 endif()
 
 # The desktop application through its public entry, one process per case.
-xiaotai_host_test(desk_app SOURCES desk_app_test.c LINK xiaotai_desk_app xiaotai_port TIMEOUT 30)
+xiaotai_host_test(desk_app SOURCES desk_app_test.c LINK xiaotai_desk_app xiaotai_port
+                  INCLUDE_ONLY xiaotai_desk_console xiaotai_at TIMEOUT 30)
+target_link_options(desk_app PRIVATE LINKER:--wrap=xiaotai_desk_console_init
+                    LINKER:--wrap=xiaotai_signal_init LINKER:--wrap=xiaotai_signal_deinit)

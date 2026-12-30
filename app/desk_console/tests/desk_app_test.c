@@ -11,8 +11,46 @@
 #include <unistd.h>
 
 #include "xiaotai/app_start.h"
+#include "xiaotai/at_diag.h"
+#include "xiaotai/desk_console.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/needs.h"
+#include "xiaotai/port/os.h"
+
+/* Track only the console's signal, not the framework's own signals. */
+static enum { NORMAL, FAIL_INIT, FULL_DIAG } s_case;
+static _Thread_local bool s_in_init;
+static _Thread_local xiaotai_signal_t *s_signal;
+static unsigned s_deinits;
+
+xiaotai_err_t __real_xiaotai_desk_console_init(xiaotai_desk_console_write_fn write, void *ctx);
+xiaotai_err_t __wrap_xiaotai_desk_console_init(xiaotai_desk_console_write_fn write, void *ctx)
+{
+    s_in_init = true;
+    xiaotai_err_t err = __real_xiaotai_desk_console_init(write, ctx);
+    s_in_init = false;
+    return err;
+}
+
+xiaotai_err_t __real_xiaotai_signal_init(xiaotai_signal_t *signal);
+xiaotai_err_t __wrap_xiaotai_signal_init(xiaotai_signal_t *signal)
+{
+    if (s_in_init) {
+        s_signal = signal;
+        if (s_case == FAIL_INIT) return XIAOTAI_FAIL;
+    }
+    return __real_xiaotai_signal_init(signal);
+}
+
+void __real_xiaotai_signal_deinit(xiaotai_signal_t *signal);
+void __wrap_xiaotai_signal_deinit(xiaotai_signal_t *signal)
+{
+    if (signal == s_signal) {
+        assert(!xiaotai_framework_active());
+        ++s_deinits;
+    }
+    __real_xiaotai_signal_deinit(signal);
+}
 
 static const xiaotai_app_info_t k_info = {
     .heading = "桌面测试", .product = "companion", .tier = "T1", .interaction = "touch-full", .board = "desk-test",
@@ -33,8 +71,19 @@ static int run(const xiaotai_app_info_t *info, const char *input)
     if (child == 0) {
         assert(dup2(in[0], STDIN_FILENO) >= 0 && dup2(out[1], STDOUT_FILENO) >= 0);
         close(in[0]), close(in[1]), close(out[0]), close(out[1]);
+        if (s_case == FULL_DIAG) {
+            for (unsigned i = 0; i < XIAOTAI_AT_DIAG_STAGES; ++i) {
+                char name[16];
+                snprintf(name, sizeof name, "stage%u", i);
+                assert(xiaotai_at_diag_mem_stage(name, 1) == XIAOTAI_OK);
+            }
+        }
         const int code = xiaotai_app_run_console(info);
         assert(!xiaotai_framework_active()); /* nothing keeps running behind the caller */
+        if (info == &k_info) {
+            assert(s_signal && s_deinits == (s_case == FAIL_INIT ? 0U : 1U));
+            assert(!xiaotai_desk_console_run("AT+STATUS"));
+        }
         exit(code);
     }
     close(in[0]), close(out[1]);
@@ -60,6 +109,11 @@ static unsigned times(const char *text)
 
 int main(void)
 {
+    s_case = FAIL_INIT;
+    assert(run(&k_info, "") == 1 && !strcmp(s_out, "启动失败\n"));
+    s_case = FULL_DIAG;
+    assert(run(&k_info, "") == 1 && !strcmp(s_out, "启动失败：诊断控制台\n"));
+    s_case = NORMAL;
     /* The opening lines carry what the start-up project handed over. */
     assert(run(&k_info, "ai\nnope\nAT+VERSION\nquit\nstatus\n") == 0);
     assert(strstr(s_out, "manifest: product companion on board desk-test, tier T1, needs 0x0000001D\n"));
