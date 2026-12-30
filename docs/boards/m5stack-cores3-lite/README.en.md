@@ -1,18 +1,24 @@
 # M5Stack CoreS3-Lite
 
-[ESP32 and BK7258 serial commands](../../development/SERIAL_COMMANDS.en.md)
+[3.0 AT commands and USB backup](AT.md) · [ESP32 and BK7258 serial commands](../../development/SERIAL_COMMANDS.en.md)
 
 [Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#m5stack-cores3-lite)
 
 [中文](README.md) · [English](README.en.md)
 
-Board ID: `m5stack-cores3-lite`. See [Downloads](../../downloads.en.md#m5stack-cores3-lite) for the supported ILI9342C firmware. Short-phrase recognition, AI interruption, and double-talk still need regression testing; see [Validation status and limitations](#validation-status-and-limitations).
+Board ID: `m5stack-cores3-lite`. For the 3.0 candidate see [v3.0.0-rc.3](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.3). The stable download is separate.
+
+Short-phrase recognition, AI interruption and double-talk still need regression testing. See [Validation status and limitations](#validation-status-and-limitations).
 
 ## Flashing
 
 ### Confirm the board
 
 This project supports **CoreS3-Lite K128-Lite / ILI9342C** only. The download page provides one complete image; there is no display choice or build configuration for other panels.
+
+USB `0x303a:0x1001` is not a unique board ID. Match the label and unplug/reconnect to identify the port.
+Check Quad PSRAM and AW9523, not the LCKFB S3 with Octal PSRAM and PCA9557.
+FT6336U uses the FT5x06 driver family in the board manifest. [Back up NVS before flashing](AT.md#usb).
 
 ### Flash with the browser
 
@@ -21,10 +27,9 @@ Connect the Type-C port with a USB data cable. Hold the bottom reset button for 
 The full image overwrites saved Wi-Fi credentials, device binding and service-discovery settings in NVS. After flashing, configure Wi-Fi and bind the device again.
 
 1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Under **芯片平台** (chip platform), select **乐鑫 Espressif（ESP32 系列）**. Click **连接设备** (connect device) and select the board’s serial port in the browser prompt. Check that the tool detects ESP32-S3.
-2. Under **小钛固件** (published firmware), choose **M5Stack开发板 · ESP32-S3(CoreS3-Lite)** under **开发板** (board), then choose the **固件版本** (version) entry labeled `xiaotai` that matches the release on the downloads page.
-   If you already have the BIN, choose **本地 BIN** (local BIN) and open the [release file](../../downloads.en.md#m5stack-cores3-lite) named `v<release-version>_m5stack-cores3-lite_ili9342c_merged.bin`.
+2. For 3.0 choose **本地 BIN** (local BIN) and open `v3.0.0-rc.3_m5stack-cores3-lite_merged.bin` from the candidate release, not the 2.x file with a panel suffix.
 3. Confirm the complete image starts at `0x0` and click **开始烧录** (start flashing). Keep the board connected until **烧录过程** (flash log) reports completion.
-4. After reboot, open **串口日志** (serial log) at 115200 baud. Look for project name `m5stack_cores3_lite_xiaotai` and compare the reported firmware version with the embedded version in the release notes.
+4. At 115200 baud check `xiaotai_app`, then use `AT+VERSION` to verify board ID and embedded version. The project name alone is shared.
 
 ![XiaoTai Web Flasher with m5stack-cores3-lite selected](../../images/flashing/xiaotai-m5stack-cores3-lite.png)
 
@@ -176,7 +181,9 @@ Shared S3 regressions cover existing sessions, audio, playback tails, and UI. Co
 
 Keep PSRAM initialization and memory testing enabled rather than ignoring errors.
 
-For a dark screen, check C/E variant, PMIC backlight, and LCD reset before SPI; do not use LCKFB backlight GPIO42. For misplaced text or partial-screen output, check `cores3_display` startup logs for `native=320x240 UI=320x240 swap_xy=0 mirror=1/1` and match the physical panel.
+For a dark screen, check the C/E panel variant, PMIC backlight and LCD reset, then check the SPI bus. Do not use the Lichuang board's `GPIO42` backlight setting.
+
+For partial output check `AT+UI` (320×240) and `AT+UI PERF` (refresh and errors), then inspect the physical display and test touch input.
 
 For touch, check I²C0 SDA12/SCL11 and address 0x38; native landscape coordinates are not swapped. For camera initialization, check GC0308 PID, external clock, and AW9523/AXP power; do not silently substitute another model.
 
@@ -193,9 +200,22 @@ This board has hardware-use records. The current version is on [Downloads](../..
 See [Release records (Chinese)](FREEZE.md) for features/fixes and [Validation (Chinese)](../../../boards/m5stack/cores3-lite/VALIDATION.md) for build identity, scope, and historical logs.
 
 - Capture, AI interruption, and double-talk need ongoing testing. Unstable recognition of the short Chinese phrase “好的” and possible loss of initial speech remain unresolved.
-- This version does not offer experimental recording export to TF cards. For serial diagnostics on 3.0, use `status`. Both `voice-diag` and `face-animation` are available only on 2.x firmware. Version 3.0 does not register the underlying wake-monitor handler required by `voice-diag`.
+- This version does not offer experimental recording export to TF cards. For serial diagnostics on 3.0, use `AT+STATUS`. Both `voice-diag` and `face-animation` are available only on 2.x firmware. Version 3.0 does not register the underlying wake-monitor handler required by `voice-diag`.
 - AEC and UI processing headroom during playback remains tight. Weak networks, repeated switching, and long runs need continued regression. See [Audio performance review (Chinese)](AUDIO_PERFORMANCE_REVIEW.md).
 - SD card, IMU, magnetometer, proximity sensor, and RTC are not integrated into XiaoTai features.
+
+## 3.0 OTA
+
+First install the full USB image at `0x0`. OTA writes an application to the inactive slot and boots it on restart.
+With rollback enabled, a pending image needs successful startup and a known binding and network selection.
+
+Bound devices with a saved, launcher or imported network wait for profile acceptance.
+Unbound devices or those with no boot network wait until at least 10 seconds of uptime.
+Startup failure requests rollback. Slot switching and power loss still need hardware tests.
+
+## 2.x reference only
+
+For 3.0 use [AT commands](AT.md) instead of the legacy procedures below.
 
 ## Serial time-server configuration
 

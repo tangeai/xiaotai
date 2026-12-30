@@ -1,5 +1,7 @@
 # ESP32 与 BK7258 串口命令
 
+CoreS3-Lite 3.0 先发 `AT+HELP`，无需等待旧版提示符。见 [3.0 AT 速查](../boards/m5stack-cores3-lite/AT.md)。
+
 [中文](SERIAL_COMMANDS.md) · [English](SERIAL_COMMANDS.en.md)
 
 从 v1.2.0-beta.3 起，两款 ESP32-S3、微雪 ESP32-P4 与两款 BK7258 使用下表的通用维护命令。旧固件请以本机帮助为准。
