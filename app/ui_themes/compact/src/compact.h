@@ -81,6 +81,7 @@ struct cp_layer {
 
 struct cp_state {
     const xiaotai_ui_host_t *host;
+    char caption_text[XIAOTAI_VIEW_TEXT_MAX]; /* Per display; LVGL copies the formatted text. */
     lv_obj_t *root;
     cp_layer_t *layer[3];
     int32_t width, height;

@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "compact.h"
+#include "../../internal/lcd_caption_format.h"
 #include "xiaotai/port/mem.h"
 
 /* Where an action goes. Pages: the back arrow and icons in the header, the
@@ -251,7 +252,11 @@ static void bottom_row(cp_layer_t *l, const xiaotai_view_t *v, bool talk)
     }
     if (!corners && !rounds) return;
     l->footer = cp_obj(l->root, NULL);
-    lv_obj_set_size(l->footer, s->width - 2 * cp_px(s, 26), LV_SIZE_CONTENT);
+    /* Four call labels are wider than their circles. Reserve the outer
+     * margins for them instead of letting flex distribute a negative gap. */
+    const bool dense_call = v->kind == XIAOTAI_VIEW_CALL && rounds >= 4;
+    const int32_t width = s->width - 2 * cp_px(s, dense_call ? 4 : 26);
+    lv_obj_set_size(l->footer, width, LV_SIZE_CONTENT);
     lv_obj_align(l->footer, LV_ALIGN_BOTTOM_MID, 0, -cp_px(s, 14));
     lv_obj_set_flex_flow(l->footer, LV_FLEX_FLOW_ROW);
     /* Two icons go to the corners, one to the right; worded buttons spread out. */
@@ -421,7 +426,12 @@ static void caption_update(cp_layer_t *l, const xiaotai_view_t *v)
     /* A long sentence is read from its beginning, a page at a time at the
      * pace of the voice (xiaotai/theme_lcd_caption.h; the theme's tick turns
      * them): its time, when the view says it, shared out among its pages. */
-    xiaotai_theme_lcd_caption_set(&l->caption, l->text, v->text, lv_obj_get_style_width(l->note, 0),
+    const char *text = v->text;
+    if (talk && text) {
+        lcd_format_caption(s->caption_text, sizeof s->caption_text, text, font);
+        text = s->caption_text;
+    }
+    xiaotai_theme_lcd_caption_set(&l->caption, l->text, text, lv_obj_get_style_width(l->note, 0),
                                   lv_obj_get_style_height(l->note, 0),
                                   talk || l->figure ? XIAOTAI_THEME_LCD_CAPTION_MIDDLE : XIAOTAI_THEME_LCD_CAPTION_TOP,
                                   words ? v->duration_ms : 0U);
