@@ -338,6 +338,7 @@ static void channels(void)
 #include "es7210_adc.h"
 #include "esp_codec_dev_defaults.h"
 static unsigned deletes, stops, mutes, gains;
+static const audio_codec_if_t *stop_fault, *last_deleted;
 static int fail_stop, fail_delete, fail_mute, fail_gain, fail_reg, fail_fs, fail_enable;
 static bool muted, corrupt;
 static float db;
@@ -372,8 +373,9 @@ static int mute(const audio_codec_if_t *h, bool value)
 static int enable(const audio_codec_if_t *h, bool value)
 {
     assert(h && tx.info.is_enabled && !rx.info.is_enabled);
-    if (!value) ++stops;
-    return value ? fail_enable : fail_stop;
+    if (value) return fail_enable;
+    ++stops;
+    return !stop_fault || h == stop_fault ? fail_stop : 0;
 }
 static int set_fs(const audio_codec_if_t *h, esp_codec_dev_sample_info_t *fs)
 {
@@ -416,6 +418,7 @@ const audio_codec_if_t *aw88298_codec_new(aw88298_codec_cfg_t *cfg)
 int audio_codec_delete_codec_if(const audio_codec_if_t *h)
 {
     assert(h == &mic || h == &dac);
+    last_deleted = h;
     ++deletes;
     return fail_delete;
 }
@@ -483,19 +486,43 @@ static void devices(void)
     assert(!p->status(out, &st) && st.rx_overruns == 1 && st.tx_underruns == 1);
     assert(delays == 1 && tx.enables == clocks);
     assert(!io->close(in, 1));
+    unsigned base = deletes;
 #ifdef CONFIG_CODEC_AW88298_SUPPORT
+    unsigned stopped = stops;
+    fail_delete = ESP_CODEC_DEV_NO_MEM; /* The earlier mute error wins. */
     assert(io->close(out, 1) == XIAOTAI_FAIL && tx.info.is_enabled);
-    fail_mute = 0;
+    assert(stops == stopped + 1 && deletes == base + 1 && last_deleted == &mic);
+    fail_mute = fail_delete = 0;
 #endif
     fail_stop = ESP_CODEC_DEV_WRITE_FAIL;
     assert(io->close(out, 1) == XIAOTAI_FAIL && tx.info.is_enabled);
     fail_stop = 0;
     fail_delete = ESP_CODEC_DEV_WRITE_FAIL;
-    unsigned base = deletes;
-    assert(io->close(out, 1) == XIAOTAI_FAIL && tx.info.is_enabled && deletes == base + 1);
+    unsigned total = base + ((c.external & AMP) ? 2U : 1U);
+    assert(io->close(out, 1) == XIAOTAI_FAIL && tx.info.is_enabled && deletes == total);
     fail_delete = 0;
-    assert(!io->close(out, 1) && deletes == base + ((c.external & AMP) ? 2U : 1U));
+    assert(!io->close(out, 1) && deletes == total && !rx.live && !tx.live);
 }
+#ifdef CONFIG_CODEC_AW88298_SUPPORT
+static void partial_teardown(void)
+{
+    unsigned base = deletes;
+    assert(!start() && !io->close(in, 1));
+    stop_fault = &mic;
+    fail_stop = ESP_CODEC_DEV_WRITE_FAIL;
+    assert(io->close(out, 1) == XIAOTAI_FAIL && tx.info.is_enabled);
+    assert(deletes == base + 1 && last_deleted == &dac);
+    fail_stop = 0;
+    stop_fault = NULL;
+    assert(!io->close(out, 1) && deletes == base + 2 && last_deleted == &mic);
+
+    fail_mute = ESP_CODEC_DEV_WRITE_FAIL;
+    assert(start() == XIAOTAI_FAIL);
+    unsigned before = mutes, stopped = stops;
+    assert(!io->close(out, 1) && !rx.live && !tx.live);
+    assert(mutes == before && stops == stopped && deletes == base + 3 && last_deleted == &dac);
+}
+#endif
 #endif
 
 int main(void)
@@ -520,6 +547,9 @@ int main(void)
 #endif
 #ifdef CONFIG_CODEC_ES7210_SUPPORT
     devices();
+#ifdef CONFIG_CODEC_AW88298_SUPPORT
+    partial_teardown();
+#endif
 #else
     assert(!(cap->features & (ADC | XIAOTAI_PCM_TDM4)));
     assert(p->open_duplex(&c, &out, &align) == XIAOTAI_ERR_NOT_SUPPORTED);
