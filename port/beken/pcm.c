@@ -148,6 +148,7 @@ static void pcm_capture_worker(void *arg)
 {
     struct xiaotai_stream *s = arg;
     unsigned failures = 0U, attempts = 0U;
+    uint32_t dropped_bytes = 0U;
     s->reader = xTaskGetCurrentTaskHandle();
     while (!atomic_load(&s->closing)) {
         uint32_t idx = 0U;
@@ -165,13 +166,18 @@ static void pcm_capture_worker(void *arg)
             continue;
         }
         failures = attempts = 0U;
-        if (!have_slot) continue; /* Drop newest and preserve queued/loaned frames. */
+        if (!have_slot) {
+            dropped_bytes += (uint32_t)n;
+            continue; /* Drop newest and preserve queued/loaned frames. */
+        }
         s->slots[idx].bytes = (uint32_t)n <= s->frame_bytes ? (uint32_t)n : s->frame_bytes;
         s->slots[idx].timestamp_us = (uint64_t)xiaotai_time_us();
         if (!xiaotai_queue_send(&s->ready_slots, &idx, 0U)) {
+            dropped_bytes += s->slots[idx].bytes;
             (void)xiaotai_queue_send(&s->free_slots, &idx, 0U);
         }
     }
+    BK_LOGI("bk_pcm", "capture queue dropped_bytes=%lu\n", (unsigned long)dropped_bytes);
     /* destroy calls close, which can itself wait indefinitely for the SDK
      * writer task. Never put that wait on the caller's close path. */
     (void)audio_record_destroy(s->record);
