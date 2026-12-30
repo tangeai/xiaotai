@@ -638,7 +638,9 @@ class UiRoutingTests(unittest.TestCase):
         # A missing bool is off in the target project, unlike the host replay.
         small = REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"
         p4_43c = REPO / "boards/waveshare/esp32p4-touch-lcd-43c/board.json"
-        for board, animated in ((MOSAICO_BOARD, True), (P4_BOARD, True), (p4_43c, True), (small, False)):
+        cores3 = REPO / "boards/m5stack/cores3-lite/board.json"
+        for board, animated in ((MOSAICO_BOARD, True), (P4_BOARD, True), (p4_43c, True),
+                                (SZPI_BOARD, True), (cores3, True), (small, False)):
             with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
                 _, project = stage(board, P4_PRODUCT, Path(tmp) / "out", None)
                 defaults = (project / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines()
