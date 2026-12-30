@@ -21,7 +21,7 @@
 | `test_screen_event_lifetime.py` | 静态查 `starter_product` 仅在 LVGL 初始化时注册一次全屏回调，重绘只清子项 | [状态屏测试](../../../app/status_panel/tests/live_screen_test.c)走输入与绘制，不是同一对象树。旧注册语句检查可退役，换页后单击不重复触发需另核 |
 | `test_audio_resampler.sh` | C 链接 `starter_media_common`，16→8 kHz 查直流、正负交替输入抑制、拆块与整块一致 | [媒体测试](../../../core/media/tests/media_test.c)查直流和桥接后 6 kHz 衰减；奈奎斯特输入及分块逐样本比对待迁至 [down2](../../../core/media/src/resample.c) |
 | `test_camera_sensor_policy.sh` | C 编译旧 `starter_media_camera_policy.h`，收 GC0308、GC2145，拒 OV2640 | [DVP 驱动](../../../hal/drivers/camera/esp-idf/camera_dvp.c)传入板表的两个 PID，[芯片端口](../../../port/common/camera_dvp.c)校验实际标识。[原厂桩测试](../../../port/esp-idf/tests/camera_dvp_idf_test.c)覆盖主选、备选和不匹配 |
-| `test_jpeg_collector.sh` | C 编译旧 `starter_media` 内的收集器和测试，查分块、空结束回调不丢帧、越界拒绝 | [软件 JPEG](../../../port/esp-idf/codec_jpeg.c)整帧编码并检查返回长度。旧回调约定可退役，空输出及超容量仍须按新接口验证 |
+| `test_jpeg_collector.sh` | C 编译旧 `starter_media` 内的收集器和测试，查分块、空结束回调不丢帧、越界拒绝 | [软件 JPEG](../../../port/esp-idf/codec_jpeg.c)改为整帧编码，不再接收分块结束回调。[长度回放](../../../port/esp-idf/tests/codec_jpeg_length_idf_test.c)验证编码器报成功时，恰好满容量可交付，零、负值及超容量均报错且交付零字节，下一帧仍能成功 |
 
 ## 旧工程构建：20 个策略脚本仍用
 
