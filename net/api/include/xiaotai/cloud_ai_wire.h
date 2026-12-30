@@ -160,6 +160,42 @@ xiaotai_err_t xiaotai_cloud_ai_start(const char *request_id, const char *device_
 xiaotai_err_t xiaotai_cloud_ai_submit(xiaotai_cloud_ai_packet *out);
 xiaotai_err_t xiaotai_cloud_ai_end(xiaotai_cloud_ai_packet *out);
 
+/* Zero initialization means no state. A present zero or false is significant. */
+typedef struct xiaotai_cloud_ai_sound {
+    bool has_volume;
+    uint8_t volume;
+    bool has_muted;
+    bool muted;
+} xiaotai_cloud_ai_sound;
+
+typedef enum {
+    XIAOTAI_CLOUD_AI_SOUND_NONE = 0, /* unrelated message */
+    XIAOTAI_CLOUD_AI_SOUND_VALID,
+    XIAOTAI_CLOUD_AI_SOUND_MISSING,
+    XIAOTAI_CLOUD_AI_SOUND_TYPE,
+    XIAOTAI_CLOUD_AI_SOUND_RANGE,
+    XIAOTAI_CLOUD_AI_SOUND_CONFLICT, /* ambiguous selectors, duplicates or extra arguments */
+} xiaotai_cloud_ai_sound_status;
+
+/* [any] Call while the read input is alive and unchanged. Only VALID sets
+ * an output field. Other statuses clear out. NULL arguments yield TYPE.
+ * A single ACTION selects set_volume/volume (absolute integer volume 0..100),
+ * set_mute (required boolean muted), mute (defaults to true) or unmute
+ * (false only). Accept direct params or one standard tool payload wrapper.
+ * Check product policy separately. Reject invalid sound arguments with
+ * -32602, preserving the original request id for the reply. */
+xiaotai_cloud_ai_sound_status xiaotai_cloud_ai_sound_args(const xiaotai_cloud_ai_message *request,
+                                                          xiaotai_cloud_ai_sound *out);
+
+/* [any] Same request, status, message and packet rules as tool_reply.
+ * Use zero only after successful execution, passing actual volume (0..100)
+ * and/or muted. Missing state or out-of-range volume yields INVALID_ARG.
+ * Any nonzero code (e.g. -32602 for parameters, -32012 for execution)
+ * ignores actual and emits only error with data.ok=false, never result. */
+xiaotai_err_t xiaotai_cloud_ai_sound_reply(const xiaotai_cloud_ai_message *request, int32_t error_code,
+                                           const char *status, const char *message,
+                                           const xiaotai_cloud_ai_sound *actual, xiaotai_cloud_ai_packet *out);
+
 /* [any] Reply only to METHOD with u.method.reply_required. status and message are
  * required. On success AUTO omits the channel, target_id and matched_name
  * are optional. On failure use error_code and ignore contact details. */
