@@ -270,7 +270,7 @@ static void verify(void *arg)
     sync_page();
     CHECK(page.timer_mode == XIAOTAI_TIMER_NONE && strstr(page.subtitle, "60"));
     CHECK(!action("companion.bind.replay") && action("companion.bind.cancel"));
-    CHECK(!strcmp(payload, "012345") && action("companion.bind.qr_toggle"));
+    CHECK(!strcmp(payload, "012345") && !action("companion.bind.qr_toggle"));
     main_key(1, 0);
     snap.binding.state = XIAOTAI_UI_BOUND;
     snap.online = true;
@@ -1123,7 +1123,7 @@ static int16_t timezone_minutes;
 void fixture_timezone(int16_t minutes) { timezone_minutes = minutes; }
 
 static void verify_brand(const xiaotai_product_policy_t *policy, const char *override,
-                         const char *name, const char *url)
+                         const char *name, const char *url, const char *expected_root)
 {
     xiaotai_application_t app;
     const xiaotai_application_t *apps[] = {&app};
@@ -1149,8 +1149,18 @@ static void verify_brand(const xiaotai_product_policy_t *policy, const char *ove
         CHECK(page.item_count && !strcmp(page.items[0].label, expected));
         assert(toggle);
         operate(toggle->intent, toggle->value);
-        snprintf(expected, sizeof expected, "%s/bind/004219", url);
+        snprintf(expected, sizeof expected, "%s/bind/qr/open?code=004219", expected_root);
         CHECK((page.flags & XIAOTAI_VIEW_QR) && !strcmp(payload, expected));
+        strcpy(snap.binding.code, "123456");
+        operate(NULL, 0);
+        snprintf(expected, sizeof expected, "%s/bind/qr/open?code=123456", expected_root);
+        CHECK((page.flags & XIAOTAI_VIEW_QR) && !strcmp(payload, expected));
+        static const char *const invalid[] = {"", "12345", "1234567", "12a456", "１２"};
+        for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
+            strcpy(snap.binding.code, invalid[i]);
+            operate(NULL, 0);
+            CHECK(!action("companion.bind.qr_toggle") && !(page.flags & XIAOTAI_VIEW_QR));
+        }
     } else {
         CHECK(!toggle && !(page.flags & XIAOTAI_VIEW_QR) && !strcmp(payload, "004219"));
     }
@@ -1181,12 +1191,31 @@ int main(void)
         .display_name = "Care", .bind_base_url = "https://care.example.org/"
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}};
-    verify_brand(&door, NULL, "智能门铃", "https://doorbell.example.org");
-    verify_brand(&door, "https://local.test/path/", "智能门铃", "https://local.test/path");
-    verify_brand(&companion, NULL, "小钛", "https://xiaotai.chat");
-    verify_brand(&empty, "", "小钛", "https://xiaotai.chat");
-    verify_brand(&invalid, NULL, "Care", NULL);
-    verify_brand(&door, "http://local.test", "智能门铃", NULL);
+    verify_brand(&door, NULL, "智能门铃", "https://doorbell.example.org", "https://doorbell.example.org");
+    verify_brand(&door, "https://local.test/path/", "智能门铃", "https://local.test/path", "https://local.test/path");
+    verify_brand(&companion, NULL, "小钛", "https://xiaotai.chat", "https://xiaotai.chat");
+    verify_brand(&empty, "", "小钛", NULL, NULL);
+    verify_brand(&door, "https://d.test/bind", "智能门铃", "https://d.test/bind", "https://d.test");
+    verify_brand(&door, "https://d.test/bind/", "智能门铃", "https://d.test/bind", "https://d.test");
+    verify_brand(&door, "https://d.test/bind/qr", "智能门铃", "https://d.test/bind/qr", "https://d.test");
+    verify_brand(&door, "https://d.test/bind/qr/open", "智能门铃", "https://d.test/bind/qr/open", "https://d.test");
+    verify_brand(&door, "https://d.test/bind/qr/open/", "智能门铃", "https://d.test/bind/qr/open", "https://d.test");
+    verify_brand(&door, "https://d.test/binding", "智能门铃", "https://d.test/binding", "https://d.test/binding");
+    verify_brand(&door, "https://d.test/bind-foo", "智能门铃", "https://d.test/bind-foo", "https://d.test/bind-foo");
+    verify_brand(&door, "https://d.test/bind/qr2", "智能门铃", "https://d.test/bind/qr2", "https://d.test/bind/qr2");
+    verify_brand(&door, "https://d.test/bind/qr/opening", "智能门铃", "https://d.test/bind/qr/opening", "https://d.test/bind/qr/opening");
+    verify_brand(&door, "https://d.test/app/bind", "智能门铃", "https://d.test/app/bind", "https://d.test/app");
+    verify_brand(&door, "https://d.test/app/bind/qr/open", "智能门铃", "https://d.test/app/bind/qr/open", "https://d.test/app");
+    verify_brand(&door, "https://bind", "智能门铃", "https://bind", "https://bind");
+    verify_brand(&door, "https://bind/", "智能门铃", "https://bind", "https://bind");
+    verify_brand(&door, "https://bind/qr", "智能门铃", "https://bind/qr", "https://bind");
+    verify_brand(&door, "https://bind/qr/open", "智能门铃", "https://bind/qr/open", "https://bind");
+    static const char limit[] = "https://care.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    verify_brand(&door, limit, "智能门铃", limit, limit);
+    verify_brand(&door, "https://care.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "智能门铃", NULL, NULL);
+    verify_brand(&door, "https://d.test//path", "智能门铃", NULL, NULL);
+    verify_brand(&invalid, NULL, "Care", NULL, NULL);
+    verify_brand(&door, "http://local.test", "智能门铃", NULL, NULL);
     assert(xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
         .bind_url = invalid.branding.bind_base_url}) == XIAOTAI_ERR_INVALID_SIZE);
     assert(xiaotai_companion_ui_app(&app) == XIAOTAI_OK);

@@ -14,19 +14,39 @@ typedef struct {
     uint8_t rows[BIND_QR_MAX_SIDE][(BIND_QR_MAX_SIDE + 7U) / 8U];
 } binding_qr_t;
 
+/* Keep any deployment prefix and replace only a complete endpoint suffix. */
+static size_t binding_root_length(const char *base, size_t n)
+{
+    /* On the single-label host "bind", /qr and /qr/open are short forms.
+     * Match the entire trimmed address so other deployment paths survive. */
+    if ((n == sizeof "https://bind/qr" - 1U && !memcmp(base, "https://bind/qr", n)) ||
+        (n == sizeof "https://bind/qr/open" - 1U && !memcmp(base, "https://bind/qr/open", n)))
+        return sizeof "https://bind" - 1U;
+
+    static const char *const paths[] = {"/bind", "/bind/qr", "/bind/qr/open"};
+    for (size_t i = 0; i < sizeof paths / sizeof *paths; ++i) {
+        const size_t len = strlen(paths[i]);
+        if (n > 8U + len && !memcmp(base + n - len, paths[i], len)) return n - len;
+    }
+    return n;
+}
+
 static size_t binding_url(char dst[BIND_QR_MAX_BYTES + 1U], const char *base, const char *code)
 {
-    const size_t suffix = sizeof "/bind/" - 1U;
+    static const char suffix[] = "/bind/qr/open?code=";
+    if (!code || strlen(code) != 6U || strspn(code, "0123456789") != 6U) return 0;
     if (!base || !*base) return 0;
     if (strncmp(base, "https://", 8) || !base[8] || base[8] == '/' || base[8] == ':') return 0;
     size_t n = strlen(base);
     while (n && base[n - 1] == '/') --n;
-    if (n > BIND_QR_MAX_BYTES - suffix - 6U) return 0;
+    n = binding_root_length(base, n);
+    if (n > BIND_QR_MAX_BYTES - (sizeof suffix - 1U) - 6U || base[n - 1] == '/') return 0;
     for (size_t i = 8; i < n; ++i)
-        if ((unsigned char)base[i] <= ' ' || base[i] == 127 || strchr("@?#\\", base[i])) return 0;
+        if ((base[i] == '/' && base[i - 1] == '/') ||
+            (unsigned char)base[i] <= ' ' || base[i] == 127 || strchr("@?#\\", base[i])) return 0;
     memcpy(dst, base, n);
-    memcpy(dst + n, "/bind/", suffix);
-    n += suffix;
+    memcpy(dst + n, suffix, sizeof suffix - 1U);
+    n += sizeof suffix - 1U;
     memcpy(dst + n, code, 6);
     dst[n + 6] = '\0';
     return n + 6;

@@ -144,16 +144,34 @@ static const char *display_name(void)
 static bool binding_base(const companion_ui_state_t *st, char *dst, size_t capacity)
 {
     const char *url = st->bind_url[0] ? st->bind_url : g_xiaotai_product_policy.branding.bind_base_url;
-    if (!url || !*url) url = COMPANION_BIND_URL_DEFAULT;
+    if (!url || !*url) return false;
     if (strncmp(url, "https://", 8) || !url[8] || url[8] == '/' || url[8] == ':') return false;
     size_t n = strlen(url);
     while (n && url[n - 1] == '/') --n;
     if (n >= capacity) return false;
     for (size_t i = 8; i < n; ++i)
-        if ((unsigned char)url[i] <= ' ' || url[i] == 127 || strchr("@?#\\", url[i])) return false;
+        if ((url[i] == '/' && url[i - 1] == '/') ||
+            (unsigned char)url[i] <= ' ' || url[i] == 127 || strchr("@?#\\", url[i])) return false;
     memcpy(dst, url, n);
     dst[n] = '\0';
     return true;
+}
+
+/* Keep any deployment prefix and replace only a complete endpoint suffix. */
+static size_t binding_root_length(const char *base, size_t n)
+{
+    /* On the single-label host "bind", /qr and /qr/open are short forms.
+     * Match the entire trimmed address so other deployment paths survive. */
+    if ((n == sizeof "https://bind/qr" - 1U && !memcmp(base, "https://bind/qr", n)) ||
+        (n == sizeof "https://bind/qr/open" - 1U && !memcmp(base, "https://bind/qr/open", n)))
+        return sizeof "https://bind" - 1U;
+
+    static const char *const paths[] = {"/bind", "/bind/qr", "/bind/qr/open"};
+    for (size_t i = 0; i < sizeof paths / sizeof *paths; ++i) {
+        const size_t len = strlen(paths[i]);
+        if (n > 8U + len && !memcmp(base + n - len, paths[i], len)) return n - len;
+    }
+    return n;
 }
 
 static void project_binding_code(companion_ui_state_t *st)
@@ -163,7 +181,8 @@ static void project_binding_code(companion_ui_state_t *st)
     static xiaotai_view_action_t actions[3];
     static char subtitle[96];
     static char open_line[128];
-    static char qr_payload[144];
+    static const char suffix[] = "/bind/qr/open?code=";
+    static char qr_payload[106U + 1U]; /* QR v5-L byte capacity plus NUL */
     memset(items, 0, sizeof items);
     memset(actions, 0, sizeof actions);
 
@@ -177,11 +196,14 @@ static void project_binding_code(companion_ui_state_t *st)
     else companion_copy(open_line, sizeof open_line, "请使用设备验证码绑定");
     const char *code = snap->binding.code;
     if (!memchr(code, '\0', sizeof snap->binding.code)) code = "";
-    const bool can_show = valid && *code && strspn(code, "0123456789") == strlen(code);
-    bool show = st->bind_show_qr && can_show;
+    const size_t root = valid ? binding_root_length(base_url, strlen(base_url)) : 0U;
+    const bool can_show = root > 8U && root + sizeof suffix + 6U <= sizeof qr_payload &&
+                          strlen(code) == 6U && strspn(code, "0123456789") == 6U;
+    const bool show = st->bind_show_qr && can_show;
     if (show) {
-        const int n = snprintf(qr_payload, sizeof qr_payload, "%s/bind/%s", base_url, code);
-        show = n > 0 && (size_t)n < sizeof qr_payload;
+        memcpy(qr_payload, base_url, root);
+        memcpy(qr_payload + root, suffix, sizeof suffix - 1U);
+        memcpy(qr_payload + root + sizeof suffix - 1U, code, 7U);
     }
     items[0] = (xiaotai_view_item_t){.label = open_line};
     items[1] = (xiaotai_view_item_t){.label = "登录后选「添加设备」输入验证码"};
