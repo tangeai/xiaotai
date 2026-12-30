@@ -6,6 +6,7 @@
 
 115200 8N1. Once the console is ready, send one line at a time, starting with `AT+HELP`.
 These are 49 examples, not a guaranteed command count. Check the running build and replace placeholders.
+
 Start with the first row. Other rows can initiate real calls, stream media, change state or reboot.
 Do not paste the table or publish logs or invitation codes.
 
@@ -13,11 +14,15 @@ Do not paste the table or publish logs or invitation codes.
 | --- | --- |
 | 状态 / Status | `AT+HELP` · `AT+VERSION` · `AT+STATE` · `AT+STATUS` · `AT+MEM` · `AT+LOG` · `AT+NET` · `AT+UI` · `AT+UI ACTIONS` · `AT+UI PERF` · `AT+AI` · `AT+CALL` · `AT+BIND` · `AT+ROOM` · `AT+VIEW` |
 | 界面 / Input | `AT+UI SLEEP` · `AT+UI REDRAW` · `AT+UI TAP <x> <y>` · `AT+UI SWIPE <x> <y> <x2> <y2> <ms>` · `AT+UI POINTER <x> <y> <0\|1>` |
-| 绑定 / Binding | `AT+BIND CONFIRM` · `AT+BIND RETRY` · `AT+BIND CANCEL` |
+| 绑定 / Binding | `AT+BIND CONFIRM`（仅限本机确认 / on-device only） · `AT+BIND RETRY` · `AT+BIND CANCEL` |
 | 对话与查看 / AI and viewing | `AT+AI START` · `AT+AI SUBMIT` · `AT+AI STOP` · `AT+VIEW OPEN` · `AT+VIEW CLOSE` |
 | 通话 / Calls | `AT+CALL WECHAT AUDIO` · `AT+CALL WECHAT VIDEO` · `AT+CALL INDEX <n>` · `AT+CALL FIND <id>` · `AT+CALL DIAL <id>` · `AT+CALL VIDEO <id>` · `AT+CALL SENDONLY <id>` · `AT+CALL SENDRECV <id>` · `AT+CALL ANSWER` · `AT+CALL REJECT` · `AT+CALL HANGUP` |
 | 对讲 / Room | `AT+ROOM REFRESH` · `AT+ROOM START` · `AT+ROOM JOIN <code>,<pin>` · `AT+ROOM TALK` · `AT+ROOM LISTEN` · `AT+ROOM LEAVE` |
 | 日志与重启 / Logging and restart | `AT+LOG FOLLOW 0` · `AT+LOG FOLLOW 1` · `AT+LOGLEVEL APP <0..4>` · `AT+RESTART` |
+
+按安全策略，从外部串口执行 `AT+BIND CONFIRM` 会返回 `ERROR: NOT_ALLOWED`。请在设备上确认绑定。
+
+For security, `AT+BIND CONFIRM` over an external serial connection returns `ERROR: NOT_ALLOWED`. Confirm binding on the device.
 
 ## USB
 
@@ -30,6 +35,7 @@ Do not paste the table or publish logs or invitation codes.
 
 Example for esptool 4.8.1. Replace PORT and close monitors. Check the **installed** partition table first.
 Only use these offsets for a matching legacy dual OTA NVS partition; otherwise use the original layout.
+
 Use a fresh private file outside the repository. Check the backup (24576 bytes here); never share or transplant it.
 On macOS select the matching `/dev/cu.*` and disable automatic DTR/RTS toggling in the monitor to avoid resets.
 

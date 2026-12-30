@@ -70,8 +70,6 @@ M5Stack CoreS3-Lite / M5Stack CoreS3-Lite
 |---|---|---|---|
 | ILI9342C | `2.1.6+build.319` | [v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.6/v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin) | [发布说明](https://github.com/tangeai/xiaotai/releases/tag/v2.1.6) |
 
-
-
 上表是 2.x 正式版。3.0 候选版文件名不带屏幕型号，见 [CoreS3-Lite 3.0 烧录入口](boards/m5stack-cores3-lite/README.md#烧录)。
 
 <a id="mgkfb-bk7258"></a>

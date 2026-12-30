@@ -6,7 +6,9 @@
 
 [中文](README.md) · [English](README.en.md)
 
-Board ID: `m5stack-cores3-lite`. For the 3.0 candidate see [v3.0.0-rc.3](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.3). The stable download is separate. Short-phrase recognition, AI interruption and double-talk still need regression testing.
+Board ID: `m5stack-cores3-lite`. For the 3.0 candidate see [v3.0.0-rc.3](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.3). The stable download is separate.
+
+Short-phrase recognition, AI interruption and double-talk still need regression testing. See [Validation status and limitations](#validation-status-and-limitations).
 
 ## Flashing
 
@@ -179,7 +181,9 @@ Shared S3 regressions cover existing sessions, audio, playback tails, and UI. Co
 
 Keep PSRAM initialization and memory testing enabled rather than ignoring errors.
 
-For a dark screen check the panel, PMIC backlight and LCD reset. For partial output check `AT+UI` (320×240) and `AT+UI PERF` (refresh and errors), then inspect the physical display.
+For a dark screen, check the C/E panel variant, PMIC backlight and LCD reset, then check the SPI bus. Do not use the Lichuang board's `GPIO42` backlight setting.
+
+For partial output check `AT+UI` (320×240) and `AT+UI PERF` (refresh and errors), then inspect the physical display and test touch input.
 
 For touch, check I²C0 SDA12/SCL11 and address 0x38; native landscape coordinates are not swapped. For camera initialization, check GC0308 PID, external clock, and AW9523/AXP power; do not silently substitute another model.
 
@@ -204,6 +208,7 @@ See [Release records (Chinese)](FREEZE.md) for features/fixes and [Validation (C
 
 First install the full USB image at `0x0`. OTA writes an application to the inactive slot and boots it on restart.
 With rollback enabled, a pending image needs successful startup and a known binding and network selection.
+
 Bound devices with a saved, launcher or imported network wait for profile acceptance.
 Unbound devices or those with no boot network wait until at least 10 seconds of uptime.
 Startup failure requests rollback. Slot switching and power loss still need hardware tests.
