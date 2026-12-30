@@ -746,7 +746,7 @@ class ExceptionPolicy(Fixture):
         self.rejected(entries)
 
     def test_legacy_directories(self):
-        directories = [(156, "boards/lckfb/esp32s3/")]
+        directories = [(1165, "boards/lckfb/esp32s3/")]
         entries = [dict(rule="CR-05" if path.startswith("boards/") else "CR-01",
                         path=path, issue=i, reason="旧工程或板级适配", remove_when="迁入共享工程")
                    for i, path in directories]
