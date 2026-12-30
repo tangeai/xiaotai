@@ -56,4 +56,4 @@ int gc9a01_close(gc9a01_t *, uint32_t ms);
 /* One synchronous diagnostic window, exactly w*h pixels, high byte first.
  * Clip before calling. Continuous scanout belongs to the port. */
 int gc9a01_write(gc9a01_t *, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                   const uint8_t *be565, size_t bytes, uint32_t ms);
+                 const uint8_t *be565, size_t bytes, uint32_t ms);

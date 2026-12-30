@@ -224,7 +224,7 @@ static void geometry(void)
         unsigned x = swap ? 199 : 219, y = swap ? 219 : 199;
         n = 0;
         CHECK(!gc9a01_write(&d, x, y, 1, 1, pixels, 2, 100));
-        unsigned col = swap ? 239 : 239, row = swap ? 239 : 239;
+        unsigned col = 239, row = 239;
         assert(n == 13 && wire[1] == 256 + (col >> 8) && wire[2] == 256 + (col & 255));
         assert(wire[6] == 256 + (row >> 8) && wire[7] == 256 + (row & 255));
         unsigned before = calls;
@@ -334,6 +334,13 @@ static void faults(bool external)
         cfg.hz = 5000;
         cfg.brightness_ppm = 300000;
     }
+    CHECK(!start() && !lit);
+    CHECK(!gc9a01_display(&d, false, 100) && !lit);
+    allow_light = true;
+    CHECK(!gc9a01_frame_ready(&d, 100) && !lit);
+    CHECK(!gc9a01_display(&d, true, 100) && lit);
+    CHECK(!gc9a01_close(&d, 500) && !lit);
+
     partial_release(false);
     partial_release(true);
     calls = 0;
