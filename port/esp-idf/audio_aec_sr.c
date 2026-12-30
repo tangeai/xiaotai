@@ -5,6 +5,7 @@
 #include "esp_log.h"
 #include "sdkconfig.h"
 #include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
 #include <string.h>
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
@@ -19,21 +20,81 @@ static const char *const k_tag = "audio_aec_sr";
 struct xt_aec_device {
     _Alignas(16) int16_t pcm[3][XT_AEC_SAMPLES];
     aec_handle_t *filter;
+    unsigned blocks, peak_us, late;
 };
+
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && CONFIG_SPIRAM_MODE_QUAD
+#define XT_AEC_QUAD 1
+/* FD low cost, length 4: 62 KiB aligned work arrays, 12 KiB NLP,
+ * 12 KiB internal scratch, FFT tables, PCM, handles and alignment.
+ * ESP-SR uses several allocations and can touch them before returning. */
+enum {
+    AEC_BUDGET = 100 * 1024,
+    /* Duplex DMA opens after AEC: 6 x 240 x (4 + 2) x 2 bytes plus
+     * descriptors, queues and channel state. Keep 32 KiB beyond that. */
+    PCM_RESERVE = 24 * 1024,
+    INTERNAL_RESERVE = 32 * 1024 + PCM_RESERVE,
+    DMA_BLOCK = 8 * 1024,
+    INTERNAL = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT,
+    DMA_INTERNAL = INTERNAL | MALLOC_CAP_DMA,
+};
+#else
+#define XT_AEC_QUAD 0
+#endif
+
+static xt_aec_device_t *create_device(aec_config_t *cfg, xiaotai_mem_kind_t kind)
+{
+    xt_aec_device_t *device = xiaotai_mem_aligned(kind, 16, sizeof(*device));
+    if (device) {
+        device->blocks = device->peak_us = device->late = 0;
+        device->filter = aec_create_from_config(cfg);
+    }
+    return device;
+}
 
 xiaotai_err_t xt_aec_create(xt_aec_device_t **out)
 {
     *out = NULL;
-    xt_aec_device_t *device = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, 16, sizeof(*device));
-    if (!device) return XIAOTAI_ERR_NO_MEM;
+    const bool external = xiaotai_mem_has_external();
     aec_config_t cfg = {
         .mic_num = 1, .ref_num = 1, .out_num = 1,
         .filter_length = 4, .sample_rate = XT_AEC_RATE,
-        .caps = MALLOC_CAP_8BIT | (xiaotai_mem_has_external() ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL),
+        .caps = MALLOC_CAP_8BIT | (external ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL),
         .mode = XT_AEC_MODE, .nlp_level = AEC_NLP_LEVEL_AGGR,
     };
-    device->filter = aec_create_from_config(&cfg);
-    if (!device->filter) {
+    xt_aec_device_t *device = NULL;
+#if XT_AEC_QUAD
+    const unsigned before = heap_caps_get_free_size(INTERNAL);
+    const unsigned largest = heap_caps_get_largest_free_block(INTERNAL);
+    const char *reason = "ok";
+    if (external) {
+        if (before < AEC_BUDGET + INTERNAL_RESERVE) {
+            reason = "low_before";
+        } else if (largest < 2 * DMA_BLOCK || heap_caps_get_largest_free_block(DMA_INTERNAL) < DMA_BLOCK) {
+            reason = "fragmented";
+        } else {
+            cfg.caps = INTERNAL;
+            device = create_device(&cfg, XIAOTAI_MEM_INTERNAL);
+            if (!device) {
+                reason = "pcm_fail";
+            } else if (!device->filter) {
+                reason = "filter_fail";
+                xiaotai_mem_free(device);
+                device = NULL;
+            } else if (heap_caps_get_free_size(INTERNAL) < INTERNAL_RESERVE ||
+                       heap_caps_get_free_size(DMA_INTERNAL) < PCM_RESERVE + DMA_BLOCK ||
+                       heap_caps_get_largest_free_block(DMA_INTERNAL) < DMA_BLOCK) {
+                reason = "low_after";
+                aec_destroy(device->filter);
+                xiaotai_mem_free(device);
+                device = NULL;
+            }
+            if (!device) cfg.caps = MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM;
+        }
+    }
+#endif
+    if (!device) device = create_device(&cfg, XIAOTAI_MEM_BULK);
+    if (!device || !device->filter) {
         xiaotai_mem_free(device);
         return XIAOTAI_ERR_NO_MEM;
     }
@@ -43,9 +104,18 @@ xiaotai_err_t xt_aec_create(xt_aec_device_t **out)
     }
     const char *mode_name = aec_get_mode_string(cfg.mode);
     const char *nlp_name = aec_get_nlp_string(cfg.nlp_level);
-    ESP_LOGI(k_tag, "AEC enabled: mode=%s nlp=%s rate=%dHz chunk=%d mic=%d ref=%d out=%d filter=%d",
+#if XT_AEC_QUAD
+    ESP_LOGI(k_tag, "AEC enabled: mode=%s nlp=%s filter=%d mem=%s fallback_reason=%s "
+             "before_free=%u before_largest=%u after_free=%u after_largest=%u",
+             mode_name ? mode_name : "unknown", nlp_name ? nlp_name : "unknown", cfg.filter_length,
+             (cfg.caps & MALLOC_CAP_SPIRAM) ? "external" : "internal", reason, before, largest,
+             (unsigned)heap_caps_get_free_size(INTERNAL), (unsigned)heap_caps_get_largest_free_block(INTERNAL));
+#else
+    ESP_LOGI(k_tag, "AEC enabled: mode=%s nlp=%s rate=%dHz chunk=%d mic=%d ref=%d out=%d filter=%d mem=%s",
              mode_name ? mode_name : "unknown", nlp_name ? nlp_name : "unknown",
-             cfg.sample_rate, XT_AEC_SAMPLES, cfg.mic_num, cfg.ref_num, cfg.out_num, cfg.filter_length);
+             cfg.sample_rate, XT_AEC_SAMPLES, cfg.mic_num, cfg.ref_num, cfg.out_num, cfg.filter_length,
+             (cfg.caps & MALLOC_CAP_SPIRAM) ? "external" : "internal");
+#endif
     *out = device;
     return XIAOTAI_OK;
 }
@@ -56,13 +126,19 @@ xiaotai_err_t xt_aec_run(xt_aec_device_t *device, const int16_t *mic, const int1
     memcpy(device->pcm[0], mic, bytes);
     memcpy(device->pcm[1], ref, bytes);
     /* The synchronous SDK function returns void. */
+    const int64_t start = xiaotai_time_us();
     aec_process(device->filter, device->pcm[0], device->pcm[1], device->pcm[2]);
+    const unsigned us = (unsigned)(xiaotai_time_us() - start);
+    if (us > device->peak_us) device->peak_us = us;
+    if (us >= 32000U) ++device->late;
+    ++device->blocks;
     memcpy(clean, device->pcm[2], bytes);
     return XIAOTAI_OK;
 }
 
 xiaotai_err_t xt_aec_destroy(xt_aec_device_t *device)
 {
+    ESP_LOGI(k_tag, "AEC blocks=%u peak_us=%u late=%u", device->blocks, device->peak_us, device->late);
     aec_destroy(device->filter);
     xiaotai_mem_free(device);
     return XIAOTAI_OK;

@@ -113,6 +113,8 @@ xiaotai_host_test(port_codec_aec_idf SOURCES ../../tests/codec_aec_test.c ../../
                   ../../common/codec_stream.c ../codec_aec.c aec_stub.c
                   INCLUDE codec_aec_idf ../../common LINK xiaotai_port)
 target_compile_definitions(port_codec_aec_idf PRIVATE BUS_CODEC_AEC=1 TEST_AEC_IDF=1)
+xiaotai_host_test(port_aec_quad SOURCES aec_quad_test.c ../audio_aec_sr.c
+                  INCLUDE aec_quad codec_aec_idf .. LINK xiaotai_port)
 xiaotai_host_test(port_codec_combined_idf SOURCES codec_jpeg_idf_test.c ../../common/chip.c
                   ../../common/codec_stream.c ../codec_jpeg.c ../codec_aec.c aec_stub.c
                   INCLUDE codec_jpeg_idf codec_aec_idf ../../common ../../tests LINK xiaotai_port)

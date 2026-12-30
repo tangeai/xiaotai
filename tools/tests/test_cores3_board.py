@@ -36,7 +36,7 @@ class CoreS3BoardTest(unittest.TestCase):
         for token in ("xiaotai_display_ili9342c_create", ".backlight = xiaotai_board_hook_backlight,",
                       ".mirror_x = true,", ".mirror_y = true,", ".touch_address = 56,",
                       "xiaotai_audio_aw88298_create", ".mic_slot = 0,", ".reference_slot = 1,",
-                      ".adc_addresses = {64},", ".amp_gain_db = 15,", ".mic_gain_db = 30,",
+                      ".adc_addresses = {64},", ".amp_gain_db = 15,", ".mic_gain_db = 24,",
                       ".mclk_pin = 0,", ".din_pin = 14,", ".dout_pin = 13,", ".sccb = s_i2c,",
                       ".power = xiaotai_board_hook_camera_power,", ".rotation = 2,", ".xclk_pin = -1,"):
             self.assertIn(token, code)
@@ -169,7 +169,7 @@ int main(void) {
         audio = json.loads((BOARD / "board.json").read_text())["wiring"]["devices"]["audio"]
         self.assertEqual(audio["driver"], "aw88298")
         self.assertEqual(audio["amp_gain_db"], 15)
-        self.assertEqual(audio["mic_gain_db"], 30)
+        self.assertEqual(audio["mic_gain_db"], 24)
         # Run the shared driver's actual gain, failure recovery and retry scenarios.
         base = ROOT / "hal/drivers"
         with tempfile.TemporaryDirectory() as tmp:

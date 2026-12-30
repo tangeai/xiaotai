@@ -118,7 +118,17 @@ def psram_defaults(text, resources):
     if not resources["psram_bytes"]:
         return re.sub(r"(?m)^CONFIG_SPIRAM.*\n", "", text) + "\n# CONFIG_SPIRAM is not set\n"
     if resources.get("octal_memory") is False:
-        return text.replace("CONFIG_SPIRAM_MODE_OCT=y", "CONFIG_SPIRAM_MODE_QUAD=y")
+        text = text.replace("CONFIG_SPIRAM_MODE_OCT=y", "CONFIG_SPIRAM_MODE_QUAD=y")
+        if 'CONFIG_IDF_TARGET="esp32s3"' in text:
+            # Recover shared instruction/data SRAM for full-duplex AEC.
+            # Keep the internal DMA reserve and Wi-Fi buffer counts intact.
+            text += (
+                "\nCONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y\n"
+                "CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=64\n"
+                "# CONFIG_ESP_WIFI_IRAM_OPT is not set\n"
+                "# CONFIG_ESP_WIFI_RX_IRAM_OPT is not set\n"
+            )
+        return text
     return text
 
 

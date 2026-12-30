@@ -25,10 +25,16 @@ class CoreS3MemoryConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             _, project = build_3_0.stage(BOARD, PRODUCT, Path(directory), None)
             values = config_values(project / "sdkconfig.defaults")
+            defaults = (project / "sdkconfig.defaults").read_text()
         self.assertEqual(values.get("CONFIG_SPIRAM"), "y")
         self.assertEqual(values.get("CONFIG_SPIRAM_MODE_QUAD"), "y",
                          "U7 is Quad PSRAM; Octal aborts before app_main")
         self.assertNotEqual(values.get("CONFIG_SPIRAM_MODE_OCT"), "y")
+        self.assertEqual(values.get("CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY"), "y")
+        self.assertEqual(values.get("CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL"), "64")
+        self.assertEqual(values.get("CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL"), "131072")
+        for option in ("ESP_WIFI_IRAM_OPT", "ESP_WIFI_RX_IRAM_OPT"):
+            self.assertIn(f"# CONFIG_{option} is not set", defaults)
 
     def test_staging_refuses_retained_sdkconfig(self):
         with tempfile.TemporaryDirectory() as directory:

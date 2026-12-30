@@ -409,6 +409,7 @@ int main(void)
     assert(stamps[LATE_FRAME + 1004] - stamps[LATE_FRAME] == 83667000);
     /* Two expensive encodes must leave headroom after both loans are
      * returned. A fast frame immediately restores the live cadence. */
+    assert(stamps[LOAD_FRAME + 1] - stamps[LOAD_FRAME] >= 90000 + 8000);
     assert(stamps[LOAD_FRAME + 2] - stamps[LOAD_FRAME + 1] == 90000 + 42000);
     assert(stamps[LOAD_FRAME + 3] - stamps[LOAD_FRAME + 2] == 83000);
 #else

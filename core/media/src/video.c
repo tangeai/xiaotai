@@ -932,7 +932,6 @@ static void stream(media_session_t *s, capture_run_t *run)
             start = xiaotai_time_us();
             err = s->ops->encode(s->encoder, &raw, force, &packet);
             duration = elapsed(start);
-            next_us = mjpeg_next_deadline_us(start, pace_us, next_us, &fraction);
             loan = !err;
         } else {
             packet.timestamp_ms = (uint32_t)(stamp_us / 1000);
@@ -955,6 +954,9 @@ static void stream(media_session_t *s, capture_run_t *run)
         media_unlock();
         const bool failed = loan && s->ops->release(s->encoder, &packet);
         capture_error = c->release(c->self, &raw);
+        /* Measure the minimum idle gap after both loans have returned.
+         * Keep the frame period anchored to the start of encoding. */
+        if (pace_us) next_us = mjpeg_next_deadline_us(start, pace_us, next_us, &fraction);
         /* At the higher live rate, repeated encodes taking over half a
          * period can keep both cores busy with encoding and transport.
          * Publication and release can consume the entire encode gap.

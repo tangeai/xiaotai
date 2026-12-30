@@ -168,7 +168,8 @@ static xiaotai_err_t read_pcm(void *p, void *data, size_t bytes, size_t *got)
     if (!xiaotai_signal_take(&permit, 100)) return XIAOTAI_ERR_TIMEOUT;
     if (!onset && opens <= 2 && !loop_reference && !bypass && !query_error) {
         if (!mic_time) mic_time = __real_xiaotai_time_us() + 20000;
-        else mic_time += opens == 2 || offset == 8U * 320U ? 20000 : 100;
+        /* Copying a queued frame can cost milliseconds without blocking. */
+        else mic_time += opens == 2 || offset == 8U * 320U ? 20000 : offset % 640U ? 2100 : 100;
     }
     int16_t *pcm = data;
     for (unsigned i = 0; i < 320; ++i) {
