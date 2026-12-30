@@ -31,7 +31,7 @@ foreach(target port_i2c_native port_i2c_native_dvp)
     target_link_options(${target} PRIVATE "LINKER:--wrap=xiaotai_mutex_lock")
     target_compile_definitions(${target} PRIVATE BUS_I2C_SHARED=1)
 endforeach()
-target_compile_definitions(port_i2c_native_dvp PRIVATE BUS_DVP_CAPTURE=1)
+target_compile_definitions(port_i2c_native_dvp PRIVATE BUS_DVP_CAPTURE=1 BUS_I2C_PORTS=2)
 
 foreach(target port_dsi_idf port_dsi_idf_disabled)
     xiaotai_host_test(${target} SOURCES dsi_idf_test.c ../dsi_idf.c
@@ -49,6 +49,7 @@ xiaotai_host_test(port_gpio_kvro_idf
                   INCLUDE_ONLY xiaotai_port LINK pthread
                   INCLUDE gpio_kvro_idf ../include ../../common ../../tests)
 target_link_options(port_gpio_kvro_idf PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
+target_compile_definitions(port_gpio_kvro_idf PRIVATE BUS_GPIO_LISTENERS=40)
 
 xiaotai_host_test(port_storage_idf SOURCES storage_idf_test.c ../kv_nvs.c ../scratch.c
                   INCLUDE_ONLY xiaotai_port INCLUDE storage_idf gpio_kvro_idf ../../common)

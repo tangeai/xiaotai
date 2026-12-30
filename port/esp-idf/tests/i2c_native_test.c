@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -350,6 +353,12 @@ int main(void)
 {
     const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_I2C);
     assert(cap && (cap->features & XIAOTAI_I2C_SHARED) && cap->ops_size >= sizeof(xiaotai_i2c_shared_ops_t));
+#ifdef BUS_I2C_PORTS
+    const xiaotai_i2c_shared_ops_t *ops = cap->ops;
+    xiaotai_i2c_t *missing = NULL;
+    int err = ops->base.open(BUS_I2C_PORTS, 400000, &missing);
+    assert(err == XIAOTAI_ERR_NOT_FOUND && !missing);
+#endif
     test_i2c_probe();
     test_faults(cap->ops);
 }

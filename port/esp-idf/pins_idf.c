@@ -107,7 +107,11 @@ typedef struct {
     void *ctx;
     bool running, attached;
 } listener;
-static listener slots[BUS_PINS];
+#ifndef BUS_GPIO_LISTENERS
+#define BUS_GPIO_LISTENERS BUS_PINS
+#endif
+_Static_assert(BUS_GPIO_LISTENERS > 0 && (unsigned)BUS_GPIO_LISTENERS <= BUS_PINS, "invalid IRQ capacity");
+static listener slots[BUS_GPIO_LISTENERS];
 static portMUX_TYPE guard = portMUX_INITIALIZER_UNLOCKED;
 static QueueHandle_t samples;
 static uint32_t dropped;
@@ -131,6 +135,7 @@ static void deliver(void *arg)
     for (;;) {
         if (xQueueReceive(samples, &s, portMAX_DELAY) != pdTRUE)
             continue;
+        if ((s.key & 255) >= BUS_GPIO_LISTENERS) continue;
         listener *l = slots + (s.key & 255);
         portENTER_CRITICAL(&guard);
         xiaotai_gpio_irq_t fn = l->key == s.key ? l->fn : NULL;
@@ -173,6 +178,7 @@ static int start_dispatcher(void)
 }
 int bus_watch(uint32_t pin, uint32_t edges, xiaotai_gpio_irq_t fn, void *ctx)
 {
+    if (pin >= BUS_GPIO_LISTENERS) return XIAOTAI_ERR_NOT_FOUND;
     int e = start_dispatcher();
     if (e)
         return e;
@@ -195,6 +201,7 @@ int bus_watch(uint32_t pin, uint32_t edges, xiaotai_gpio_irq_t fn, void *ctx)
 }
 int bus_unwatch(uint32_t pin, bus_budget b)
 {
+    if (pin >= BUS_GPIO_LISTENERS) return XIAOTAI_ERR_NOT_FOUND;
     listener *l = slots + pin;
     portENTER_CRITICAL(&guard);
     bool attached = l->attached;

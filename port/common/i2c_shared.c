@@ -25,7 +25,11 @@ typedef struct {
 
 // Static internal RAM. The registry initializes locks once and only ever
 // tries a controller lock, never waits on it or performs hardware I/O.
-static controller controllers[BUS_PORTS];
+#ifndef BUS_I2C_PORTS
+#define BUS_I2C_PORTS BUS_PORTS
+#endif
+_Static_assert(BUS_I2C_PORTS > 0 && BUS_I2C_PORTS <= BUS_PORTS, "invalid I2C capacity");
+static controller controllers[BUS_I2C_PORTS];
 
 struct xiaotai_i2c {
     controller *bus;
@@ -58,7 +62,7 @@ static int open_route(xiaotai_i2c_config_t r, bool assembled, xiaotai_i2c_t **ou
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     int err = rate(r.hz);
     if (err) return err;
-    if (r.controller >= BUS_PORTS) return XIAOTAI_ERR_NOT_FOUND;
+    if (r.controller >= BUS_I2C_PORTS) return XIAOTAI_ERR_NOT_FOUND;
     if (!assembled && (!i2c_valid_pin(r.sda) || !i2c_valid_pin(r.scl)))
         return XIAOTAI_ERR_NOT_FOUND;
     controller *c = &controllers[r.controller];
@@ -115,7 +119,7 @@ static int open_bus(uint32_t port, uint32_t hz, xiaotai_i2c_t **out)
 static int camera_begin(uint32_t port, uint32_t ms, bool dvp)
 {
     bus_budget b = budget_start(ms);
-    if (port >= BUS_PORTS) return XIAOTAI_ERR_NOT_FOUND;
+    if (port >= BUS_I2C_PORTS) return XIAOTAI_ERR_NOT_FOUND;
     controller *c = &controllers[port];
     int err = bus_registry_lock();
     if (err) return err;
@@ -135,6 +139,7 @@ int i2c_csi_begin(uint32_t port) { return camera_begin(port, XIAOTAI_WAIT_FOREVE
 
 void i2c_csi_end(uint32_t port, bool bind)
 {
+    if (port >= BUS_I2C_PORTS) return;
     controller *c = &controllers[port];
     if (bind) c->csi_pinned = true;
     xiaotai_mutex_unlock(&c->lock);
@@ -145,6 +150,7 @@ int dvp_bus_begin(uint32_t port, uint32_t ms) { return camera_begin(port, ms, tr
 
 void dvp_bus_end(uint32_t port, bool bound)
 {
+    if (port >= BUS_I2C_PORTS) return;
     controller *c = &controllers[port];
     c->dvp_pinned = bound;
     xiaotai_mutex_unlock(&c->lock);
