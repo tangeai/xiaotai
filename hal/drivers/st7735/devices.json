@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "st7735": {
+      "role": "display",
+      "models": ["ST7735", "ST7735S"],
+      "buses": ["spi"],
+      "required_pins": ["dc"],
+      "required_parameters": ["controller", "cs", "width", "height"],
+      "optional_parameters": ["spi_hz", "rotation", "col", "row", "bgr", "invert"],
+      "capabilities": ["rgb565_be", "window", "sleep", "invert"],
+      "sdk_components": [],
+      "targets": ["esp32s3", "esp32c3", "host"]
+    }
+  }
+}
