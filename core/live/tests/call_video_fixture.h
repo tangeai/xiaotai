@@ -52,6 +52,53 @@ static void test_contact_video_directions(void)
     }
 }
 
+static void device_offer_owner(void *ctx)
+{
+    assert(!xiaotai_live_feed_call_signal(ctx));
+}
+
+/* The cloud delivers on the owner even on builds with video calls pruned. */
+static void test_video_during_voice_ring(void)
+{
+    boot_env(3000, 1000);
+    test_caps = (xiaotai_media_video_capabilities_t){0};
+    install_extensions(&g_cloud);
+    const uint64_t first = ring_from("primary");
+    const uint64_t ringing = tone;
+    xiaotai_cloud_service_call_signal other = {
+        .online_generation = 1, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, .room_id = "other", .caller_id = "peer",
+        .video = true, .video_dir = XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY,
+        .peer_video.down_video = XIAOTAI_CLOUD_SERVICE_CODEC_H264};
+#if !XIAOTAI_FEATURE_VIDEO_CALL
+    assert(!xiaotai_on_owner());
+    assert(xiaotai_live_feed_call_signal(&other) == XIAOTAI_ERR_NOT_SUPPORTED);
+#endif
+    assert(!xiaotai_run(device_offer_owner, &other));
+    settle();
+    assert(g_cloud.call_reject_calls == 1 && !strcmp(g_cloud.last_rejected_room, "other"));
+    wx_reply(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 93, true);
+    assert(wx_reject_count == 1 && wx_reject_reason == XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED);
+    const xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.call.generation == first && s.call.state == XIAOTAI_UI_CALL_RINGING && !s.call.video);
+    assert(!s.call.busy_rejects && ringing && tone == ringing && xiaotai_lease_idle());
+    view_post(XIAOTAI_UI_REJECT, first);
+    assert(call_idle() && !tone);
+
+    /* Empty device identifiers cannot identify the primary WeChat invitation. */
+    wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 94);
+    const uint64_t primary = snap_now().call.generation;
+    xiaotai_live_diagnostics_t before, after;
+    xiaotai_live_get_diagnostics(&before);
+    other.room_id[0] = other.caller_id[0] = 0;
+    assert(!xiaotai_run(device_offer_owner, &other));
+    settle();
+    xiaotai_live_get_diagnostics(&after);
+    assert(after.duplicate_rings_ignored == before.duplicate_rings_ignored);
+    assert(snap_now().call.generation == primary && snap_now().call_is_wechat);
+    view_post(XIAOTAI_UI_REJECT, primary);
+    assert(call_idle() && !tone);
+}
+
 static void test_wechat_incoming_video(void)
 {
     const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
@@ -87,17 +134,21 @@ static void test_wechat_incoming_video(void)
             .online_gen = 1, .kind = XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, .ref = {{1, valid_invite}},
             .video = true, .video_dir = cases[i].dir, .peer_video = cases[i].peer,
             .bridge_up = cases[i].bridge_up, .bridge_down = cases[i].bridge_down};
+        const uint64_t before = last_tone;
         assert(!xiaotai_run(wx_job, &sig));
         settle();
         const xiaotai_ui_snapshot_t ring = snap_now();
-        assert(ring.call.state == XIAOTAI_UI_CALL_RINGING && ring.call.video);
-        view_post(XIAOTAI_UI_ANSWER, ring.call.generation);
         if (!cases[i].expected) {
-            assert(call_idle() && wx_reject_count == 1 && !g_media.prepare_calls);
+            assert(ring.call.state == XIAOTAI_UI_CALL_IDLE && !ring.call.ringing && last_tone == before);
+            assert(!(ring.actions & (UINT64_C(1) << XIAOTAI_UI_ANSWER)) && xiaotai_lease_idle());
+            assert(wx_reject_count == 1 && wx_reject_reason == XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED);
+            assert(!valid_invite && !g_media.prepare_calls && !g_cloud.rtc_start_calls);
             continue;
         }
-        assert(!wx_reject_count && g_cloud.last_rtc_gen);
+        assert(ring.call.state == XIAOTAI_UI_CALL_RINGING && ring.call.video);
         assert(ring.call.video_dir == cases[i].expected);
+        view_post(XIAOTAI_UI_ANSWER, ring.call.generation);
+        assert(!wx_reject_count && g_cloud.last_rtc_gen);
         feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
         assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && snap_now().call.video_dir == cases[i].expected);
         assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_media.last_profile == XIAOTAI_H264_VOIP);
@@ -178,8 +229,7 @@ static void test_wechat_receive_only(void)
             .video = true, .video_dir = i ? 255 : 0, .peer_video = matching_peer()};
         assert(!xiaotai_run(wx_job, &sig));
         settle();
-        assert(snap_now().call.video && snap_now().call.video_dir == XIAOTAI_UI_CALL_VIDEO_NONE);
-        view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
-        assert(snap_now().call.state == XIAOTAI_UI_CALL_IDLE && !g_media.prepare_calls);
+        assert(call_idle() && wx_reject_count == 1 && !g_media.prepare_calls);
+        assert(!(snap_now().actions & (UINT64_C(1) << XIAOTAI_UI_ANSWER)));
     }
 }

@@ -56,10 +56,16 @@ static void check_video(bool manual, bool delayed, bool untrusted)
 static void check_mismatch(bool reject, bool delayed)
 {
     ai313_setup(false);
+    const uint64_t before = last_tone;
     policy_ring("dev-living", true);
-    if (reject || delayed) answer_manually();
+    if (!reject && delayed) answer_manually();
     if (reject) {
-        assert(call_idle() && g_cloud.call_reject_calls == 1 && !g_media.start_calls);
+        const xiaotai_ui_snapshot_t s = snap_now();
+        assert(s.call.state == XIAOTAI_UI_CALL_IDLE && !s.call.ringing && last_tone == before);
+        assert(!(s.actions & (UINT64_C(1) << XIAOTAI_UI_ANSWER)));
+        assert(g_cloud.call_reject_calls == 1 && !strcmp(g_cloud.last_rejected_room, "policy"));
+        assert(!g_cloud.last_rtc_gen && !g_media.prepare_calls && !g_media.start_calls && !g_asm.pump_starts);
+        assert(xiaotai_lease_idle());
     } else {
         assert(call_talking() && !snap_now().call.video && !snap_now().call_video_dir);
         assert(g_media.start_calls && g_media.prepared == XIAOTAI_VIDEO_OFF && !g_asm.last_pump_video);

@@ -41,26 +41,82 @@ static void policy_ring(const char *peer, bool video)
     settle();
 }
 
+static void check_video_admission(bool wechat, bool fallback, bool lose_video)
+{
+    static const xiaotai_product_policy_t reject = {0};
+    static const xiaotai_product_policy_t audio = {
+        .call_policy.video_mismatch = XIAOTAI_VIDEO_MISMATCH_FALLBACK_AUDIO};
+    policy_boot(fallback ? &audio : &reject, lose_video);
+    install_extensions(&g_cloud);
+    const uint64_t before = last_tone;
+    const uint64_t answer = UINT64_C(1) << XIAOTAI_UI_ANSWER;
+    call_resources = 0;
+    xiaotai_cloud_service_voip_signal video = {
+        .online_gen = 1, .kind = XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, .ref = {{1, 91}},
+        .video = true, .video_dir = XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY,
+        .bridge_up = XIAOTAI_CLOUD_SERVICE_CODEC_H264};
+    if (wechat) {
+        valid_invite = video.ref.opaque[1];
+        assert(!xiaotai_run(wx_job, &video));
+        settle();
+    } else {
+        policy_ring("visitor", true);
+    }
+    const xiaotai_ui_snapshot_t ring = snap_now();
+    if (lose_video || fallback) {
+        assert(ring.call.state == XIAOTAI_UI_CALL_RINGING && ring.call.ringing && (ring.actions & answer));
+        assert(tone_asset == XIAOTAI_MEDIA_PROMPT_RINGTONE && !wx_reject_count && !g_cloud.call_reject_calls);
+        assert(ring.call.video == lose_video && (ring.call.video_dir != XIAOTAI_UI_CALL_VIDEO_NONE) == lose_video);
+        assert(ring.call_video_dir == ring.call.video_dir && !call_resources);
+        /* Losing the camera requires revalidation. Gaining it cannot upgrade a voice invitation. */
+        live_set_video_caps((xiaotai_media_video_capabilities_t){.up_mask = lose_video ? 0 : 1U << XIAOTAI_VIDEO_H264});
+        if (wechat) {
+            assert(!xiaotai_run(wx_job, &video));
+            settle();
+            assert(valid_invite == video.ref.opaque[1]);
+        } else {
+            policy_ring("visitor", true);
+        }
+        const xiaotai_ui_snapshot_t repeated = snap_now();
+        assert(!wx_reject_count && !g_cloud.call_reject_calls && repeated.call.generation == ring.call.generation);
+        assert(repeated.call.video == ring.call.video && repeated.call.video_dir == ring.call.video_dir);
+        view_post(XIAOTAI_UI_ANSWER, ring.call.generation);
+    } else {
+        assert(ring.call.state == XIAOTAI_UI_CALL_IDLE && !ring.call.ringing && !(ring.actions & answer));
+        assert(last_tone == before);
+    }
+    if (!fallback) {
+        assert(call_idle() && !tone && !call_resources && xiaotai_lease_idle());
+        assert(!g_cloud.rtc_start_calls && !g_media.prepare_calls && !g_cloud.call_info_calls);
+        if (wechat) {
+            assert(wx_reject_count == 1 && !valid_invite && wx_reject_reason == XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED);
+        } else {
+            assert(g_cloud.call_reject_calls == 1 && !strcmp(g_cloud.last_rejected_room, "policy"));
+        }
+        return;
+    }
+    assert(!wx_reject_count && !g_cloud.call_reject_calls && g_cloud.last_rtc_gen);
+    if (wechat) feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
+    const xiaotai_ui_snapshot_t talking = snap_now();
+    assert(talking.call.state == XIAOTAI_UI_CALL_TALKING && !talking.call.video && !talking.call.video_dir);
+    assert(!talking.call_video_dir && !tone && g_media.start_calls && !g_media.prepared && !g_media.down && !sub_video);
+    assert(!(call_resources & (XIAOTAI_RESOURCE_CAMERA | XIAOTAI_RESOURCE_SCREEN)));
+    closed_event(g_cloud.last_rtc_gen);
+}
+
+static void test_policy_video(void)
+{
+    for (unsigned wechat = 0; wechat < 2; ++wechat) {
+        check_video_admission(wechat, true, false);
+        check_video_admission(wechat, false, false);
+        check_video_admission(wechat, false, true);
+        check_video_admission(wechat, true, true);
+    }
+}
+
 static void test_policy_calls(void)
 {
-    static const xiaotai_product_policy_t fallback = {
-        .call_policy.video_mismatch = XIAOTAI_VIDEO_MISMATCH_FALLBACK_AUDIO};
-    policy_boot(&fallback, false);
-    test_caps = (xiaotai_media_video_capabilities_t){0};
-    install_extensions(&g_cloud);
-    valid_invite = 91;
-    xiaotai_cloud_service_voip_signal video = {
-        .online_gen = 1, .kind = XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, .ref = {{1, valid_invite}},
-        .video = true, .video_dir = XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY, .bridge_up = XIAOTAI_CLOUD_SERVICE_CODEC_H264};
-    assert(!xiaotai_run(wx_job, &video));
-    settle();
-    view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
-    assert(!wx_reject_count && g_cloud.last_rtc_gen);
-    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
-    assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && !snap_now().call.video);
-    assert(!g_media.prepared && !g_media.down && !sub_video);
-    closed_event(g_cloud.last_rtc_gen);
-
+    test_policy_video();
     const unsigned invalid_seconds[] = {0, 4, 181};
     xiaotai_product_policy_t invalid = companion;
     for (size_t i = 0; i < sizeof invalid_seconds / sizeof *invalid_seconds; ++i) {
