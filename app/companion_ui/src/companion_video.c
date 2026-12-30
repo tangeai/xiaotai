@@ -135,8 +135,9 @@ static void copy_frame_sw(companion_video_t *v, const xiaotai_live_video_frame_t
 static bool copy_frame(companion_video_t *v, const xiaotai_live_video_frame_t *f, bool *used_hw)
 {
     if (used_hw) *used_hw = false;
+    if (!v || !f || !v->pixels || !f->pixels) return false;
     const unsigned rotation = v->call ? 90U * v->rotation_steps : f->rotation_deg;
-    if (!v || !v->pixels || !f->pixels || !f->sequence || !f->width || !f->height ||
+    if (!f->sequence || !f->width || !f->height ||
         f->stride_bytes < 2U * f->width || f->size / f->height < f->stride_bytes ||
         rotation > 270U || rotation % 90U) {
         return false;
@@ -275,6 +276,7 @@ static void report_video_stats(companion_video_t *v, int64_t now_us, uint32_t sc
 bool companion_video_pending(void *ctx)
 {
     companion_video_t *v = ctx;
+    if (!v || !v->source.acquire || !v->source.release) return false;
     xiaotai_live_video_frame_t frame = {0};
     /* Empty polls and rejected replacements leave the owned picture intact.
      * Only the owner clears it, after fencing the renderer. */
