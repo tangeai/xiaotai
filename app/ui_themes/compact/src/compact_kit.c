@@ -3,6 +3,7 @@
 #include <string.h>
 #include "compact.h"
 #include "src/display/lv_display_private.h"
+#include "src/misc/cache/instance/lv_image_cache.h"
 #include "src/misc/lv_area_private.h"
 #include "xiaotai/port/mem.h"
 #include "../../lcd_kit/assets/lcd_icons.h"
@@ -847,6 +848,12 @@ static bool paint_code(void *ctx, const xiaotai_ui_draw_target_t *t, int16_t wid
 void cp_code_drop(cp_layer_t *l)
 {
     if (l->picture && (l->code_image || l->qr)) (void)xiaotai_ui_host_painter(l->s->host, l->picture, NULL, NULL);
+    /* Colour images also use this descriptor, but have no painter. */
+    if (l->code_source.data) {
+        if (l->picture) lv_image_set_src(l->picture, NULL);
+        lv_image_cache_drop(&l->code_source);
+        l->code_source = (lv_image_dsc_t){0};
+    }
     xiaotai_mem_free(l->qr);
     l->qr = NULL;
     l->code_image = NULL;

@@ -1,5 +1,17 @@
 # SPDX-License-Identifier: MIT
 if(TARGET lvgl::lvgl)
+    if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        xiaotai_host_test(ui_theme_lifecycle
+            SOURCES theme_lifecycle_test.c
+            LINK xiaotai_theme_lcd320 xiaotai_theme_compact lvgl::lvgl)
+        if(APPLE)
+            # The Darwin --wrap adapter runs at the C link step.
+            set_property(TARGET ui_theme_lifecycle PROPERTY LINKER_LANGUAGE C)
+        endif()
+        foreach(fn xiaotai_theme_lcd_farewell xiaotai_theme_lcd_sleep_sooner lv_image_cache_drop)
+            target_link_options(ui_theme_lifecycle PRIVATE "LINKER:--wrap=${fn}")
+        endforeach()
+    endif()
     xiaotai_host_test(lcd480_contract
         SOURCES lcd480_contract_test.c
         LINK xiaotai_theme_lcd480)
