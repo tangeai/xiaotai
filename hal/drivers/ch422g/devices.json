@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "ch422g": {
+      "role": "gpio_expander",
+      "models": ["CH422G"],
+      "buses": ["i2c"],
+      "bus_contract": "Borrow a bus-level xiaotai_i2c_t *bus, not open_device; caller owns its lifetime.",
+      "exclusive_7bit_addresses": ["0x23", "0x24", "0x26", "0x38", "0x39", "0x3A", "0x3B"],
+      "transfer_timeout": "Caller supplies uint32_t ms per operation, applied to each transfer including rollback.",
+      "required_pins": [],
+      "required_parameters": ["mode", "io", "oc"],
+      "optional_parameters": [],
+      "capabilities": ["gpio_expander", "open_drain", "sleep"],
+      "sdk_components": [],
+      "targets": ["esp32s3", "host"]
+    }
+  }
+}
