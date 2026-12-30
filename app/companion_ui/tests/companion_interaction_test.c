@@ -652,8 +652,13 @@ static void verify_members(void)
     posts = 0;
     enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
     CHECK(!posts);
-    snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
     snap.room.generation = 73;
+    snap.room.state = XIAOTAI_UI_SESSION_CONNECTING;
+    snap.room_members = 0;
+    operate(NULL, 0);
+    CHECK(!strcmp(page.id, "room.active") && !strstr(page.subtitle, "成员 1 人"));
+    CHECK(page.item_count == 1 && !strcmp(page.items[0].label, "正在加入房间"));
+    snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
     snap.actions = BIT(XIAOTAI_UI_ROOM_TALK);
     operate(NULL, 0);
     enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
@@ -677,6 +682,11 @@ static void verify_members(void)
     operate(NULL, 0);
     enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_RELEASE);
     CHECK(posts == 3);
+    CHECK(strstr(page.subtitle, "成员 1 人") && !strcmp(page.items[0].label, "本机"));
+    snap.room_members = 2;
+    operate(NULL, 0);
+    CHECK(strstr(page.subtitle, "成员 2 人") && page.item_count == 2);
+    CHECK(!strcmp(page.items[0].label, "member-0") && !strcmp(page.items[1].label, "member-1"));
     snap.room_members = 7;
     operate(NULL, 0);
     CHECK(strstr(page.title, "1/3") && (action("companion.room.prev")->state & XIAOTAI_STATE_DISABLED));
@@ -690,7 +700,14 @@ static void verify_members(void)
     snap.room_members = 4;
     operate(NULL, 0);
     CHECK(strstr(page.title, "1/2") && !strcmp(page.items[0].label, "member-0"));
+    snap.room_members = 0;
+    operate(NULL, 0);
+    CHECK(page.item_count == 1 && strstr(page.subtitle, "成员 1 人") && !strcmp(page.items[0].label, "本机"));
     snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    operate(NULL, 0);
+    CHECK(strcmp(page.id, "room.active") && (!page.subtitle || !strstr(page.subtitle, "成员 1 人")));
+    for (size_t i = 0; i < page.item_count; ++i)
+        CHECK(strcmp(page.items[i].label, "本机"));
     operate("companion.nav.home", 0);
 }
 

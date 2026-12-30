@@ -36,7 +36,7 @@ static xiaotai_err_t reserve_request(Requests *set, uint32_t id)
 }
 #endif
 
-#if XIAOTAI_FEATURE_ROOM || CLOUD_DEVICE_CALL
+#if CLOUD_DEVICE_CALL
 static bool read_room(const xiaotai_json_doc_t *doc, int index, char room[64])
 {
     size_t n;
@@ -48,8 +48,13 @@ static bool read_room(const xiaotai_json_doc_t *doc, int index, char room[64])
 static bool matches_room(const xiaotai_json_doc_t *doc, int object, const char *room)
 {
     int index = xiaotai_json_get(doc, object, "room_id");
-    char echo[64];
-    return index < 0 || (read_room(doc, index, echo) && !strcmp(echo, room));
+    char echo[128];
+    size_t n;
+    if (index < 0) return true;
+    if (xiaotai_json_string(doc, index, echo, sizeof echo, &n) || !n || n != strlen(echo)) return false;
+    const char *separator = strrchr(echo, ':');
+    return !strcmp(echo, room) ||
+           (separator && separator != echo && separator[1] != '\0' && !strcmp(separator + 1, room));
 }
 
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO

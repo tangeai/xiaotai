@@ -23,7 +23,21 @@ typedef struct Roster {
     Requests requests;
     Members slots[3];
     bool needs_snapshot;
+    bool request_pending;
 } Roster;
+
+/* Coalesce deltas from one poll. Never call back into the backend from
+ * on_command: even a send can synchronously deliver another notification. */
+static void request_snapshot(Run *r, xiaotai_rtc_backend_t b)
+{
+    static const uint8_t request[] = "{\"jsonrpc\":\"2.0\",\"method\":\"get_room_snapshot\"}";
+    if (!b.ops || !b.ops->command || !r->roster || !r->roster->request_pending ||
+        !r->joined || !current(r, r->conn)) return;
+    r->roster->request_pending = false;
+    int detail = 0;
+    if (b.ops->command(b.self, r->conn, ROOM_WORD, request, sizeof request - 1, &detail))
+        XIAOTAI_LOGW("rtc", "room snapshot request failed");
+}
 
 static void release_members(Members *m)
 {
@@ -56,12 +70,19 @@ static bool prepare_members(Roster *book, Members *m, unsigned needed)
     return true;
 }
 
+static bool member_text(const xiaotai_json_doc_t *doc, int key, char dst[65])
+{
+    size_t n;
+    return key >= 0 && !xiaotai_json_string(doc, key, dst, 65, &n) && n == strlen(dst) &&
+           strspn(dst, " \t\r\n\v\f") < n;
+}
+
 static bool participant(const xiaotai_json_doc_t *doc, int obj, Members *m, bool left, bool mic)
 {
     char id[65] = {0}, name[65] = {0};
     int key = xiaotai_json_get(doc, obj, "participant_id");
     int device = xiaotai_json_get(doc, obj, "device_id");
-    if (xiaotai_json_string(doc, key >= 0 ? key : device, id, sizeof id, NULL) || !*id) return false;
+    if (!member_text(doc, key, id) && !member_text(doc, device, id)) return false;
     unsigned i = 0;
     while (i < m->count && strcmp(id, m->items[i].id))
         i++;
@@ -74,17 +95,18 @@ static bool participant(const xiaotai_json_doc_t *doc, int obj, Members *m, bool
     if (i == m->capacity || (mic && i == m->count)) return false;
     int state = xiaotai_json_get(doc, obj, "mic_state");
     bool speaking = xiaotai_json_equals(doc, state, "speaking");
-    if ((state >= 0 || mic) && !speaking && !xiaotai_json_equals(doc, state, "off")) return false;
+    if (mic && (state < 0 || doc->tokens[state].type != XIAOTAI_JSON_STRING ||
+                doc->tokens[state].start == doc->tokens[state].end)) return false;
     Participant *p = &m->items[i];
     if (!mic) {
-        int label = xiaotai_json_get(doc, obj, "name");
-        if (label < 0) label = xiaotai_json_get(doc, obj, "device_name");
-        if (label < 0) label = device;
-        if (label >= 0 && xiaotai_json_string(doc, label, name, sizeof name, NULL)) return false;
+        if (!member_text(doc, xiaotai_json_get(doc, obj, "name"), name) &&
+            !member_text(doc, xiaotai_json_get(doc, obj, "device_name"), name) &&
+            !member_text(doc, device, name))
+            strcpy(name, id);
         if (i == m->count) m->count++;
         *p = (Participant){.id = ""};
         strcpy(p->id, id);
-        strcpy(p->name, *name ? name : id);
+        strcpy(p->name, name);
     }
     p->speaking = speaking;
     return true;
@@ -101,11 +123,12 @@ static bool decode_members(Roster *book, const xiaotai_json_doc_t *doc, int meth
             if (!participant(doc, xiaotai_json_at(doc, list, i), next, false, false)) return false;
         book->needs_snapshot = false;
     } else {
-        if (book->needs_snapshot) return false;
         bool left = xiaotai_json_equals(doc, method, "participant_left");
         bool mic = xiaotai_json_equals(doc, method, "participant_mic_state_changed") ||
                    xiaotai_json_equals(doc, method, "mic_state_changed");
         if (!left && !mic && !xiaotai_json_equals(doc, method, "participant_joined")) return false;
+        book->request_pending = true;
+        if (book->needs_snapshot) return false;
         if (!prepare_members(book, next, before->count + (!left && !mic))) return false;
         next->count = before->count;
         if (before->count)
@@ -116,5 +139,30 @@ static bool decode_members(Roster *book, const xiaotai_json_doc_t *doc, int meth
     if (before->count == next->count &&
         (!next->count || !memcmp(before->items, next->items, next->count * sizeof *next->items))) return false;
     next->revision = before->revision + 1;
+    return true;
+}
+
+static bool update_roster(Run *r, const xiaotai_json_doc_t *doc, int method, int params)
+{
+    Roster *book = r->roster;
+    xiaotai_critical_enter(&r->lock);
+    unsigned current = r->roster_published, pinned = r->roster_pinned;
+    xiaotai_critical_exit(&r->lock);
+    if (current >= 3U) return false;
+    unsigned slot = 0;
+    while (slot == current || slot == pinned)
+        ++slot;
+    const Members *before = &book->slots[current];
+    Members *next = &book->slots[slot];
+    if (!decode_members(book, doc, method, params, before, next)) return false;
+    xiaotai_critical_enter(&r->lock);
+    r->roster_published = slot;
+    pinned = r->roster_pinned;
+    xiaotai_critical_exit(&r->lock);
+    /* After a large drop, retire oversized spare buffers. New readers can
+     * only pin slot; a pre-existing reader was sampled at publication. */
+    for (unsigned i = 0; i < 3; ++i)
+        if (i != slot && i != pinned && book->slots[i].capacity > 2 * next->count)
+            release_members(&book->slots[i]);
     return true;
 }
