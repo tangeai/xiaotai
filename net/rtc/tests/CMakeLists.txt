@@ -17,3 +17,8 @@ if(XIAOTAI_HOST_SANITIZE AND TARGET cloud_service)
     add_test(NAME net_rtc_start_quarantine COMMAND cloud_service extension quarantine)
     set_tests_properties(net_rtc_start_quarantine PROPERTIES LABELS rtc TIMEOUT 10)
 endif()
+
+xiaotai_host_test(net_rtc_whip_diagnostics
+    SOURCES whip_diagnostics_test.c ../tirtc/src/rtc_tirtc.c ../tirtc/tests/fake/fake_tirtc.c
+    INCLUDE ../tirtc/include ../tirtc/tests/fake LINK xiaotai_rtc)
+target_compile_definitions(net_rtc_whip_diagnostics PRIVATE FAKE_TIRTC_LISTEN_ONLY)

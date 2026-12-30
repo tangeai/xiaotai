@@ -9,6 +9,9 @@
 #endif
 
 #if CORE_ANY_CALL
+/* Private to the call owner, implemented beside terminal cleanup. */
+void live_call_answer_stop_locked(uint64_t gen, xiaotai_ui_call_reason_t reason, xiaotai_err_t result);
+
 static void rollback_call_media_failure_owner(uint64_t biz_gen, uint64_t rtc_gen,
                                               xiaotai_media_status_t original_media_status,
                                               xiaotai_err_t pump_start_err)
@@ -359,6 +362,10 @@ bool live_sess_call_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
     const bool incoming = live_snap_locked()->call.incoming != 0U;
     const bool expired = (incoming || live_snap_locked()->call_is_wechat) && state == XIAOTAI_UI_CALL_CONNECTING &&
                          (g_live.call.answer_deadline_us <= 0 || live_sess_deadline_expired(g_live.call.answer_deadline_us));
+    if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_ENDED || ev->state == XIAOTAI_CLOUD_SERVICE_RTC_CLOSED) {
+        live_call_answer_stop_locked(biz_gen, ev->result == XIAOTAI_OK ? XIAOTAI_UI_PEER_HANGUP
+                                                                      : XIAOTAI_UI_CLOUD_FAILED, ev->result);
+    }
     const bool has_acc = g_live.call.access == CALL_ACCESS_READY;
     const xiaotai_cloud_service_access_ref ref = g_live.call.access_ref;
     xiaotai_cloud_service_session *cs = g_live.cloud_session;

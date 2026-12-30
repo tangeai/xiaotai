@@ -12,6 +12,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -4585,6 +4586,56 @@ static void test_media_ringtone(void)
     xiaotai_live_set_media(NULL); /* Cleanup can detach the assembly before reset. */
     xiaotai_live_reset();
     assert(!tone);
+}
+
+static void test_answer_first_stop(void)
+{
+    static const char *const sources[] = {
+        "answer_budget", "dial_timeout", "backend_error", "peer_cancel", "peer_hangup", "local_hangup"
+    };
+    for (unsigned i = 0; i < sizeof sources / sizeof *sources; ++i) {
+        boot_call_end(15000);
+        g_cloud.auto_rtc_connect = false;
+        const uint64_t gen = ring_from("private-room");
+        FILE *log = tmpfile();
+        int saved = dup(STDERR_FILENO);
+        assert(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+        view_post(XIAOTAI_UI_ANSWER, gen);
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
+        const unsigned elapsed = i ? 14831 : 15000;
+        xiaotai_os_host_advance_us(elapsed * 1000LL);
+        xiaotai_cloud_service_rtc_event ev = {.generation = g_cloud.last_rtc_gen,
+            .state = XIAOTAI_CLOUD_SERVICE_RTC_ENDED, .result = i == 1 ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_FAIL};
+        if (i == 1 || i == 2) assert(!xiaotai_live_feed_rtc_event(&ev));
+        if (i == 3 || i == 4) {
+            xiaotai_cloud_service_call_signal sig = {.online_generation = 1, .room_id = "private-room",
+                .kind = i == 3 ? XIAOTAI_CLOUD_SERVICE_CALL_CANCEL : XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL};
+            assert(!xiaotai_live_feed_call_signal(&sig));
+        }
+        if (i == 5) view_post(XIAOTAI_UI_HANGUP, gen);
+        assert(wait_for_call_state(gen, XIAOTAI_UI_CALL_IDLE, 1000).call.state == XIAOTAI_UI_CALL_IDLE);
+        ev.state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED;
+        assert(!xiaotai_live_feed_rtc_event(&ev));
+        xiaotai_os_host_advance_us(2000000);
+        settle();
+        fflush(stderr);
+        assert(dup2(saved, STDERR_FILENO) >= 0);
+        close(saved);
+        rewind(log);
+        char line[512];
+        unsigned stops = 0;
+        while (fgets(line, sizeof line, log)) {
+            if (!strstr(line, "first_stop=")) continue;
+            unsigned long long ms;
+            const char *field = strstr(line, "elapsed_ms=");
+            assert(!strstr(line, "private-room") && strstr(line, sources[i]));
+            assert(field && sscanf(field, "elapsed_ms=%llu", &ms) == 1 && ms >= elapsed && ms < elapsed + 150);
+            ++stops;
+        }
+        fclose(log);
+        assert(stops == 1);
+        finish_call_end();
+    }
 }
 
 static void test_device_terminals(void)
@@ -10919,6 +10970,7 @@ int main(int argc, char **argv)
         test_fast_video_answer(AI_QUEUED, FAILED_DIAL);
         test_failed_handoff_signal(XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED);
         test_failed_handoff_signal(XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL);
+        test_answer_first_stop();
         test_device_terminals();
         test_early_device_terminal();
         test_call_http_races();

@@ -147,8 +147,14 @@ void live_auto_answer_owner(uint64_t gen)
 }
 #endif
 
+/* One active call, serialized by live_lock. Stage timer restarts must not
+ * move the original answer timestamp. Consume the generation before teardown. */
+static uint64_t answer_generation;
+static int64_t answer_started_us;
+
 void live_sess_cancel_call_timers_locked(void)
 {
+    answer_generation = 0;
     cancel_auto_locked();
     g_live.call.auto_generation = 0;
     if (g_live.call.ring_timer_id != 0U) {
@@ -300,6 +306,30 @@ static void record_recent_call_locked(xiaotai_ui_call_reason_t reason)
     live_view_record_locked(&entry, g_live.call.peer_id);
 }
 
+void live_call_answer_stop_locked(uint64_t gen, xiaotai_ui_call_reason_t reason, xiaotai_err_t result)
+{
+    if (!gen || answer_generation != gen) return;
+    answer_generation = 0;
+    if (live_snap_locked()->call.state == XIAOTAI_UI_CALL_TALKING) return;
+    const char *source;
+    switch (reason) {
+    case XIAOTAI_UI_ANSWER_TIMEOUT:
+        source = live_snap_locked()->call_is_wechat && live_snap_locked()->call.cloud_connected
+                     ? "confirmation_timeout" : "answer_budget";
+        break;
+    case XIAOTAI_UI_PEER_CANCEL: source = "peer_cancel"; break;
+    case XIAOTAI_UI_PEER_REJECT: source = "peer_reject"; break;
+    case XIAOTAI_UI_PEER_HANGUP: source = "peer_hangup"; break;
+    case XIAOTAI_UI_LOCAL_HANGUP: source = "local_hangup"; break;
+    case XIAOTAI_UI_CLOUD_FAILED: source = result == XIAOTAI_ERR_TIMEOUT ? "dial_timeout" : "backend_error"; break;
+    default: source = "setup_abort"; break;
+    }
+    const int64_t now = xiaotai_time_us();
+    XIAOTAI_LOGW(LIVE_TAG, "answer first_stop=%s rtc=%llu elapsed_ms=%lld at_us=%lld reason=%d rc=%d",
+                 source, (unsigned long long)g_live.call.rtc_gen, (long long)((now - answer_started_us) / 1000),
+                 (long long)now, (int)reason, (int)result);
+}
+
 void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, bool teardown_resources)
 {
     bool active_match = false;
@@ -317,6 +347,7 @@ void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, 
     if (live_snap_locked()->call.generation == gen && live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE) {
         const bool offline_wechat = live_snap_locked()->call_is_wechat && !g_live.net_connected &&
                                     live_snap_locked()->call.state == XIAOTAI_UI_CALL_RINGING;
+        live_call_answer_stop_locked(gen, reason, XIAOTAI_OK);
         active_match = true;
         ++g_sess.view_depth;
         /* An access request reserves a generation before opening any RTC. */
@@ -565,7 +596,8 @@ void live_sess_start_answer_owner(uint64_t gen)
     /* Arm independent answer deadline timer BEFORE revoking existing activity
      * or entering ANSWERING. Refusing to proceed when timer allocation fails
      * ensures TALKING can never be committed without an active deadline. */
-    const int64_t ans_deadline = xiaotai_time_us() + (int64_t)answer_ms * 1000;
+    const int64_t started = xiaotai_time_us();
+    const int64_t ans_deadline = started + (int64_t)answer_ms * 1000;
     uint32_t tid = 0U;
     if (xiaotai_timer_start(answer_ms, live_sess_on_answer_timeout, (void *)(uintptr_t)gen, &tid) != XIAOTAI_OK) {
         live_sess_finish_call_owner(gen, XIAOTAI_UI_HANDOVER_FAILED, false);
@@ -587,6 +619,8 @@ void live_sess_start_answer_owner(uint64_t gen)
     cancel_auto_locked();
     g_live.call.ring_deadline_us = 0;
     g_live.call.answer_timer_id = tid;
+    answer_started_us = started;
+    answer_generation = gen;
     g_live.call.answer_deadline_us = ans_deadline;
     live_view_set_call_mic_muted_locked(0U);
     live_view_set_call_camera_off_locked(0U);
