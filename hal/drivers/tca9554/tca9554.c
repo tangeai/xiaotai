@@ -19,22 +19,35 @@ static int transfer(tca9554_t *d, uint8_t reg, uint8_t value, uint8_t *rx, uint3
 static int configure(tca9554_t *d, const tca9554_config_t *cfg, uint32_t ms)
 {
     const uint8_t regs[] = {TCA9554_OUTPUT, TCA9554_POLARITY, TCA9554_CONFIG};
-    const uint8_t values[] = {cfg->levels, cfg->polarity, cfg->inputs};
     uint8_t old[sizeof(regs)];
     for (size_t i = 0; i < sizeof(regs); ++i) {
         int e = transfer(d, regs[i], 0, &old[i], ms);
         if (e) return e;
     }
-    for (size_t i = 0; i < sizeof(regs); ++i) {
-        int e = transfer(d, regs[i], values[i], NULL, ms);
-        if (e) {
-            // A timeout can follow a completed write. Include that register.
-            for (size_t j = i + 1; j > 0; --j)
-                (void)transfer(d, regs[j - 1], old[j - 1], NULL, ms);
-            return e;
-        }
+    // Keep only common outputs enabled while changing either latch image.
+    const uint8_t safe_cfg = (uint8_t)(old[2] | cfg->inputs);
+    int e;
+    if (safe_cfg != old[2]) {
+        e = transfer(d, TCA9554_CONFIG, safe_cfg, NULL, ms);
+        if (e) goto restore_config;
     }
-    return 0;
+    e = transfer(d, TCA9554_OUTPUT, cfg->levels, NULL, ms);
+    bool attempted_polarity = !e;
+    if (!e) e = transfer(d, TCA9554_POLARITY, cfg->polarity, NULL, ms);
+    if (!e) {
+        e = transfer(d, TCA9554_CONFIG, cfg->inputs, NULL, ms);
+        if (!e) return 0;
+        // A timeout may follow a completed write. Disable new outputs first.
+        if (transfer(d, TCA9554_CONFIG, safe_cfg, NULL, ms)) return e;
+    }
+    int latch_error = transfer(d, TCA9554_OUTPUT, old[0], NULL, ms);
+    if (attempted_polarity)
+        (void)transfer(d, TCA9554_POLARITY, old[1], NULL, ms);
+    if (latch_error) return e; // Do not enable outputs with an uncertain latch.
+restore_config:
+    if (safe_cfg != old[2])
+        (void)transfer(d, TCA9554_CONFIG, old[2], NULL, ms);
+    return e;
 }
 
 static int initialize(tca9554_t *d, xiaotai_chip_query_t query, xiaotai_i2c_t *bus,

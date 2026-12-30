@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <stdbool.h>
-#include <stdatomic.h>
+#include "xiaotai/port/atomic.h"
 #include "xiaotai/port/i2c.h"
 
 // Task only. Zero initialize; borrow the bus and own register access exclusively

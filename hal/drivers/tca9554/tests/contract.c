@@ -10,6 +10,7 @@ static tca9554_t dev;
 static tca9554_config_t cfg = {0x20, 0x4f, 0x30, 0x04};
 static unsigned calls, fail_at;
 static uint8_t trace[32];
+static bool hot;
 
 static int transfer(xiaotai_i2c_t *b, uint32_t address, const uint8_t *tx, uint32_t n,
                     uint8_t *rx, uint32_t len, uint32_t ms)
@@ -22,6 +23,13 @@ static int transfer(xiaotai_i2c_t *b, uint32_t address, const uint8_t *tx, uint3
     assert(nested == XIAOTAI_ERR_BUSY);
     if (rx) *rx = b->reg[tx[0]];
     else b->reg[tx[0]] = tx[1]; // Timeout after the latch changed.
+    if (hot && !rx) {
+        uint8_t driven = (uint8_t)~b->reg[TCA9554_CONFIG];
+        uint8_t latch = b->reg[TCA9554_OUTPUT];
+        // P0 leaves output high; P4/P5/P7 must only drive their new levels.
+        assert(!(driven & 0x01 & (latch ^ 0x55)));
+        assert(!(driven & 0xb0 & (latch ^ cfg.levels)));
+    }
     return calls == fail_at ? XIAOTAI_ERR_TIMEOUT : 0;
 }
 
@@ -84,19 +92,35 @@ static void rollback(void)
 {
     const uint8_t old[] = {0x42, 0x55, 0x80, 0xfe};
     memcpy(bus.reg, old, sizeof(old));
-    for (fail_at = 1; fail_at <= 6; ++fail_at) {
+    const uint8_t forward[] = {1, 2, 3, 0x83, 0x81, 0x82, 0x83};
+    const uint8_t restore[][4] = {
+        {0x83}, {0x81, 0x83}, {0x81, 0x82, 0x83}, {0x83, 0x81, 0x82, 0x83}
+    };
+    hot = true;
+    for (fail_at = 1; fail_at <= sizeof(forward); ++fail_at) {
         int e = start();
         assert(e == XIAOTAI_ERR_TIMEOUT && !dev.bus && !dev.output_valid);
+        assert(calls == fail_at + (fail_at > 3 ? fail_at - 3 : 0));
+        assert(!memcmp(trace, forward, fail_at));
+        if (fail_at > 3)
+            assert(!memcmp(trace + fail_at, restore[fail_at - 4], calls - fail_at));
         int diff = memcmp(bus.reg, old, sizeof(old));
         assert(!diff);
         e = tca9554_write_pin(&dev, 1, true, 17);
         assert(e == XIAOTAI_ERR_INVALID_STATE);
     }
     fail_at = 0;
+    int e = start();
+    assert(!e && calls == sizeof(forward) && !memcmp(trace, forward, calls));
+    assert(bus.reg[1] == cfg.levels && bus.reg[2] == cfg.polarity && bus.reg[3] == cfg.inputs);
+    e = tca9554_close(&dev);
+    assert(!e);
+    hot = false;
 }
 
 static void exercise(void)
 {
+    bus.reg[TCA9554_CONFIG] = 0xff;
     int e = start();
     assert(!e && calls == 6);
     const uint8_t expected[] = {1, 2, 3, 0x81, 0x82, 0x83};
