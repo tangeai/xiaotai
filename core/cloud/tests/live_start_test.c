@@ -68,6 +68,7 @@ static void test_network_defaults(void)
 #include "xiaotai/app_start.h"
 #include "xiaotai/at.h"
 #include "xiaotai/board_ops.h"
+#include "xiaotai/cloud_ai_wire.h"
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/cloud_live.h"
 #include "xiaotai/console_live.h"
@@ -5224,6 +5225,59 @@ static void after_preference_delay(void *ctx)
     assert(!xiaotai_timer_start(1050, owner_sync_barrier_cb, NULL, &timer));
 }
 
+#if XIAOTAI_FEATURE_AI_TALK
+static void headless_ai_output(void *ctx)
+{
+    (void)ctx;
+    start_duplex_view(NULL);
+    live_start_fixture.ai_listening(17);
+    xiaotai_cloud_ai_packet packet;
+    assert(!xiaotai_cloud_ai_submit(&packet));
+    const char *commands[] = {
+        "{\"method\":\"mute\"}",
+        "{\"method\":\"device_action\",\"params\":{\"action\":\"set_volume\",\"volume\":29}}",
+    };
+    for (size_t i = 0; i < sizeof commands / sizeof *commands; ++i) {
+        xiaotai_cloud_service_rtc_command_event cmd = {.generation = 17, .word = packet.word,
+            .size = (uint16_t)strlen(commands[i])};
+        memcpy(cmd.data, commands[i], cmd.size);
+        assert(!xiaotai_live_feed_rtc_command(&cmd));
+    }
+    live_start_fixture.ai_listening(0);
+    after_preference_delay(NULL);
+}
+
+static void test_headless_ai_preferences(void)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    for (unsigned boot = 0; boot < 2; ++boot) {
+        assert(!xiaotai_media_set_output(60, false));
+        g_prepare_needs = XIAOTAI_NEED_NETWORK | XIAOTAI_NEED_AUDIO_IN | XIAOTAI_NEED_AUDIO_OUT;
+        g_delegate_fw_start = true;
+        xiaotai_app_start("http://ep.example.test/services", fake_boot);
+        assert(!xiaotai_live_start_last_error());
+        wait_owner_settled();
+        if (!boot) {
+            assert(!xiaotai_run(headless_ai_output, NULL));
+            assert(xiaotai_signal_take(&g_sync_sig, 3000));
+            xiaotai_preferences_stats_t stats;
+            xiaotai_preferences_stats(&stats);
+            assert(stats.pending == 2 && !stats.writes);
+        }
+        unsigned volume;
+        bool muted;
+        assert(!xiaotai_media_get_output(&volume, &muted));
+        xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+        assert(!xiaotai_ui_snapshot(&snap));
+        assert(volume == 29 && muted && snap.volume_percent == volume && snap.muted);
+        reset_harness();
+    }
+    xiaotai_kv_host_clear();
+    assert(!xiaotai_media_set_output(60, false));
+}
+#endif
+
 static void test_live_preferences(void)
 {
     reset_harness();
@@ -5674,6 +5728,9 @@ int main(int argc, char **argv)
     test_exact_order_and_boot_once();
     test_step_failure_aborts_without_advancing();
     test_live_preferences();
+#if XIAOTAI_FEATURE_AI_TALK
+    test_headless_ai_preferences();
+#endif
     test_real_framework_mount_and_cleanup_on_failure();
     atomic_store(&g_has_external_ram, false);
     test_production_online_binding_and_presence_chain();

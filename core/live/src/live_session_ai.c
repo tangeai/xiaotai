@@ -12,41 +12,35 @@
 
 #if XIAOTAI_FEATURE_AI_TALK
 static void send_ai_tool_reply_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *msg,
-                                     bool ok, int32_t error_code, const char *status, const char *message)
+                                     int32_t error_code, const char *status, const char *message,
+                                     const xiaotai_cloud_ai_sound *sound)
 {
     if (!msg || !msg->u.method.reply_required) return;
-    xiaotai_cloud_service_session *cs = NULL;
-    xiaotai_live_cloud_ops_t cops = {0};
-    bool ok_ctx = false;
+    live_ai_io_op_t op = {.kind = LIVE_AI_IO_SEND_CMD, .biz_gen = biz_gen, .rtc_gen = rtc_gen};
     live_lock_acquire();
     if (!g_live.ai.io_stopping && g_live.has_cloud_ops && g_live.cloud_session &&
         g_live.cloud_ops.rtc_send_command &&
         live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE &&
         live_snap_locked()->ai.generation == biz_gen &&
         g_live.fg_rtc_gen == rtc_gen) {
-        cs = g_live.cloud_session;
-        cops = g_live.cloud_ops;
-        ok_ctx = true;
+        op.cs = g_live.cloud_session;
+        op.cops = g_live.cloud_ops;
     }
     live_lock_release();
-    if (!ok_ctx) return;
+    if (!op.cs) return;
 
-    live_ai_io_op_t op = {
-        .kind = LIVE_AI_IO_SEND_CMD,
-        .biz_gen = biz_gen,
-        .rtc_gen = rtc_gen,
-        .cs = cs,
-        .cops = cops,
-    };
-    if (xiaotai_cloud_ai_tool_reply(msg, ok, error_code, status, message, XIAOTAI_CLOUD_AI_CHANNEL_AUTO,
-                                    NULL, NULL, &op.packet) != XIAOTAI_OK) return;
-    (void)live_sess_enqueue_ai_io(&op);
+    xiaotai_err_t err = sound
+        ? xiaotai_cloud_ai_sound_reply(msg, error_code, status, message, sound, &op.packet)
+        : xiaotai_cloud_ai_tool_reply(msg, !error_code, error_code, status, message,
+                                      XIAOTAI_CLOUD_AI_CHANNEL_AUTO, NULL, NULL, &op.packet);
+    if (!err) err = live_sess_enqueue_ai_io(&op);
+    if (err) XIAOTAI_LOGW(LIVE_TAG, "ai tool reply failed: err=%d", (int)err);
 }
 
 static void send_ai_tool_error_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *msg,
                                      int32_t error_code, const char *status, const char *message)
 {
-    send_ai_tool_reply_owner(biz_gen, rtc_gen, msg, false, error_code, status, message);
+    send_ai_tool_reply_owner(biz_gen, rtc_gen, msg, error_code, status, message, NULL);
 }
 
 #if XIAOTAI_FEATURE_ROOM
@@ -261,7 +255,7 @@ static uint32_t voice_intent(const char *name, bool exact)
             "wechat_call", "voip_call", "call_voip_contact", "start_voip_call", "start_device_call",
             "call_intent", "ai_call_intent"}},
         {XIAOTAI_VOICE_INTENT_ROOM_JOIN, {"join_room", "room_join", "enter_room", "join_intercom"}},
-        {XIAOTAI_VOICE_INTENT_VOLUME, {"volume", "set_volume"}},
+        {XIAOTAI_VOICE_INTENT_VOLUME, {"volume", "set_volume", "mute", "unmute", "set_mute"}},
         {XIAOTAI_VOICE_INTENT_AI_TALK, {"ai_talk", "ai_start", "ai_stop"}},
     };
     for (size_t i = 0; i < sizeof groups / sizeof *groups; ++i) {
@@ -299,18 +293,61 @@ static bool forward_skill(const xiaotai_cloud_ai_method *msg)
     return !xiaotai_event_emit("product.custom_skill", &args, msg->raw_params_json, msg->raw_params_size);
 }
 
+static bool ai_tool_ready_locked(uint64_t biz_gen, uint64_t rtc_gen)
+{
+    return !g_live.ai.io_stopping && live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE &&
+           live_snap_locked()->ai.generation == biz_gen && g_live.fg_rtc_gen == rtc_gen &&
+           ai_handshake_complete(g_live.ai.phase);
+}
+
+static bool apply_ai_sound_owner(uint64_t biz_gen, uint64_t rtc_gen, xiaotai_cloud_ai_sound *sound)
+{
+    live_lock_acquire();
+    const bool ready = ai_tool_ready_locked(biz_gen, rtc_gen) && g_live.ai.transfer == AI_FREE &&
+                       !live_sess_system_busy_locked();
+    const xiaotai_live_media_ops_t media = *live_media_ops();
+    const xiaotai_live_system_hooks_t hooks = g_live_variant.system_hooks;
+    live_lock_release();
+
+    /* Preserve the other control from the device, even if the UI is stale.
+     * Publish and save only the effective pair after a successful readback. */
+    unsigned volume;
+    bool muted;
+    if (!ready || !media.get_output || !media.set_output ||
+        media.get_output(&volume, &muted) != XIAOTAI_MEDIA_OK || volume > 100U) return false;
+    if (sound->has_volume) volume = sound->volume;
+    if (sound->has_muted) muted = sound->muted;
+    if (media.set_output(volume, muted) != XIAOTAI_MEDIA_OK ||
+        media.get_output(&volume, &muted) != XIAOTAI_MEDIA_OK || volume > 100U) return false;
+
+    *sound = (xiaotai_cloud_ai_sound){.has_volume = true, .volume = volume, .has_muted = true, .muted = muted};
+    live_lock_acquire();
+    live_view_output_locked(XIAOTAI_MEDIA_OK, volume, muted);
+    live_publish_locked();
+    live_lock_release();
+    if (!hooks.on_setting_changed) return true;
+    const xiaotai_err_t level = hooks.on_setting_changed(XIAOTAI_UI_SETTING_VOLUME, volume, hooks.ctx);
+    const xiaotai_err_t speaker = hooks.on_setting_changed(XIAOTAI_UI_SETTING_SPEAKER_ENABLED, !muted, hooks.ctx);
+    return !level && !speaker;
+}
+
+static bool handle_ai_sound_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *request)
+{
+    xiaotai_cloud_ai_sound sound;
+    const xiaotai_cloud_ai_sound_status status = xiaotai_cloud_ai_sound_args(request, &sound);
+    if (status == XIAOTAI_CLOUD_AI_SOUND_NONE) return false;
+    if (status != XIAOTAI_CLOUD_AI_SOUND_VALID)
+        send_ai_tool_reply_owner(biz_gen, rtc_gen, request, -32602, "invalid_params", "声音参数无效", &sound);
+    else if (!apply_ai_sound_owner(biz_gen, rtc_gen, &sound))
+        send_ai_tool_reply_owner(biz_gen, rtc_gen, request, -32012, "failed", "声音设置失败", &sound);
+    else
+        send_ai_tool_reply_owner(biz_gen, rtc_gen, request, 0, "ok", "声音已设置", &sound);
+    return true;
+}
+
 static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *request)
 {
-    if (!request) return;
     const xiaotai_cloud_ai_method *msg = &request->u.method;
-
-    if (!voice_tool_allowed(msg)) {
-        XIAOTAI_LOGW(LIVE_TAG, "ai tool forbidden rejected: gen=%llu rtc_gen=%llu",
-                     (unsigned long long)biz_gen, (unsigned long long)rtc_gen);
-        send_ai_tool_error_owner(biz_gen, rtc_gen, request, -32003, "forbidden", "该操作不允许通过语音控制");
-        return;
-    }
-
     switch (msg->tool_kind) {
     case XIAOTAI_CLOUD_AI_TOOL_INVALID:
         XIAOTAI_LOGW(LIVE_TAG, "ai tool invalid params rejected: gen=%llu rtc_gen=%llu",
@@ -319,7 +356,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
         return;
     case XIAOTAI_CLOUD_AI_TOOL_ACTION:
         if (forward_skill(msg)) {
-            send_ai_tool_reply_owner(biz_gen, rtc_gen, request, true, 0, "queued", "已提交");
+            send_ai_tool_reply_owner(biz_gen, rtc_gen, request, 0, "queued", "已提交", NULL);
             return;
         }
         /* fall through */
@@ -344,12 +381,7 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
     tool_reply_t reply = {.err_code = -32012, .channel = XIAOTAI_CLOUD_AI_CHANNEL_AUTO};
 
     live_lock_acquire();
-    const bool ai_ready = !g_live.ai.io_stopping &&
-                          live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE &&
-                          live_snap_locked()->ai.generation == biz_gen &&
-                          g_live.fg_rtc_gen == rtc_gen &&
-                          ai_handshake_complete(g_live.ai.phase);
-    if (!ai_ready) {
+    if (!ai_tool_ready_locked(biz_gen, rtc_gen)) {
         live_lock_release();
         return;
     }
@@ -445,6 +477,15 @@ static void handle_ai_tool_command_owner(uint64_t biz_gen, uint64_t rtc_gen, con
     live_sess_arm_drain_retry_owner();
     XIAOTAI_LOGI(LIVE_TAG, "ai tool handoff scheduled: gen=%llu rtc_gen=%llu kind=%d",
                  (unsigned long long)biz_gen, (unsigned long long)rtc_gen, (int)msg->tool_kind);
+}
+
+static bool authorize_ai_tool_owner(uint64_t biz_gen, uint64_t rtc_gen, const xiaotai_cloud_ai_message *request)
+{
+    if (voice_tool_allowed(&request->u.method)) return true;
+    XIAOTAI_LOGW(LIVE_TAG, "ai tool forbidden rejected: gen=%llu rtc_gen=%llu",
+                 (unsigned long long)biz_gen, (unsigned long long)rtc_gen);
+    send_ai_tool_error_owner(biz_gen, rtc_gen, request, -32003, "forbidden", "该操作不允许通过语音控制");
+    return false;
 }
 
 /* The last step of a start: the server has accepted, open the audio. */
@@ -673,7 +714,10 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
                      (unsigned long long)biz_gen, (unsigned long long)ev->generation, (unsigned)size);
         break;
     case XIAOTAI_CLOUD_AI_METHOD:
-        if (!handshake_acked) break;
+        if (!handshake_acked || !authorize_ai_tool_owner(biz_gen, ev->generation, &s_wire_msg)) break;
+        /* Handle sound before custom skills and outside the large handoff stack frame. */
+        if (s_wire_msg.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION &&
+            handle_ai_sound_owner(biz_gen, ev->generation, &s_wire_msg)) break;
         handle_ai_tool_command_owner(biz_gen, ev->generation, &s_wire_msg);
         break;
     case XIAOTAI_CLOUD_AI_OTHER_REPLY:
