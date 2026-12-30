@@ -4,6 +4,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "lwip/sockets.h"
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <string.h>
