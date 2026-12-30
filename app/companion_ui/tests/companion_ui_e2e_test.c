@@ -849,12 +849,14 @@ static void show_home(void)
 
 static void test_binding_controls(void)
 {
+    assert(!xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
+        .full_ui_capable = true, .bind_url = "https://xiaotai.chat/bind/"}));
     start_capture("companion.bind.qr_toggle");
     const xiaotai_ui_binding_t waiting = {.generation = 10, .state = XIAOTAI_UI_BIND_WAITING, .code = "012345"};
     assert(xiaotai_live_set_binding(&waiting) == XIAOTAI_OK);
     assert(xiaotai_intent_post(target, NULL) == XIAOTAI_OK);
     owner_settle();
-    assert(!strcmp(last_payload, "https://xiaotai.chat/bind/012345"));
+    assert(!strcmp(last_payload, "https://xiaotai.chat/bind/qr/open?code=012345"));
     const xiaotai_ui_binding_t cancelled = {.generation = 10, .state = XIAOTAI_UI_UNBOUND};
     assert(xiaotai_live_set_binding(&cancelled) == XIAOTAI_OK);
     target = "companion.bind.retry";
@@ -1282,6 +1284,7 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     if (!use_panel) assert(xiaotai_ui_surface_register(&desc, NULL, NULL) == XIAOTAI_OK);
 
     const xiaotai_companion_ui_config_t ucfg = {
+        .bind_url = "https://xiaotai.chat",
         .display = 0U,
         .full_ui_capable = true,
         .has_touch = has_touch,
@@ -1356,6 +1359,11 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     assert(xiaotai_intent_post("companion.bind.qr_toggle", NULL) == XIAOTAI_OK);
     owner_settle();
     sync_and_fence(&surf, lvgl_theme, "bind.code");
+    if (lvgl_theme) {
+        (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
+        assert(has_qr_finder(&surf));
+        xiaotai_mutex_unlock(&surf.lock);
+    }
     if (lvgl_theme && width == 320) {
         xiaotai_ui_control_t controls[24];
         size_t n;

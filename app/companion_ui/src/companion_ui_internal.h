@@ -54,7 +54,6 @@ static inline int32_t companion_dial_value(uint32_t serial, uint32_t row)
 
 #define COMPANION_MAX_ROOM_MEMBERS 32U
 #define COMPANION_ROOM_PAGE_SIZE 3U
-#define COMPANION_BIND_URL_DEFAULT "https://xiaotai.chat"
 #define COMPANION_WECHAT_QR_DEFAULT "https://mp.weixin.qq.com/a/~qe5WPpw0XeKHTgYHErGQtw~~"
 
 /* Intent namespace owned by companion_ui. */

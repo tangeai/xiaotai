@@ -13,6 +13,7 @@
 #include "xiaotai/theme_lcd480.h"
 #endif
 
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -741,7 +742,7 @@ static void unbind_during_binding(void)
     send_intent(NULL, 0);
     const int32_t old_toggle = toggle;
     send_intent("companion.bind.qr_toggle", old_toggle);
-    assert(qr);
+    assert(qr && !strcmp(text, "https://xiaotai.chat/bind/qr/open?code=123456"));
     send_intent("companion.sys.reprov_ask", 0);
     assert(!strcmp(overlay, "confirm.reprovision"));
     remote_unbind(5);
@@ -762,7 +763,7 @@ static void unbind_during_binding(void)
     send_intent("companion.bind.replay", 0);
     CHECK(speech_failed && !strcmp(text, "004219") && strstr(subtitle, "90 秒"));
     send_intent("companion.bind.qr_toggle", toggle);
-    CHECK(qr && !strcmp(text, "https://xiaotai.chat/bind/004219") && strstr(subtitle, "90 秒"));
+    CHECK(qr && !strcmp(text, "https://xiaotai.chat/bind/qr/open?code=004219") && strstr(subtitle, "90 秒"));
     snap.binding.state = XIAOTAI_UI_BIND_PENDING_CONFIRM;
     send_intent(NULL, 0);
     const int32_t stale = confirmation;
@@ -799,7 +800,7 @@ static void exercise(bool touch)
     xiaotai_application_t app;
     const xiaotai_application_t *apps[] = {&app};
     assert(!xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
-        .full_ui_capable = true, .has_touch = touch,
+        .bind_url = "https://xiaotai.chat", .full_ui_capable = true, .has_touch = touch,
         .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_CALL}));
     assert(!xiaotai_companion_ui_install(&(xiaotai_live_display_t){
         .width = 320, .height = 240, .strip_rows = 6,
@@ -959,7 +960,7 @@ static void navigate_display(bool touch, uint16_t width, uint16_t height)
     assert(!xiaotai_ui_surface_register(&surface, touch ? &pointer : NULL, NULL));
     assert(!xiaotai_ui_configure(&(xiaotai_ui_config_t){.layer_bytes = 1536}));
     assert(!xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
-        .full_ui_capable = true, .has_touch = touch}));
+        .bind_url = "https://xiaotai.chat", .full_ui_capable = true, .has_touch = touch}));
     xiaotai_application_t app;
     assert(!xiaotai_companion_ui_app(&app));
     const xiaotai_application_t *apps[] = {&app};

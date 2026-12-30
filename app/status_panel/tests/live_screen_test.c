@@ -2404,6 +2404,16 @@ const xiaotai_product_policy_t *fixture_policy = &omitted;
 static const xiaotai_product_policy_t companion = {.branding = {
     .display_name = "小钛", .ap_ssid_prefix = "XiaoTai-", .bind_base_url = "https://xiaotai.chat"}};
 
+static uint32_t binding_pixel_hash(unsigned width, unsigned side)
+{
+    assert(side <= width && width <= W && side <= H);
+    uint32_t hash = 2166136261U;
+    for (unsigned y = H - side; y < H; ++y)
+        for (unsigned x = 0; x < side; ++x)
+            hash = (hash ^ !g_screen[y][(width - side) / 2 + x]) * 16777619U;
+    return hash;
+}
+
 static void test_remote_binding_screen(void)
 {
     fixture_policy = &companion;
@@ -2443,14 +2453,13 @@ static void test_remote_binding_screen(void)
             const uint8_t *digit = status_panel_font_glyph(state.binding.code[i]);
             for (unsigned y = 0; y < 7; ++y)
                 for (unsigned x = 0; x < 5; ++x)
-                    assert(!!g_screen[10+y][left+i*6+x] == !!(digit[y] & (16U >> x)));
+                    assert(!!g_screen[9+y][left+i*6+x] == !!(digit[y] & (16U >> x)));
         }
-        /* Reference QR v2-L, mask 0, byte URL https://xiaotai.chat/bind/004219 including quiet zone. */
-        uint32_t hash = 2166136261U;
-        for (unsigned y = 31; y < H; ++y)
-            for (unsigned x = 0; x < 33; ++x)
-                hash = (hash ^ !g_screen[y][(w-33)/2+x]) * 16777619U;
-        assert(hash == UINT32_C(0x5cd8c493));
+        /* Reference QR v3-L, mask 0, byte URL https://xiaotai.chat/bind/qr/open?code=004219 including quiet zone. */
+        assert(binding_pixel_hash(w, 37) == UINT32_C(0xbe185819));
+        strcpy(state.binding.code, "123456");
+        assert(!xiaotai_live_screen_draw_snapshot(&screen, &state, NULL));
+        assert(binding_pixel_hash(w, 37) == UINT32_C(0x1e2fde39));
         --state.bind_remaining_s;
         assert(!xiaotai_live_screen_draw_snapshot(&screen, &state, NULL));
         assert(!strcmp(lines[2].text, "189 S") && g_strip[w] == 1234);
@@ -2488,17 +2497,35 @@ static void test_branding(void)
         unsigned width;
         uint32_t hash;
     } cases[] = {
-        {{.branding = {.display_name = "Doorbell", .bind_base_url = "https://d.test///"}}, 33, 0xcc1beb95},
-        {{.branding.bind_base_url = "https://doorbell.example.org/"}, 37, 0x3d7f08a5},
-        {{.branding.bind_base_url = "https://care.example.org/01234567890123456789"}, 41, 0x5ccc5701},
+        {{.branding = {.display_name = "Doorbell", .bind_base_url = "https://d.test///"}}, 37, 0x1f428d7b},
+        {{.branding.bind_base_url = "https://doorbell.example.org/"}, 37, 0xd5c1e6d1},
+        {{.branding.bind_base_url = "https://care.example.org/01234567890123456789"}, 41, 0x1909629b},
         {{.branding.bind_base_url = "https://care.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-         45, 0xd3583ea7},
+         45, 0x52c79ef3},
         {{.branding.bind_base_url = "https://care.example.org/"
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, 0, 0},
+        {{.branding.bind_base_url = "https://d.test/bind"}, 37, 0x1f428d7b},
+        {{.branding.bind_base_url = "https://d.test/bind/"}, 37, 0x1f428d7b},
+        {{.branding.bind_base_url = "https://d.test/bind/qr"}, 37, 0x1f428d7b},
+        {{.branding.bind_base_url = "https://d.test/bind/qr/open"}, 37, 0x1f428d7b},
+        {{.branding.bind_base_url = "https://d.test/bind/qr/open/"}, 37, 0x1f428d7b},
+        {{.branding.bind_base_url = "https://care.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, 45, 0x490cc77f},
+        {{.branding.bind_base_url = "https://care.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, 0, 0},
+        {{.branding.bind_base_url = "https://d.test/binding"}, 37, 0x5614be59},
+        {{.branding.bind_base_url = "https://d.test/bind-foo"}, 37, 0xd68f5c59},
+        {{.branding.bind_base_url = "https://d.test/bind/qr2"}, 37, 0xde0c7b71},
+        {{.branding.bind_base_url = "https://d.test/bind/qr/opening"}, 41, 0x96cc2ec7},
+        {{.branding.bind_base_url = "https://d.test/app/bind"}, 37, 0x10c126ab},
+        {{.branding.bind_base_url = "https://d.test/app/bind/qr/open"}, 37, 0x10c126ab},
+        {{.branding.bind_base_url = "https://bind"}, 37, 0x3fbcfedd},
+        {{.branding.bind_base_url = "https://bind/"}, 37, 0x3fbcfedd},
+        {{.branding.bind_base_url = "https://bind/qr"}, 37, 0x3fbcfedd},
+        {{.branding.bind_base_url = "https://bind/qr/open"}, 37, 0x3fbcfedd},
+        {{.branding.bind_base_url = "https://d.test//path"}, 0, 0},
         {{.branding.bind_base_url = "http://d.test"}, 0, 0},
         {{.branding.bind_base_url = NULL}, 0, 0},
         {{.branding.bind_base_url = ""}, 0, 0},
-        {{.branding = {.display_name = "小钛", .bind_base_url = "https://xiaotai.chat"}}, 33, 0x5cd8c493},
+        {{.branding = {.display_name = "小钛", .bind_base_url = "https://xiaotai.chat"}}, 37, 0xbe185819},
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
         fixture_policy = &cases[i].policy;
@@ -2516,12 +2543,17 @@ static void test_branding(void)
             assert(!screen.shown.binding_code);
             continue;
         }
-        uint32_t hash = 2166136261U;
-        for (unsigned y = H - side; y < H; ++y)
-            for (unsigned x = 0; x < side; ++x)
-                hash = (hash ^ !g_screen[y][(W - side) / 2 + x]) * 16777619U;
-        assert(hash == cases[i].hash);
-        if (!i) assert(!strcmp(screen.shown.title, "Doorbell  OFFLINE"));
+        assert(screen.shown.binding_code);
+        assert(binding_pixel_hash(W, side) == cases[i].hash);
+        if (!i) {
+            assert(!strcmp(screen.shown.title, "Doorbell  OFFLINE"));
+            static const char *const invalid[] = {"", "12345", "1234567", "12a456", "１２"};
+            for (size_t j = 0; j < sizeof invalid / sizeof *invalid; ++j) {
+                strcpy(state.binding.code, invalid[j]);
+                assert(!xiaotai_live_screen_draw_snapshot(&screen, &state, NULL));
+                assert(!screen.shown.binding_code);
+            }
+        }
     }
     fixture_policy = &omitted;
 }
