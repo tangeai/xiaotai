@@ -2,6 +2,7 @@
 /* T1 monochrome status, shared display/video bindings and physical keys. */
 #include "live_screen.h"
 #include "binding_qr.h"
+#include "../../ui_themes/ai_start_notice.h"
 #include "xiaotai/product_policy.h"
 #if defined(XIAOTAI_BRANDING_POLICY_HEADER) && defined(__has_include)
 #if !__has_include(XIAOTAI_BRANDING_POLICY_HEADER)
@@ -159,6 +160,8 @@ static void build_title(xiaotai_live_screen_view_t *v, unsigned cols, const char
     snprintf(v->title, sizeof v->title, "%s", network);
 }
 
+static uint32_t monotonic_now_ms(void);
+
 static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_snapshot_t *snap,
                                xiaotai_live_screen_view_t *v)
 {
@@ -228,6 +231,9 @@ static void build_compact_view(const xiaotai_live_screen_t *s, const xiaotai_ui_
                              snap->ai.state == XIAOTAI_UI_SESSION_ENDING ? "AI ENDING" : "AI CONNECTING";
         const unsigned next = wrap_lines(s, v, 0, 2, status);
         if (compact_text(snap->ai_text)) wrap_lines(s, v, next, 5, snap->ai_text);
+    } else if (s->ai_notice.reason) {
+        wrap_lines(s, v, 0, 1, AI_START_NOTICE_TITLE);
+        wrap_lines(s, v, 1, 1, ai_start_short_text(s->ai_notice.reason));
 #endif
     } else {
         unsigned next = wrap_lines(s, v, 0, 2, snap->binding.state == XIAOTAI_UI_BOUND ? "BOUND" : "NOT BOUND");
@@ -344,6 +350,9 @@ xiaotai_err_t xiaotai_live_screen_draw_snapshot(xiaotai_live_screen_t *screen, c
     panel_filter(&screen->last_snapshot);
     if (!memchr(snap->binding.code, '\0', sizeof snap->binding.code))
         screen->last_snapshot.binding.code[0] = '\0';
+#if XIAOTAI_FEATURE_AI_TALK
+    ai_start_notice_update(&screen->ai_notice, &screen->last_snapshot, true, monotonic_now_ms());
+#endif
     build_compact_view(screen, &screen->last_snapshot, &view);
     char url[BIND_QR_MAX_BYTES + 1U];
     const size_t length = view.binding_code ?
@@ -422,8 +431,6 @@ static xiaotai_err_t post_action(uint8_t action, uint64_t generation, uint16_t v
     return xiaotai_ui_post(&req);
 }
 
-static uint32_t monotonic_now_ms(void);
-
 /* Guard the ending key until the old status disappears and a double-click
  * window elapses. A new call can still be answered immediately. */
 #define ENDED_PAGE_WAIT_MS 2000U
@@ -501,6 +508,9 @@ static xiaotai_err_t press_ai_key(const xiaotai_ui_snapshot_t *snap, bool *acted
 xiaotai_err_t xiaotai_live_screen_key(xiaotai_live_screen_t *screen)
 {
     if (!screen) return XIAOTAI_ERR_INVALID_ARG;
+#if XIAOTAI_FEATURE_AI_TALK
+    ui_notice_dismiss(&screen->ai_notice);
+#endif
     xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
     const xiaotai_err_t err = panel_snapshot(&snap);
     if (err != XIAOTAI_OK) return err;
@@ -1258,6 +1268,11 @@ xiaotai_err_t xiaotai_live_ui_poll_input(xiaotai_live_screen_t *screen, xiaotai_
         (void)dispatch_key_edges(screen, 0U, acted);
         return err;
     }
+#if XIAOTAI_FEATURE_AI_TALK
+    const bool main = !disp.declared_keys || (disp.declared_keys & XIAOTAI_LIVE_KEY_CAP_MAIN);
+    if (screen && (sample.down || (main && (sample.keys & XIAOTAI_LIVE_KEY_PRESSED))))
+        ui_notice_dismiss(&screen->ai_notice);
+#endif
     if (out_sample) *out_sample = sample;
     return dispatch_key_edges(screen, sample.keys, acted);
 }

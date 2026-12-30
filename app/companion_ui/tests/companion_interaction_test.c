@@ -12,6 +12,7 @@
 #include "xiaotai/ui_contract.h"
 #include "xiaotai/view.h"
 
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +22,8 @@ static xiaotai_ui_request_t last;
 static xiaotai_signal_t done;
 static bool busy_listen;
 static unsigned posts, errors, toasts;
+static bool notice_visible;
+static uint32_t notice_duration;
 static char toast[96], payload[144];
 static xiaotai_view_t page;
 
@@ -86,6 +89,10 @@ xiaotai_err_t fixture_wechat(uint64_t rev, uint16_t i, xiaotai_ui_wechat_contact
 static void capture(const xiaotai_view_t *v, void *ctx)
 {
     (void)ctx;
+    if (v->layer == XIAOTAI_LAYER_TOAST && v->id && !strcmp(v->id, "ai.start.error")) {
+        notice_visible = !(v->flags & XIAOTAI_VIEW_DISMISS);
+        notice_duration = v->duration_ms;
+    }
     if (v->flags & XIAOTAI_VIEW_DISMISS) return;
     if (v->layer == XIAOTAI_LAYER_TOAST) {
         ++toasts;
@@ -439,8 +446,23 @@ static void verify_physical_call(void *arg)
     snap.actions = BIT(XIAOTAI_UI_WECHAT_VIDEO_DIAL) | BIT(XIAOTAI_UI_WECHAT_AUDIO_DIAL);
     sync_page();
     gesture(XIAOTAI_LIVE_KEY_CALL_PRESSED, XIAOTAI_LIVE_KEY_CALL_RELEASED, 1, 50, XIAOTAI_UI_WECHAT_AUDIO_DIAL);
+    assert(!xiaotai_companion_ui_navigate(XIAOTAI_COMPANION_PAGE_HOME));
+    snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_RESOURCE;
+    ++snap.ai_start_error_seq;
+    sync_page();
+    CHECK(notice_visible);
     main_key(2, XIAOTAI_UI_WECHAT_AUDIO_DIAL);
     CHECK(!last.value && last.generation == snap.contacts_generation);
+    sync_page();
+    CHECK(!notice_visible);
+    /* The key poll can observe a cleared sequence before the next projection. */
+    snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_NONE;
+    ++snap.ai_start_error_seq;
+    assert(!xiaotai_companion_ui_poll_keys(0, gesture_ms, NULL));
+    snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_CONNECT;
+    sync_page();
+    CHECK(!notice_visible);
+    snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_NONE;
     ++snap.contacts_generation;
     ++snap.wechat_contacts_revision;
     peer_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
@@ -791,6 +813,115 @@ static void contact(unsigned delta, unsigned x, bool expected)
     }
 }
 
+static void verify_start_errors(void)
+{
+    static const struct {
+        uint8_t reason;
+        const char *text;
+    } cases[] = {
+        {XIAOTAI_UI_AI_START_ERROR_NO_MEMORY, "内存不足，AI 启动失败"},
+        {XIAOTAI_UI_AI_START_ERROR_CONNECT, "AI 连接失败，请重试"},
+        {XIAOTAI_UI_AI_START_ERROR_TIMEOUT, "AI 启动超时，请重试"},
+        {XIAOTAI_UI_AI_START_ERROR_MEDIA, "音频启动失败，请重试"},
+        {XIAOTAI_UI_AI_START_ERROR_RESOURCE, "音视频繁忙，请稍后重试"},
+        {XIAOTAI_UI_AI_START_ERROR_OTHER, "AI 启动失败，请重试"},
+        {XIAOTAI_UI_AI_START_ERROR_OFFLINE, "设备未联网，请检查网络"},
+    };
+    unsigned count = toasts;
+    ota = (xiaotai_ui_ota_snapshot_t){0};
+    operate(NULL, 0);
+    snap.ai_start_error_seq = 0;
+    operate(NULL, 0);
+    CHECK(!notice_visible && toasts == count);
+    snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_NONE;
+    snap.ai_start_error_seq = 254;
+    operate(NULL, 0);
+    snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_OTHER;
+    operate(NULL, 0);
+    CHECK(!notice_visible && toasts == count);
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        snap.ai_start_error = cases[i].reason;
+        snap.ai_start_error_seq = i ? i : 255;
+        operate(NULL, 0);
+        ++count;
+        CHECK(notice_visible && toasts == count && !strcmp(toast, cases[i].text));
+        CHECK(notice_duration == 4000 && !strcmp(page.id, "home"));
+        now += 3999;
+        operate(NULL, 0);
+        CHECK(notice_visible && toasts == count);
+        ++now;
+        /* The owner tick must expire the notice even on a quiet snapshot. */
+        assert(!xiaotai_run(read_contact, NULL));
+        assert(xiaotai_signal_take(&done, 5000));
+        CHECK(!notice_visible);
+        operate(NULL, 0);
+        CHECK(!notice_visible && toasts == count);
+    }
+    ++snap.ai_start_error_seq;
+    operate(NULL, 0);
+    CHECK(notice_visible);
+    contact(20, 40, true);
+    operate(NULL, 0);
+    CHECK(!notice_visible && toasts == count + 1);
+    posts = 0;
+    operate(COMP_INTENT_AI_START, 0);
+    CHECK(posts == 1 && last.action == XIAOTAI_UI_AI_START);
+    ++snap.ai_start_error_seq;
+    operate(NULL, 0);
+    CHECK(notice_visible);
+    snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+    operate(NULL, 0);
+    CHECK(!notice_visible);
+    snap.ai.state = XIAOTAI_UI_SESSION_IDLE;
+    operate(NULL, 0);
+    CHECK(!notice_visible);
+    ++snap.ai_start_error_seq;
+    operate(NULL, 0);
+    CHECK(notice_visible);
+    snap.call.state = XIAOTAI_UI_CALL_RINGING;
+    ++snap.call.generation;
+    operate(NULL, 0);
+    CHECK(!notice_visible && action(COMP_INTENT_CALL_ANSWER));
+    posts = 0;
+    assert(action(COMP_INTENT_CALL_ANSWER));
+    operate(COMP_INTENT_CALL_ANSWER, action(COMP_INTENT_CALL_ANSWER)->value);
+    CHECK(posts == 1 && last.action == XIAOTAI_UI_ANSWER);
+    snap.call.state = XIAOTAI_UI_CALL_IDLE;
+    snap.room.state = XIAOTAI_UI_SESSION_ACTIVE;
+    ++snap.ai_start_error_seq;
+    operate(NULL, 0);
+    CHECK(!notice_visible);
+    snap.room.state = XIAOTAI_UI_SESSION_IDLE;
+    operate(NULL, 0);
+    CHECK(!notice_visible);
+    ++snap.ai_start_error_seq;
+    operate(NULL, 0);
+    CHECK(notice_visible);
+    ota = (xiaotai_ui_ota_snapshot_t){.revision = 1, .generation = 1, .stage = XIAOTAI_UI_OTA_DOWNLOADING};
+    assert(!xiaotai_run(read_contact, NULL));
+    assert(xiaotai_signal_take(&done, 5000));
+    CHECK(!notice_visible);
+    ota.stage = XIAOTAI_UI_OTA_IDLE;
+    operate(NULL, 0);
+    CHECK(!notice_visible);
+    ++snap.ai_start_error_seq;
+    operate(NULL, 0);
+    CHECK(notice_visible);
+    snap.provisioning = XIAOTAI_UI_SETUP_WAITING;
+    operate(NULL, 0);
+    CHECK(!notice_visible);
+    snap.provisioning = XIAOTAI_UI_SETUP_OFF;
+    snap.binding.state = XIAOTAI_UI_BIND_PENDING_CONFIRM;
+    ++snap.ai_start_error_seq;
+    operate(NULL, 0);
+    CHECK(!notice_visible && !strcmp(page.id, "bind.confirm"));
+    snap.binding.state = XIAOTAI_UI_BOUND;
+    operate(NULL, 0);
+    CHECK(!notice_visible);
+    snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_NONE;
+    operate(NULL, 0);
+}
+
 static void verify_repeat_touch(void)
 {
     const char *ends[] = {COMP_INTENT_CALL_REJECT, COMP_INTENT_CALL_HANGUP, COMP_INTENT_AI_STOP};
@@ -1018,6 +1149,9 @@ int main(void)
     verify_canvas();
     for (unsigned width = 320; width <= 480; width += 160) {
         const bool main_key_only = width == 320;
+        snap = (xiaotai_ui_snapshot_t){.binding.state = XIAOTAI_UI_BOUND, .online = true,
+            .resident = true, .room.generation = 81, .actions = UINT64_MAX,
+            .ai_start_error = XIAOTAI_UI_AI_START_ERROR_TIMEOUT, .ai_start_error_seq = 253};
         assert(!xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
             .full_ui_capable = true, .has_touch = true,
             .declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | (main_key_only ? XIAOTAI_LIVE_KEY_CAP_MAIN : 0)}));
@@ -1028,6 +1162,7 @@ int main(void)
         assert(!xiaotai_framework_start(&(xiaotai_framework_config_t){.applications = apps, .application_count = 1}));
         assert(!xiaotai_run(attach_capture, NULL));
         assert(xiaotai_signal_take(&done, 5000));
+        verify_start_errors();
         if (main_key_only) {
             verify_about();
             operate("companion.nav.home", 0);
