@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "gc2145": {
+      "role": "camera",
+      "models": ["GC2145"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": [],
+      "optional_parameters": [],
+      "capabilities": ["probe", "standby", "stream_control"],
+      "sdk_components": [],
+      "targets": ["host"]
+    }
+  }
+}
