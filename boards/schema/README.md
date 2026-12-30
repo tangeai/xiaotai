@@ -32,7 +32,9 @@ python3 tools/build.py --validate --json
 - `resources.reserved_bytes` 可分别声明板级预留的 `flash_bytes`、`psram_bytes`、`ram_bytes`。每类预留不得超过对应容量，未知容量无法保证非零预留。产品启用组件的用量估算、自动分区选择和新字段接入固件生成属于后续工作。
 - 无屏时移除 `display` 能力，省略 `peripherals.display` 或只填 `{"presence":"absent"}`。有接线表时同时省略 `wiring.devices.display` 和显示专用总线。当前生成器只装配带屏接线表。
 - `wiring.s3.partition_layout` 声明 ESP32-S3 的 Flash 分区，省略时仍是单应用分区。`legacy-dual-ota` 与 2.x 固件的分区表相同：`otadata` 在 0x10000，两个 0x700000 字节的应用槽在 0x20000 和 0x720000，已装 2.x 的板升级时分区表和 `nvs` 位置都不变。只用于 `esp32s3` 且 `resources.flash_bytes` 为 16777216 的板。声明后工程写出这张表，并打开引导程序回滚（`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`）。
-- `wiring.hooks` 声明相邻 `board_hooks.c` 提供的钩子。可选 `init`、`amp`、`camera_power`、`backlight`，分别用于 I2C 就绪后的初始化、功放控制、DVP 摄像头供电和 SPI LCD 背光开关。使用 `amp` 时 `amp_pin` 须为 -1。使用 `backlight` 时仅限 ILI9342C、ST7789 和 ST7796，`backlight_pin` 须为 -1，不再填其他 `backlight_*` 参数。
+- `wiring.hooks` 声明相邻 `board_hooks.c` 提供的钩子。`init` 在 I2C 就绪后执行，`camera_power` 控制 DVP 摄像头供电。`backlight` 仅用于 ILI9342C、ST7789 和 ST7796，使用时 `backlight_pin` 须为 -1，不再填其他 `backlight_*` 参数。
+- `amp` 取代功放使能 GPIO，要求 `amp_pin=-1`。`amp_power` 仅供 `es8389` 额外控制功放供电轨，保留使能 GPIO，不能与 `amp` 同用。
+- `wiring.devices.audio.driver` 为 `es8389` 时，收发共用一组 I2S 时钟。7 位地址 `address` 固定为 16（0x10），可省略；必填 `mic_gain_db=24` 和非负 GPIO 编号 `amp_pin`。可选 `hooks: ["amp_power"]`。目前仅 Schema 接受该声明，生成器接入前工程校验仍会拒绝。
 - ESP32-S3 的 `ili9342c` 使用 SPI LCD 接线。原生尺寸 320×240、RGB565；`swap_xy: true` 时显示尺寸填 240×320。`transfer_pixels` 至少容纳一行。
 - ESP32-S3 的 `aw88298` 与 `devices.adc` 中的 ES7210 共用一组 I2S 时钟，不能分开声明收发总线。功放的 7 位地址默认 0x36。`amp_gain_db` 是要补偿的固定功放增益，`mic_gain_db` 是麦克风增益，均须填 0 到 30 的整数。没有独立的 `amp_pin` 或 `amp` 钩子。
 - `ili9342c`、`aw88298` 和 `backlight` 当前仅定义接线契约，生成器接入前，工程校验会拒绝这些声明。
@@ -94,3 +96,5 @@ BK7258 版本 2 草案统一指向共享工程 `firmware/beken/app`，沿用 `sd
 CoreS3-Lite（`m5stack-cores3-lite`）仅登记 GPIO0 接 I2S MCLK、GPIO3 接屏幕 CS、GPIO45 接相机 PCLK、GPIO46 接相机 VSYNC。接线见[硬件记录](../m5stack/cores3-lite/hardware-ir.json)和[原理图与资料来源](../m5stack/cores3-lite/SOURCES.md)。GPIO0 不作按键使用。登记不代表已验证复位时的采样电平或冷启动。
 
 ESP-Mosaico 的登记仅限 GPIO37 作为 I2S BCLK。[核心板 V1.2 原理图](https://dl.espressif.com/AE/Mosaico/SCH_SCH_ESP-Mosaico_CoreBoard_V1_2_1_2026-09-24.pdf) 第 2、4 页与 [V1.0 原理图](https://dl.espressif.com/AE/SCH_SCH_ESP-Mosaico_CoreBoard_V1_0_2026-08-18.pdf) 均将该脚接到 ES8311 的 SCLK。按 [ESP32-S31 数据手册 §3.4](https://documentation.espressif.com/esp32-s31_datasheet_en.pdf#page=36)，该脚在特定 eFuse 配置下选择 JTAG 路由。登记只确认接线，不能证明复位采样电平；需按板版、底板及扩展件核对，板载音频与同组扩展脚不可同时使用。
+
+立创·实战派 `lckfb-szpi-esp32s31` 的 `documented_straps` 依据 V1.3 原理图登记。DEVICE 和 POWER 页显示 GPIO37 接液晶复位输入，屏由 BLDO2 供电，固件须在启动采样后再启用供电。ESP32-S31 页显示 GPIO61 接 BOOT 键，内部上拉，启动时按下拉低可进入下载模式。登记不代表已实测上电波形，GPIO37 的偏置和两脚采样时的电平均待实板确认。
