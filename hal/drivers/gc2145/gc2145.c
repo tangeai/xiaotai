@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "gc2145.h"
+#include "xiaotai/port/atomic.h"
 #include "xiaotai/port/os.h"
 #include <stddef.h>
 
 enum { ADDRESS = 0x3c, PAGE = 0xfe, OUTPUT = 0xf2 };
 
 // VGA RGB565 BE register data adapted from esp_cam_sensor
+// espressif/esp-video-components @ 45aa0fd2b4dada59e2a4ab5660935a0d841c1955
 // gc2145_dvp_8bit_20Minput_640x480_rgb565_be_15fps_windowing.h
 // SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
 // Reset and delay handled separately; both output enables kept off until
