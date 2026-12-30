@@ -157,6 +157,32 @@ class FirstUseTest(unittest.TestCase):
                 expected = str(exc)
             self.assertEqual(expected, actual, json.dumps(raw, ensure_ascii=False)[:300])
 
+    def test_receive_only_video_selection(self):
+        for name in ("xmini-c3-v3", "waveshare-esp32-c6-touch-amoled-1-8-v2", "linux-virtual-v3", "win32-virtual-v3"):
+            with self.subTest(board=name):
+                board = plans.find(CATALOG["boards"], name)
+                plan = dict(plans.empty(CATALOG), board=name, features={"video_call": "required"})
+                self.assertTrue(board["features"]["video_call"]["missing"])
+                self.assertTrue(plans.lacks(CATALOG, plan, board))
+                issues = plans.evaluate(CATALOG, plan)
+                self.assertTrue(any(i["code"] == "FEATURE_HW" and "MJPEG" in i["text"] for i in issues))
+                self.assertFalse(plans.outcome(CATALOG, plan, issues)["export"])
+                plan["features"]["video_call"] = "optional"
+                self.assertIn("FEATURE_SKIP", [i["code"] for i in plans.evaluate(CATALOG, plan)])
+
+        board = plans.find(CATALOG["boards"], "espressif-esp-mosaico-v3")
+        plan = plans.start(CATALOG, "video", board["id"])
+        self.assertFalse(plans.lacks(CATALOG, plan, board))
+        issues = plans.evaluate(CATALOG, plan)
+        self.assertTrue(plans.outcome(CATALOG, plan, issues)["export"])
+        self.assertIn("VIDEO_RECVONLY", [i["code"] for i in issues])
+        self.assertEqual(plans.feature_state(CATALOG, plan, "live_view", board), "missing")
+        plan["hardware"]["camera"] = False
+        self.assertFalse(any(i["code"] == "HW_OFF" for i in plans.evaluate(CATALOG, plan)))
+        plan["interaction"]["profile"] = "headless-key"
+        self.assertEqual(plans.feature_state(CATALOG, plan, "video_call", board), "missing")
+        self.assertTrue(plans.lacks(CATALOG, plan, board))
+
     def test_export_matches_repository_rules(self):
         """放行的方案必须能过仓库校验，且解析结果与向导预告的一致；仓库会拒绝的方案不能放行。"""
         rng, registry, rules = random.Random(7), GEN.load_registry(ROOT) if hasattr(GEN, "load_registry") else None, GEN.product_registry
@@ -375,6 +401,23 @@ class FirstUseTest(unittest.TestCase):
 
     def test_catalog_covers_repository(self):
         self.assertEqual(first_use.coverage(ROOT, CATALOG)["missing"], [])
+
+    def test_invalid_board_stays_in_catalog_as_broken(self):
+        board = next(b for b in CATALOG["boards"] if b["path"] == "tailored" and not plans.has(b, "camera")
+                     and plans.has(b, "display"))
+        read_json = catalog_module.Reader.json
+
+        def malformed(reader, relative):
+            data = read_json(reader, relative)
+            if relative == board["manifest"]:
+                data.pop("capabilities")
+                data.pop("peripherals", None)
+            return data
+
+        with patch.object(catalog_module.Reader, "json", malformed):
+            broken = plans.find(catalog_module.build(ROOT)["boards"], board["id"])
+        self.assertEqual(broken["path"], "broken")
+        self.assertTrue(broken["problem"])
 
     def test_companion_pages_survive_monochrome_only_fallback(self):
         # 只保留真实 T1 函数。目录读取和 coverage 的独立读取都指向同一个临时文件。

@@ -623,7 +623,7 @@ class UiRoutingTests(unittest.TestCase):
             (REPO / "boards/m5stack/cores3-lite/board.json", "lvgl", 1),
             (REPO / "boards/waveshare/esp32p4-touch-lcd-43c/board.json", "lvgl", 1),
             (REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json", "lvgl", 0),
-            (C3_BOARD, "status", 0), (MOSAICO_BOARD, "lvgl", 0),
+            (C3_BOARD, "status", 0), (MOSAICO_BOARD, "lvgl", 1),
         ):
             with self.subTest(board=board):
                 files = gen.render(REPO, board, P4_PRODUCT)
@@ -633,6 +633,18 @@ class UiRoutingTests(unittest.TestCase):
                                       ("FEATURE_AI_TALK", 1), ("FEATURE_CALL", 1)):
                     self.assertIn(f"set(XIAOTAI_{key} {expected})", cmake)
                     self.assertRegex(header, rf"(?m)^#define XIAOTAI_{key}\s+{expected}$")
+
+    def test_receive_only_video_needs_display_without_camera(self):
+        files = gen.render(REPO, MOSAICO_BOARD, P4_PRODUCT)
+        header = files[gen.HEADER_NAME].decode()
+        cmake = files[gen.CMAKE_NAME].decode()
+        for feature, value in (("VIDEO_CALL", 1), ("LIVE_VIEW", 0)):
+            self.assertRegex(header, rf"XIAOTAI_FEATURE_{feature}\s+{value}\b")
+            self.assertIn(f"set(XIAOTAI_FEATURE_{feature} {value})", cmake)
+        self.assertIn("XIAOTAI_NEED_DISPLAY", header)
+        self.assertNotIn("XIAOTAI_NEED_CAMERA", header)
+        self.assertNotIn("xiaotai_hal_camera", cmake)
+        self.assertNotRegex(cmake, r"set\(XIAOTAI_PRODUCT_NEEDS [^)]*\bCAMERA\b")
 
     def test_companion_stages_animated_face_only_with_external_memory(self):
         # A missing bool is off in the target project, unlike the host replay.

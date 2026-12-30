@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from . import board_registry, product_policy
+from .platforms._common import SCHEMA_DIR
 
 # The first-use wizard still emits v2 manifests.
 SCHEMA_VERSION = 2
@@ -47,6 +49,8 @@ CHIP_VALUE_RE = re.compile(
 
 # P4：功能需要的板子能力。只收职责说明里写明的功能；新增功能先在这里登记并经评审。
 # "camera" 表示任一摄像头能力（camera-mjpeg 或 camera-h264）。
+# VIDEO_PATH 是待解析的二选一需求，不是板表可声明的能力。
+VIDEO_PATH = "video-path"
 FEATURE_CAPABILITIES = {
     "call": ("audio",),
     "wechat": ("audio",),
@@ -54,7 +58,7 @@ FEATURE_CAPABILITIES = {
     "room": ("audio",),
     "live_view": ("camera", "network"),
     "remote_control": ("network",),
-    "video_call": ("audio", "camera"),
+    "video_call": ("audio", VIDEO_PATH),
 }
 # P6：可选插件与条件；T1 产品一律不带插件。
 PLUGIN_RULES = {"lua": {"capabilities": ("display",), "min_tier": "T2"}}
@@ -188,6 +192,39 @@ def validate_product(
     return errors
 
 
+@lru_cache(maxsize=4)
+def _video_decoders(path: Path, mtime_ns: int, size: int, inode: int) -> dict[str, list[str]]:
+    """按路径、修改时间、大小和文件编号缓存，区分同一时间戳下的改写和替换。"""
+    return json.loads(path.read_text(encoding="utf-8")).get("video_decoders", {})
+
+
+def _can_receive_video(board: dict[str, Any]) -> bool:
+    display = board.get("peripherals", {}).get("display", {})
+    if ("display" not in board["capabilities"] or display.get("presence") not in ("required", "optional")
+            or display.get("kind") != "color-lcd" or display.get("color_bits") == 1):
+        return False
+    path = SCHEMA_DIR / "chips.json"
+    key = f"{board.get('platform', '')}/{board.get('target', '')}"
+    st = path.stat()
+    codecs = _video_decoders(path, st.st_mtime_ns, st.st_size, st.st_ino).get(key, [])
+    return isinstance(codecs, list) and "mjpeg" in codecs
+
+
+def feature_requirements(name: str, board: dict[str, Any], interaction: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """返回已选板卡变体上的实际需求及缺项，供产品解析、配置生成和选配向导共用。"""
+    caps = set(board["capabilities"])
+    needs = []
+    for need in FEATURE_CAPABILITIES[name]:
+        if need == VIDEO_PATH:
+            if (has_capability(caps, "camera") or interaction.get("profile") == "headless-key"
+                    or interaction.get("display_content") == "none"):
+                need = "camera"
+            elif _can_receive_video(board):
+                need = "display"
+        needs.append(need)
+    return needs, [need for need in needs if need == VIDEO_PATH or not has_capability(caps, need)]
+
+
 def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[str, Any], *,
                     variant: str | None = None) -> dict[str, Any]:
     """两份清单都通过独立校验后生成装配视图，不改写输入。"""
@@ -198,11 +235,12 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
     caps = set(board["capabilities"])
     features = []
     for name in data["required_features"] + data["optional_features"]:
-        missing = [c for c in FEATURE_CAPABILITIES[name] if not has_capability(caps, c)]
+        _, missing = feature_requirements(name, board, data["interaction"])
         if not missing:
             features.append(name)
         elif name in data["required_features"]:
-            raise ValueError(f"P4 功能 {name} 需要板子具备：{'、'.join(missing)}")
+            detail = "、".join("camera 或支持 MJPEG 下行解码的彩屏" if c == VIDEO_PATH else c for c in missing)
+            raise ValueError(f"P4 功能 {name} 需要板子具备：{detail}")
 
     policy = product_policy.normalize(data)
     policy_ui = policy.pop("interaction")

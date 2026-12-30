@@ -281,10 +281,19 @@ def pages_file(catalog: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
                        "source": pages[r["key"]]["source"]} for r in page_rows(catalog, plan)]}
 
 
+def feature_fact(catalog: dict, plan: dict, feature: str, board: dict) -> dict | None:
+    fact = board["features"].get(feature)
+    if fact and "headless" in fact:
+        ui = interaction(catalog, plan, board)
+        if ui["profile"] == "headless-key" or ui["display_content"] == "none":
+            return {**fact, **fact["headless"]}
+    return fact
+
+
 def feature_state(catalog: dict[str, Any], plan: dict[str, Any], feature: str, board: dict[str, Any] | None) -> str:
     if not board:
         return "none"
-    fact = board["features"].get(feature)
+    fact = feature_fact(catalog, plan, feature, board)
     if fact is None or fact["missing"]:
         return "missing"
     if board["path"] == "fixed":
@@ -294,13 +303,23 @@ def feature_state(catalog: dict[str, Any], plan: dict[str, Any], feature: str, b
     return {"host": "console", "config": "config"}.get(board["path"], "built")
 
 
+def budget_failure(catalog: dict, plan: dict, board: dict, real: Any) -> str | None:
+    """按实际保留的功能匹配 catalog.budget_failures 生成的预算表。"""
+    if not isinstance(real, list) or not board.get("over_budget"):
+        return None
+    chosen = sorted(f for f in plan["features"] if f in board["features"] and not feature_fact(catalog, plan, f, board)["missing"])
+    plugins = sorted(p for p in plan["plugins"] if board["plugins"].get(p))
+    return board["over_budget"].get("|".join((",".join(chosen), ",".join(plugins), real[0], str(real[2]))))
+
+
 def lacks(catalog: dict[str, Any], plan: dict[str, Any], board: dict[str, Any], also: str | None = None) -> list[str]:
     """这块板缺哪些：用户要的硬件，以及必须有的功能所需的硬件。"""
-    need = [part for part in PARTS if plan["hardware"].get(part)]
+    missing = [part for part in PARTS if plan["hardware"].get(part) and not has(board, part)]
     for feature in catalog["features"]:
         if plan["features"].get(feature["id"]) == "required" or feature["id"] == also:
-            need += [part for part in feature["needs"] if part not in need]
-    return [part for part in need if not has(board, part)]
+            fact = feature_fact(catalog, plan, feature["id"], board)
+            missing += [part for part in fact["missing"] if part not in missing]
+    return missing
 
 
 def alternatives(catalog: dict[str, Any], plan: dict[str, Any], also: str | None = None,
@@ -420,7 +439,8 @@ def evaluate(catalog: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, An
             add("HW_LACK", "error", "hardware", part, [*swap(), fix("skip_part", {"part": part, "to": None}, part_name(part))], part=part_name(part))
         if use is False:
             for feature in catalog["features"]:
-                if feature["id"] in plan["features"] and part in feature["needs"]:
+                fact = feature_fact(catalog, plan, feature["id"], board) if board else feature
+                if feature["id"] in plan["features"] and part in fact["needs"]:
                     add("HW_OFF", "error", "features", feature["id"],
                         [fix("use_part", {"part": part, "to": True}, part_name(part)),
                          fix("drop_feature", {"feature": feature["id"], "to": None}, feature["name"])],
@@ -436,7 +456,7 @@ def evaluate(catalog: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, An
         state, name = feature_state(catalog, plan, feature["id"], board), feature["name"]
         drop = fix("drop_feature", {"feature": feature["id"], "to": None}, name)
         if state == "missing":
-            need = "、".join(part_name(p) for p in board["features"][feature["id"]]["missing"])
+            need = "、".join(part_name(p) for p in feature_fact(catalog, plan, feature["id"], board)["missing"])
             if level == "required":
                 add("FEATURE_HW", "error", "features", feature["id"],
                     [*swap(feature["id"]), fix("optional", {"feature": feature["id"], "to": "optional"}), drop], feature=name, need=need)
@@ -446,6 +466,8 @@ def evaluate(catalog: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, An
             add("FEATURE_DENIED", "error" if level == "required" else "warn", "features", feature["id"], [*swap(feature["id"]), drop], feature=name)
         elif state == "unlisted":
             add("FEATURE_UNLISTED", "warn", "features", feature["id"], [*swap(feature["id"]), drop], feature=name)
+        elif not fixed and feature["id"] == "video_call" and "display" in board["features"]["video_call"]["needs"]:
+            add("VIDEO_RECVONLY", "info", "features", feature["id"])
 
     # 操作方式
     ui, real = interaction(catalog, plan, board), resolved(catalog, plan, board)
@@ -587,12 +609,9 @@ def evaluate(catalog: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, An
             both = [b for b in alternatives(catalog, plan, None, True) if b["video"]["way"] == "both"]
             add("VIDEO_ONEWAY", "warn", "features", "video_call",
                 [move(b, True) for b in both])
-        if isinstance(real, list) and board.get("over_budget"):
-            chosen = sorted(f for f in plan["features"] if f in board["features"] and not board["features"][f]["missing"])
-            plugins = sorted(p for p in plan["plugins"] if board["plugins"].get(p))
-            detail = board["over_budget"].get("|".join((",".join(chosen), ",".join(plugins), real[0], str(real[2]))))
-            if detail:
-                add("BUDGET", "error", "confirm", board["id"], swap(), detail=detail)
+        detail = budget_failure(catalog, plan, board, real)
+        if detail:
+            add("BUDGET", "error", "confirm", board["id"], swap(), detail=detail)
         if older:
             denied = [f["id"] for f in catalog["features"] if f["id"] in plan["features"] and (board["features"].get(f["id"]) or {}).get("denied")]
             gap = "".join(text["ready_gap"][kind].replace("{names}", "、".join(f"「{words(catalog, 'features', f)}」" for f in ids))

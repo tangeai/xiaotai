@@ -192,9 +192,18 @@ const Rules = (() => {
     };
   }
 
+  function featureFact(c, plan, feature, board) {
+    const fact = get(board.features, feature);
+    if (fact && fact.headless) {
+      const ui = interaction(c, plan, board);
+      if (ui.profile === "headless-key" || ui.display_content === "none") return { ...fact, ...fact.headless };
+    }
+    return fact;
+  }
+
   function featureState(c, plan, feature, board) {
     if (!board) return "none";
-    const fact = get(board.features, feature);
+    const fact = featureFact(c, plan, feature, board);
     if (!fact || fact.missing.length) return "missing";
     if (board.path === "fixed") return fact.denied ? "denied" : fact.listed ? "listed" : "unlisted";
     if (board.path === "tailored" && !registered(c, plan, board)) return "offline";
@@ -202,11 +211,13 @@ const Rules = (() => {
   }
 
   function lacks(c, plan, board, also = null) {
-    const need = PARTS.filter(part => get(plan.hardware, part));
+    const missing = PARTS.filter(part => get(plan.hardware, part) && !has(board, part));
     for (const feature of c.features) {
-      if (get(plan.features, feature.id) === "required" || feature.id === also) need.push(...feature.needs.filter(part => !need.includes(part)));
+      if (get(plan.features, feature.id) === "required" || feature.id === also) {
+        missing.push(...featureFact(c, plan, feature.id, board).missing.filter(part => !missing.includes(part)));
+      }
     }
-    return need.filter(part => !has(board, part));
+    return missing;
   }
 
   function alternatives(c, plan, also = null, ready = false) {
@@ -308,7 +319,8 @@ const Rules = (() => {
       }
       if (use === false) {
         for (const feature of c.features) {
-          if (own(plan.features, feature.id) && feature.needs.includes(part)) {
+          const fact = board ? featureFact(c, plan, feature.id, board) : feature;
+          if (own(plan.features, feature.id) && fact.needs.includes(part)) {
             add("HW_OFF", "error", "features", feature.id, [fix("use_part", { part, to: true }, partName(part)),
               fix("drop_feature", { feature: feature.id, to: null }, feature.name)], { part: partName(part), feature: feature.name });
           }
@@ -323,13 +335,16 @@ const Rules = (() => {
       const state = featureState(c, plan, feature.id, board), name = feature.name;
       const drop = fix("drop_feature", { feature: feature.id, to: null }, name);
       if (state === "missing") {
-        const need = board.features[feature.id].missing.map(partName).join("、");
+        const need = featureFact(c, plan, feature.id, board).missing.map(partName).join("、");
         if (level === "required") {
           add("FEATURE_HW", "error", "features", feature.id, [...swap(feature.id), fix("optional", { feature: feature.id, to: "optional" }), drop], { feature: name, need });
         } else add("FEATURE_SKIP", "warn", "features", feature.id, [drop], { feature: name, need });
       } else if (state === "denied") {
         add("FEATURE_DENIED", level === "required" ? "error" : "warn", "features", feature.id, [...swap(feature.id), drop], { feature: name });
       } else if (state === "unlisted") add("FEATURE_UNLISTED", "warn", "features", feature.id, [...swap(feature.id), drop], { feature: name });
+      else if (!fixed && feature.id === "video_call" && board.features.video_call.needs.includes("display")) {
+        add("VIDEO_RECVONLY", "info", "features", feature.id);
+      }
     }
 
     const ui = interaction(c, plan, board), real = resolved(c, plan, board), content = ui.display_content;
@@ -451,7 +466,7 @@ const Rules = (() => {
           .map(b => move(b, true)));
       }
       if (Array.isArray(real) && board.over_budget && Object.keys(board.over_budget).length) {
-        const chosen = Object.keys(plan.features).filter(id => own(board.features, id) && !board.features[id].missing.length).sort();
+        const chosen = Object.keys(plan.features).filter(id => own(board.features, id) && !featureFact(c, plan, id, board).missing.length).sort();
         const plugins = plan.plugins.filter(id => board.plugins[id]).sort();
         const detail = get(board.over_budget, [chosen.join(","), plugins.join(","), real[0], String(real[2])].join("|"));
         if (detail) add("BUDGET", "error", "confirm", board.id, swap(), { detail });
@@ -493,6 +508,6 @@ const Rules = (() => {
   }
 
   return { FORMAT, PAGES_FORMAT, PARTS, APP, find, own, has, words, empty, start, load, interaction, resolved, product, registered, activeSchemes,
-    targetScheme, pageRows, pagesFile, featureState, lacks, alternatives, useOf, boardLabel, evaluate, apply, hostRun, outcome };
+    targetScheme, pageRows, pagesFile, featureFact, featureState, lacks, alternatives, useOf, boardLabel, evaluate, apply, hostRun, outcome };
 })();
 if (typeof module !== "undefined") module.exports = Rules;
