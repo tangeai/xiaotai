@@ -141,7 +141,6 @@ typedef struct {
 enum {
     TIRTC_DEFAULT_SEND_BUFFER_BYTES = 100U * 1024U,
     TIRTC_AUDIO_ALAW_MAX_PACKET = 8192U,
-    TIRTC_SDK_LOG_SLICE_MAX = 128U,
 };
 _Static_assert(XIAOTAI_RTC_TIRTC_FRAME_MAX > 0U &&
                XIAOTAI_RTC_TIRTC_FRAME_MAX <= TIRTC_AUDIO_ALAW_MAX_PACKET,
@@ -159,6 +158,12 @@ static struct {
     xiaotai_rtc_caps_t terminal_caps;
 #endif
     xiaotai_rtc_upcalls_t upcalls;
+    struct {
+        uint32_t request;
+        unsigned rx, tx;
+        int last_event;
+        bool saw_four, ice_udp;
+    } whip;
     unsigned admission; /* GATE_OPEN or GATE_STOPPED, plus producer pins for both rings */
     bool polling;
     unsigned run; /* owner only: a STOPPED upcall may release and restart inline */
@@ -200,26 +205,54 @@ __attribute__((constructor)) static void rtc_tirtc_lock_ctor(void)
 }
 #endif
 
-/* Minimal-stack SDK log sink: prevents the SDK from falling back to raw stdio
- * printf inside vLogf on constrained stacks and forwards bounded slices through
- * xiaotai_log without local stack buffers. */
+/* SDK lines can contain credentials and are not necessarily NUL-terminated.
+ * Keep only known numeric state and progress markers. Never forward text. */
 static void on_sdk_log(const char *log, uint32_t length)
 {
-    if (!log || length == 0U) return;
-    const bool debug_on = xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_DEBUG, "tirtc");
-    const bool warn_on = !debug_on && xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_WARN, "tirtc");
-    if (!debug_on && !warn_on) return;
-    while (length > 0U && (log[length - 1U] == '\n' || log[length - 1U] == '\r')) --length;
-    if (length == 0U) return;
-    while (length > 0U) {
-        const uint32_t chunk = length > TIRTC_SDK_LOG_SLICE_MAX ? TIRTC_SDK_LOG_SLICE_MAX : length;
-        if (debug_on)
-            XIAOTAI_LOGD("tirtc", "%.*s", (int)chunk, log);
-        else
-            XIAOTAI_LOGW("tirtc", "%.*s", (int)chunk, log);
-        log += chunk;
-        length -= chunk;
+    static const char state[] = "peer_connection state change e=";
+    static const char udp[] = "ice_udp";
+    if (!log) return;
+    int event = -1;
+    bool ice = false;
+    for (uint32_t i = 0; i < length; ++i) {
+        if (log[i] == 'p' && length - i >= sizeof state && !memcmp(log + i, state, sizeof state - 1)) {
+            const char digit = log[i + sizeof state - 1];
+            if (digit >= '0' && digit <= '9') event = digit - '0';
+        }
+        if (log[i] == 'i' && length - i >= sizeof udp - 1 && !memcmp(log + i, udp, sizeof udp - 1))
+            ice = true;
     }
+    if (event < 0 && !ice) return;
+    xiaotai_critical_enter(&s.lock);
+    if (s.whip.request) {
+        if (event >= 0) s.whip.last_event = event;
+        if (event == 4) s.whip.saw_four = true;
+        if (ice) s.whip.ice_udp = true;
+    }
+    xiaotai_critical_exit(&s.lock);
+}
+
+/* Owner consumes each attempt once, before local stop can generate e=7.
+ * Counts are adapter media/command progress, not ICE datagrams. The SDK
+ * exposes no independent HTTP status or SDP completion callback. */
+static void whip_finish(uint32_t request, const char *result, int detail)
+{
+    xiaotai_critical_enter(&s.lock);
+    if (!s.whip.request || (request && request != s.whip.request)) {
+        xiaotai_critical_exit(&s.lock);
+        return;
+    }
+    s.whip.request = 0;
+    const unsigned rx = s.audio_received + s.video_received + s.commands_received - s.whip.rx;
+    const unsigned tx = s.audio_sent + s.video_sent + s.commands_sent - s.whip.tx;
+    const int event = s.whip.last_event;
+    const int four = s.whip.saw_four, ice = s.whip.ice_udp;
+    xiaotai_critical_exit(&s.lock);
+    if (detail == TIRTC_E_HTTP_TIMEOUT) result = "http_timeout";
+    if (detail == TIRTC_E_HTTP_NOMEM) result = "http_no_memory";
+    if (result)
+        XIAOTAI_LOGW("tirtc", "WHIP result=%s detail=%d last_e=%d saw_e4=%d ice_udp_seen=%d rx=%u tx=%u sdp=unknown",
+                     result, detail, event, four, ice, rx, tx);
 }
 
 /* TiRTC levels: 1=error, 2=warn, 3=ok, 4=info, 5=verbose. Never inherit
@@ -851,6 +884,7 @@ static void deliver(const event_t *e)
             up->on_connected(up->ctx, e->request, e->conn,
                              e->conn ? XIAOTAI_RTC_END_NONE : xiaotai_rtc_tirtc_end(detail), detail);
         }
+        whip_finish(e->request, e->conn ? NULL : "failed", e->event_or_detail);
         break;
     case EV_ENDED:
         if (refused(e->conn)) break; /* its close follows */
@@ -1000,6 +1034,7 @@ unsigned xiaotai_rtc_tirtc_poll(void)
         xiaotai_critical_enter(&s.lock);
         s.admission = 0;
         xiaotai_critical_exit(&s.lock);
+        whip_finish(0, "interrupted", 0);
         s.started = s.stopping = s.polling = false;
         ++s.delivered;
         /* Last operation: the session may synchronously uninit here. */
@@ -1203,6 +1238,7 @@ static xiaotai_err_t op_stop(void *self, int *detail)
     (void)self;
     *detail = 0;
     if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
+    whip_finish(0, "interrupted", 0);
     s.stopping = true;
     const int code = TiRtcStop();
     if (code < 0) {
@@ -1248,6 +1284,12 @@ static void op_uninit(void *self)
     s.upcalls = (xiaotai_rtc_upcalls_t){.ctx = NULL};
 }
 
+static xiaotai_err_t sdk_error(int code, int *detail)
+{
+    *detail = code;
+    return xiaotai_rtc_tirtc_err(code);
+}
+
 static xiaotai_err_t op_connect(void *self, const char *peer, const char *token, uint32_t request, int *detail)
 {
     (void)self;
@@ -1256,16 +1298,8 @@ static xiaotai_err_t op_connect(void *self, const char *peer, const char *token,
     if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
     const int code = TiRtcConnect(peer, token && token[0] ? token : NULL, on_connect_result,
                                   (void *)(uintptr_t)request);
-    if (code < 0) {
-        *detail = code;
-        return xiaotai_rtc_tirtc_err(code);
-    }
+    if (code < 0) return sdk_error(code, detail);
     return XIAOTAI_OK;
-}
-
-static void on_service_connected(int error, tirtc_conn_t hconn, void *user_data)
-{
-    on_connect_result(error, hconn, user_data);
 }
 
 static xiaotai_err_t op_connect_service(void *self, const char *service, const char *token, uint32_t request,
@@ -1275,10 +1309,17 @@ static xiaotai_err_t op_connect_service(void *self, const char *service, const c
     *detail = 0;
     if (!service || !service[0] || !token || !token[0] || !request) return XIAOTAI_ERR_INVALID_ARG;
     if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
-    const int code = TiRtcWhipConnect(service, token, on_service_connected, (void *)(uintptr_t)request);
+    xiaotai_critical_enter(&s.lock);
+    s.whip.request = request;
+    s.whip.rx = s.audio_received + s.video_received + s.commands_received;
+    s.whip.tx = s.audio_sent + s.video_sent + s.commands_sent;
+    s.whip.last_event = -1;
+    s.whip.saw_four = s.whip.ice_udp = false;
+    xiaotai_critical_exit(&s.lock);
+    const int code = TiRtcWhipConnect(service, token, on_connect_result, (void *)(uintptr_t)request);
     if (code < 0) {
-        *detail = code;
-        return xiaotai_rtc_tirtc_err(code);
+        whip_finish(request, "failed", code);
+        return sdk_error(code, detail);
     }
     return XIAOTAI_OK;
 }
@@ -1307,10 +1348,7 @@ static xiaotai_err_t op_subscribe_audio(void *self, xiaotai_rtc_conn_t conn, uin
     if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
     const int code = on ? TiRtcSubscribeAudio((tirtc_conn_t)conn, stream)
                         : TiRtcUnsubscribeAudio((tirtc_conn_t)conn, stream);
-    if (code < 0) {
-        *detail = code;
-        return xiaotai_rtc_tirtc_err(code);
-    }
+    if (code < 0) return sdk_error(code, detail);
     if (on) s.audio_conn = conn;
     else if (s.audio_conn == conn) s.audio_conn = 0;
     if (s.upcalls.on_subscription)
@@ -1326,10 +1364,7 @@ static xiaotai_err_t op_subscribe_video(void *self, xiaotai_rtc_conn_t conn, uin
     if (!conn) return XIAOTAI_ERR_INVALID_ARG;
     if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
     int code = on ? TiRtcSubscribeVideo((tirtc_conn_t)conn, stream) : TiRtcUnsubscribeVideo((tirtc_conn_t)conn, stream);
-    if (code < 0) {
-        *detail = code;
-        return xiaotai_rtc_tirtc_err(code);
-    }
+    if (code < 0) return sdk_error(code, detail);
     if (s.upcalls.on_subscription)
         s.upcalls.on_subscription(s.upcalls.ctx, conn, XIAOTAI_RTC_MEDIA_VIDEO, stream, false, on);
     return XIAOTAI_OK;
@@ -1342,10 +1377,7 @@ static xiaotai_err_t op_disconnect(void *self, xiaotai_rtc_conn_t conn, int *det
     if (!conn) return XIAOTAI_ERR_INVALID_ARG;
     if (!stack_open()) return XIAOTAI_ERR_INVALID_STATE;
     const int code = TiRtcDisconnect((tirtc_conn_t)conn);
-    if (code < 0) {
-        *detail = code;
-        return xiaotai_rtc_tirtc_err(code);
-    }
+    if (code < 0) return sdk_error(code, detail);
     return XIAOTAI_OK;
 }
 
@@ -1428,10 +1460,7 @@ static xiaotai_err_t op_request_key(void *self, xiaotai_rtc_conn_t conn, uint8_t
     if (!conn) return XIAOTAI_ERR_INVALID_ARG;
     if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
     const int code = TiRtcRequestKeyFrame((tirtc_conn_t)conn, stream);
-    if (code < 0) {
-        *detail = code;
-        return xiaotai_rtc_tirtc_err(code);
-    }
+    if (code < 0) return sdk_error(code, detail);
     ++s.key_requests_out;
     return XIAOTAI_OK;
 }

@@ -992,6 +992,27 @@ static xiaotai_rtc_conn_t closing_ids[XIAOTAI_RTC_LINKS_MAX + 1];
 static unsigned closing_count;
 static bool awaiting_answer;
 
+/* Only the backend owner and its inline upcalls enter here. Snapshot before
+ * another event in this poll, deadline mapping or cleanup can erase detail. */
+static struct {
+    const char *source;
+    int64_t at_us;
+    int error, detail;
+} dial_stop;
+
+static void capture_dial_stop(Run *r, int detail, xiaotai_err_t error)
+{
+    const int phase = run_phase_get(r);
+    if (dial_stop.source || (phase != DIALING && phase != STARTING)) return;
+    dial_stop.at_us = xiaotai_time_us();
+    dial_stop.error = error;
+    dial_stop.detail = detail;
+    dial_stop.source = run_is_cancelled(r) || session_draining(r->session) ? "owner_stop" :
+        r->expired || (r->result == XIAOTAI_ERR_TIMEOUT && dial_stop.at_us >= r->deadline) ?
+        (phase == DIALING ? "dial_timeout" : "start_timeout") :
+        error ? "backend_error" : r->end_reason == XIAOTAI_RTC_END_REMOTE ? "peer_hangup" : "closed";
+}
+
 static unsigned conn_index(const xiaotai_rtc_conn_t *ids, unsigned n, xiaotai_rtc_conn_t conn)
 {
     for (unsigned i = 0; i < n; ++i)
@@ -1008,7 +1029,6 @@ static void forget_conn(xiaotai_rtc_conn_t *ids, unsigned *n, xiaotai_rtc_conn_t
 static void system_event(void *ctx, xiaotai_rtc_system_t event, int detail)
 {
     Run *r = ctx;
-    (void)detail;
     if (event == XIAOTAI_RTC_SYSTEM_STARTED) {
         if (!r->started && !left_ms(r->deadline)) r->expired = true;
         r->started = true;
@@ -1021,6 +1041,7 @@ static void system_event(void *ctx, xiaotai_rtc_system_t event, int detail)
                 !left_ms(r->deadline))
                 r->expired = true;
             r->result = XIAOTAI_FAIL;
+            capture_dial_stop(r, detail, r->result);
         }
         run_bridge_set(r, BRIDGE_CLOSED);
         cloud_rtc_live_notify();
@@ -1043,7 +1064,6 @@ static void connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiao
                       int detail)
 {
     Run *r = ctx;
-    (void)detail;
     if (request != 1 || r->mode != RTC(DIAL) || r->stopped || r->conn ||
         conn_index(closing_ids, closing_count, conn) < closing_count) return;
     awaiting_answer = false;
@@ -1055,6 +1075,7 @@ static void connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiao
         r->ended = true;
         r->end_reason = reason;
         r->result = reason_error(reason);
+        capture_dial_stop(r, detail, r->result);
     }
 }
 
@@ -1104,13 +1125,13 @@ static void disconnect_rejected(Run *r, xiaotai_rtc_backend_t b)
 static void ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, int detail)
 {
     Run *r = ctx;
-    (void)detail;
     if (conn && r->conn == conn) {
         run_bridge_set(r, BRIDGE_CLOSED);
         cloud_rtc_live_notify();
         r->ended = true;
         r->end_reason = reason;
         r->result = reason_error(reason);
+        capture_dial_stop(r, detail, r->result);
     }
 }
 
@@ -1194,6 +1215,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             if (e) {
                 awaiting_answer = false;
                 r->result = left_ms(r->deadline) ? mapped(e) : XIAOTAI_ERR_TIMEOUT;
+                capture_dial_stop(r, detail, e);
                 break;
             }
             continue;
@@ -1260,6 +1282,7 @@ static void owner(void *arg)
 {
     Run *r = arg;
     closing_count = 0;
+    dial_stop.source = NULL;
     awaiting_answer = false;
     if (xiaotai_task_borrow_current(&r->owner_task) == XIAOTAI_OK) {
         xiaotai_critical_enter(&r->lock);
@@ -1300,10 +1323,15 @@ static void owner(void *arg)
     int detail = 0;
     r->deadline = after_ms(s->data->opts.http_ms);
     xiaotai_err_t e = b.ops ? b.ops->start(b.self, &options, &up, &detail) : XIAOTAI_FAIL;
-    if (e)
-        r->result = left_ms(r->deadline) ? mapped(e) : XIAOTAI_ERR_TIMEOUT;
-    else
-        drive(r, b);
+    if (e) r->result = left_ms(r->deadline) ? mapped(e) : XIAOTAI_ERR_TIMEOUT;
+    else drive(r, b);
+    capture_dial_stop(r, e ? detail : 0, e);
+    if (dial_stop.source) {
+        const int64_t start = r->deadline - (int64_t)s->data->opts.http_ms * 1000;
+        XIAOTAI_LOGW("rtc", "dial_stop=%s rtc=%llu elapsed_ms=%lld at_us=%lld result=%d backend=%d detail=%d",
+                     dial_stop.source, (unsigned long long)r->generation, (long long)((dial_stop.at_us - start) / 1000),
+                     (long long)dial_stop.at_us, (int)r->result, dial_stop.error, dial_stop.detail);
+    }
 
     /* A peer can send a final command and hang up in the very batch
      * that establishes the connection. Preserve that prefix before ENDED,

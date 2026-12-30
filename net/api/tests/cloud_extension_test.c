@@ -279,7 +279,7 @@ static bool inline_result;
 static uint32_t delayed_request;
 static atomic_uint disconnects;
 static bool slow_poll_tail;
-enum StopBatch { NONE, NO_RESULT, SUCCESS, CANCEL };
+enum StopBatch { NONE, NO_RESULT, SUCCESS, CANCEL, DIAL_FAILURE };
 static enum StopBatch batch;
 
 enum DrainCase { DRAIN_NONE, ASYNC_CLOSE, MISSING_CLOSE, DISCONNECT_ERROR, STOP_FIRST, EXTRA_CLOSE, LATE_CONNECT };
@@ -627,10 +627,14 @@ static unsigned poll_backend(void *self)
             else
                 up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STARTED, 0);
         }
+        if (batch == DIAL_FAILURE) {
+            up.on_connected(up.ctx, delayed_request, 0, XIAOTAI_RTC_END_FAILED, -42);
+            now += 1000000; /* STOPPED crosses the deadline in the same poll. */
+        }
         if (batch != NONE) {
             if (batch == SUCCESS)
                 now += 20000000;
-            up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STOPPED, 0);
+            up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STOPPED, -71);
         }
         delayed_request = 0;
         start_delay = 0;
@@ -1269,6 +1273,31 @@ static void stopped_batch(Session *s, unsigned gen, bool dial, enum StopBatch re
     assert(releases == before + 1);
     batch = NONE;
     dial_delay = 0;
+}
+
+static void verify_dial_log(Session *s, bool failed)
+{
+    FILE *log = tmpfile();
+    int saved = dup(STDERR_FILENO);
+    assert(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+    if (failed) stopped_batch(s, 55, true, DIAL_FAILURE, 14831000, XIAOTAI_FAIL);
+    else stopped_batch(s, 19, true, NO_RESULT, 16000000, XIAOTAI_ERR_TIMEOUT);
+    fflush(stderr);
+    assert(dup2(saved, STDERR_FILENO) >= 0);
+    close(saved);
+    rewind(log);
+    char line[512];
+    unsigned reports = 0;
+    while (fgets(line, sizeof line, log)) {
+        if (!strstr(line, "dial_stop=")) continue;
+        assert(strstr(line, failed ? "dial_stop=backend_error" : "dial_stop=dial_timeout"));
+        assert(strstr(line, failed ? "elapsed_ms=14831" : "elapsed_ms=16000"));
+        assert(strstr(line, failed ? "detail=-42" : "detail=-71"));
+        assert(!strstr(line, "agent") && !strstr(line, "access"));
+        ++reports;
+    }
+    fclose(log);
+    assert(reports == 1);
 }
 
 static void verify_id(Session *s, unsigned gen, const char *id, const CS(login_fields) *login)
@@ -3299,7 +3328,7 @@ void cloud_extension_test(const char *only)
     if (!only || !strcmp(only, "stop_start"))
         stopped_batch(s, 18, false, NO_RESULT, 15000000, XIAOTAI_ERR_TIMEOUT);
     if (!only || !strcmp(only, "stop_dial"))
-        stopped_batch(s, 19, true, NO_RESULT, 16000000, XIAOTAI_ERR_TIMEOUT);
+        verify_dial_log(s, false);
     if (!only) {
         stopped_batch(s, 20, false, SUCCESS, 14999999, XIAOTAI_FAIL);
         stopped_batch(s, 21, true, SUCCESS, 14999999, XIAOTAI_FAIL);
@@ -4036,6 +4065,7 @@ void cloud_extension_test(const char *only)
     assert(atomic_load(&mock_video_pool_attempts) == attempts + 2U);
     assert(cfg.video_pool.storage != NULL && cfg.video_pool.slots == 2U && cfg.video_pool.frame_bytes == 65536U);
     finish(s, 54);
+    verify_dial_log(s, true);
     atomic_store(&mock_has_external, false);
     expected_id = NULL;
 
