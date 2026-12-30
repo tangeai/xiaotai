@@ -18,7 +18,7 @@ static const xiaotai_product_policy_t g_xiaotai_product_policy = {
     { /* call_policy */
         XIAOTAI_ANSWER_MANUAL, 0U,
         XIAOTAI_CAMERA_PERMIT_MANUAL_CONFIRM,
-        XIAOTAI_VIDEO_MISMATCH_REJECT, XIAOTAI_BUSY_REJECT,
+        XIAOTAI_VIDEO_MISMATCH_FALLBACK_AUDIO, XIAOTAI_BUSY_REJECT,
         0, 1, XIAOTAI_PRODUCT_RING_TIMEOUT_S
     },
     {XIAOTAI_ARB_POLICY_PHONE, {0, 0, 0, 0, 0, 0}},
