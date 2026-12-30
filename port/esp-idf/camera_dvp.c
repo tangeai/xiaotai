@@ -115,6 +115,7 @@ int dvp_device_close(uint32_t ms)
     if (initialized) {
         if (!ms) return XIAOTAI_ERR_TIMEOUT;
         if (esp_camera_deinit() != ESP_OK) return XIAOTAI_FAIL;
+        held = NULL;
         initialized = false;
         if (expired(budget)) return XIAOTAI_ERR_TIMEOUT;
     }

@@ -16,6 +16,9 @@ static int bus, handle, io, profile, defaults, gap, brightness, cmd, reset_error
 static int deletes, io_deletes, frees, fail_step, draw_error, drain_error;
 static atomic_int queued, calls;
 static atomic_bool hold;
+static bool persistent;
+static unsigned drains;
+static const uint8_t *pending;
 static _Thread_local bool in_interrupt;
 static const uint8_t *loan;
 
@@ -51,8 +54,11 @@ esp_err_t esp_lcd_new_panel_io_spi(int host, const esp_lcd_panel_io_spi_config_t
 
 esp_err_t esp_lcd_panel_io_del(void *h)
 {
-    assert(h == &io && io && !handle && !queued);
+    assert(h == &io && io && !handle && (!queued || persistent));
     if (fail_step == 2) return ESP_FAIL;
+    /* IDF reaps outstanding SPI transactions on successful IO deletion. */
+    if (queued) assert(pending[0] == 0xab);
+    queued = 0;
     ++io_deletes;
     --io;
     return 0;
@@ -86,7 +92,7 @@ esp_err_t esp_lcd_new_panel_co5300(void *h, const esp_lcd_panel_dev_config_t *c,
 }
 esp_err_t esp_lcd_panel_del(void *h)
 {
-    assert(h == &handle && handle && !queued);
+    assert(h == &handle && handle && (!queued || persistent));
     if (fail_step == 1) return ESP_FAIL;
     ++deletes;
     --handle;
@@ -107,6 +113,10 @@ esp_err_t esp_lcd_panel_io_tx_param(void *h, int command, const void *data, size
     if (command == -1) {
         assert(!data && !bytes);
         while (hold && queued) xiaotai_delay_ms(1);
+        if (persistent) {
+            ++drains;
+            return ESP_FAIL;
+        }
         if (drain_error) {
             int err = drain_error;
             drain_error = 0;
@@ -132,6 +142,7 @@ esp_err_t esp_lcd_panel_draw_bitmap(void *h, int x, int y, int end_x, int end_y,
     assert(h == &handle && x == 2 && y == 0 && end_x == 4 && end_y == 2);
     assert(!queued && !memcmp(data, loan, 8));
     queued = 1;
+    pending = data;
     interrupt();
     interrupt();
     return draw_error;
@@ -139,7 +150,7 @@ esp_err_t esp_lcd_panel_draw_bitmap(void *h, int x, int y, int end_x, int end_y,
 
 static void complete(void *ctx)
 {
-    assert(ctx == &calls && !in_interrupt && !queued);
+    assert(ctx == &calls && !in_interrupt && (!queued || (persistent && pending != loan)));
     ++calls;
 }
 
@@ -217,13 +228,26 @@ int main(void)
         drain_error = ESP_FAIL;
         assert(!o->submit(p, &r, loan, 8, complete, &calls));
         assert(!o->wait(p, 500, &result) && result == XIAOTAI_FAIL);
-        assert(calls == (profile + 1) * 3);
+        assert(!queued && calls == profile * 4 + 3);
+        persistent = true;
+        drains = 0;
+        assert(!o->submit(p, &r, loan, 8, complete, &calls));
+        assert(!o->wait(p, 500, &result) && result == XIAOTAI_FAIL);
+        assert(drains > 1 && drains <= 5 && calls == (profile + 1) * 4);
+        data[1] = 0;
+        assert(queued && pending[0] == 0xab);
+        if (profile == 3) {
+            persistent = false;
+            assert(!o->submit(p, &r, loan, 8, complete, &calls));
+            assert(!o->wait(p, 500, &result) && !result && !queued);
+        }
         for (fail_step = 1; fail_step <= 3; ++fail_step) {
             assert(o->close_panel(p, 500) == (fail_step == 3 ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_FAIL));
             assert(o->submit(p, &r, loan, 8, complete, &calls) == XIAOTAI_ERR_INVALID_STATE);
         }
         fail_step = 0;
         assert(!o->close_panel(p, 500) && !bus && !handle && !io);
+        persistent = false;
     }
     assert(defaults == 3 && deletes == 4 && io_deletes == 5 && frees == 5);
     return 0;

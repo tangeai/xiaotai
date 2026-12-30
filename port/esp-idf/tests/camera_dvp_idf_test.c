@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include "bus_idf.h"
 #include "bus_internal.h"
+#include "dvp_internal.h"
 #include "streams_idf.h"
 #include "driver/i2c_master.h"
 #include "esp_camera.h"
@@ -264,6 +265,13 @@ int main(void)
     assert(POLL() == XIAOTAI_ERR_INVALID_STATE);
     assert(!io->close(s, UINT32_MAX) && returns == 5);
     fb.buf = pixels;
+    /* Bypass the stream's normal loan guard to exercise native teardown. */
+    assert(!OPEN());
+    dvp_frame_t frame;
+    ready = true;
+    assert(!dvp_device_poll(&frame));
+    assert(!io->close(s, UINT32_MAX));
+    assert(dvp_device_return() == XIAOTAI_FAIL && returns == 5);
 #ifdef EXTERNAL_XCLK
     assert(!bus_pwm.base.close(wave));
 #endif

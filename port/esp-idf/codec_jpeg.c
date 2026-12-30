@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "codec_jpeg_internal.h"
 #include "xiaotai/port/mem.h"
+#include <limits.h>
 #include <string.h>
 #include "esp_jpeg_common.h"
 #include "esp_jpeg_enc.h"
@@ -30,18 +31,25 @@ uint32_t codec_jpeg_alignment(void)
     return INPUT_ALIGNMENT;
 }
 
-xiaotai_err_t codec_jpeg_destroy(jpeg_backend_t *e)
+static void free_backend(jpeg_backend_t *e)
 {
-    xiaotai_err_t err = e->handle ? from_jpeg(jpeg_enc_close(e->handle)) : XIAOTAI_OK;
-    if (err) return err;
-    e->handle = NULL;
     if (e->staging) jpeg_free_align(e->staging);
     xiaotai_mem_free(e);
+}
+
+xiaotai_err_t codec_jpeg_destroy(jpeg_backend_t *e)
+{
+    if (!e) return XIAOTAI_OK;
+    xiaotai_err_t err = e->handle ? from_jpeg(jpeg_enc_close(e->handle)) : XIAOTAI_OK;
+    if (err) return err;
+    free_backend(e);
     return XIAOTAI_OK;
 }
 
 xiaotai_err_t codec_jpeg_create(uint32_t width, uint32_t height, uint32_t quality, jpeg_backend_t **out)
 {
+    if (!out || !width || !height) return XIAOTAI_ERR_INVALID_ARG;
+    if (width > INT_MAX / 2U / height) return XIAOTAI_ERR_INVALID_SIZE;
     jpeg_backend_t *e = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*e));
     if (!e) return XIAOTAI_ERR_NO_MEM;
     e->row = width * 2;
@@ -62,7 +70,11 @@ xiaotai_err_t codec_jpeg_create(uint32_t width, uint32_t height, uint32_t qualit
     native.task_enable = false;
     xiaotai_err_t err = from_jpeg(jpeg_enc_open(&native, &e->handle));
     if (err || !e->handle) {
-        if (codec_jpeg_destroy(e)) return XIAOTAI_ERR_INVALID_STATE;
+        /* Unlike a live stream, a failed open has no owner to retry close. */
+        if (codec_jpeg_destroy(e)) {
+            free_backend(e);
+            return XIAOTAI_ERR_INVALID_STATE;
+        }
         return err ? err : XIAOTAI_FAIL;
     }
     *out = e;
@@ -72,6 +84,8 @@ xiaotai_err_t codec_jpeg_create(uint32_t width, uint32_t height, uint32_t qualit
 xiaotai_err_t codec_jpeg_process(jpeg_backend_t *e, const uint8_t *input, uint32_t stride,
                                  uint8_t *output, uint32_t capacity, uint32_t *produced)
 {
+    if (capacity > INT_MAX || stride < e->row ||
+        e->height - 1U > (UINT32_MAX - e->row) / stride) return XIAOTAI_ERR_INVALID_SIZE;
     if ((uintptr_t)input % INPUT_ALIGNMENT || stride != e->row) {
         for (uint32_t y = 0; y < e->height; ++y)
             memcpy(e->staging + y * e->row, input + y * stride, e->row);

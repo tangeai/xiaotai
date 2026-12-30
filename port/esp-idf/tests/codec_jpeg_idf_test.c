@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "esp_jpeg_enc.h"
+#include "codec_jpeg_internal.h"
+#include <limits.h>
 #include <assert.h>
 #include "xiaotai_mem_host.h"
 #include <string.h>
@@ -151,5 +153,25 @@ int main(void)
     closing = JPEG_ERR_OK;
     assert(ops->stream.close(stream, 0) == XIAOTAI_OK && !live && !allocated);
     assert(xiaotai_mem_host_outstanding() == 0);
+    opening = JPEG_ERR_FAIL;
+    closing = JPEG_ERR_FAIL;
+    rejected(85, XIAOTAI_ERR_INVALID_STATE);
+    assert(live && !allocated && !xiaotai_mem_host_outstanding());
+    closing = JPEG_ERR_OK;
+    assert(!jpeg_enc_close(&live));
+    assert(!codec_jpeg_destroy(NULL));
+    jpeg_backend_t *backend = NULL;
+    assert(codec_jpeg_create(UINT32_MAX, 16, 80, &backend) == XIAOTAI_ERR_INVALID_SIZE);
+    assert(codec_jpeg_create(16, UINT32_MAX, 80, &backend) == XIAOTAI_ERR_INVALID_SIZE);
+    assert(codec_jpeg_create(32768, 32768, 80, &backend) == XIAOTAI_ERR_INVALID_SIZE);
+    opening = processing = JPEG_ERR_OK;
+    assert(!codec_jpeg_create(16, 16, 80, &backend));
+    last_process_input = NULL;
+    assert(codec_jpeg_process(backend, aligned_input, 32, output, INT_MAX + 1U, &produced)
+           == XIAOTAI_ERR_INVALID_SIZE);
+    assert(codec_jpeg_process(backend, aligned_input, UINT32_MAX, output, sizeof output, &produced)
+           == XIAOTAI_ERR_INVALID_SIZE);
+    assert(!last_process_input);
+    assert(!codec_jpeg_destroy(backend) && !xiaotai_mem_host_outstanding());
     return 0;
 }

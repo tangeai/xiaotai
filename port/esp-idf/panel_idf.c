@@ -13,6 +13,12 @@
 #include "esp_lcd_st7796.h"
 #endif
 #include <limits.h>
+#include <string.h>
+#include "xiaotai/port/mem.h"
+
+/* A claimed controller has one transfer task. Keep a private DMA loan if
+ * the SDK cannot confirm completion before we return the caller's pixels. */
+static uint8_t *pending[BUS_PORTS];
 
 static int translate(esp_err_t err)
 {
@@ -185,18 +191,32 @@ int panel_hw_init(xiaotai_spi_panel_t *p, const xiaotai_spi_panel_cmd_t *cmds, u
 int panel_hw_draw(xiaotai_spi_panel_t *p)
 {
     const xiaotai_spi_panel_rect_t r = p->area;
+    uint8_t **slot = &pending[p->cfg.controller];
+    if (*slot) {
+        esp_err_t err = fence(p);
+        if (err) return translate(err);
+        xiaotai_mem_free(*slot);
+        *slot = NULL;
+    }
+    const size_t bytes = 2U * r.width * r.height;
+    uint8_t *pixels = xiaotai_mem_alloc(XIAOTAI_MEM_DMA, bytes);
+    if (!pixels) return XIAOTAI_ERR_NO_MEM;
+    memcpy(pixels, p->pixels, bytes);
     (void)xiaotai_signal_take(&p->irq, 0);
-    /* Direct PSRAM DMA is disabled. IDF stages unaligned or inaccessible
-     * buffers in DMA memory and frees staging when the result is reaped. */
-    esp_err_t err = esp_lcd_panel_draw_bitmap(p->device, r.x, r.y, r.x + r.width, r.y + r.height, p->pixels);
+    esp_err_t err = esp_lcd_panel_draw_bitmap(p->device, r.x, r.y, r.x + r.width, r.y + r.height, pixels);
     if (!err) (void)xiaotai_signal_take(&p->irq, 20);
-    /* A duplicate ISR, missing ISR or a partial enqueue cannot release
-     * pixels. Reap even on errors; the owner can time out independently. */
-    esp_err_t drain;
-    while ((drain = fence(p)) != ESP_OK) {
+    /* Reap even after a partial enqueue. Do not trust a duplicate ISR. */
+    for (unsigned attempt = 0; ; ++attempt) {
+        esp_err_t drain = fence(p);
+        if (!drain) break;
         if (!err) err = drain;
+        if (attempt == 3) {
+            *slot = pixels;
+            return translate(err);
+        }
         xiaotai_delay_ms(1);
     }
+    xiaotai_mem_free(pixels);
     return translate(err);
 }
 
@@ -213,6 +233,8 @@ int panel_hw_close(xiaotai_spi_panel_t *p, bus_budget b)
         err = esp_lcd_panel_io_del(p->io);
         if (err) return translate(err);
         p->io = NULL;
+        xiaotai_mem_free(pending[p->cfg.controller]);
+        pending[p->cfg.controller] = NULL;
     }
     if (expired(b)) return XIAOTAI_ERR_TIMEOUT;
     if (p->bus_ready) {
