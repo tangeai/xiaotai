@@ -413,11 +413,16 @@ static void end_ai_worker(const live_ai_io_op_t *op)
         }
     }
     live_lock_acquire();
+    /* CLOSED may be published before RTC_IDLE gives back the cloud
+     * business slot. Serialize the registered drain with its owner-side
+     * CLOSED handler so a resumed listener cannot race that last call. */
+    const bool owner_drain = !g_live.ai.io_stopping && op->rtc_gen != 0U &&
+                             g_live.draining_rtc_gen == op->rtc_gen;
     if (g_live.ai.end_stop_rtc_gen == op->rtc_gen) {
         g_live.ai.end_stop_rtc_gen = 0U;
     }
     live_lock_release();
-    if (op->cs && op->cops.rtc_start && op->rtc_gen != 0U) {
+    if (!owner_drain && op->cs && op->cops.rtc_start && op->rtc_gen != 0U) {
         live_sess_drain_cancelled_rtc_worker(op->cs, &op->cops, op->rtc_gen);
     } else {
         live_sess_post_wire_drain_if_needed();

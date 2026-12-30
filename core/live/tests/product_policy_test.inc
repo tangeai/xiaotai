@@ -300,6 +300,40 @@ static void boot_listener(const xiaotai_product_policy_t *policy, const xiaotai_
     assert(listening() && g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
 }
 
+static void deliver_idle_closed(void *ctx)
+{
+    const xiaotai_cloud_service_rtc_event ev = {
+        .generation = *(const uint64_t *)ctx, .state = XIAOTAI_CLOUD_SERVICE_RTC_CLOSED,
+    };
+    assert(xiaotai_live_feed_rtc_event(&ev) == XIAOTAI_OK);
+}
+
+static void idle_fence(void *ctx)
+{
+    xiaotai_signal_give(ctx);
+}
+
+static void close_during_idle(uint64_t generation)
+{
+    /* The RTC task can publish CLOSED before IDLE leaves BUSINESS.
+     * Let the owner process that event and any resulting listen job
+     * while a concurrent IDLE still owns the slot. */
+    static uint64_t closing;
+    closing = generation;
+    atomic_store(&g_cloud.ending, true);
+    assert(!xiaotai_run(deliver_idle_closed, &closing));
+    if (!xiaotai_on_owner()) {
+        xiaotai_signal_t fence;
+        assert(!xiaotai_signal_init(&fence));
+        for (int i = 0; i < 2; ++i) {
+            assert(!xiaotai_run(idle_fence, &fence));
+            assert(xiaotai_signal_take(&fence, 2000U));
+        }
+        xiaotai_signal_deinit(&fence);
+    }
+    atomic_store(&g_cloud.ending, false);
+}
+
 static void test_standby_entry(const char *entry)
 {
     static const xiaotai_product_policy_t immediate = {
@@ -339,6 +373,14 @@ static void test_standby_entry(const char *entry)
         assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     }
     assert(!listening());
+    if (ai) {
+        g_cloud.auto_rtc_connect = false;
+        atomic_store(&g_cloud.close_during_idle, true);
+        view_post(XIAOTAI_UI_AI_STOP, snap_now().ai.generation);
+        assert(!atomic_load(&g_cloud.close_during_idle));
+        assert(!atomic_load(&g_cloud.end_clashes));
+        assert(listening());
+    }
 }
 
 static void test_view_priority(void)
