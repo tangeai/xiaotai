@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
 #include "ui_internal.h"
 #include "lvgl.h"
 #include "lvgl/ui_draw_config.h"
@@ -311,6 +315,19 @@ static unsigned strips;
 bool __wrap_xiaotai_mem_has_external(void) { return external_ram; }
 
 static xiaotai_mem_stats_t heap;
+#if XIAOTAI_UI_DRAW_GUARD
+static unsigned cache_drops;
+static bool reclaim;
+void __real_lv_image_cache_drop(const void *src);
+void __wrap_lv_image_cache_drop(const void *src)
+{
+    __real_lv_image_cache_drop(src);
+    if (!src) {
+        ++cache_drops;
+        if (reclaim) heap.free = 16384;
+    }
+}
+#endif
 
 void __real_xiaotai_mem_stats(xiaotai_mem_kind_t kind, xiaotai_mem_stats_t *stats);
 void __wrap_xiaotai_mem_stats(xiaotai_mem_kind_t kind, xiaotai_mem_stats_t *stats)
@@ -364,17 +381,28 @@ static void landscape_replay(bool external, bool fail)
     strips = 0;
     heap = (xiaotai_mem_stats_t){.total = 65536, .free = 24576, .largest_block = 1664};
     color(panels, 0xff0000);
+    uint32_t tick = ui_now_ms();
 #if XIAOTAI_UI_DRAW_GUARD
     if (!external) {
-        ui_driver_step(display, ui_now_ms());
+        cache_drops = 0;
+        ui_driver_step(display, tick);
         assert(!strips && ui_lvgl_busy(display));
         heap.free = heap.largest_block = 6144;
-        ui_driver_step(display, ui_now_ms());
+        tick += XIAOTAI_UI_VIDEO_POLL_MS;
+        ui_driver_step(display, tick);
         assert(!strips && ui_lvgl_busy(display));
+        /* Persistent pressure must not keep the driver's fast poll alive. */
+        tick += XIAOTAI_UI_VIDEO_POLL_MS;
+        ui_driver_step(display, tick);
+        assert(!strips && !ui_lvgl_busy(display) && !display->driver.busy);
+        assert(display->lvgl_delay > XIAOTAI_UI_VIDEO_POLL_MS && display->lvgl_delay < 100);
+        tick += display->lvgl_delay;
+        ui_driver_step(display, tick);
+        assert(!strips && !ui_lvgl_busy(display) && cache_drops == 1);
         heap.free = 24576;
     }
 #endif
-    ui_driver_step(display, ui_now_ms());
+    ui_driver_step(display, ++tick);
     heap = (xiaotai_mem_stats_t){0};
     assert(strips == 40 && display->flush_pixels == 320U * 240U);
     assert(!ui_lvgl_busy(display));
@@ -386,20 +414,29 @@ static void landscape_replay(bool external, bool fail)
         heap = (xiaotai_mem_stats_t){.total = 65536, .free = 16383, .largest_block = 0};
         strips = 0;
         lv_obj_invalidate(panels[0].screen);
-        ui_driver_step(display, ui_now_ms());
+        ui_driver_step(display, ++tick);
         assert(!strips && ui_lvgl_busy(display));
         heap.free = 16384;
-        ui_driver_step(display, ui_now_ms());
+        ui_driver_step(display, ++tick);
         assert(strips == 40 && !ui_lvgl_busy(display));
+        assert(cache_drops == 2);
+        /* Reclaimed headroom is usable in the same step. */
+        heap.free = 16383;
+        strips = 0;
+        reclaim = true;
+        lv_obj_invalidate(panels[0].screen);
+        ui_driver_step(display, ++tick);
+        reclaim = false;
+        assert(cache_drops == 3 && strips == 40 && !ui_lvgl_busy(display));
         heap = (xiaotai_mem_stats_t){0};
     }
 #endif
     strips = 0;
     busy = 1;
     lv_obj_invalidate(panels[0].screen);
-    ui_driver_step(display, ui_now_ms());
+    ui_driver_step(display, ++tick);
     assert(!busy && strips == 3);
-    ui_driver_step(display, ui_now_ms());
+    ui_driver_step(display, ++tick);
     assert(strips == 40 && !display->frame.errors);
     xiaotai_ui_reset();
     external_ram = reject_batch = false;

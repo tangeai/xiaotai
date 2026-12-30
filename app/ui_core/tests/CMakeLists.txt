@@ -18,6 +18,7 @@ if(_xt_have_lvgl9)
     target_compile_definitions(ui_lvgl_step PRIVATE
                                CONFIG_XIAOTAI_UI_DRAW_GUARD=1 XIAOTAI_UI_HOST_PREVIEW=1)
     target_include_directories(ui_lvgl_step PRIVATE "../src")
+    target_link_options(ui_lvgl_step PRIVATE LINKER:--wrap=lv_image_cache_drop)
     xiaotai_host_test(ui_lvgl_step_async_present
                       SOURCES ui_lvgl_step_test.c ../src/lvgl/ui_lvgl_port.c
                       LINK xiaotai_ui_core pthread)
