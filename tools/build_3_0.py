@@ -131,6 +131,22 @@ def check_factory_updater_policy(board: dict, updater_src: Path | None, *, relea
     )
 
 
+def _quad_state(template: Path, board: dict, product: dict) -> str:
+    fragment = (template / "quad_state.lf").read_text(encoding="utf-8")
+    # The live IDF project links companion_ui only on the LVGL route.
+    if gen.ui_stack(board, product, isolated=False) != "lvgl":
+        return fragment
+    features = set(product["features"])
+    fragment += ("\n[mapping:quad_ui_state]\narchive: libxiaotai_companion_ui.a\n"
+                 "entries:\n    companion_ui:s_state (quad_state)\n")
+    if "room" in features:
+        fragment += "    companion_ui:s_member_stage (quad_state)\n"
+    # COMPANION_PHONE in companion_modes.h.
+    if features & {"call", "video_call", "wechat"}:
+        fragment += "    companion_contacts:s_recent_stage (quad_state)\n"
+    return fragment
+
+
 def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
           factory_updater: Path | None = None, *, release: bool = False,
           cloud_ota: bool = False, ota_validation: list[str] | None = None):
@@ -224,7 +240,7 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
                 text = product_build.psram_defaults(defaults.read_text(encoding="utf-8"), board["resources"])
                 defaults.write_text(text, encoding="utf-8")
                 if board["resources"]["psram_bytes"]:
-                    shutil.copyfile(template / "quad_state.lf", main / "quad_state.lf")
+                    (main / "quad_state.lf").write_text(_quad_state(template, board, resolved), encoding="utf-8")
             product_build.write_declared_partitions(project, board)
         if updater_src is not None:
             product_build.stage_factory_updater(project, board, updater_src)

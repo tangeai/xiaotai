@@ -23,7 +23,7 @@ struct xt_aec_device {
     unsigned blocks, peak_us, late;
 };
 
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && CONFIG_SPIRAM_MODE_QUAD
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_SPIRAM_MODE_QUAD) && CONFIG_SPIRAM_MODE_QUAD
 #define XT_AEC_QUAD 1
 /* FD low cost, length 4: 62 KiB aligned work arrays, 12 KiB NLP,
  * 12 KiB internal scratch, FFT tables, PCM, handles and alignment.
@@ -128,7 +128,8 @@ xiaotai_err_t xt_aec_run(xt_aec_device_t *device, const int16_t *mic, const int1
     /* The synchronous SDK function returns void. */
     const int64_t start = xiaotai_time_us();
     aec_process(device->filter, device->pcm[0], device->pcm[1], device->pcm[2]);
-    const unsigned us = (unsigned)(xiaotai_time_us() - start);
+    const int64_t now = xiaotai_time_us();
+    const unsigned us = now > start ? (unsigned)(now - start) : 0U;
     if (us > device->peak_us) device->peak_us = us;
     if (us >= 32000U) ++device->late;
     ++device->blocks;
