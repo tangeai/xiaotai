@@ -30,7 +30,7 @@ static void call_over(xiaotai_rtc_session_t *s, xiaotai_rtc_end_t reason, int de
         .kind = XIAOTAI_RTC_SESSION_EVENT_ENDED, .reason = reason, .detail = detail});
 }
 
-/* Releases the call's connection; ENDED follows on_closed. */
+/* After disconnect, conn is only an ID for matching on_closed. */
 static void release(xiaotai_rtc_session_t *s, xiaotai_rtc_end_t reason, int detail)
 {
     s->state = XIAOTAI_RTC_SESSION_HANGING_UP;
@@ -38,7 +38,13 @@ static void release(xiaotai_rtc_session_t *s, xiaotai_rtc_end_t reason, int deta
     s->end_detail = detail;
     int code = 0;
     const xiaotai_rtc_conn_t conn = s->conn;
-    (void)s->config.backend.ops->disconnect(s->config.backend.self, conn, &code);
+    const uint32_t request = s->request;
+    const xiaotai_err_t rc = s->config.backend.ops->disconnect(s->config.backend.self, conn, &code);
+    /* CLOSED or STOPPED can finish this call inside disconnect. Only settle
+     * an outstanding release, preserving the peer's original diagnostic. */
+    if (rc != XIAOTAI_OK && s->state == XIAOTAI_RTC_SESSION_HANGING_UP &&
+        s->request == request && s->conn == conn)
+        call_over(s, reason, detail ? detail : (code ? code : rc));
 }
 
 static void on_system(void *ctx, xiaotai_rtc_system_t event, int detail)
@@ -75,7 +81,7 @@ static void on_connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, x
     if (s->state != XIAOTAI_RTC_SESSION_DIALING || request != s->request) {
         /* A late answer to a call that is gone: release what it brought. */
         ++s->stats.stray;
-        if (conn) {
+        if (conn && conn != s->conn) {
             int code = 0;
             (void)s->config.backend.ops->disconnect(s->config.backend.self, conn, &code);
         }

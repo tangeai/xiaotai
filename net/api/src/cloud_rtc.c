@@ -986,13 +986,31 @@ static void seal(Run *r)
     }
 }
 
+/* The one backend owner holds cloud_rtc_acquire through uninit. Only
+ * that task, including its inline upcalls, touches these IDs. */
+static xiaotai_rtc_conn_t closing_ids[XIAOTAI_RTC_LINKS_MAX + 1];
+static unsigned closing_count;
+static bool awaiting_answer;
+
+static unsigned conn_index(const xiaotai_rtc_conn_t *ids, unsigned n, xiaotai_rtc_conn_t conn)
+{
+    for (unsigned i = 0; i < n; ++i)
+        if (ids[i] == conn) return i;
+    return n;
+}
+
+static void forget_conn(xiaotai_rtc_conn_t *ids, unsigned *n, xiaotai_rtc_conn_t conn)
+{
+    const unsigned i = conn_index(ids, *n, conn);
+    if (i < *n) ids[i] = ids[--*n];
+}
+
 static void system_event(void *ctx, xiaotai_rtc_system_t event, int detail)
 {
     Run *r = ctx;
     (void)detail;
     if (event == XIAOTAI_RTC_SYSTEM_STARTED) {
-        if (!r->started && !left_ms(r->deadline))
-            r->expired = true;
+        if (!r->started && !left_ms(r->deadline)) r->expired = true;
         r->started = true;
     } else {
         /* Check before clearing the handle: a timely result can precede
@@ -1008,15 +1026,16 @@ static void system_event(void *ctx, xiaotai_rtc_system_t event, int detail)
         cloud_rtc_live_notify();
         r->stopped = true;
         r->conn = 0;
+        r->reject_count = 0;
+        closing_count = 0;
+        awaiting_answer = false;
     }
 }
 
 static xiaotai_err_t reason_error(xiaotai_rtc_end_t reason)
 {
-    if (reason == XIAOTAI_RTC_END_TIMEOUT)
-        return XIAOTAI_ERR_TIMEOUT;
-    if (reason == XIAOTAI_RTC_END_LOCAL || reason == XIAOTAI_RTC_END_REMOTE)
-        return XIAOTAI_OK;
+    if (reason == XIAOTAI_RTC_END_TIMEOUT) return XIAOTAI_ERR_TIMEOUT;
+    if (reason == XIAOTAI_RTC_END_LOCAL || reason == XIAOTAI_RTC_END_REMOTE) return XIAOTAI_OK;
     return XIAOTAI_FAIL;
 }
 
@@ -1025,15 +1044,14 @@ static void connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiao
 {
     Run *r = ctx;
     (void)detail;
-    if (request != 1 || r->mode != RTC(DIAL) || r->stopped || r->conn)
-        return;
+    if (request != 1 || r->mode != RTC(DIAL) || r->stopped || r->conn ||
+        conn_index(closing_ids, closing_count, conn) < closing_count) return;
+    awaiting_answer = false;
     /* Keep even a late handle for disconnect. Timestamp the upcall, not
      * the return of poll, which can deliver other events in the same batch. */
-    if (!left_ms(r->deadline))
-        r->expired = true;
-    if (conn)
-        r->conn = conn;
-    else {
+    if (!left_ms(r->deadline)) r->expired = true;
+    r->conn = conn;
+    if (!conn) {
         r->ended = true;
         r->end_reason = reason;
         r->result = reason_error(reason);
@@ -1043,7 +1061,7 @@ static void connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiao
 static void inbound(void *ctx, xiaotai_rtc_conn_t conn)
 {
     Run *r = ctx;
-    if (!conn) return;
+    if (!conn || conn_index(closing_ids, closing_count, conn) < closing_count) return;
     if (r->mode == RTC(LISTEN) && !r->stopped && !r->ended && !stopping(r) && !r->conn) {
         r->conn = conn;
         return;
@@ -1051,34 +1069,35 @@ static void inbound(void *ctx, xiaotai_rtc_conn_t conn)
     XIAOTAI_LOGW("rtc", "rejecting extra inbound conn=%llu mode=%d active=%llu stopped=%d ended=%d gen=%llu",
                  (unsigned long long)conn, (int)r->mode, (unsigned long long)r->conn,
                  (int)r->stopped, (int)r->ended, (unsigned long long)r->generation);
-    if (r->stopped || conn == r->conn) return;
-    for (unsigned i = 0; i < r->reject_count; ++i) {
-        if (r->reject_conns[i] == conn) return;
-    }
-    if (r->reject_count < (sizeof r->reject_conns / sizeof r->reject_conns[0])) {
+    if (r->stopped || conn == r->conn || conn_index(r->reject_conns, r->reject_count, conn) < r->reject_count) return;
+    if (r->reject_count < sizeof r->reject_conns / sizeof r->reject_conns[0])
         r->reject_conns[r->reject_count++] = conn;
-    } else {
-        XIAOTAI_LOGW("rtc", "reject queue full; dropping extra inbound conn=%llu gen=%llu",
-                     (unsigned long long)conn, (unsigned long long)r->generation);
+    else
+        XIAOTAI_LOGW("rtc", "reject queue full gen=%llu", (unsigned long long)r->generation);
+}
+
+static void disconnect_once(Run *r, xiaotai_rtc_backend_t b, xiaotai_rtc_conn_t conn)
+{
+    if (!b.ops->disconnect || conn_index(closing_ids, closing_count, conn) < closing_count) return;
+    /* Register before the downcall: CLOSED or STOPPED can run inline. */
+    if (closing_count < sizeof closing_ids / sizeof closing_ids[0])
+        closing_ids[closing_count++] = conn;
+    else
+        XIAOTAI_LOGW("rtc", "close tracking full gen=%llu", (unsigned long long)r->generation);
+    int detail = 0;
+    const xiaotai_err_t err = b.ops->disconnect(b.self, conn, &detail);
+    if (err) {
+        forget_conn(closing_ids, &closing_count, conn);
+        XIAOTAI_LOGW("rtc", "disconnect conn=%llu failed err=%d sdk=%d gen=%llu",
+                     (unsigned long long)conn, (int)err, detail, (unsigned long long)r->generation);
     }
 }
 
 static void disconnect_rejected(Run *r, xiaotai_rtc_backend_t b)
 {
-    if (!b.ops || !b.ops->disconnect) {
-        r->reject_count = 0;
-        return;
-    }
     while (r->reject_count) {
-        xiaotai_rtc_conn_t extra = r->reject_conns[--r->reject_count];
-        int detail = 0;
-        if (extra && extra != r->conn && !r->stopped) {
-            const xiaotai_err_t derr = b.ops->disconnect(b.self, extra, &detail);
-            if (derr != XIAOTAI_OK) {
-                XIAOTAI_LOGW("rtc", "disconnect extra inbound conn=%llu failed err=%d sdk=%d gen=%llu",
-                             (unsigned long long)extra, (int)derr, detail, (unsigned long long)r->generation);
-            }
-        }
+        const xiaotai_rtc_conn_t extra = r->reject_conns[--r->reject_count];
+        if (extra != r->conn) disconnect_once(r, b, extra);
     }
 }
 
@@ -1086,7 +1105,7 @@ static void ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, 
 {
     Run *r = ctx;
     (void)detail;
-    if (r->conn == conn) {
+    if (conn && r->conn == conn) {
         run_bridge_set(r, BRIDGE_CLOSED);
         cloud_rtc_live_notify();
         r->ended = true;
@@ -1098,13 +1117,9 @@ static void ended(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason, 
 static void closed(void *ctx, xiaotai_rtc_conn_t conn)
 {
     Run *r = ctx;
-    for (unsigned i = 0; i < r->reject_count;) {
-        if (r->reject_conns[i] == conn)
-            r->reject_conns[i] = r->reject_conns[--r->reject_count];
-        else
-            ++i;
-    }
-    if (r->conn == conn) {
+    forget_conn(closing_ids, &closing_count, conn);
+    forget_conn(r->reject_conns, &r->reject_count, conn);
+    if (conn && r->conn == conn) {
         run_bridge_set(r, BRIDGE_CLOSED);
         cloud_rtc_live_notify();
         r->conn = 0;
@@ -1173,9 +1188,11 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             r->deadline = after_ms(r->session->data->opts.http_ms);
             xiaotai_err_t (*dial)(void *, const char *, const char *, uint32_t, int *) =
                 r->device ? b.ops->connect : b.ops->connect_service;
+            awaiting_answer = true;
             xiaotai_err_t e = dial ? dial(b.self, r->data->access.peer, r->data->access.token, 1, &detail)
                                    : XIAOTAI_FAIL;
             if (e) {
+                awaiting_answer = false;
                 r->result = left_ms(r->deadline) ? mapped(e) : XIAOTAI_ERR_TIMEOUT;
                 break;
             }
@@ -1212,30 +1229,38 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
 
 static void drain(Run *r, xiaotai_rtc_backend_t b)
 {
-    int detail = 0;
+    /* A late answer and all rejected links share one grace period. Only
+     * STOPPED permits uninit, even after the grace period has elapsed. */
+    const int64_t deadline = after_ms(250);
     bool stopping_sent = false;
     while (!r->stopped) {
         if (r->conn) {
-            b.ops->disconnect(b.self, r->conn, &detail);
+            const xiaotai_rtc_conn_t conn = r->conn;
             r->conn = 0;
+            disconnect_once(r, b, conn);
         }
-        if (!stopping_sent && !r->stopped)
+        disconnect_rejected(r, b);
+        if (r->stopped) break;
+        const bool waiting = (awaiting_answer || closing_count) && left_ms(deadline);
+        if (!stopping_sent && !waiting) {
+            int detail = 0;
             stopping_sent = !b.ops->stop(b.self, &detail);
-        if (!r->stopped && b.ops->poll) b.ops->poll(b.self);
-        if (!r->stopped) disconnect_rejected(r, b);
-        if (!r->stopped) {
-            /* A re-arming poll or a rejected stop must still let producers run. */
-            (void)xiaotai_signal_take(&r->wake, 20);
         }
+        if (!r->stopped && b.ops->poll) b.ops->poll(b.self);
+        if (r->stopped || r->conn || r->reject_count) continue;
+        /* Yield on re-armed polls and rejected stops, never past the grace period. */
+        const uint32_t left = waiting ? left_ms(deadline) : 20;
+        if (waiting && (!left || (!awaiting_answer && !closing_count))) continue;
+        (void)xiaotai_signal_take(&r->wake, left < 20 ? left : 20);
     }
-    /* The SDK callback ABI has no run identifier. As in the adapter, uninit
-     * must join producers and no old callback may first enter after restart. */
     b.ops->uninit(b.self);
 }
 
 static void owner(void *arg)
 {
     Run *r = arg;
+    closing_count = 0;
+    awaiting_answer = false;
     if (xiaotai_task_borrow_current(&r->owner_task) == XIAOTAI_OK) {
         xiaotai_critical_enter(&r->lock);
         r->owner_ready = true;
@@ -1290,8 +1315,7 @@ static void owner(void *arg)
         flush_early(r, true);
     }
     seal(r);
-    if (r->delivery_failed)
-        r->result = XIAOTAI_FAIL;
+    if (r->delivery_failed) r->result = XIAOTAI_FAIL;
     /* Never erase the command while the caller is pinning its access. */
     for (;;) {
         xiaotai_critical_enter(&r->lock);
@@ -1304,8 +1328,7 @@ static void owner(void *arg)
         xiaotai_signal_take(&r->wake, 20);
     }
     emit(r, RTC(ENDED));
-    if (!e)
-        drain(r, b);
+    if (!e) drain(r, b);
 #if XIAOTAI_FEATURE_WECHAT
     if (r->invitation) {
         signal_lock(s);
@@ -1319,6 +1342,12 @@ static void owner(void *arg)
     const uint64_t closed_gen = r->generation;
     erase(&r->data->access, sizeof r->data->access);
     cloud_rtc_live_unpublish(r);
+    /* Local rollback timeout: keep wake_ctx, video pool and occupancy.
+     * SDK timeouts carry nonzero detail and follow normal cleanup. */
+    if (e == XIAOTAI_ERR_TIMEOUT && !detail) {
+        XIAOTAI_LOGE("rtc", "start callbacks still pinned gen=%llu", (unsigned long long)closed_gen);
+        xiaotai_task_exit();
+    }
     cloud_rtc_release();
     xiaotai_critical_enter(&r->lock);
     r->done = true; /* final access; session caller reclaims */

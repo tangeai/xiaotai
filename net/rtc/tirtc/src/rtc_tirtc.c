@@ -150,6 +150,10 @@ _Static_assert(XIAOTAI_RTC_TIRTC_FRAME_MAX > 0U &&
 static struct {
     xiaotai_critical_t lock;
     bool lock_ready;
+    /* Process lifetime: the last producer may still be returning from give
+     * when the owner observes zero pins. Never put this on the bulk stack. */
+    xiaotai_signal_t drained;
+    bool drain_ready, quarantined;
     xiaotai_rtc_tirtc_config_t config;
 #if XIAOTAI_RTC_EXTENDED_SDK
     xiaotai_rtc_caps_t terminal_caps;
@@ -263,8 +267,8 @@ static void ring_reset(void)
 
 /* One locked transition closes both rings and latches STOPPED. A pin covers
  * reservation, publication AND wake_ctx use, even on the stop path. No SDK
- * callback carries a run id: we require TiRtcUninit to join old callbacks
- * and no old callback to first enter after reopening. */
+ * callback carries a run id: an old callback must not first enter after
+ * uninit and reopening. In-flight callbacks are drained here. */
 enum { GATE_OPEN = 1U, GATE_STOPPED = 2U, GATE_PIN = 4U };
 
 static bool enter_callback(bool stop)
@@ -294,8 +298,10 @@ static void leave_callback(bool queued)
     xiaotai_critical_exit(&s.lock);
     if (queued || stopped) wake_owner();
     xiaotai_critical_enter(&s.lock);
-    s.admission -= GATE_PIN; /* no further access to this run */
+    s.admission -= GATE_PIN;
+    const bool drained = s.admission == 0; /* failed start, last producer */
     xiaotai_critical_exit(&s.lock);
+    if (drained) xiaotai_signal_give(&s.drained);
 }
 
 static unsigned admission_get(void)
@@ -304,6 +310,23 @@ static unsigned admission_get(void)
     const unsigned gate = s.admission;
     xiaotai_critical_exit(&s.lock);
     return gate;
+}
+
+/* [owner] Close admission before checking the full pin count. A late
+ * signal from a previous run can wake us, but cannot authorize cleanup. */
+static bool drain_failed_start(void)
+{
+    xiaotai_critical_enter(&s.lock);
+    s.admission &= ~(GATE_OPEN | GATE_STOPPED);
+    xiaotai_critical_exit(&s.lock);
+    const int64_t start = xiaotai_time_us();
+    const int64_t budget_us = 500000;
+    while (admission_get() != 0) {
+        const int64_t left = budget_us - (xiaotai_time_us() - start);
+        if (left <= 0 || !xiaotai_signal_take(&s.drained, (uint32_t)((left + 999) / 1000)))
+            return admission_get() == 0;
+    }
+    return true;
 }
 
 /* [owner] A stop request may still need disconnects during drain. Once
@@ -915,7 +938,7 @@ static unsigned poll_ordered(event_t *e, unsigned *subs_delivered)
 unsigned xiaotai_rtc_tirtc_poll(void)
 {
     lock_ensure();
-    if (!s.inited || s.polling) return 0;
+    if (!s.inited || s.polling || s.quarantined) return 0;
     s.polling = true;
     unsigned n = 0;
     event_t e;
@@ -1037,6 +1060,14 @@ static int set_text(TIRTCOPTION option, const char *text)
     return TiRtcSetOption(option, text, (uint32_t)strlen(text));
 }
 
+#ifdef XIAOTAI_RTC_START_INTERLEAVING_TEST
+extern int rtc_test_fail_start(void (*command)(void));
+static void test_command(void)
+{
+    on_command(NULL, 1, "a", 1);
+}
+#endif
+
 static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, const xiaotai_rtc_upcalls_t *upcalls,
                               int *detail)
 {
@@ -1055,6 +1086,11 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
 #if !XIAOTAI_RTC_EXTENDED_SDK
     if (s.config.opus_16k) return XIAOTAI_ERR_NOT_SUPPORTED;
 #endif
+    if (!s.drain_ready) {
+        const xiaotai_err_t rc = xiaotai_signal_init(&s.drained);
+        if (rc) return rc;
+        s.drain_ready = true;
+    }
     const size_t audio_bytes = opus_rx_enabled() ? (size_t)AUDIO_SLOTS * AUDIO_MAX : 0;
     const size_t pool_bytes = COMMAND_BYTES + audio_bytes;
 #if XIAOTAI_TIRTC_FIXED_AUDIO
@@ -1136,11 +1172,20 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
     s.audio_conn = 0;
     s.started = true;
     code = TiRtcStart(options->device_id, &callbacks);
+#ifdef XIAOTAI_RTC_START_INTERLEAVING_TEST
+    if (!code) code = rtc_test_fail_start(test_command);
+#endif
     if (code < 0) {
-        xiaotai_critical_enter(&s.lock);
-        s.admission &= ~(GATE_OPEN | GATE_STOPPED);
-        xiaotai_critical_exit(&s.lock);
-        TiRtcUninit(); /* join producers before dropping unpublished slots and storage */
+        if (!drain_failed_start()) {
+            /* Keep the singleton, its buffers and the borrowed wake/video
+             * context pinned until reboot. A local timeout has no SDK detail,
+             * unlike a timeout returned directly by the SDK. */
+            s.quarantined = true;
+            s.started = false;
+            XIAOTAI_LOGE("tirtc", "start rollback timed out sdk=%d pins=%u", code, admission_get() / GATE_PIN);
+            return XIAOTAI_ERR_TIMEOUT;
+        }
+        TiRtcUninit();
         s.inited = false;
         s.started = false;
         s.send_buffer_limit = 0;
@@ -1170,7 +1215,7 @@ static xiaotai_err_t op_stop(void *self, int *detail)
 
 static void op_uninit(void *self)
 {
-    if (!s.inited || s.polling) return;
+    if (!s.inited || s.polling || s.quarantined) return;
     /* Normally the owner has already delivered STOPPED. A polling-only
      * owner can instead reach release after its last timed poll, including
      * when start was accepted but STARTED never arrived. Keep that task and
