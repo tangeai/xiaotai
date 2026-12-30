@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "tca9554": {
+      "role": "gpio_expander",
+      "models": ["TCA9554", "TCA9554A"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address", "inputs", "levels", "polarity"],
+      "optional_parameters": [],
+      "capabilities": ["gpio_input", "masked_output", "polarity_inversion"],
+      "sdk_components": [],
+      "targets": ["host"]
+    }
+  }
+}
