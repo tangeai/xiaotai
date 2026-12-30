@@ -3537,7 +3537,7 @@ static uint64_t wx_attempt, occupied_attempt, valid_invite;
 static xiaotai_cloud_service_session *attempt_owner;
 static unsigned cancel_busy, wx_calls;
 static atomic_uint wx_cancel_count;
-static atomic_uint wx_reject_count, wx_accesses;
+static atomic_uint wx_reject_count, wx_reject_reason, wx_accesses;
 static unsigned reject_busy;
 static atomic_uint rejected_refs;
 static xiaotai_media_video_capabilities_t test_caps;
@@ -3615,6 +3615,7 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_reject_invitation(
     if (reason == XIAOTAI_CLOUD_SERVICE_VOIP_BUSY) pause_view(WX_REJECT);
     if (pause_at == WX_REJECT) assert(*(uint32_t *)cs == 0xC10D5E55U);
     if (valid_invite == ref.opaque[1]) valid_invite = 0;
+    wx_reject_reason = reason;
     ++wx_reject_count;
     return XIAOTAI_OK;
 }
@@ -3665,7 +3666,7 @@ static void install_extensions(void *ctx)
     xiaotai_live_set_media(&media);
     g_media.preferred = XIAOTAI_VIDEO_OFF;
     occupied_attempt = valid_invite = cancel_busy = wx_calls = 0;
-    wx_attempt = sub_video = wx_cancel_count = wx_reject_count = 0;
+    wx_attempt = sub_video = wx_cancel_count = wx_reject_count = wx_reject_reason = 0;
     const xiaotai_cloud_service_contact_stats stats = {
         .has_first_wechat = true, .wechat = 1, .dropped = 1, .first_wechat.name = "First"};
     const xiaotai_cloud_service_contact rows[] = {
@@ -10834,6 +10835,7 @@ int main(int argc, char **argv)
     if (!only) only = "policy_calls";
     if (!strcmp(only, "ai_ring")) test_policy_ai_ring();
     if (!strcmp(only, "policy_calls")) test_policy_calls();
+    if (!strcmp(only, "policy_video")) test_policy_video();
     if (!strcmp(only, "policy_room")) test_policy_room(RESUME_READY);
     if (!strcmp(only, "resume_abort")) {
         test_policy_room(RESUME_UNBOUND);
@@ -10849,6 +10851,7 @@ int main(int argc, char **argv)
     if (only && !strcmp(only, "unbind_wechat")) test_unbind_during_dial(true);
     if (!only || !strcmp(only, "call_caps")) test_contact_video_directions();
     if (!only || !strcmp(only, "wx_receive")) test_wechat_receive_only();
+    if (!only || !strcmp(only, "video_during_ring")) test_video_during_voice_ring();
     if (!only || !strcmp(only, "wx_incoming_video")) test_wechat_incoming_video();
     if (!only || !strcmp(only, "view_enqueue")) test_view_enqueue();
     if (!only || !strcmp(only, "p0_2_vol")) test_issue_160_p0_2_default_volume_60();

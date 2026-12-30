@@ -11,13 +11,20 @@ bool live_call_signal_enabled(const xiaotai_cloud_service_call_signal *signal)
 {
     if (signal->kind != XIAOTAI_CLOUD_SERVICE_CALL_INCOMING) return true;
     if (!signal->video) return XIAOTAI_FEATURE_CALL;
-    return XIAOTAI_FEATURE_VIDEO_CALL || (XIAOTAI_FEATURE_CALL && live_audio_fallback());
+    /* The cloud delivers on the owner. An audio-only build still owes the
+     * peer a decline, but must not queue unsupported video from other tasks. */
+    return XIAOTAI_FEATURE_VIDEO_CALL || (XIAOTAI_FEATURE_CALL && (live_audio_fallback() || xiaotai_on_owner()));
 }
 
 #if CORE_ANY_CALL
+static bool can_fallback_to_audio(bool wechat)
+{
+    return live_audio_fallback() && (wechat || XIAOTAI_FEATURE_CALL);
+}
+
 static bool accept_audio_locked(void)
 {
-    if (!live_audio_fallback() || (!live_snap_locked()->call_is_wechat && !XIAOTAI_FEATURE_CALL)) return false;
+    if (!can_fallback_to_audio(live_snap_locked()->call_is_wechat)) return false;
     live_agree_video_locked((live_call_video_t){0});
     live_view_set_call_video_locked(0);
     return true;
@@ -53,15 +60,21 @@ static void voip_incoming_locked(const xiaotai_cloud_service_voip_signal *sig)
     g_live.call.last_incoming = sig->ref;
     live_sess_voip_rejection_t invitation = {g_live.cloud_session, g_live.cloud_ops.voip_reject, sig->ref,
                                              XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED};
-    const live_call_video_t pair = live_incoming_voip_video_locked(sig);
     if (live_sess_system_busy_locked()) {
         live_lock_release();
         invitation.reason = XIAOTAI_CLOUD_SERVICE_VOIP_BUSY;
         live_call_reject_voip_owner(invitation);
         return;
     }
+    const live_call_video_t pair = live_incoming_voip_video_locked(sig);
+    const bool video = live_video_direction(pair) != XIAOTAI_UI_CALL_VIDEO_NONE;
+    if (sig->video && !video && !can_fallback_to_audio(true)) {
+        live_lock_release();
+        live_call_reject_voip_owner(invitation);
+        return;
+    }
     const bool busy = live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE;
-    if (busy && live_call_wait_for_answer_locked(NULL, &invitation, sig->name, sig->video, pair)) {
+    if (busy && live_call_wait_for_answer_locked(NULL, &invitation, sig->name, video, pair)) {
         live_lock_release();
         return;
     }
@@ -88,7 +101,7 @@ static void voip_incoming_locked(const xiaotai_cloud_service_voip_signal *sig)
     g_live.call.voip_ref = sig->ref;
     g_live.call.contact_index_valid = false;
     g_live.call.contact_index = 0U;
-    live_view_ring_locked(incoming, sig->video, true);
+    live_view_ring_locked(incoming, video, true);
     live_agree_video_locked(pair);
     live_view_set_peer_locked(sig->name);
     live_publish_locked();
@@ -194,8 +207,6 @@ void live_voip_signal(const xiaotai_cloud_service_voip_signal *sig)
 {
 #if XIAOTAI_FEATURE_WECHAT
     if (!sig) return;
-    if (!XIAOTAI_FEATURE_VIDEO_CALL && sig->video && sig->kind == XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING &&
-        !live_audio_fallback()) return;
     if (!live_sess_enter_operation()) return;
     voip_owner(sig);
     live_sess_leave_operation();
@@ -222,8 +233,18 @@ static void record_dial_end_locked(const xiaotai_cloud_service_call_signal *sig,
 /* Consumes live_lock on every exit. */
 static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
 {
+    /* A retransmission must not decline an existing ring if capabilities changed. */
+    const bool busy = live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE;
+    const bool same_device = !live_snap_locked()->call_is_wechat && sig->room_id[0] &&
+                             !strcmp(g_live.call_room, sig->room_id) && !strcmp(g_live.call.peer_id, sig->caller_id);
+    if (busy && (same_device || live_waiting_device_locked(sig))) {
+        live_lock_release();
+        live_diag_count_dup_ring();
+        return;
+    }
     const live_call_video_t pair = live_match_video_locked(sig->peer_video, sig->video ? sig->video_dir : 0);
-    if (live_sess_system_busy_locked()) {
+    const bool video = live_video_direction(pair) != XIAOTAI_UI_CALL_VIDEO_NONE;
+    if (live_sess_system_busy_locked() || (sig->video && !video && !can_fallback_to_audio(false))) {
         xiaotai_cloud_service_session *cs = g_live.cloud_session;
         xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
         live_lock_release();
@@ -231,15 +252,8 @@ static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
         live_sess_start_call_notices();
         return;
     }
-    if (live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE) {
-        /* Deduplicate repeated notices for the same room + caller. */
-        if ((!strcmp(g_live.call_room, sig->room_id) && !strcmp(g_live.call.peer_id, sig->caller_id)) ||
-            live_waiting_device_locked(sig)) {
-            live_lock_release();
-            live_diag_count_dup_ring();
-            return;
-        }
-        if (live_call_wait_for_answer_locked(sig, NULL, NULL, sig->video, pair)) {
+    if (busy) {
+        if (live_call_wait_for_answer_locked(sig, NULL, NULL, video, pair)) {
             live_lock_release();
             return;
         }
@@ -283,7 +297,7 @@ static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
     g_live.call.contact_index_valid = false;
     g_live.call.contact_index = 0U;
     g_live.call.online = sig->online_generation;
-    live_view_ring_locked(gen, sig->video, false);
+    live_view_ring_locked(gen, video, false);
     live_agree_video_locked(pair);
     live_copy_utf8(g_live.call_room, sizeof g_live.call_room, sig->room_id);
     live_copy_utf8(g_live.call.peer_id, sizeof g_live.call.peer_id, sig->caller_id);

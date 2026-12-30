@@ -47,6 +47,15 @@ if(TEST desk_live_business)
     set_tests_properties(desk_live_business_call_http PROPERTIES LABELS live TIMEOUT 30)
     add_test(NAME desk_live_business_busy COMMAND desk_live_business busy)
     set_tests_properties(desk_live_business_busy PROPERTIES LABELS live TIMEOUT 30)
+
+    # Recompile the signal gate without video, reusing the desk and its owner-thread doubles.
+    add_executable(live_audio_only_signals ${live_business_sources} ../src/call_signal.c)
+    target_compile_definitions(live_audio_only_signals PRIVATE XIAOTAI_FEATURE_VIDEO_CALL=0)
+    target_include_directories(live_audio_only_signals PRIVATE ../src)
+    target_link_libraries(live_audio_only_signals PRIVATE xiaotai_desk xiaotai_hal)
+    target_link_options(live_audio_only_signals PRIVATE ${live_business_wraps})
+    add_test(NAME live_audio_only_signals COMMAND live_audio_only_signals video_during_ring)
+    set_tests_properties(live_audio_only_signals PROPERTIES LABELS live TIMEOUT 30)
 endif()
 
 # Compile with the same include order as a generated policy build.
@@ -125,7 +134,7 @@ target_compile_definitions(desk_local_observe_audio PRIVATE XIAOTAI_FEATURE_WECH
 
 # Replay the opt-in local session paths in separate processes. Their test
 # clocks and owners must not be linked into the default desk application.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND NOT CMAKE_CROSSCOMPILING)
     function(desk_local_case name)
         xiaotai_host_test(desk_local_${name} SOURCES ${ARGN}
             INCLUDE_ONLY xiaotai_desk
@@ -152,6 +161,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     target_link_libraries(desk_local_session PUBLIC ${desk_links} xiaotai_hal xiaotai_identity m)
     # Keep the pre-media abort guard even when pipeline.c supplies the real API.
     target_link_options(desk_local_session INTERFACE LINKER:--wrap=xiaotai_media_set_inputs)
+    # Select the test policy for invitation admission and the answer-time recheck.
+    xiaotai_host_test(desk_local_ringing
+        SOURCES "${XIAOTAI_ROOT}/tests/host/terminal/ringing_test.c" ../src/call_signal.c ../src/call_ring.c
+        INCLUDE policy LINK desk_local_session)
+    target_compile_definitions(desk_local_ringing PRIVATE TEST_PRODUCT_POLICY=1)
+    target_link_options(desk_local_ringing PRIVATE LINKER:--gc-sections
+        LINKER:--wrap=xiaotai_run LINKER:--wrap=live_ota_held_locked
+        LINKER:--wrap=xiaotai_timer_start LINKER:--wrap=xiaotai_timer_cancel LINKER:--wrap=xiaotai_lease_request
+        LINKER:--wrap=live_sess_add_call_notice LINKER:--wrap=live_sess_start_call_notices)
+    if(TEST desk_local_ringing)
+        add_test(NAME desk_local_ringing_reject COMMAND desk_local_ringing reject)
+        add_test(NAME desk_local_ringing_audio COMMAND desk_local_ringing fallback_audio)
+        set_tests_properties(desk_local_ringing_reject desk_local_ringing_audio PROPERTIES LABELS live TIMEOUT 30)
+    endif()
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     xiaotai_host_test(desk_local_opening SOURCES live_opening_test.c LINK desk_local_session)
     target_link_options(desk_local_opening PRIVATE LINKER:--wrap=xiaotai_time_us LINKER:--wrap=xiaotai_run
         LINKER:--wrap=xiaotai_timer_start LINKER:--wrap=xiaotai_timer_cancel
@@ -163,17 +188,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     target_compile_definitions(desk_local_ai_stack PRIVATE MEASURE_AI_REPLY=1)
     xiaotai_host_test(desk_local_profile
         SOURCES live_session_profile_test.c LINK desk_local_session)
-    xiaotai_host_test(desk_local_ringing
-        SOURCES "${XIAOTAI_ROOT}/tests/host/terminal/ringing_test.c" LINK desk_local_session)
-    foreach(target desk_local_profile desk_local_ringing)
-        target_link_options(${target} PRIVATE LINKER:--gc-sections
-            LINKER:--wrap=xiaotai_run LINKER:--wrap=live_ota_held_locked)
-    endforeach()
+    target_link_options(desk_local_profile PRIVATE LINKER:--gc-sections
+        LINKER:--wrap=xiaotai_run LINKER:--wrap=live_ota_held_locked)
     target_link_options(desk_local_profile PRIVATE LINKER:--wrap=xiaotai_framework_active
         LINKER:--wrap=live_observation_reset_owner LINKER:--wrap=sound_worker_shutdown)
-    target_link_options(desk_local_ringing PRIVATE LINKER:--wrap=xiaotai_timer_start
-        LINKER:--wrap=xiaotai_timer_cancel LINKER:--wrap=xiaotai_lease_request
-        LINKER:--wrap=live_sess_add_call_notice LINKER:--wrap=live_sess_start_call_notices)
 
     desk_local_case(inputs live_session_inputs_test.c ../src/live_session_inputs.c)
     desk_local_case(handoff live_session_watch_test.c ../src/live_session_watch.c ../src/call_ring.c)

@@ -5,6 +5,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef TEST_PRODUCT_POLICY
+#include "xiaotai_selected_policy.h"
+static const xiaotai_product_policy_t reject = {0};
+static const xiaotai_product_policy_t fallback = {
+    .call_policy.video_mismatch = XIAOTAI_VIDEO_MISMATCH_FALLBACK_AUDIO};
+const xiaotai_product_policy_t *test_product = &reject;
+#endif
+
 static struct {
     xiaotai_timer_fn_t handler;
     void *ctx;
@@ -13,6 +21,8 @@ static struct {
 static unsigned ntimers;
 static unsigned rejected_devices, rejected_wechat, answers;
 static uint64_t selected, last_wechat;
+static uint32_t selected_resources;
+static uint8_t last_reason;
 static char last_room[64];
 static void (*job)(void *);
 static void *arg;
@@ -76,6 +86,7 @@ static xiaotai_err_t wechat_reject(xiaotai_cloud_service_session *cs, xiaotai_cl
     assert(cs == g_live.cloud_session && ref.opaque[0] == 7 && reason);
     ++rejected_wechat;
     last_wechat = ref.opaque[1];
+    last_reason = reason;
     return XIAOTAI_OK;
 }
 
@@ -100,6 +111,7 @@ xiaotai_err_t __wrap_xiaotai_lease_request(const xiaotai_lease_request_t *reques
     assert(!playing && canceled);
     ++answers;
     selected = request->generation;
+    selected_resources = request->resources;
     /* Stop at the resource boundary. No microphone, camera, network or RTC. */
     return XIAOTAI_ERR_TIMEOUT;
 }
@@ -133,8 +145,71 @@ static xiaotai_err_t decide(uint64_t generation, uint8_t action)
     return xiaotai_ui_post(&req);
 }
 
-int main(void)
+#ifdef TEST_PRODUCT_POLICY
+static void check_waiting_mismatch(bool wx, bool audio)
 {
+    device("primary", false);
+    const uint64_t primary = live_snap_locked()->call.generation;
+    const uint64_t original = playing;
+    const unsigned armed = ntimers, accepted = answers;
+    const unsigned devices = rejected_devices, invites = rejected_wechat;
+    /* The primary has a downlink. The waiting offer has no compatible direction. */
+    if (wx) {
+        const xiaotai_cloud_service_voip_signal offer = {
+            .online_gen = 7, .ref = {{7, 42}}, .kind = XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING,
+            .video = true, .video_dir = XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY,
+            .bridge_up = XIAOTAI_CLOUD_SERVICE_CODEC_H264};
+        live_voip_signal(&offer);
+    } else {
+        const xiaotai_cloud_service_call_signal offer = {
+            .online_generation = 7, .room_id = "waiting", .caller_id = "peer",
+            .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING, .video = true,
+            .video_dir = XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY, .peer_video.down_video = XIAOTAI_CLOUD_SERVICE_CODEC_H264};
+        live_session_on_call_signal(&offer);
+    }
+    pump();
+    assert(!xiaotai_live_wait_workers_idle(2000U));
+    const xiaotai_ui_snapshot_t *s = live_snap_locked();
+    assert(original && playing == original && s->call.generation == primary && s->call.video);
+    assert(s->call.video_dir == XIAOTAI_UI_CALL_VIDEO_RECVONLY && answers == accepted);
+    xiaotai_ui_call_t row;
+    uint8_t kind;
+    const xiaotai_err_t err = xiaotai_ui_ringing_call(s->revision, 1, &row, &kind);
+    if (!audio) {
+        assert(err == XIAOTAI_ERR_NOT_FOUND && !g_sess.waiting_count && ntimers == armed);
+        if (wx) {
+            assert(rejected_wechat == invites + 1 && last_wechat == 42);
+            assert(last_reason == XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED);
+        } else {
+            assert(rejected_devices == devices + 1 && !strcmp(last_room, "waiting"));
+        }
+        device("primary", true);
+    } else {
+        assert(!err && kind == wx && row.state == XIAOTAI_UI_CALL_RINGING && row.generation != primary);
+        assert(!row.video && row.video_dir == XIAOTAI_UI_CALL_VIDEO_NONE);
+        assert(rejected_devices == devices && rejected_wechat == invites);
+        assert(!decide(row.generation, XIAOTAI_UI_ANSWER));
+        pump();
+        assert(!xiaotai_live_wait_workers_idle(2000U));
+        assert(answers == accepted + 1 && selected == row.generation);
+        assert(selected_resources == (XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_AUDIO_OUT | XIAOTAI_RESOURCE_LINK));
+        assert(rejected_devices == devices + 1 && !strcmp(last_room, "primary"));
+    }
+    assert(!playing && !g_sess.waiting_count && live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE);
+}
+#endif
+
+int main(int argc, char **argv)
+{
+#ifdef TEST_PRODUCT_POLICY
+    if (argc == 2) {
+        assert(!strcmp(argv[1], "reject") || !strcmp(argv[1], "fallback_audio"));
+        if (!strcmp(argv[1], "fallback_audio")) test_product = &fallback;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     g_live.registered = g_live.net_connected = g_live.cloud_online = true;
     g_live.online_gen = 7;
     g_live.config.ring_timeout_ms = g_live.config.answer_timeout_ms = 30000;
@@ -145,6 +220,13 @@ int main(void)
     xiaotai_live_set_media(&media);
     g_live.caps = (xiaotai_media_video_capabilities_t){
         .down_mask = 1U << XIAOTAI_VIDEO_H264, .screen_width = 320, .screen_height = 240};
+#ifdef TEST_PRODUCT_POLICY
+    if (argc == 2) {
+        check_waiting_mismatch(false, test_product == &fallback);
+        check_waiting_mismatch(true, test_product == &fallback);
+        return 0;
+    }
+#endif
     device("first", false);
     const uint64_t original = playing;
     assert(original);
