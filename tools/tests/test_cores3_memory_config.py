@@ -21,6 +21,26 @@ def config_values(path):
 
 
 class CoreS3MemoryConfigTest(unittest.TestCase):
+    def test_quad_places_only_selected_state_in_external_bss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, project = build_3_0.stage(BOARD, PRODUCT, Path(directory), None)
+            main = project / "main"
+            fragment = main / "quad_state.lf"
+            self.assertTrue(fragment.is_file())
+            self.assertIn("LDFRAGMENTS", (main / "CMakeLists.txt").read_text())
+            entries = {line.split()[0] for line in fragment.read_text().splitlines()
+                       if "(quad_state)" in line}
+            self.assertEqual(entries, {"live_business:s_live", "view_model:s_view",
+                                       "companion_ui:s_state", "companion_ui:s_member_stage",
+                                       "companion_contacts:s_recent_stage"})
+
+    def test_octal_keeps_default_linker_placement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            board = ROOT / "boards/lckfb/szpi-esp32s3/board.json"
+            _, project = build_3_0.stage(board, PRODUCT, Path(directory), None)
+            self.assertEqual(config_values(project / "sdkconfig.defaults").get("CONFIG_SPIRAM_MODE_OCT"), "y")
+            self.assertFalse((project / "main/quad_state.lf").exists())
+
     def test_fresh_defaults_match_four_data_wire_psram(self):
         with tempfile.TemporaryDirectory() as directory:
             _, project = build_3_0.stage(BOARD, PRODUCT, Path(directory), None)

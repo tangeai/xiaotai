@@ -223,6 +223,8 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
                 defaults = project / "sdkconfig.defaults"
                 text = product_build.psram_defaults(defaults.read_text(encoding="utf-8"), board["resources"])
                 defaults.write_text(text, encoding="utf-8")
+                if board["resources"]["psram_bytes"]:
+                    shutil.copyfile(template / "quad_state.lf", main / "quad_state.lf")
             product_build.write_declared_partitions(project, board)
         if updater_src is not None:
             product_build.stage_factory_updater(project, board, updater_src)

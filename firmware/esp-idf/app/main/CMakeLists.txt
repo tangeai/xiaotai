@@ -10,7 +10,12 @@ foreach(part xiaotai_hal_hosted xiaotai_hal_camera)
         list(APPEND deps ${part})
     endif()
 endforeach()
-idf_component_register(SRCS ${sources} PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/../generated"
+set(state_fragments "")
+if(CONFIG_IDF_TARGET_ESP32S3 AND CONFIG_SPIRAM_MODE_QUAD AND CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+   AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/quad_state.lf")
+    list(APPEND state_fragments LDFRAGMENTS quad_state.lf)
+endif()
+idf_component_register(SRCS ${sources} ${state_fragments} PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/../generated"
                        PRIV_REQUIRES ${deps} WHOLE_ARCHIVE)
 string(REGEX REPLACE "^esp32" "" chip "${XIAOTAI_BOARD_TARGET}")
 string(TOUPPER "${chip}" chip)

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Task-context data only. Keep locks, stacks and DMA buffers internal.
+[scheme:quad_state]
+entries:
+    bss -> extern_ram
+
+[mapping:quad_desk_state]
+archive: libxiaotai_desk.a
+entries:
+    live_business:s_live (quad_state)
+    view_model:s_view (quad_state)
+
+[mapping:quad_ui_state]
+archive: libxiaotai_companion_ui.a
+entries:
+    companion_ui:s_state (quad_state)
+    companion_ui:s_member_stage (quad_state)
+    companion_contacts:s_recent_stage (quad_state)
