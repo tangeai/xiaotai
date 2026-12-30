@@ -10,10 +10,9 @@
  *    with free(); the Windows runtime needs _aligned_free for those, so every
  *    allocation of these sources goes through the _aligned_* family.
  *  - winpthreads condition variables time out against CLOCK_REALTIME and reject
- *    pthread_condattr_setclock(CLOCK_MONOTONIC). The host port computes its
- *    deadlines on the monotonic clock, so a wait would end at the wrong time.
- *    xiaotai_win32_cond_timedwait converts the monotonic deadline to a
- *    realtime one just before each wait. */
+ *    pthread_condattr_setclock(CLOCK_MONOTONIC). Only host_cond_wait_until
+ *    converts monotonic deadlines; native waits already use realtime. */
+#include <errno.h>
 #include <malloc.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -35,8 +34,14 @@ static inline long xiaotai_win32_sysconf(int name)
 
 static inline int xiaotai_win32_setenv(const char *name, const char *value, int overwrite)
 {
-    (void)overwrite;
-    return _putenv_s(name, value);
+    if (!name || !*name || strchr(name, '=') || !value) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!overwrite && getenv(name)) return 0;
+    int rc = _putenv_s(name, value);
+    if (rc) errno = rc;
+    return rc ? -1 : 0;
 }
 #define setenv xiaotai_win32_setenv
 
@@ -70,19 +75,4 @@ static inline void *xiaotai_win32_calloc(size_t count, size_t size)
 #define realloc(block, size) _aligned_realloc((block), (size), XIAOTAI_WIN32_ALIGN)
 #define free(block) _aligned_free(block)
 
-static inline int xiaotai_win32_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex,
-                                               const struct timespec *monotonic_deadline)
-{
-    struct timespec now, real;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    clock_gettime(CLOCK_REALTIME, &real);
-    long long left = (long long)(monotonic_deadline->tv_sec - now.tv_sec) * 1000000000LL +
-                     (monotonic_deadline->tv_nsec - now.tv_nsec);
-    if (left < 0) left = 0;
-    const long long at = real.tv_nsec + left;
-    real.tv_sec += (time_t)(at / 1000000000LL);
-    real.tv_nsec = (long)(at % 1000000000LL);
-    return pthread_cond_timedwait(cond, mutex, &real);
-}
-#define pthread_cond_timedwait xiaotai_win32_cond_timedwait
 #define XIAOTAI_HOST_COND_CLOCK CLOCK_REALTIME
