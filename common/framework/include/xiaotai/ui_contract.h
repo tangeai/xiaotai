@@ -249,6 +249,17 @@ typedef enum {
 } xiaotai_ui_ai_phase_t;
 
 typedef enum {
+    XIAOTAI_UI_AI_START_ERROR_NONE = 0,      /* no failure or cleared */
+    XIAOTAI_UI_AI_START_ERROR_NO_MEMORY = 1, /* task stack or buffer allocation failed */
+    XIAOTAI_UI_AI_START_ERROR_CONNECT = 2,   /* online, but service or signaling connection failed */
+    XIAOTAI_UI_AI_START_ERROR_TIMEOUT = 3,   /* startup or connection timed out */
+    XIAOTAI_UI_AI_START_ERROR_MEDIA = 4,     /* capture/playback device or media pipeline init failed */
+    XIAOTAI_UI_AI_START_ERROR_RESOURCE = 5,  /* call, higher-priority session or concurrent use blocks access */
+    XIAOTAI_UI_AI_START_ERROR_OTHER = 6,
+    XIAOTAI_UI_AI_START_ERROR_OFFLINE = 7    /* no network connectivity */
+} xiaotai_ui_ai_start_error_t;
+
+typedef enum {
     XIAOTAI_UI_SPEAKER_NONE = 0,
     XIAOTAI_UI_SPEAKER_ASSISTANT,
     XIAOTAI_UI_SPEAKER_USER
@@ -342,7 +353,20 @@ typedef struct {
     uint8_t wifi_signal_bars;          /* 0..3 bars, or XIAOTAI_UI_SIGNAL_DISCONNECTED */
     uint8_t time_synced;               /* 0/1: wall clock synchronized */
     uint8_t home_emotion_index;        /* 0..22: selected idle home expression index */
-    uint8_t reserved_v3[4];            /* must be zero */
+    /* Every AI start attempt (key, touch, voice, remote or other trigger)
+     * clears ai_start_error to XIAOTAI_UI_AI_START_ERROR_NONE without resetting
+     * ai_start_error_seq. For each synchronous or asynchronous failure before
+     * XIAOTAI_UI_SESSION_ACTIVE, publish the reason and increment the sequence
+     * once (initially 0, wrap 255 to 1). Both publishing and clearing an error
+     * must advance snapshot.revision. Cancellation and normal exit are not failures.
+     *
+     * A non-NONE reason with ai_start_error_seq != last_seen_seq is a new failure.
+     * On mount or view switch, the UI may seed last_seen_seq from the current
+     * sequence to skip replay, or consume the current error. Product/UI policy
+     * decides whether and how to provide feedback. */
+    uint8_t ai_start_error;            /* xiaotai_ui_ai_start_error_t */
+    uint8_t ai_start_error_seq;
+    uint8_t reserved_v3[2];            /* must be zero */
     uint8_t net_fault;                 /* xiaotai_live_net_fault_t (live_types.h), 0 unless bring-up is blocked */
 } xiaotai_ui_snapshot_t;
 
