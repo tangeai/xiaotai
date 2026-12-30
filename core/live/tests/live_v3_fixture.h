@@ -339,7 +339,7 @@ static void test_v3_contract_actions_and_subviews(void)
     const xiaotai_ui_diag_view_t diag_in = {
         .uptime_s = 1234U, .build_number = 77U, .internal_free_bytes = 65536U,
         .internal_min_free_bytes = 32768U, .bulk_free_bytes = 2097152U, .has_external_mem = 1U,
-        .bound = 1U, .audio_ready = 1U, .camera_ready = 1U, .firmware_version = "3.0.0-dev",
+        .bound = 1U, .audio_ready = 1U, .camera_ready = 1U, .firmware_version = "1.2.3-rc.7",
         .device_id = "dev-v3", .ai_role = "小钛",
     };
     assert(xiaotai_live_set_diag_info(&diag_in) == XIAOTAI_OK);
@@ -348,6 +348,7 @@ static void test_v3_contract_actions_and_subviews(void)
     xiaotai_ui_diag_view_t dv = {0};
     assert(xiaotai_ui_network_view(snap.network_revision, &nv) == XIAOTAI_OK && !strcmp(nv.ssid, "StudioWiFi"));
     assert(xiaotai_ui_diag_view(snap.diag_revision, &dv) == XIAOTAI_OK && !strcmp(dv.device_id, "dev-v3"));
+    assert(!strcmp(dv.firmware_version, diag_in.firmware_version));
 
     /* 6. VIEW_TALKBACK_STOP tears down active live view cleanly. */
     view_post(XIAOTAI_UI_VIEW_OPEN, 0U);

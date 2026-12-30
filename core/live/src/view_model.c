@@ -312,7 +312,7 @@ void live_view_init_locked(void)
         xiaotai_firmware_t fw = {0};
         xiaotai_firmware(&fw);
         live_copy_utf8(s_view.diag_view.firmware_version, sizeof s_view.diag_view.firmware_version,
-                       fw.version ? fw.version : "3.0.0-dev");
+                       fw.version && *fw.version ? fw.version : "unknown");
         live_copy_utf8(s_view.diag_view.device_id, sizeof s_view.diag_view.device_id, g_live.device_id);
         s_view.diag_view.has_external_mem = xiaotai_mem_has_external() ? 1U : 0U;
         s_view.snap.diag_revision = 1U;

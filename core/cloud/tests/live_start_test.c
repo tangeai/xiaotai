@@ -10,6 +10,7 @@
  *   5. Real framework_start mounts identity + live modules (xiaotai_ui_snapshot,
  *      xiaotai_live_start_bind_fingerprint) and cleans up s_cloud_session on
  *      downstream app init failure with zero leaks under LSan. */
+#undef NDEBUG
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -1386,6 +1387,18 @@ xiaotai_err_t __wrap_xiaotai_net_live_pump_get(xiaotai_live_pump_t *out)
 }
 
 #ifdef TEST_STABLE_VERSION
+static const char *test_version = "3.0.12";
+
+static void assert_diag_version(void)
+{
+    xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
+    xiaotai_ui_diag_view_t diag;
+    assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
+    assert(xiaotai_ui_diag_view(snap.diag_revision, &diag) == XIAOTAI_OK);
+    const char *expected = test_version && *test_version ? test_version : "unknown";
+    assert(!strcmp(diag.firmware_version, expected));
+}
+
 xiaotai_err_t __real_xiaotai_live_register(const xiaotai_live_config_t *);
 xiaotai_err_t __wrap_xiaotai_live_register(const xiaotai_live_config_t *cfg)
 {
@@ -1394,7 +1407,9 @@ xiaotai_err_t __wrap_xiaotai_live_register(const xiaotai_live_config_t *cfg)
 #else
     assert(cfg->ring_timeout_ms == 30000U);
 #endif
-    return __real_xiaotai_live_register(cfg);
+    const xiaotai_err_t err = __real_xiaotai_live_register(cfg);
+    if (!err) assert_diag_version();
+    return err;
 }
 #endif
 
@@ -3575,6 +3590,9 @@ static void run_profile_json_case(int board_mode, char *out_json, size_t cap)
     const int64_t deadline = xiaotai_time_us() + 4000000LL;
     while (xiaotai_time_us() < deadline && atomic_load(&g_http_profiles) == 0U) xiaotai_delay_ms(10U);
     assert(atomic_load(&g_http_profiles) >= 1U);
+#ifdef TEST_STABLE_VERSION
+    assert_diag_version();
+#endif
     assert(strlen(g_last_profile_json) < cap);
     strcpy(out_json, g_last_profile_json);
 #ifdef LIVE_RX_POOL_TEST
@@ -4651,12 +4669,23 @@ void __real_xiaotai_firmware(xiaotai_firmware_t *info);
 void __wrap_xiaotai_firmware(xiaotai_firmware_t *info)
 {
     __real_xiaotai_firmware(info);
-    info->version = "3.0.12";
+    info->version = test_version;
 }
 #endif
 
 static void test_issue_160_p1_3_board_identity_registration(void)
 {
+#ifdef TEST_STABLE_VERSION
+    char profile[2048];
+    const char *const missing[] = {NULL, ""};
+    for (size_t i = 0; i < sizeof missing / sizeof missing[0]; ++i) {
+        test_version = missing[i];
+        run_profile_json_case(TEST_PROFILE_BOARD_FULL, profile, sizeof profile);
+        assert(strstr(profile, "\"firmware_version\":\"0.0.0\""));
+        assert(!strstr(profile, "\"build_number\":"));
+    }
+    test_version = "3.0.12";
+#endif
 #ifdef XIAOTAI_BOARD_ID
     const char *const expected_board = XIAOTAI_BOARD_ID;
 #else
