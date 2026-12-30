@@ -240,7 +240,8 @@ typedef struct {
     atomic_uint call_info_calls;
     atomic_bool call_info_busy_once, info_inflight, hangup_waiting;
     atomic_uint hangup_busy;
-    atomic_bool ending;      /* a cancel or a hangup is in the business slot */
+    atomic_bool ending;      /* teardown owns the business slot */
+    atomic_bool close_during_idle;
     atomic_uint end_clashes; /* and something else asked for it */
     atomic_uint rtc_start_calls, rtc_start_busy;
     unsigned rtc_idle_calls;
@@ -500,6 +501,10 @@ static xiaotai_err_t fc_call_hangup(xiaotai_cloud_service_session *s, const char
     return XIAOTAI_OK;
 }
 
+#ifdef TEST_PRODUCT_POLICY
+static void close_during_idle(uint64_t generation);
+#endif
+
 static xiaotai_err_t fc_rtc_start(xiaotai_cloud_service_session *s, xiaotai_cloud_service_rtc_mode mode,
                                   uint64_t generation)
 {
@@ -507,6 +512,9 @@ static xiaotai_err_t fc_rtc_start(xiaotai_cloud_service_session *s, xiaotai_clou
     g_cloud.last_rtc_gen = generation;
     if (mode == XIAOTAI_CLOUD_SERVICE_RTC_IDLE) {
         vt_push(VT_RTC_IDLE);
+#ifdef TEST_PRODUCT_POLICY
+        if (atomic_exchange(&g_cloud.close_during_idle, false)) close_during_idle(generation);
+#endif
         const unsigned n = atomic_fetch_add(&g_cloud.idle_seq, 1U) + 1U;
         g_cloud.rtc_idle_calls = n;
         if (g_cloud.busy_once && n == 1U) return XIAOTAI_ERR_BUSY;
