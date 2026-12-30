@@ -279,8 +279,7 @@ static xiaotai_err_t wait_socket_io(xiaotai_http_t *c, bool for_write, uint32_t 
 static void http_backfill_wait_error(xiaotai_http_t *c, xiaotai_err_t werr, int32_t *plat_err)
 {
     if (werr != XIAOTAI_FAIL || !plat_err) return;
-    const int err = bk_sock_read_error(c->fd, c->last_sock_err ? (int)c->last_sock_err : ECONNRESET);
-    *plat_err = err;
+    *plat_err = c->last_sock_err;
 }
 
 static xiaotai_err_t transport_send_all(xiaotai_http_t *c, const uint8_t *data, size_t len,
@@ -590,6 +589,8 @@ bool xiaotai_http_idle_connection(xiaotai_http_t *client)
     const int sr = lwip_select(client->fd + 1, &rfds, NULL, &efds, &zero_tv);
     if (sr == 0) return true;
     if (sr < 0 || FD_ISSET(client->fd, &efds)) {
+        const int pending = bk_sock_pending_error(client->fd);
+        if (pending) bk_sock_failure("idle", client->fd, sr, pending, "fd", NULL);
         drop_connection(client);
         return false;
     }
@@ -644,9 +645,10 @@ static __attribute__((noinline)) xiaotai_err_t open_connection(
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
     struct addrinfo *res = NULL;
-    if (lwip_getaddrinfo(origin->host, port_str, &hints, &res) != 0 || !res) {
+    const int gai_err = lwip_getaddrinfo(origin->host, port_str, &hints, &res);
+    if (gai_err != 0 || !res) {
         bk_tls_ca_release(ca_ref);
-        resp->platform_error = errno;
+        resp->platform_error = gai_err != 0 ? gai_err : EAI_FAIL;
         return XIAOTAI_FAIL;
     }
     resp->timing.resolve_ms = elapsed_ms(t_res);
@@ -655,14 +657,14 @@ static __attribute__((noinline)) xiaotai_err_t open_connection(
     resp->stage = XIAOTAI_HTTP_STAGE_CONNECT;
     c->fd = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (c->fd < 0) {
-        resp->platform_error = errno;
+        resp->platform_error = bk_sock_setup_error("socket", c->fd, errno);
         lwip_freeaddrinfo(res);
         bk_tls_ca_release(ca_ref);
         return XIAOTAI_FAIL;
     }
     const int flags = lwip_fcntl(c->fd, F_GETFL, 0);
     if (flags < 0 || lwip_fcntl(c->fd, F_SETFL, flags | O_NONBLOCK) != 0) {
-        resp->platform_error = errno;
+        resp->platform_error = bk_sock_setup_error("fcntl", c->fd, errno);
         lwip_freeaddrinfo(res);
         bk_tls_ca_release(ca_ref);
         drop_connection(c);
@@ -672,7 +674,7 @@ static __attribute__((noinline)) xiaotai_err_t open_connection(
     if (c->opts.no_delay) {
         int one = 1;
         if (lwip_setsockopt(c->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) != 0) {
-            resp->platform_error = errno;
+            resp->platform_error = bk_sock_setup_error("nodelay", c->fd, errno);
             lwip_freeaddrinfo(res);
             bk_tls_ca_release(ca_ref);
             drop_connection(c);
@@ -690,9 +692,7 @@ static __attribute__((noinline)) xiaotai_err_t open_connection(
             const xiaotai_err_t werr = wait_socket_io(c, true, 0U, request, req_start_us, op_start);
             if (werr != XIAOTAI_OK) {
                 if (werr == XIAOTAI_FAIL) {
-                    int so_err = (int)c->last_sock_err;
-                    if (so_err == 0) (void)bk_sock_connect_finished_ok(c->fd, &so_err);
-                    resp->platform_error = so_err ? so_err : ECONNREFUSED;
+                    resp->platform_error = c->last_sock_err;
                 }
                 lwip_freeaddrinfo(res);
                 bk_tls_ca_release(ca_ref);

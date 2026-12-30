@@ -2,18 +2,12 @@
 #pragma once
 /* Per-socket error verification helpers for port/beken/{mqtt,http}.c.
  *
- * BK-AVDK lwip_intf_v2_1 defines a single process-wide global `int errno`
- * (.bss.errno in sockets.c), and vendored libTiRTC.a links directly against
- * that global symbol (`U errno`). On dual-core BK7258 SMP, concurrent lwIP
- * calls from rtc_thread or other tasks can overwrite global `errno` to 0 (or
- * another task's error code) between a non-blocking lwIP call returning -1
- * and the caller inspecting `errno`.
- *
- * These helpers re-verify socket health using per-socket lwIP state
- * (SO_ERROR, select exceptfds/errevent, and getpeername) without relying
- * solely on global `errno`, while rejecting send-side routing/shutdown fatal
- * errors immediately and keeping zero-progress retries bounded with short
- * backoff. */
+ * BK-AVDK 398cab28: sockets.c:44,286-289 and sockets_priv.h:94-96
+ * store nonzero errors in one shared int, not in a per-task or per-fd slot.
+ * Snapshot errno immediately, but never use it as proof of socket state.
+ * SO_ERROR drains netconn.pending_err (api_lib.c:1139-1150); synchronous
+ * ERR_INPROGRESS and ERR_WOULDBLOCK are not recorded there. */
+#include <components/log.h>
 #include <errno.h>
 #include <lwip/sockets.h>
 #include <stdbool.h>
@@ -61,55 +55,40 @@ static inline uint32_t bk_sock_retry_backoff_ms(uint32_t spurious_cnt)
     return 8U;
 }
 
-/* Routing-failure errors indicating network/route unavailability. */
-static inline bool bk_sock_err_is_route_fatal(int err)
-{
-    switch (err) {
-    case EHOSTUNREACH:
-#ifdef ENETUNREACH
-    case ENETUNREACH:
-#endif
-#ifdef ENETDOWN
-    case ENETDOWN:
-#endif
-        return true;
-    default:
-        return false;
-    }
-}
-
-/* Unambiguous routing/write-shutdown fatal errors for lwip_send() ONLY:
- * retrying lwip_send() after lwIP ERR_RTE (EHOSTUNREACH) would duplicate
- * payload already queued into pcb->unsent before tcp_output() failed.
- * EBADF / EINVAL are intentionally excluded because lwip_getsockopt(SO_ERROR)
- * already validates descriptor/socket state per-socket without trusting
- * process-global errno.
- *
- * Physical ABI boundary: on BK-AVDK lwIP 2.1.2 with a single global
- * `.bss.errno` (required by vendored libTiRTC.a), if lwip_send() hits ERR_RTE
- * (which leaves SO_ERROR == 0, sock->errevent == 0, and PCB ESTABLISHED) AND
- * another SMP core overwrites global `errno` to 0 / EAGAIN before the caller
- * reads it, no per-socket lwIP API can distinguish that single call from
- * transient ERR_MEM / EAGAIN. Bounded retries + backoff prevent infinite
- * spinning, while any un-clobbered ERR_RTE / EHOSTUNREACH fails immediately
- * on the first attempt. */
-static inline bool bk_sock_err_is_send_fatal(int err)
-{
-    if (bk_sock_err_is_route_fatal(err)) return true;
-    switch (err) {
-    case EPIPE:
-#ifdef ESHUTDOWN
-    case ESHUTDOWN:
-#endif
-        return true;
-    default:
-        return false;
-    }
-}
-
 static inline bool bk_sock_err_is_retry_code(int err)
 {
-    return err == EAGAIN || err == EWOULDBLOCK || err == EINTR;
+    return err == EAGAIN || err == EWOULDBLOCK || err == EINPROGRESS || err == EINTR;
+}
+
+/* Read the pending error once per decision, before any diagnostic. ERR_IF
+ * maps to -1 in err.c:61, not to a negated POSIX errno. */
+static inline int bk_sock_pending_error(int fd)
+{
+    if (!bk_sock_fd_valid(fd)) return EBADF;
+    int err = 0;
+    socklen_t len = sizeof(err);
+    if (lwip_getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0) return EBADF;
+    if (err < 0) return EIO;
+    return bk_sock_err_is_retry_code(err) ? 0 : err;
+}
+
+/* Distinguish fd probes from inferred state and shared errno hints. Neither
+ * the logger nor its callers need a second SO_ERROR read. */
+static inline bool bk_sock_failure(const char *op, int fd, int ret, int err,
+                                   const char *source, int *out_err)
+{
+    if (out_err) *out_err = err;
+    BK_LOGW("bk_sock", "op=%s fd=%d ret=%d err=%d src=%s\n", op, fd, ret, err, source);
+    return false;
+}
+
+/* Setup failed before a usable connection existed. Only the captured hint
+ * is available for diagnostics. Never turn it into a retry decision. */
+static inline int bk_sock_setup_error(const char *op, int fd, int saved_err)
+{
+    if (saved_err <= 0 || bk_sock_err_is_retry_code(saved_err)) return EIO;
+    bk_sock_failure(op, fd, -1, saved_err, "hint", NULL);
+    return saved_err;
 }
 
 /* On BK-AVDK lwIP 2.1.2 (api_msg.c:1926-1942), lwip_getpeername() returns 0
@@ -137,14 +116,9 @@ static inline bool bk_sock_has_except_error(int fd)
     return (r < 0) || (r > 0 && FD_ISSET(fd, &efds));
 }
 
-/* Wait up to timeout_ms for fd readability/writability or socket exception.
- * On negative return, if out_err != NULL, stores any per-socket SO_ERROR
- * consumed during inspection (or EBADF for invalid fd, 0 if none was latched)
- * so callers never lose a consume-on-read lwIP SO_ERROR.
- * Returns:
- *   1  if requested I/O direction is ready (caller should drain/check SO_ERROR),
- *   0  if timed out cleanly (or interrupted by EINTR on a healthy socket),
- *  -1  if fd is invalid, select failed, or only an exception event is set. */
+/* 1: ready (drain buffered I/O first), 0: timeout or healthy interruption,
+ * -1: terminal failure with its resolved error. Never re-read SO_ERROR
+ * after a failed wait: the caller already owns the consumed result. */
 static inline int bk_sock_wait_ready(int fd, bool for_write, uint32_t timeout_ms, int *out_err)
 {
     if (out_err) *out_err = 0;
@@ -167,107 +141,49 @@ static inline int bk_sock_wait_ready(int fd, bool for_write, uint32_t timeout_ms
                               for_write ? &io_fds : NULL,
                               &err_fds,
                               &tv);
-    const int err = errno;
-    if (r < 0) {
-        if (err == EINTR) {
-            int so_err = 0;
-            socklen_t slen = sizeof(so_err);
-            if (lwip_getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0) {
-                if (out_err) *out_err = EBADF;
-                return -1;
-            }
-            if (so_err != 0) {
-                if (out_err) *out_err = so_err;
-                return -1;
-            }
-            if (!bk_sock_has_except_error(fd)) {
-                return 0;
-            }
-            return -1;
-        }
-        int so_err = 0;
-        socklen_t slen = sizeof(so_err);
-        if (out_err && lwip_getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err != 0) {
-            *out_err = so_err;
-        }
-        return -1;
-    }
+#ifdef XIAOTAI_BEKEN_HOST_TEST
+    /* POSIX select can be interrupted. This SDK's lwip_select has no
+     * EINTR path, so a foreign EINTR must not hide a failed target wait. */
+    const bool interrupted = r < 0 && errno == EINTR;
+#endif
     if (r == 0) return 0;
-    if (FD_ISSET(fd, &io_fds)) return 1;
-    if (FD_ISSET(fd, &err_fds)) {
-        int so_err = 0;
-        socklen_t slen = sizeof(so_err);
-        if (out_err && lwip_getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err != 0) {
-            *out_err = so_err;
-        }
-        return -1;
-    }
-    return 0;
+    if (r > 0 && FD_ISSET(fd, &io_fds)) return 1;
+    if (r > 0 && !FD_ISSET(fd, &err_fds)) return 0;
+
+    const int err = bk_sock_pending_error(fd);
+#ifdef XIAOTAI_BEKEN_HOST_TEST
+    if (!err && interrupted && !bk_sock_has_except_error(fd)) return 0;
+#endif
+    const int fallback = r < 0 ? EIO : ECONNRESET;
+    bk_sock_failure(for_write ? "wait_tx" : "wait_rx", fd, r, err ? err : fallback,
+                    err ? "fd" : "state", out_err);
+    return -1;
 }
 
-/* Classify a negative return (n < 0) from non-blocking lwip_recv()/lwip_send().
- * Callers MUST handle n == 0 (peer FIN EOF) BEFORE calling this helper, and
- * MUST reset *spurious_cnt = 0U ONLY when actual I/O progress (n > 0) occurs.
- *
- * Always validates fd and SO_ERROR per-socket BEFORE inspecting global
- * saved_err:
- *   - recv (is_send == false): never fails early on global saved_err alone;
- *     relies on getsockopt(SO_ERROR), exceptfds, getpeername(), and bounded
- *     retries.
- *   - send (is_send == true): after getsockopt(SO_ERROR) proves fd validity,
- *     fails immediately on routing/write-shutdown errors (EHOSTUNREACH /
- *     ENETUNREACH / ENETDOWN / EPIPE / ESHUTDOWN) to avoid duplicating
- *     pcb->unsent payload.
- *
- * Returns true if the call should be treated as retryable EAGAIN/WANT_*,
- * false if the socket has a real error (precise error stored in *out_err). */
+/* Negative TCP I/O only. Zero (FIN) and positive progress belong to the
+ * caller. A zero SO_ERROR does not by itself establish would-block. */
 static inline bool bk_sock_is_would_block(int fd, bool is_send, int saved_err,
                                           uint32_t *spurious_cnt, int *out_err)
 {
-    if (out_err) *out_err = saved_err;
-    if (!bk_sock_fd_valid(fd)) {
-        if (out_err && (*out_err == 0 || bk_sock_err_is_retry_code(*out_err))) {
-            *out_err = EBADF;
-        }
-        return false;
-    }
+    const char *op = is_send ? "send" : "recv";
+    const int err = bk_sock_pending_error(fd);
+    if (err) return bk_sock_failure(op, fd, -1, err, "fd", out_err);
+    if (bk_sock_has_except_error(fd)) return bk_sock_failure(op, fd, -1, ECONNRESET, "state", out_err);
+    if (!bk_sock_peer_connected(fd)) return bk_sock_failure(op, fd, -1, ENOTCONN, "state", out_err);
 
-    int so_err = 0;
-    socklen_t slen = sizeof(so_err);
-    if (lwip_getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0) {
-        if (out_err && (*out_err == 0 || bk_sock_err_is_retry_code(*out_err))) {
-            *out_err = EBADF;
-        }
-        return false;
+    /* api_msg.c:1769-1795: ERR_RTE may follow a successful tcp_write.
+     * No socket probe identifies those queued bytes. Fail closed on the
+     * SDK's route hint to avoid resending them. Other tasks' EPIPE etc.
+     * are not results of this SDK's TCP err_to_errno table. */
+    if (is_send && saved_err == EHOSTUNREACH) {
+        return bk_sock_failure(op, fd, -1, saved_err, "hint", out_err);
     }
-    if (so_err != 0) {
-        if (out_err) *out_err = so_err;
-        return false;
-    }
-    if (is_send && bk_sock_err_is_send_fatal(saved_err)) {
-        return false;
-    }
-    if (bk_sock_has_except_error(fd)) {
-        if (out_err && (*out_err == 0 || bk_sock_err_is_retry_code(*out_err))) {
-            *out_err = ECONNRESET;
-        }
-        return false;
-    }
-    if (!bk_sock_peer_connected(fd)) {
-        if (out_err && (*out_err == 0 || bk_sock_err_is_retry_code(*out_err))) {
-            *out_err = ENOTCONN;
-        }
-        return false;
-    }
-
-    /* Bound consecutive zero-progress -1 returns (even if another SMP task
-     * overwrote global errno to EAGAIN) so a broken route/socket whose select
-     * returns immediately ready can never spin at 100% CPU until timeout. */
     if (spurious_cnt) {
         if (*spurious_cnt >= BK_SOCK_MAX_SPURIOUS_RETRIES) {
-            if (out_err && (*out_err == 0 || bk_sock_err_is_retry_code(*out_err))) {
-                *out_err = EIO;
+            if (saved_err > 0 && !bk_sock_err_is_retry_code(saved_err)) {
+                return bk_sock_failure(op, fd, -1, saved_err, "hint", out_err);
             }
+            if (out_err) *out_err = EIO;
             return false;
         }
         ++(*spurious_cnt);
@@ -292,102 +208,34 @@ static inline bool bk_sock_send_is_would_block(int fd, int saved_err,
  * for writability then verify completion with bk_sock_connect_finished_ok(). */
 static inline bool bk_sock_connect_in_progress(int fd, int saved_err, int *out_err)
 {
-    if (out_err) *out_err = saved_err;
-    if (!bk_sock_fd_valid(fd)) {
-        if (out_err && (*out_err == 0 || *out_err == EINPROGRESS ||
-                        bk_sock_err_is_retry_code(*out_err))) {
-            *out_err = EBADF;
-        }
-        return false;
-    }
-
-    int so_err = 0;
-    socklen_t slen = sizeof(so_err);
-    if (lwip_getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0) {
-        if (out_err && (*out_err == 0 || *out_err == EINPROGRESS ||
-                        bk_sock_err_is_retry_code(*out_err))) {
-            *out_err = EBADF;
-        }
-        return false;
-    }
-    if (so_err != 0) {
-        if (out_err) *out_err = so_err;
-        return false;
-    }
+    const int err = bk_sock_pending_error(fd);
+    if (err) return bk_sock_failure("connect", fd, -1, err, "fd", out_err);
     if (bk_sock_has_except_error(fd)) {
-        if (out_err && (*out_err == 0 || *out_err == EINPROGRESS ||
-                        bk_sock_err_is_retry_code(*out_err))) {
-            *out_err = ECONNREFUSED;
-        }
-        return false;
+        return bk_sock_failure("connect", fd, -1, ECONNREFUSED, "state", out_err);
     }
-    /* Only reject routing errors early from saved_err; EBADF/EINVAL/EPIPE/
-     * ESHUTDOWN are already covered per-socket by getsockopt() above and
-     * bk_sock_peer_connected() below, preventing cross-core errno clobber
-     * from killing a valid SYN_SENT handshake. */
-    if (bk_sock_err_is_route_fatal(saved_err)) {
-        return false;
-    }
-
-    /* On BK-AVDK lwIP 2.1.2, a non-blocking connect() that actually sent SYN
-     * leaves pcb->state == SYN_SENT (or ESTABLISHED), where lwip_getpeername()
-     * returns 0. Any synchronous failure (ERR_RTE/ERR_MEM/ERR_BUF/ERR_USE)
-     * leaves pcb->state == CLOSED, so lwip_getpeername() fails immediately
-     * even if another SMP core overwrote global errno to 0/EAGAIN/EINPROGRESS. */
-    if (bk_sock_peer_connected(fd)) {
-        return true;
-    }
+    /* Even a route error may belong to a different task. A live SYN_SENT
+     * PCB takes precedence. A synchronous failure leaves the PCB CLOSED. */
+    if (bk_sock_peer_connected(fd)) return true;
 #ifdef XIAOTAI_BEKEN_HOST_TEST
-    /* On POSIX non-loopback sockets, getpeername() returns ENOTCONN during SYN_SENT. */
-    if (saved_err == EINPROGRESS) {
-        return true;
-    }
+    /* POSIX getpeername() may fail during SYN_SENT. */
+    if (saved_err == EINPROGRESS) return true;
 #endif
-    if (out_err && (*out_err == 0 || *out_err == EINPROGRESS ||
-                    bk_sock_err_is_retry_code(*out_err))) {
-        *out_err = EHOSTUNREACH;
-    }
-    return false;
+    const bool hint = saved_err > 0 && !bk_sock_err_is_retry_code(saved_err);
+    return bk_sock_failure("connect", fd, -1, hint ? saved_err : EIO,
+                           hint ? "hint" : "state", out_err);
 }
 
-/* Verify that a non-blocking TCP connect() actually succeeded after select()
- * reported writability. Stores precise error in *out_err on failure. */
+/* A writable fd can also signal a failed asynchronous connect. */
 static inline bool bk_sock_connect_finished_ok(int fd, int *out_err)
 {
-    if (!bk_sock_fd_valid(fd)) {
-        if (out_err) *out_err = EBADF;
-        return false;
-    }
-    int so_err = 0;
-    socklen_t slen = sizeof(so_err);
-    if (lwip_getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0) {
-        if (out_err) *out_err = EBADF;
-        return false;
-    }
-    if (so_err != 0) {
-        if (out_err) *out_err = so_err;
-        return false;
-    }
+    const int err = bk_sock_pending_error(fd);
+    if (err) return bk_sock_failure("connect", fd, -1, err, "fd", out_err);
     if (bk_sock_has_except_error(fd)) {
-        if (out_err) *out_err = ECONNREFUSED;
-        return false;
+        return bk_sock_failure("connect", fd, -1, ECONNREFUSED, "state", out_err);
     }
     if (!bk_sock_peer_connected(fd)) {
-        if (out_err) *out_err = ENOTCONN;
-        return false;
+        return bk_sock_failure("connect", fd, -1, ENOTCONN, "state", out_err);
     }
     if (out_err) *out_err = 0;
     return true;
-}
-
-/* Query best-effort per-socket error code after a wait/select failure. */
-static inline int bk_sock_read_error(int fd, int fallback_err)
-{
-    if (!bk_sock_fd_valid(fd)) return EBADF;
-    int so_err = 0;
-    socklen_t slen = sizeof(so_err);
-    if (lwip_getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err != 0) {
-        return so_err;
-    }
-    return fallback_err;
 }

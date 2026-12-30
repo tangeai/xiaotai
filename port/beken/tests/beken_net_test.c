@@ -26,6 +26,7 @@
 #include "xiaotai/port/sys.h"
 
 #include <driver/aon_rtc.h>
+#include <components/log.h>
 #include <lwip/netdb.h>
 #include <lwip/sockets.h>
 #include <mbedtls/ctr_drbg.h>
@@ -97,6 +98,7 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *config, xi
 
 #define BK_MOCK_FD_CAP 1024
 
+static atomic_bool s_fail_next_socket;
 static atomic_bool s_fail_next_setfl;
 static atomic_bool s_fd_nonblock[BK_MOCK_FD_CAP];
 static atomic_int s_setfl_ok_calls;
@@ -104,6 +106,10 @@ static atomic_int s_setfl_enosys_calls;
 
 int bk_mock_socket(int domain, int type, int protocol)
 {
+    if (atomic_exchange(&s_fail_next_socket, false)) {
+        errno = ENOBUFS;
+        return -1;
+    }
     int fd = socket(domain, type, protocol);
     if (fd >= 0 && fd < BK_MOCK_FD_CAP) {
         atomic_store(&s_fd_nonblock[fd], false);
@@ -165,6 +171,44 @@ int bk_mock_fcntl(int fd, int cmd, ...)
 /* Mock socket I/O fault-injection layer for BK7258 SMP global-errno race tests.
  * Server/broker helper threads call POSIX send/recv directly; only code under
  * test calls lwip_* macros mapped here. */
+static _Thread_local unsigned s_sock_warnings;
+static _Thread_local char s_sock_warning[128];
+
+void bk_mock_log_warn(const char *tag, const char *fmt, ...)
+{
+    if (strcmp(tag, "bk_sock") != 0) return;
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(s_sock_warning, sizeof(s_sock_warning), fmt, args);
+    va_end(args);
+    ++s_sock_warnings;
+    errno = EINVAL; /* A diagnostic must never change the reported error. */
+}
+
+static void expect_socket_warning(const char *op, int err, const char *source)
+{
+    char name[16], src[16];
+    int fd, ret, code;
+    char extra;
+    assert(s_sock_warnings == 1U);
+    assert(sscanf(s_sock_warning, "op=%15s fd=%d ret=%d err=%d src=%15s %c",
+                  name, &fd, &ret, &code, src, &extra) == 5);
+    assert(strcmp(name, op) == 0 && code == err);
+    assert(ret == (strcmp(op, "idle") == 0 ? 1 : -1));
+    assert(!source || strcmp(src, source) == 0);
+    assert(strcmp(op, "socket") == 0 ? fd == -1 : fd >= 0);
+}
+
+int bk_mock_getaddrinfo(const char *node, const char *service,
+                        const struct addrinfo *hints, struct addrinfo **res)
+{
+    if (node && strcmp(node, "resolve.invalid") == 0) {
+        errno = EAGAIN;
+        return EAI_MEMORY;
+    }
+    return getaddrinfo(node, service, hints, res);
+}
+
 static struct {
     atomic_int recv_calls;
     atomic_int send_calls;
@@ -177,7 +221,8 @@ static struct {
     atomic_llong send_inject_until_us;   /* <=0 disabled; >0 fail send with send_inject_errno until deadline */
     atomic_int connect_clobber_errno;    /* <0 disabled; >=0 force -1 with this errno after real connect */
     atomic_int connect_sync_fail_errno;  /* <0 disabled; >=0 skip real connect and return -1 with this errno */
-    atomic_int so_error_override;        /* <0 passthrough; >=0 consume-on-read SO_ERROR (clears to 0) */
+    atomic_int so_error_override;        /* -2 passthrough; -1 is lwIP ERR_IF */
+    atomic_int so_error_reads;
     atomic_int eof_clobber_errno;        /* <0 disabled; >=0 set errno on recv()==0 */
     atomic_bool select_force_except;     /* only efds set */
     atomic_bool select_force_rw_except;  /* both rfds/wfds AND efds set (matches BK-AVDK err_tcp) */
@@ -190,13 +235,14 @@ static struct {
     .connect_sync_fail_errno = -1,
     .recv_inject_so_error = -1,
     .send_inject_eintr_so_error = -1,
-    .so_error_override = -1,
+    .so_error_override = -2,
     .eof_clobber_errno = -1,
     .select_eintr_so_error = -1,
 };
 
 static void sock_fault_reset(void)
 {
+    s_sock_warnings = 0U;
     atomic_store(&s_sock_fault.recv_calls, 0);
     atomic_store(&s_sock_fault.send_calls, 0);
     atomic_store(&s_sock_fault.recv_inject_count, 0);
@@ -208,7 +254,8 @@ static void sock_fault_reset(void)
     atomic_store(&s_sock_fault.send_inject_until_us, 0LL);
     atomic_store(&s_sock_fault.connect_clobber_errno, -1);
     atomic_store(&s_sock_fault.connect_sync_fail_errno, -1);
-    atomic_store(&s_sock_fault.so_error_override, -1);
+    atomic_store(&s_sock_fault.so_error_override, -2);
+    atomic_store(&s_sock_fault.so_error_reads, 0);
     atomic_store(&s_sock_fault.eof_clobber_errno, -1);
     atomic_store(&s_sock_fault.select_force_except, false);
     atomic_store(&s_sock_fault.select_force_rw_except, false);
@@ -330,9 +377,10 @@ int bk_mock_getsockopt(int fd, int level, int optname, void *optval, socklen_t *
 {
     if (level == SOL_SOCKET && optname == SO_ERROR && optval && optlen && *optlen >= sizeof(int)) {
         int cur = atomic_load(&s_sock_fault.so_error_override);
-        if (cur >= 0) {
-            /* Mirror BK-AVDK lwIP netconn_err(): consume-on-read (clear to 0 after returning >0). */
-            if (cur > 0) {
+        if (cur != -2) {
+            atomic_fetch_add(&s_sock_fault.so_error_reads, 1);
+            /* Mirror BK-AVDK lwIP netconn_err(): consume once. */
+            if (cur != 0) {
                 cur = atomic_exchange(&s_sock_fault.so_error_override, 0);
             }
             *(int *)optval = cur;
@@ -363,9 +411,9 @@ static struct {
     atomic_int uaf_faults;
     atomic_int concurrent_ssl_faults;
     atomic_bool ssl_in_use;
-    int64_t rtc_unix_ms;
+    _Atomic int64_t rtc_unix_ms;
     atomic_int rtc_get_calls;
-    bk_err_t rtc_get_next_err;
+    _Atomic bk_err_t rtc_get_next_err;
     uint8_t pending_rx[64];
     atomic_size_t pending_rx_pos;
     atomic_size_t pending_rx_len;
@@ -379,14 +427,12 @@ bk_err_t bk_rtc_gettimeofday(struct timeval *tv, void *ptz)
 {
     (void)ptz;
     atomic_fetch_add(&s_tls.rtc_get_calls, 1);
-    if (s_tls.rtc_get_next_err != BK_OK) {
-        const bk_err_t rc = s_tls.rtc_get_next_err;
-        s_tls.rtc_get_next_err = BK_OK;
-        return rc;
-    }
+    const bk_err_t rc = atomic_exchange(&s_tls.rtc_get_next_err, BK_OK);
+    if (rc != BK_OK) return rc;
     assert(tv != NULL);
-    tv->tv_sec = (time_t)(s_tls.rtc_unix_ms / 1000);
-    tv->tv_usec = (suseconds_t)((s_tls.rtc_unix_ms % 1000) * 1000);
+    const int64_t ms = atomic_load(&s_tls.rtc_unix_ms);
+    tv->tv_sec = (time_t)(ms / 1000);
+    tv->tv_usec = (suseconds_t)((ms % 1000) * 1000);
     return BK_OK;
 }
 
@@ -810,6 +856,7 @@ static void test_http(void)
     pthread_join(tid, NULL);
 
     /* 8. P1-6 Nonblocking fcntl(F_SETFL) failure MUST fail cleanly (not silently continue). */
+    sock_fault_reset();
     atomic_store(&s_fail_next_setfl, true);
     req.timeout_ms = 500U;
     req.io_timeout_ms = 0U;
@@ -817,6 +864,12 @@ static void test_http(void)
     assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
     assert(resp.stage == XIAOTAI_HTTP_STAGE_CONNECT);
     assert(resp.platform_error == EIO);
+    expect_socket_warning("fcntl", EIO, "hint");
+    sock_fault_reset();
+    atomic_store(&s_fail_next_socket, true);
+    assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
+    assert(resp.platform_error == ENOBUFS);
+    expect_socket_warning("socket", ENOBUFS, "hint");
 
     /* 9. HTTPS with CA installed: verifies CA parse + authmode REQUIRED + handshake timeout. */
     const unsigned ca_int_before = atomic_load(&s_mem_internal_allocs);
@@ -2083,10 +2136,10 @@ static void test_mqtt_smp_errno_and_idle(void)
 
     /* 8. P1-2: lwip_recv() with SO_ERROR == 0 & global errno clobbered to EHOSTUNREACH /
      * EBADF / EINVAL / EPIPE MUST NOT disconnect healthy MQTT/MQTTS links, AND connect()
-     * in SYN_SENT with global errno clobbered to EBADF / EINVAL / EPIPE MUST NOT be killed! */
+     * in SYN_SENT must survive even a foreign route error. */
     {
         const int recv_clobbers[4] = {EHOSTUNREACH, EBADF, EINVAL, EPIPE};
-        const int conn_clobbers[3] = {EBADF, EINVAL, EPIPE};
+        const int conn_clobbers[] = {EBADF, EINVAL, EPIPE, EHOSTUNREACH};
         for (size_t idx = 0U; idx < 4U; ++idx) {
             sock_fault_reset();
             atomic_store(&obs.disconnects, 0);
@@ -2111,7 +2164,7 @@ static void test_mqtt_smp_errno_and_idle(void)
             };
             xiaotai_mqtt_t *cli = NULL;
             assert(xiaotai_mqtt_create_with_options(&cfg, &opts_no_reconn, &cli) == XIAOTAI_OK);
-            atomic_store(&s_sock_fault.connect_clobber_errno, conn_clobbers[idx % 3U]);
+            atomic_store(&s_sock_fault.connect_clobber_errno, conn_clobbers[idx]);
             assert(xiaotai_mqtt_start(cli) == XIAOTAI_OK);
             assert(xiaotai_signal_take(&obs.connected, 2000U));
 
@@ -2217,6 +2270,37 @@ static void test_http_smp_errno(void)
     xiaotai_http_t *cli = NULL;
     assert(xiaotai_http_create(NULL, &cli) == XIAOTAI_OK && cli != NULL);
 
+    /* A foreign route error cannot invalidate an active handshake. Normal
+     * nonblocking connect/send/recv must not emit any socket diagnostics. */
+    for (int i = 0; i < 2; ++i) {
+        sock_fault_reset();
+        pthread_t tid;
+        assert(pthread_create(&tid, NULL, smp_http_keepalive_server, &lfd) == 0);
+        char url[80];
+        snprintf(url, sizeof(url), "%s://127.0.0.1:%u/private", i ? "https" : "http", (unsigned)port);
+        const xiaotai_http_request_t req = {.method = XIAOTAI_HTTP_GET, .url = url, .timeout_ms = 2000U};
+        uint8_t body[32];
+        xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
+        atomic_store(&s_sock_fault.connect_clobber_errno, i ? EINPROGRESS : EHOSTUNREACH);
+        atomic_store(&s_sock_fault.send_inject_errno, EAGAIN);
+        atomic_store(&s_sock_fault.send_inject_count, 1);
+        atomic_store(&s_sock_fault.recv_inject_errno, EWOULDBLOCK);
+        atomic_store(&s_sock_fault.recv_inject_count, 1);
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_OK);
+        assert(s_sock_warnings == 0U);
+        pthread_join(tid, NULL);
+    }
+    {
+        sock_fault_reset();
+        const xiaotai_http_request_t req = {
+            .method = XIAOTAI_HTTP_GET, .url = "https://resolve.invalid/private", .timeout_ms = 2000U,
+        };
+        xiaotai_http_response_t resp = {0};
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
+        assert(resp.platform_error == EAI_MEMORY);
+        assert(s_sock_warnings == 0U);
+    }
+
     /* 1. HTTP & HTTPS: connect() clobbered errno == 0, send() clobbered errno == 0/ENOMEM,
      * recv() clobbered errno == 0/ENOMEM while SO_ERROR == 0, plus keep-alive reuse! */
     for (int use_tls = 0; use_tls <= 1; ++use_tls) {
@@ -2259,11 +2343,12 @@ static void test_http_smp_errno(void)
         atomic_store(&s_sock_fault.recv_inject_count, 1);
         assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_OK);
         assert(resp.reused && resp.status == 200 && resp.size == 4U && memcmp(body, "pong", 4U) == 0);
+        assert(s_sock_warnings == 0U);
 
         pthread_join(tid, NULL);
     }
 
-    /* 2. HTTP & HTTPS recv() == -1 with SO_ERROR == ECONNRESET (and errno == 0) MUST fail with ECONNRESET! */
+    /* 2. SO_ERROR == ECONNRESET wins over a clobbered 0 or EAGAIN. */
     for (int use_tls = 0; use_tls <= 1; ++use_tls) {
         sock_fault_reset();
         pthread_t tid;
@@ -2279,10 +2364,12 @@ static void test_http_smp_errno(void)
         xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
         /* Arm SO_ERROR == ECONNRESET at recv() time (not during connect())! */
         atomic_store(&s_sock_fault.recv_inject_so_error, ECONNRESET);
-        atomic_store(&s_sock_fault.recv_inject_errno, 0);
+        atomic_store(&s_sock_fault.recv_inject_errno, use_tls ? EAGAIN : 0);
         atomic_store(&s_sock_fault.recv_inject_count, 1);
         assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
         assert(resp.platform_error == ECONNRESET);
+        assert(atomic_load(&s_sock_fault.so_error_reads) == 1);
+        expect_socket_warning("recv", ECONNRESET, "fd");
         pthread_join(tid, NULL);
     }
 
@@ -2348,6 +2435,7 @@ static void test_http_smp_errno(void)
         atomic_store(&s_sock_fault.send_inject_count, 5);
         assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
         assert(resp.platform_error == EHOSTUNREACH);
+        expect_socket_warning("send", EHOSTUNREACH, "hint");
         assert(atomic_load(&s_sock_fault.send_calls) == send_before + 1);
         sock_fault_reset();
         pthread_join(tid, NULL);
@@ -2399,6 +2487,7 @@ static void test_http_smp_errno(void)
         assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
         const int64_t dt = xiaotai_time_us() - t0;
         assert(dt >= 40000LL && dt < 500000LL);
+        assert(s_sock_warnings == 0U);
         sock_fault_reset();
         pthread_join(tid, NULL);
     }
@@ -2406,11 +2495,11 @@ static void test_http_smp_errno(void)
     /* 6b. P1-2: HTTP/HTTPS lwip_recv() with SO_ERROR == 0 and global errno clobbered to
      * EHOSTUNREACH / EBADF / EINVAL / EPIPE, plus lwip_connect() SYN_SENT with errno
      * clobbered to EBADF / EINVAL / EPIPE, and lwip_send() with errno clobbered to
-     * EBADF / EINVAL MUST all survive without false disconnects! */
+     * codes outside the SDK TCP error table must survive without false disconnects. */
     {
         const int recv_clobbers[4] = {EHOSTUNREACH, EBADF, EINVAL, EPIPE};
         const int conn_clobbers[3] = {EBADF, EINVAL, EPIPE};
-        const int send_clobbers[2] = {EBADF, EINVAL};
+        const int send_clobbers[] = {EBADF, EINVAL, EPIPE, ENETUNREACH};
         for (size_t idx = 0U; idx < 4U; ++idx) {
             sock_fault_reset();
             pthread_t tid;
@@ -2426,7 +2515,7 @@ static void test_http_smp_errno(void)
             };
             xiaotai_http_response_t resp = {.body = body, .capacity = sizeof(body)};
             atomic_store(&s_sock_fault.connect_clobber_errno, conn_clobbers[idx % 3U]);
-            atomic_store(&s_sock_fault.send_inject_errno, send_clobbers[idx % 2U]);
+            atomic_store(&s_sock_fault.send_inject_errno, send_clobbers[idx]);
             atomic_store(&s_sock_fault.send_inject_count, 2);
             atomic_store(&s_sock_fault.recv_inject_errno, recv_clobbers[idx]);
             atomic_store(&s_sock_fault.recv_inject_count, 2);
@@ -2461,6 +2550,8 @@ static void test_http_smp_errno(void)
         atomic_store(&s_sock_fault.send_inject_count, 1);
         assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
         assert(resp.platform_error == ECONNABORTED);
+        assert(atomic_load(&s_sock_fault.so_error_reads) == 1);
+        expect_socket_warning("wait_tx", ECONNABORTED, "fd");
         assert(atomic_load(&s_sock_fault.select_eintr_count) == 0);
         sock_fault_reset();
         pthread_join(tid, NULL);
@@ -2499,6 +2590,7 @@ static void test_http_smp_errno(void)
         const int64_t t0 = xiaotai_time_us();
         assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
         assert(resp.platform_error == ECONNREFUSED);
+        expect_socket_warning("connect", ECONNREFUSED, NULL);
         assert(xiaotai_time_us() - t0 < 300000LL);
 
         /* Synchronous lwip_connect() failure (pcb stays CLOSED -> getpeername() == -1)
@@ -2509,6 +2601,14 @@ static void test_http_smp_errno(void)
         assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
         assert(resp.platform_error != 0);
         assert(xiaotai_time_us() - t1 < 300000LL);
+
+        /* err_to_errno(ERR_IF) is -1, not a negated EPERM. */
+        sock_fault_reset();
+        atomic_store(&s_sock_fault.connect_sync_fail_errno, EINPROGRESS);
+        atomic_store(&s_sock_fault.so_error_override, -1);
+        assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_FAIL);
+        assert(resp.platform_error == EIO);
+        expect_socket_warning("connect", EIO, "fd");
     }
 
     /* 8. P2-1 & P2-3: xiaotai_http_idle_connection() coverage:
@@ -2559,7 +2659,10 @@ static void test_http_smp_errno(void)
         resp = (xiaotai_http_response_t){.body = body, .capacity = sizeof(body)};
         assert(xiaotai_http_perform(cli, &req, &resp) == XIAOTAI_OK && resp.kept);
         atomic_store(&s_sock_fault.select_force_rw_except, true);
+        atomic_store(&s_sock_fault.so_error_override, ETIMEDOUT);
         assert(!xiaotai_http_idle_connection(cli));
+        assert(atomic_load(&s_sock_fault.so_error_reads) == 1);
+        expect_socket_warning("idle", ETIMEDOUT, "fd");
         sock_fault_reset();
         pthread_join(tid, NULL);
 

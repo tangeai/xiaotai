@@ -323,12 +323,8 @@ static int mqtt_write_raw_locked(xiaotai_mqtt_t *c, const uint8_t *buf, size_t l
                 const uint32_t cnt = want_write ? c->bio_spurious_tx : c->bio_spurious_rx;
                 const int wr = mqtt_wait_io_until(c, want_write, cnt, deadline);
                 if (wr > 0) continue;
-                c->last_sock_err =
-                    (wr == 0) ? ETIMEDOUT
-                              : (wr == -2) ? EINTR
-                                           : bk_sock_read_error(c->fd, c->last_sock_err
-                                                                           ? (int)c->last_sock_err
-                                                                           : ECONNRESET);
+                if (wr == 0) c->last_sock_err = ETIMEDOUT;
+                if (wr == -2) c->last_sock_err = EINTR;
                 return -1;
             }
             if (n <= 0) {
@@ -343,12 +339,8 @@ static int mqtt_write_raw_locked(xiaotai_mqtt_t *c, const uint8_t *buf, size_t l
                 if (bk_sock_send_is_would_block(c->fd, err, &spurious_tx, &resolved)) {
                     const int wr = mqtt_wait_io_until(c, true, spurious_tx, deadline);
                     if (wr > 0) continue;
-                    c->last_sock_err =
-                        (wr == 0) ? ETIMEDOUT
-                                  : (wr == -2) ? EINTR
-                                               : bk_sock_read_error(c->fd, c->last_sock_err
-                                                                               ? (int)c->last_sock_err
-                                                                               : ECONNRESET);
+                    if (wr == 0) c->last_sock_err = ETIMEDOUT;
+                    if (wr == -2) c->last_sock_err = EINTR;
                     return -1;
                 }
                 c->last_sock_err = resolved;
@@ -388,10 +380,7 @@ static int mqtt_read_some_locked(xiaotai_mqtt_t *c, uint8_t *buf, size_t len, ui
                 const int wr = mqtt_wait_io_until(c, want_write, cnt, deadline);
                 if (wr > 0) continue;
                 if (wr == 0) return -2;
-                c->last_sock_err =
-                    (wr == -2) ? EINTR
-                               : bk_sock_read_error(c->fd, c->last_sock_err ? (int)c->last_sock_err
-                                                                            : ECONNRESET);
+                if (wr == -2) c->last_sock_err = EINTR;
                 return -1;
             }
             if (n <= 0) {
@@ -414,10 +403,7 @@ static int mqtt_read_some_locked(xiaotai_mqtt_t *c, uint8_t *buf, size_t len, ui
                     const int wr = mqtt_wait_io_until(c, false, spurious_rx, deadline);
                     if (wr > 0) continue;
                     if (wr == 0) return -2;
-                    c->last_sock_err =
-                        (wr == -2) ? EINTR
-                                   : bk_sock_read_error(c->fd, c->last_sock_err ? (int)c->last_sock_err
-                                                                                : ECONNRESET);
+                    if (wr == -2) c->last_sock_err = EINTR;
                     return -1;
                 }
                 c->last_sock_err = resolved;
@@ -563,16 +549,17 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
     struct addrinfo *res = NULL;
-    if (lwip_getaddrinfo(host, port_str, &hints, &res) != 0 || !res) {
+    const int gai_err = lwip_getaddrinfo(host, port_str, &hints, &res);
+    if (gai_err != 0 || !res) {
         bk_tls_ca_release(ca_ref);
-        *err_detail = errno;
+        *err_detail = gai_err != 0 ? gai_err : EAI_FAIL;
         return false;
     }
 
     bk_mqtt_io_lock(c);
     c->fd = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (c->fd < 0) {
-        *err_detail = errno;
+        *err_detail = bk_sock_setup_error("socket", c->fd, errno);
         lwip_freeaddrinfo(res);
         bk_tls_ca_release(ca_ref);
         bk_mqtt_io_unlock(c);
@@ -580,7 +567,7 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
     }
     const int flags = lwip_fcntl(c->fd, F_GETFL, 0);
     if (flags < 0 || lwip_fcntl(c->fd, F_SETFL, flags | O_NONBLOCK) != 0) {
-        *err_detail = errno;
+        *err_detail = bk_sock_setup_error("fcntl", c->fd, errno);
         lwip_freeaddrinfo(res);
         bk_tls_ca_release(ca_ref);
         bk_mqtt_io_unlock(c);
@@ -608,9 +595,7 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
             } else if (wr == -2) {
                 *err_detail = EINTR;
             } else {
-                int so_err = (int)c->last_sock_err;
-                if (so_err == 0) (void)bk_sock_connect_finished_ok(c->fd, &so_err);
-                *err_detail = so_err ? so_err : ECONNREFUSED;
+                *err_detail = c->last_sock_err;
             }
         } else {
             *err_detail = check_err;
@@ -668,11 +653,7 @@ static bool dial_broker(xiaotai_mqtt_t *c, xiaotai_mqtt_error_t *err_kind, int32
                         break;
                     }
                     if (wr < 0) {
-                        c->last_sock_err =
-                            (wr == -2) ? EINTR
-                                       : bk_sock_read_error(c->fd, c->last_sock_err
-                                                                       ? (int)c->last_sock_err
-                                                                       : ECONNRESET);
+                        if (wr == -2) c->last_sock_err = EINTR;
                         rc = -1;
                         break;
                     }
