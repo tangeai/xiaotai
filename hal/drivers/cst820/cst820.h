@@ -4,12 +4,12 @@
 #include <stdbool.h>
 
 // Private task API. Zero-init, serialize all calls, lend an already open
-// bus through close. Assembly supplies stable power and completed startup.
-// Optional reset performs a complete hardware reset including settling.
-// Without it the caller must complete that sequence before wake/reopen.
+// bus through close. Assembly supplies stable power. Every open (including
+// reopen) and wake calls reset before identification, including settling.
+// Without a callback the caller must complete reset and settling beforehand.
 typedef struct {
     uint32_t address, width, height;
-    bool auto_sleep;
+    bool auto_sleep; // true only for external interrupt-gated reads, not polling
     int (*reset)(void *ctx, uint32_t ms);
     void *ctx;
 } cst820_config_t;
@@ -38,6 +38,9 @@ typedef struct {
 // error requires wake (reset, identify, reconfigure) or close and reopen.
 // Close only detaches; it neither wakes the chip nor releases the bus.
 int cst820_read(cst820_t *, cst820_point_t *, uint32_t ms);
+// After read returns XIAOTAI_ERR_INVALID_RESPONSE, true means bus NACK
+// (RECOVERY); false means malformed report (ACTIVE, next read allowed).
+bool cst820_needs_recovery(const cst820_t *);
 int cst820_sleep(cst820_t *, uint32_t ms);
 int cst820_wake(cst820_t *, uint32_t ms);
 int cst820_close(cst820_t *);

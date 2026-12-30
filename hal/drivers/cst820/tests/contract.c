@@ -13,12 +13,13 @@ static cst820_config_t cfg = {.address = 0x15, .width = 360, .height = 448};
 static uint8_t chip = 0xb7, report[5];
 static unsigned calls, resets;
 static int fault = -1;
-static bool absent;
+static bool absent, nack, reset_ready;
 
 static int reset(void *ctx, uint32_t ms)
 {
     assert(ctx == &bus && ms == 17);
     ++resets;
+    reset_ready = fault != 256;
     return fault == 256 ? XIAOTAI_FAIL : 0;
 }
 
@@ -29,11 +30,14 @@ static int transfer(xiaotai_i2c_t *b, uint32_t addr, const uint8_t *tx, uint32_t
     ++calls;
     switch (tx[0]) {
     case 0xa7:
+        assert(!cfg.reset || reset_ready);
+        reset_ready = false;
         assert(n == 1 && len == 1 && rx);
         *rx = chip;
         break;
     case 2:
         assert(n == 1 && len == 5 && rx);
+        if (nack) return XIAOTAI_ERR_INVALID_RESPONSE;
         memcpy(rx, report, len);
         break;
     case 0xfe:
@@ -207,7 +211,16 @@ static void frames(void)
     --report[4];
     report[0] = 2;
     EXPECT(cst820_read(&dev, &p, 17), XIAOTAI_ERR_INVALID_RESPONSE);
+    assert(dev.state == CST820_ACTIVE && !cst820_needs_recovery(&dev));
     report[0] = 1;
+    nack = true;
+    EXPECT(cst820_read(&dev, &p, 17), XIAOTAI_ERR_INVALID_RESPONSE);
+    assert(dev.state == CST820_RECOVERY && cst820_needs_recovery(&dev));
+    assert(p.event == CST820_CONTACT && p.x == 359 && p.y == 447);
+    inactive();
+    nack = false;
+    EXPECT(cst820_wake(&dev, 17), 0);
+    assert(!cst820_needs_recovery(&dev));
     report[1] = 0xc1;
     EXPECT(cst820_read(&dev, &p, 17), XIAOTAI_ERR_INVALID_RESPONSE);
     assert(p.event == CST820_CONTACT && p.x == 359 && p.y == 447);
@@ -246,6 +259,10 @@ static void lifecycle(void)
 
     cfg.reset = reset;
     cfg.ctx = &bus;
+    unsigned before = calls;
+    fault = 256;
+    EXPECT(OPEN(), XIAOTAI_FAIL);
+    assert(dev.state == CST820_CLOSED && calls == before && resets == 1);
     fault = 0xa7;
     EXPECT(OPEN(), XIAOTAI_ERR_TIMEOUT);
     assert(dev.state == CST820_CLOSED);
@@ -254,6 +271,11 @@ static void lifecycle(void)
     assert(dev.state == CST820_CLOSED);
     fault = -1;
     EXPECT(OPEN(), 0);
+    EXPECT(cst820_sleep(&dev, 17), 0);
+    detach();
+    EXPECT(OPEN(), 0);
+    assert(resets == 5 && dev.state == CST820_ACTIVE);
+    unsigned opened = resets;
     fault = 0xa5;
     EXPECT(cst820_sleep(&dev, 17), XIAOTAI_ERR_TIMEOUT);
     assert(dev.state == CST820_RECOVERY);
@@ -268,10 +290,15 @@ static void lifecycle(void)
     assert(dev.state == CST820_RECOVERY);
     fault = -1;
     EXPECT(cst820_wake(&dev, 17), 0);
-    assert(resets == 4 && dev.state == CST820_ACTIVE);
+    assert(resets == opened + 4 && dev.state == CST820_ACTIVE);
     EXPECT(cst820_sleep(&dev, 17), 0);
+    before = calls;
+    chip = 0;
+    EXPECT(cst820_wake(&dev, 17), XIAOTAI_ERR_INVALID_RESPONSE);
+    assert(calls == before + 1 && dev.state == CST820_RECOVERY);
+    chip = 0xb7;
     EXPECT(cst820_wake(&dev, 17), 0);
-    assert(resets == 5);
+    assert(resets == opened + 6);
     fault = 2;
     cst820_point_t p = {CST820_UP, 1, 2};
     EXPECT(cst820_read(&dev, &p, 17), XIAOTAI_ERR_TIMEOUT);
