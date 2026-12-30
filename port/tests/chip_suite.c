@@ -221,8 +221,9 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
         }
         if (id == XIAOTAI_CHIP_PCM &&
             (bits & (XIAOTAI_PCM_DUPLEX | XIAOTAI_PCM_TDM4 |
-                     XIAOTAI_PCM_EXTERNAL_ADC | XIAOTAI_PCM_EXTERNAL_AMP))) {
+                     XIAOTAI_PCM_EXTERNAL_ADC | XIAOTAI_PCM_EXTERNAL_AMP | XIAOTAI_PCM_STEREO_64FS))) {
             const uint32_t required = XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK | XIAOTAI_PCM_DUPLEX;
+            if (bits & XIAOTAI_PCM_STEREO_64FS) NEED(cap->minor >= 3U);
             NEED(cap->minor >= 2U && (bits & required) == required);
             NEED(cap->limit >= ((bits & XIAOTAI_PCM_TDM4) ? 8U : 4U));
             LOAD(xiaotai_pcm_duplex_ops_t);

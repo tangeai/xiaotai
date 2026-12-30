@@ -15,8 +15,10 @@
 #define ALIGNOF _Alignof
 #endif
 
-STATIC_ASSERT(XIAOTAI_PCM_API_VERSION_MAJOR == 1 && XIAOTAI_PCM_API_VERSION_MINOR >= 2,
-              "PCM 1.2");
+STATIC_ASSERT(XIAOTAI_PCM_API_VERSION_MAJOR == 1 && XIAOTAI_PCM_API_VERSION_MINOR == 3U,
+              "PCM 1.3");
+STATIC_ASSERT(XIAOTAI_PCM_STEREO_64FS == (1U << 10) &&
+              XIAOTAI_PCM_ENDPOINT_STEREO_64FS == 64U, "stereo 64fs IDs");
 STATIC_ASSERT(XIAOTAI_PCM_DUPLEX == 64 && XIAOTAI_PCM_TDM4 == 128 &&
               XIAOTAI_PCM_EXTERNAL_ADC == 256 && XIAOTAI_PCM_EXTERNAL_AMP == 512, "feature IDs");
 STATIC_ASSERT(offsetof(xiaotai_pcm_duplex_ops_t, base) == 0 &&
@@ -45,6 +47,7 @@ static xiaotai_pcm_duplex_config_t config;
 static xiaotai_pcm_status_t state;
 static xiaotai_pcm_device_t amp, adc;
 static uint32_t started, releases, writes, basic_mode;
+static uint32_t measured_bclk;
 static uint32_t supported = XIAOTAI_PCM_TDM4 | XIAOTAI_PCM_EXTERNAL_ADC | XIAOTAI_PCM_EXTERNAL_AMP;
 static int volume_half_db, fault;
 static bool synced, hardware_muted;
@@ -55,6 +58,8 @@ static const uint16_t samples[4] = {1, 3, 2, 4};
 #define VOLUME XIAOTAI_PCM_VOLUME
 #define TDM XIAOTAI_PCM_TDM4
 #define DUPLEX XIAOTAI_PCM_DUPLEX
+#define STEREO XIAOTAI_PCM_STEREO_64FS
+#define ENDPOINT64 XIAOTAI_PCM_ENDPOINT_STEREO_64FS
 #define ARG XIAOTAI_ERR_INVALID_ARG
 #define SIZE XIAOTAI_ERR_INVALID_SIZE
 #define STATE XIAOTAI_ERR_INVALID_STATE
@@ -67,6 +72,8 @@ static int open_basic(const xiaotai_stream_config_t *c, xiaotai_stream_t **s, ui
 {
     if (!c || !s || !align) return ARG;
     if (c->struct_size < sizeof(*c)) return SIZE;
+    if (c->endpoint) return XIAOTAI_ERR_NOT_FOUND;
+    if (c->mode == STEREO) return ARG;
     if (tx.live || basic.live) return BUSY;
     basic_mode = c->mode;
     basic.live = true;
@@ -79,9 +86,14 @@ static int open_duplex(const xiaotai_pcm_duplex_config_t *c, xiaotai_stream_t **
 {
     if (!c || !s || !align) return ARG;
     if (c->struct_size < sizeof(*c)) return SIZE;
+    const bool stereo64 = c->endpoint == ENDPOINT64;
+    if (c->controller || (c->endpoint && !(stereo64 && (supported & STEREO))))
+        return XIAOTAI_ERR_NOT_FOUND;
+    if (stereo64 && (c->rx_slots != 2 || c->rx_mask != 3 || c->external)) return ARG;
     if (!c->rate_hz || !c->mclk_multiple || c->sample_bits != 16 ||
         (c->rx_slots != 2 && c->rx_slots != 4) || c->rx_mask != (1U << c->rx_slots) - 1 ||
-        !c->mic_mask || !c->reference_mask || (c->reference_mask & (c->reference_mask - 1)) ||
+        !c->mic_mask || (!stereo64 && !c->reference_mask) ||
+        (c->reference_mask & (c->reference_mask - 1)) ||
         (c->mic_mask & c->reference_mask) || ((c->mic_mask | c->reference_mask) & ~c->rx_mask) ||
         !c->dma_descriptors || !c->dma_frames || c->settle_ms == UINT32_MAX ||
         (c->external && c->rx_slots != 4)) return ARG;
@@ -91,9 +103,8 @@ static int open_duplex(const xiaotai_pcm_duplex_config_t *c, xiaotai_stream_t **
         for (unsigned j = 0; j < i; ++j) if (pins[i] == pins[j]) return ARG;
     }
     if (c->rate_hz > UINT32_MAX / c->mclk_multiple ||
-        c->rate_hz > UINT32_MAX / (16 * c->rx_slots) ||
+        c->rate_hz > UINT32_MAX / (stereo64 ? 64U : 16U * c->rx_slots) ||
         c->dma_frames > UINT32_MAX / c->dma_descriptors / (2 * c->rx_slots)) return SIZE;
-    if (c->endpoint || c->controller) return XIAOTAI_ERR_NOT_FOUND;
     if ((c->rate_hz != 8000 && c->rate_hz != 16000) || c->mclk_multiple != 256 ||
         (c->rx_slots == 4 && !(supported & TDM)) ||
         (c->external & ~(supported & (AMP | ADC)))) return UNSUPPORTED;
@@ -160,6 +171,10 @@ static int open_capture(xiaotai_stream_t *s, xiaotai_stream_t **out, uint32_t *a
     if (!out || !align) return ARG;
     if (started != config.external) return STATE;
     if (rx.live) return BUSY;
+    if (config.endpoint == ENDPOINT64 && measured_bclk != 64U * config.rate_hz) {
+        tx.stopping = true;
+        return XIAOTAI_ERR_INVALID_RESPONSE;
+    }
     if (fault) { tx.stopping = true; return fault; }
     synced = rx.live = true;
     *align = 2;
@@ -348,7 +363,6 @@ static int discovery(void)
     MISSING(set_gain);
     MISSING(set_amp);
     MISSING(base.set_volume);
-#undef MISSING
     c.features = modes | DUPLEX;
     table.bind_device = NULL;
     table.start_device = NULL;
@@ -356,6 +370,32 @@ static int discovery(void)
     table.set_amp = NULL;
     table.base.set_volume = NULL;
     REQUIRE(chip_check_cap(&c, c.id, 2) == XIAOTAI_OK);
+    c.features |= STEREO;
+    REQUIRE(chip_check_cap(&c, c.id, 0) == UNSUPPORTED);
+    c.minor = 3;
+    c.limit = 4;
+    REQUIRE(chip_check_cap(&c, c.id, 3) == XIAOTAI_OK);
+    c.limit = 3;
+    REQUIRE(chip_check_cap(&c, c.id, 0) == UNSUPPORTED);
+    c.limit = 4;
+    c.ops_size--;
+    REQUIRE(chip_check_cap(&c, c.id, 0) == SIZE);
+    c.ops_size++;
+    c.ops = NULL;
+    REQUIRE(chip_check_cap(&c, c.id, 0) == UNSUPPORTED);
+    c.ops = &table;
+    const uint32_t stereo_required[] = {DUPLEX, XIAOTAI_PCM_CAPTURE, XIAOTAI_PCM_PLAYBACK};
+    for (unsigned i = 0; i < sizeof(stereo_required) / sizeof(*stereo_required); ++i) {
+        c.features &= ~stereo_required[i];
+        REQUIRE(chip_check_cap(&c, c.id, 0) == UNSUPPORTED);
+        c.features |= stereo_required[i];
+    }
+    MISSING(base.stream.acquire);
+    MISSING(base.stream.submit);
+    MISSING(open_duplex);
+    MISSING(open_capture);
+    MISSING(status);
+#undef MISSING
     c.features = modes;
     c.ops_size = sizeof(table.base.stream);
     REQUIRE(chip_check_cap(&c, c.id, 0) == XIAOTAI_OK);
@@ -446,6 +486,75 @@ static int formats(void)
     REQUIRE(stream->close(s, 1) == BUSY && s->live);
     REQUIRE(ops.base.set_volume(s, 50) == STATE && !writes);
     REQUIRE(!stream->close(other, 1) && !stream->close(s, 1));
+    return 0;
+}
+
+static int stereo64_endpoint(void)
+{
+    const xiaotai_pcm_duplex_config_t stereo = {
+        sizeof(stereo), ENDPOINT64, 0, 0, 1, 2, 3, 4, 16000, 256, 16, 2, 3, 1, 0, 6, 240, 0, 0
+    };
+    xiaotai_stream_config_t base = {sizeof(base), ENDPOINT64, XIAOTAI_PCM_PLAYBACK,
+                                    XIAOTAI_FORMAT_S16LE, 0, 0, 16000, 2};
+    xiaotai_stream_t *s = NULL, *r = NULL;
+    uint32_t align = 99;
+    REQUIRE(ops.open_duplex(&stereo, &s, &align) == XIAOTAI_ERR_NOT_FOUND);
+    supported |= STEREO;
+    REQUIRE(stream->open(&base, &s, &align) == XIAOTAI_ERR_NOT_FOUND);
+    base.endpoint = 0;
+    base.mode = STEREO;
+    REQUIRE(stream->open(&base, &s, &align) == ARG);
+    base.mode = XIAOTAI_PCM_PLAYBACK;
+    xiaotai_pcm_duplex_config_t c = stereo;
+#define INVALID(field, value) do { c = stereo; c.field = value; \
+    REQUIRE(ops.open_duplex(&c, &s, &align) == ARG && !s && align == 99); } while (0)
+    INVALID(rx_mask, 1);
+    INVALID(external, ADC);
+    INVALID(mic_mask, 0);
+    INVALID(mic_mask, 4);
+    INVALID(reference_mask, 1);
+    INVALID(reference_mask, 3);
+    INVALID(reference_mask, 4);
+#undef INVALID
+    c = tdm;
+    c.endpoint = ENDPOINT64;
+    c.external = 0;
+    REQUIRE(ops.open_duplex(&c, &s, &align) == ARG);
+    c = stereo;
+    c.mclk_multiple = 1; /* Only BCLK overflows, not MCLK or 32fs. */
+    c.rate_hz = UINT32_MAX / 64U + 1;
+    REQUIRE(ops.open_duplex(&c, &s, &align) == SIZE && !s && align == 99);
+
+    REQUIRE(!stream->open(&base, &s, &align));
+    REQUIRE(ops.open_duplex(&stereo, &r, &align) == BUSY && !r);
+    REQUIRE(!stream->close(s, 1));
+    REQUIRE(!ops.open_duplex(&tdm, &s, &align));
+    REQUIRE(ops.open_duplex(&stereo, &r, &align) == BUSY && !r);
+    REQUIRE(!stream->close(s, 1));
+    REQUIRE(!ops.open_duplex(&stereo, &s, &align));
+    REQUIRE(stream->open(&base, &r, &align) == BUSY && !r);
+    REQUIRE(ops.open_duplex(&tdm, &r, &align) == BUSY && !r);
+    measured_bclk = 32U * stereo.rate_hz;
+    align = 99;
+    REQUIRE(ops.open_capture(s, &r, &align) == XIAOTAI_ERR_INVALID_RESPONSE && !r && align == 99);
+    REQUIRE(!stream->close(s, 1));
+
+    measured_bclk = 1024000;
+    REQUIRE(!ops.open_duplex(&stereo, &s, &align) && !ops.open_capture(s, &r, &align));
+    xiaotai_buffer_t b = {sizeof(b), 0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t *data = NULL;
+    xiaotai_loan_t *l = NULL;
+    xiaotai_job_t *j = NULL;
+    REQUIRE(!stream->acquire(r, &l, &data, &b, 1) && b.bytes == 4 && b.capacity == 4);
+    b.bytes = 2;
+    REQUIRE(stream->submit(s, data, &b, NULL, NULL, 0, &j) == SIZE && !j);
+    b.bytes = 4;
+    REQUIRE(!stream->submit(s, data, &b, NULL, NULL, 0, &j) && !stream->cancel(j, 1));
+    REQUIRE(!stream->release(l) && !stream->close(r, 1) && !stream->close(s, 1));
+    c = stereo;
+    c.reference_mask = 2;
+    REQUIRE(!ops.open_duplex(&c, &s, &align) && !stream->close(s, 1));
+    supported &= ~STEREO;
     return 0;
 }
 
@@ -646,6 +755,7 @@ int main(void)
 {
     int err = discovery();
     if (!err) err = formats();
+    if (!err) err = stereo64_endpoint();
     if (!err) err = devices();
     if (!err) err = buffers();
     if (!err) err = recovery();

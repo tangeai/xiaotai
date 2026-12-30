@@ -652,7 +652,7 @@ DVP 绑定期为一次打开至关闭，包含失败清理，期间最后一个�
 
 ### 可选的全双工 PCM 与外接音频器件
 
-PCM 1.2.0 沿用发现协议 1.8 的 ID 32。`xiaotai_pcm_duplex_ops_t` 以完整的
+PCM 1.3.0 沿用发现协议 1.8 的 ID 32。`xiaotai_pcm_duplex_ops_t` 以完整的
 `xiaotai_pcm_control_ops_t` 为首成员，保留所有 1.1 槽位和 1.0 的七个流函数。
 以下位只报告能力，不作为基础 `open` 的 mode。⑤ 先查描述长度、ID、主版本 1、
 次版本至少 2、所需位、limit、完整扩展表长度和相应函数，再访问扩展。
@@ -664,6 +664,11 @@ PCM 1.2.0 沿用发现协议 1.8 的 ID 32。`xiaotai_pcm_duplex_ops_t` 以完�
 | TDM4 (128) | DUPLEX，limit 至少 8 字节 | 复用双工入口 |
 | EXTERNAL_ADC (256) | TDM4 | bind_device、start_device、set_gain |
 | EXTERNAL_AMP (512) | TDM4、VOLUME | bind_device、start_device、set_amp、base.set_volume |
+| STEREO_64FS (1024) | minor ≥ 3、DUPLEX 及其全部前提，limit 至少 4 字节 | 复用完整双工表和 DUPLEX 必需入口 |
+
+`XIAOTAI_PCM_STEREO_64FS` 不要求 TDM4、EXTERNAL_ADC、EXTERNAL_AMP 或 VOLUME。
+不能仅凭版本推断支持。未声明该位的 1.2 端口沿用原契约。
+`XIAOTAI_PCM_ENDPOINT_STEREO_64FS`（64）是保留的模式端点标识，不代表存在 0 至 63 号物理端点。
 
 `VOLUME` 表示提供 PCM 1.1 的 `base.set_volume` 入口，实际支持范围取决于流。
 空指针、采集流（含双工 RX）或百分比越界返回 INVALID_ARG。播放流已停收或双工 TX
@@ -680,13 +685,21 @@ EXTERNAL_AMP 提供音量控制，未委托功放的双工 TX 和无端口音量
 
 | rx_slots / rx_mask | RX 线序与内存步长 | TX 线序与内存步长 | BCLK / WS 有效宽度 |
 |---|---|---|---|
-| 2 / 3 | 标准 I2S，左右各 16 位，4 字节 | 左右各 16 位，4 字节 | 32fs / 16 位 |
+| 2 / 3（默认） | 标准 I2S，左右各 16 位，4 字节 | 左右各 16 位，4 字节 | 32fs / 16 位 |
+| 2 / 3（端点 64） | Philips 左右各 32 位，取高 16 位，低 16 位直接丢弃、不舍入，4 字节 | 左右各 32 位，高 16 位放样本，低 16 位补零，4 字节 | 64fs / 32 位 |
 | 4 / 15 | TDM，槽 0–3 各 16 位、左对齐，8 字节 | 左右各 32 位、高 16 位有效、低位补零，4 字节 | 64fs / 32 位 |
 
 掩码第 n 位对应从 0 起的物理槽 n。全槽传输，未用槽仍占位。`mic_mask` 非空，
-`reference_mask` 恰好一位，两者互斥且均在 `rx_mask` 内。标准双槽可依次是麦克风和
+`reference_mask` 恰好一位（仅端点 64 也允许为零），两者互斥且均在 `rx_mask` 内。标准双槽可依次是麦克风和
 回采。四槽若接线为输入 1、3、2、4，取输入 1 和 2 作麦克风、3 作参考，则掩码
 分别为 5 和 2。器件通道到物理槽的换算由对应控制方完成，禁止把器件位值当作槽号。
+
+端点 64 双向缓冲区均为交错有符号 S16LE，RX 按物理槽序 `[L, R]` 保留未用槽，
+每帧 4 字节，`bytes` 与 `capacity` 均为 4 的整数倍。仅可用 `open_duplex` 打开；
+基础 `open` 收到该端点或端口未声明该能力时返回 NOT_FOUND。同一控制器上与已有端点、
+基础流互斥，任一方向后开均返回 BUSY。槽数不为 2、`rx_mask` 不为 3 或 `external` 非零
+返回 INVALID_ARG。`rate_hz × 64` 溢出返回 INVALID_SIZE；`open_capture` 核对
+BCLK 精确等于采样率的 64 倍，不符返回 INVALID_RESPONSE。
 
 **打开与控制**　仅任务调用。管理、控制、快照和启停串行，关闭前停止并发调用。
 不同端点在资源不冲突时可并行。同一对允许一读一写并行，同向串行。端口内部负责

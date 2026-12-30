@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define XIAOTAI_PCM_API_VERSION_MAJOR 1U
-#define XIAOTAI_PCM_API_VERSION_MINOR 2U
+#define XIAOTAI_PCM_API_VERSION_MINOR 3U
 #define XIAOTAI_PCM_API_VERSION_PATCH 0U
 
 /* Select one advertised mode bit per stream. */
@@ -61,12 +61,36 @@ typedef struct {
 #define XIAOTAI_PCM_EXTERNAL_ADC (1U << 8)
 #define XIAOTAI_PCM_EXTERNAL_AMP (1U << 9)
 
+/* Optional PCM 1.3 capability only, never a stream.open mode. Require
+ * major == 1, minor >= 3, CAPTURE | PLAYBACK | DUPLEX, limit >= 4,
+ * full xiaotai_pcm_duplex_ops_t with all seven stream entries and non-NULL
+ * open_duplex/open_capture/status. No TDM4, EXTERNAL_* or VOLUME required.
+ * Without this bit the 1.2 rules still apply; requesting this endpoint
+ * returns XIAOTAI_ERR_NOT_FOUND. */
+#define XIAOTAI_PCM_STEREO_64FS (1U << 10)
+/* Reserved mode endpoint ID, not a physical endpoint count or range 0..63. */
+#define XIAOTAI_PCM_ENDPOINT_STEREO_64FS 64U
+
 /* Philips I2S, signed interleaved S16LE. TX clocks both directions, L/R
  * (4 bytes per frame), zero on starvation. RX in physical slot order,
- * including unused slots. 2 slots: stereo 2x16, WS 16, BCLK 32fs.
+ * including unused slots. Default stereo: 2x16, WS 16, BCLK 32fs.
  * 4 slots: left-aligned TDM 4x16, WS 32, BCLK 64fs, TX 2x32 with low
  * zeros. Bit n means physical slot n. rx_mask selects ALL slots (3 or 15).
- * Nonempty mic subset and one reference bit must be disjoint and in range.
+ * mic_mask is a nonempty subset of rx_mask. reference_mask is one disjoint
+ * bit in rx_mask, except that the stereo 64fs endpoint also permits zero.
+ *
+ * XIAOTAI_PCM_ENDPOINT_STEREO_64FS is open_duplex only (base open:
+ * XIAOTAI_ERR_NOT_FOUND). Excludes other endpoints and basic streams on
+ * the same controller in either order (XIAOTAI_ERR_BUSY). rx_slots != 2,
+ * rx_mask != 3 or external != 0: XIAOTAI_ERR_INVALID_ARG.
+ * Both directions: two Philips 32-bit slots, WS 32, interleaved signed
+ * S16LE [L, R] in memory (4 bytes/frame; bytes and capacity multiples of 4).
+ * TX puts each sample in bits 31..16 and zeros bits 15..0. RX takes bits
+ * 31..16 in physical order even for unused slots, discarding the low 16
+ * without rounding. Check rate_hz * 64 for overflow (XIAOTAI_ERR_INVALID_SIZE);
+ * open_capture verifies exact BCLK = 64 * rate_hz (XIAOTAI_ERR_INVALID_RESPONSE
+ * on mismatch).
+ *
  * Positive rate and MCLK ratio, exact clocks only. 8/16 kHz at 256fs are
  * reference profiles. Other positive combinations depend on the endpoint.
  * Nonzero external requires four slots. The endpoint selects the device
