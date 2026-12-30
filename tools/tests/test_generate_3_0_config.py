@@ -634,10 +634,11 @@ class UiRoutingTests(unittest.TestCase):
                     self.assertIn(f"set(XIAOTAI_{key} {expected})", cmake)
                     self.assertRegex(header, rf"(?m)^#define XIAOTAI_{key}\s+{expected}$")
 
-    def test_square_companion_stages_animated_face_only_with_external_memory(self):
+    def test_companion_stages_animated_face_only_with_external_memory(self):
         # A missing bool is off in the target project, unlike the host replay.
         small = REPO / "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json"
-        for board, animated in ((MOSAICO_BOARD, True), (small, False)):
+        p4_43c = REPO / "boards/waveshare/esp32p4-touch-lcd-43c/board.json"
+        for board, animated in ((MOSAICO_BOARD, True), (P4_BOARD, True), (p4_43c, True), (small, False)):
             with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
                 _, project = stage(board, P4_PRODUCT, Path(tmp) / "out", None)
                 defaults = (project / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines()
