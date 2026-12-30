@@ -688,9 +688,11 @@ static esp_err_t station_signal(void *self, int8_t *dbm)
     const uint32_t valid = w->flow.associated ? w->flow.join : 0;
     unlock(w);
     if (!valid) return ESP_ERR_INVALID_STATE;
-    wifi_ap_record_t ap;
+    wifi_ap_record_t ap = {0};
     esp_err_t err = esp_wifi_sta_get_ap_info(&ap);
     if (err != ESP_OK) return err;
+    /* A partial AP record can succeed without a signal measurement. */
+    if (ap.rssi >= 0) return ESP_FAIL;
     lock(w);
     const bool same = valid == w->flow.join;
     if (same) {

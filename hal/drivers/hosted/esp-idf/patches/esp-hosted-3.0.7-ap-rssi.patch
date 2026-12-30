@@ -1,0 +1,30 @@
+--- a/host/features/eh_host_feat_rpc_ext_v2/include/eh_host_feat_rpc_ext_v2_types.h
++++ b/host/features/eh_host_feat_rpc_ext_v2/include/eh_host_feat_rpc_ext_v2_types.h
+@@ -70,6 +70,7 @@
+     uint32_t listen_interval;
+     int32_t  sort_method;
+     int8_t   threshold_rssi;
++    int8_t   ap_rssi;
+     uint32_t threshold_rssi_5g_adjustment;
+     int32_t  sae_pk_mode;
+     uint32_t failure_retry_cnt;
+--- a/host/features/eh_host_feat_wifi/src/eh_host_feat_wifi_v2_resp_evt.c
++++ b/host/features/eh_host_feat_wifi/src/eh_host_feat_wifi_v2_resp_evt.c
+@@ -254,6 +254,7 @@
+             c->u.wifi_cfg.bssid_set = true;
+             c->u.wifi_cfg.channel   = ap->primary;
+             c->u.wifi_cfg.authmode  = ap->authmode;
++            c->u.wifi_cfg.ap_rssi   = (int8_t)ap->rssi;
+         }
+         return 0;
+     }
+--- a/host/features/eh_host_feat_wifi/src/eh_host_wifi.c
++++ b/host/features/eh_host_feat_wifi/src/eh_host_wifi.c
+@@ -395,6 +395,7 @@
+         memcpy(out->ssid, r->u.wifi_cfg.ssid, sizeof(out->ssid));
+         out->primary  = (uint8_t)r->u.wifi_cfg.channel;
+         out->authmode = (wifi_auth_mode_t)r->u.wifi_cfg.authmode;
++        out->rssi     = r->u.wifi_cfg.ap_rssi;
+     }
+     eh_rpc_ctrl_cmd_free(r);
+     return (esp_err_t)rc;
