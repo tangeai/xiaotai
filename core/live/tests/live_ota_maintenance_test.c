@@ -234,6 +234,8 @@ static void start(void)
     assert(xiaotai_live_set_online(true, 1) == XIAOTAI_OK);
     assert(xiaotai_live_set_binding(&(xiaotai_ui_binding_t){
         .state = XIAOTAI_UI_BOUND, .delivery = XIAOTAI_UI_DELIVERY_CONFIRMED}) == XIAOTAI_OK);
+    const xiaotai_cloud_service_contact peer = {.source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer"};
+    assert(!xiaotai_live_set_contacts(&peer, 1));
     if (activity) {
         assert(xiaotai_quiesce_begin("previous", &old_ticket) == XIAOTAI_OK);
         xiaotai_quiesce_end(old_ticket);
@@ -258,6 +260,12 @@ static void admission(void *ctx)
             .room_id = "incoming", .caller_id = "peer"}));
         xiaotai_ui_snapshot_t ui = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof ui};
         assert(!xiaotai_ui_snapshot(&ui) && ui.call.state == XIAOTAI_UI_CALL_IDLE && !ui.actions);
+        assert(ui.contacts_generation && ui.device_count == 1);
+        const xiaotai_ui_request_t dial = {
+            .version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof dial,
+            .action = XIAOTAI_UI_DIAL, .generation = ui.contacts_generation,
+        };
+        assert(post_retry(&dial) == XIAOTAI_ERR_INVALID_STATE);
         bool ready;
         xiaotai_lease_snapshot_t view;
         assert(xiaotai_lease_snapshot(key, &view) == XIAOTAI_OK && view.returning == view.held && view.held);

@@ -85,7 +85,9 @@ void live_recompute_actions_locked(void)
         mask |= (UINT64_C(1) << XIAOTAI_UI_CONTACTS_REFRESH);
     }
     if (!busy && !sys_busy) {
-        if (s_view.snap.contacts_generation && s_view.snap.call.state == XIAOTAI_UI_CALL_IDLE) {
+        const bool can_dial = g_live.ai.transfer != AI_DRAIN && s_view.snap.contacts_generation &&
+                              s_view.snap.call.state == XIAOTAI_UI_CALL_IDLE;
+        if (can_dial) {
             mask |= UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL;
             mask |= UINT64_C(1) << XIAOTAI_UI_WECHAT_VIDEO_DIAL;
         }
@@ -100,8 +102,7 @@ void live_recompute_actions_locked(void)
         if (!view_open) {
             mask |= (UINT64_C(1) << XIAOTAI_UI_VIEW_OPEN);
         }
-        if (s_view.snap.call.state == XIAOTAI_UI_CALL_IDLE &&
-            s_view.snap.contacts_generation != 0U && s_view.snap.device_count > 0U) {
+        if (can_dial && s_view.snap.device_count > 0U) {
             mask |= UINT64_C(1) << XIAOTAI_UI_DEVICE_VIDEO_SENDONLY;
             mask |= UINT64_C(1) << XIAOTAI_UI_DEVICE_VIDEO_SENDRECV;
             mask |= (UINT64_C(1) << XIAOTAI_UI_DIAL);
@@ -122,6 +123,9 @@ void live_recompute_actions_locked(void)
     }
 
     if (s_view.snap.ai.state == XIAOTAI_UI_SESSION_ACTIVE) {
+#if XIAOTAI_FEATURE_AI_TALK && CORE_ANY_CALL
+        mask |= live_sess_ai_dial_actions_locked();
+#endif
         if (live_sess_ai_can_interrupt_locked()) mask |= UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT;
         mask |= (UINT64_C(1) << XIAOTAI_UI_AI_SUBMIT);
         mask |= (UINT64_C(1) << XIAOTAI_UI_AI_STOP);

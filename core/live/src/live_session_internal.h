@@ -381,6 +381,11 @@ void live_sess_fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const c
 xiaotai_ui_ai_start_error_t live_sess_ai_media_error(xiaotai_media_status_t status);
 void live_sess_cancel_ai_connect_timer_locked(void);
 void live_sess_cancel_ai_handshake_timer_locked(void);
+#if XIAOTAI_FEATURE_AI_TALK && CORE_ANY_CALL
+uint64_t live_sess_ai_dial_actions_locked(void);
+xiaotai_err_t live_sess_ai_dial_target_locked(const xiaotai_ui_request_t *req);
+void live_sess_ai_dial_owner(const xiaotai_ui_request_t *req, uint64_t ai_gen);
+#endif
 void live_sess_clear_ai_handoff_locked(void);
 void live_sess_clear_ai_handoff_target_locked(void);
 void live_sess_clear_ai_protocol_locked(void);

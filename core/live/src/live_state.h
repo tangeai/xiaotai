@@ -485,6 +485,11 @@ typedef struct {
     live_queued_req_t queue[LIVE_QUEUE_CAP];
     size_t q_head;
     size_t q_count;
+    /* One reservation for the entire queue. Generation zero means no AI dial. */
+    struct {
+        uint64_t ai_gen;
+        size_t slot;
+    } queued_dial;
 } live_state_t;
 
 live_state_t *live_state_ptr(void);

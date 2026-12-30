@@ -10191,6 +10191,7 @@ static void test_listen_restarts_once_after_answered_call(void)
 }
 
 #include "call_controls_fixture.h"
+#include "ai_audio_dial.inc"
 
 #include "call_video_fixture.h"
 
@@ -10897,6 +10898,15 @@ int main(int argc, char **argv)
     if (!strcmp(only, "view_priority")) test_view_priority();
     if (!strcmp(only, "policy_voice")) test_policy_voice();
 #endif
+    if (only && !strcmp(only, "ai_audio_dial")) {
+        test_ai_audio_route(false, 0);
+        test_ai_audio_route(false, 2);
+        test_ai_audio_route(true, 0);
+        test_ai_audio_route(true, 1);
+        test_ai_audio_rejections();
+        test_ai_audio_conflicts();
+    }
+    if (only && !strcmp(only, "ai_audio_queue")) test_ai_audio_queue();
     if (only && !strcmp(only, "remote_unbind")) test_remote_unbind();
     if (only && !strcmp(only, "unbind_device")) test_unbind_during_dial(false);
     if (only && !strcmp(only, "unbind_wechat")) test_unbind_during_dial(true);

@@ -42,6 +42,7 @@ void live_sess_revoke_owner(void)
     xiaotai_live_wipe(g_live.busy, sizeof g_live.busy);
     xiaotai_live_wipe(g_live.queue, sizeof g_live.queue);
     g_live.q_head = g_live.q_count = 0;
+    g_live.queued_dial.ai_gen = 0;
 #if LIVE_LOCAL_WORKERS
     g_live_variant.queued_mic = g_live_variant.queued_camera = 0;
     g_live_variant.profile_pending = false;

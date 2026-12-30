@@ -606,7 +606,10 @@ void live_sess_flush_pending_ai_handoff_owner(void)
                 live_view_set_ai_elapsed_s_locked(0U);
                 g_live.ai.start_us = 0;
                 live_sess_clear_ai_protocol_locked();
-                live_sess_clear_ai_handoff_locked();
+                /* IDLE is visible before RTC teardown. Keep competing dials,
+                 * including video, closed until the old link is released. */
+                if (run_target) g_live.ai.transfer = AI_DRAIN;
+                else live_sess_clear_ai_handoff_locked();
                 live_sess_cancel_rtc_drain_timer_if_idle_locked();
                 live_publish_locked();
             }
@@ -634,11 +637,9 @@ void live_sess_flush_pending_ai_handoff_owner(void)
             if (!g_live.ai.io_stopping) {
                 g_live.draining_rtc_gen = old_rtc_gen;
                 g_live.fg_lease_draining_rtc_gen = old_rtc_gen;
-                if (run_target && g_live.cloud_online && g_live.online_gen == handoff.online_gen &&
-                    g_live.call.handover_gen == 0U && live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE) {
-                    g_live.ai.handoff = handoff;
-                    g_live.ai.transfer = AI_DRAIN;
-                }
+                if (g_live.ai.transfer == AI_DRAIN && (!g_live.cloud_online || g_live.online_gen != handoff.online_gen ||
+                    g_live.call.handover_gen || live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE))
+                    live_sess_clear_ai_handoff_locked();
             }
             live_lock_release();
             live_sess_arm_drain_retry_owner();
@@ -647,6 +648,10 @@ void live_sess_flush_pending_ai_handoff_owner(void)
             return;
         }
         live_lock_acquire();
+        if (run_target) {
+            run_target = g_live.ai.transfer == AI_DRAIN && g_live.ai.handoff.rtc_gen == old_rtc_gen;
+            if (run_target) live_sess_clear_ai_handoff_locked();
+        }
         if (g_live.draining_rtc_gen == old_rtc_gen) {
             g_live.draining_rtc_gen = 0U;
             live_sess_cancel_rtc_drain_timer_if_idle_locked();

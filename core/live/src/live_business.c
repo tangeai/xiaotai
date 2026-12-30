@@ -460,6 +460,11 @@ static void owner_drain_queue(void *ctx)
         live_queue_profile_t profile = {0};
         bool has = false;
         live_lock_acquire();
+        const bool held = live_ota_held_locked();
+#if XIAOTAI_FEATURE_AI_TALK && CORE_ANY_CALL
+        const uint64_t dial_ai_gen = g_live.q_head == g_live.queued_dial.slot ? g_live.queued_dial.ai_gen : 0;
+        if (held && dial_ai_gen) g_live.queued_dial.ai_gen = 0;
+#endif
         if (g_live.q_count > 0U) {
             item = g_live.queue[g_live.q_head];
             live_take_profile_locked(item.req.action, &profile);
@@ -468,7 +473,6 @@ static void owner_drain_queue(void *ctx)
             --g_live.q_count;
             has = true;
         }
-        const bool held = live_ota_held_locked();
 #if XIAOTAI_FEATURE_AI_TALK
         if (has && held && item.req.action == XIAOTAI_UI_AI_START)
             live_view_ai_start_error_locked(XIAOTAI_UI_AI_START_ERROR_RESOURCE);
@@ -477,6 +481,10 @@ static void owner_drain_queue(void *ctx)
         if (!has) break;
         if (held) {
             live_diag_count_stale();
+#if XIAOTAI_FEATURE_AI_TALK && CORE_ANY_CALL
+        } else if (dial_ai_gen) {
+            live_sess_ai_dial_owner(&item.req, dial_ai_gen);
+#endif
         } else if (is_local_ui_action(item.req.action)) {
             live_lock_acquire();
             const bool current = (!item.external || !action_is_local_only(item.req.action)) &&
@@ -521,6 +529,14 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
         return result;
     }
     xiaotai_err_t err = check_target_locked(request);
+    uint64_t dial_ai_gen = 0;
+#if XIAOTAI_FEATURE_AI_TALK && CORE_ANY_CALL
+    if (!err && live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE &&
+        (request->action == XIAOTAI_UI_DIAL || request->action == XIAOTAI_UI_WECHAT_AUDIO_DIAL)) {
+        dial_ai_gen = live_snap_locked()->ai.generation;
+        err = g_live.queued_dial.ai_gen ? XIAOTAI_ERR_BUSY : live_sess_ai_dial_target_locked(request);
+    }
+#endif
 #if XIAOTAI_FEATURE_AI_TALK
     const bool ai_start = request->action == XIAOTAI_UI_AI_START && g_live.registered;
     xiaotai_err_t queue_error = XIAOTAI_OK;
@@ -553,6 +569,9 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
                 if (profile) live_clear_profile_locked();
                 xiaotai_live_wipe(&g_live.queue[tail], sizeof(g_live.queue[tail]));
                 err = run_err == XIAOTAI_ERR_NO_MEM ? XIAOTAI_ERR_BUSY : run_err;
+            } else if (dial_ai_gen) {
+                g_live.queued_dial.ai_gen = dial_ai_gen;
+                g_live.queued_dial.slot = tail;
             } else if (request->action == XIAOTAI_UI_AI_STOP &&
                        g_live.ai.transfer == AI_REPLY &&
                        g_live.ai.handoff.biz_gen == request->generation) {
