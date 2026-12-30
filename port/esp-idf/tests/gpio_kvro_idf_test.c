@@ -1018,6 +1018,10 @@ static void test_idf_kv_ro(void)
 
 int main(void)
 {
+    int err = bus_unwatch(40, (bus_budget){0});
+    assert(err == XIAOTAI_ERR_NOT_FOUND);
+    err = bus_watch(40, 1, NULL, NULL);
+    assert(err == XIAOTAI_ERR_NOT_FOUND);
     test_idf_gpio_pull();
     test_idf_pwm_gpio_reserve();
     test_idf_kv_ro();

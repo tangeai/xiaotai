@@ -110,6 +110,10 @@ if(ESP_PLATFORM)
                  APPEND PROPERTY COMPILE_DEFINITIONS BUS_SPI_PANEL=1)
     set_property(SOURCE "${dir}/common/i2c_shared.c" "${dir}/common/bus.c" "${dir}/common/chip.c"
                  APPEND PROPERTY COMPILE_DEFINITIONS BUS_I2C_SHARED=1)
+    if(IDF_TARGET STREQUAL "esp32c3")
+        # Do not reserve listeners and controller locks for absent hardware.
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE BUS_I2C_PORTS=1 BUS_GPIO_LISTENERS=GPIO_NUM_MAX)
+    endif()
     if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE)
         partition_table_get_partition_info(slot0 "--partition-type app --partition-subtype ota_0" "size")
         partition_table_get_partition_info(slot1 "--partition-type app --partition-subtype ota_1" "size")
