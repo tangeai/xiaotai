@@ -60,6 +60,7 @@ typedef enum {
 const esp_partition_t *esp_ota_get_running_partition(void);
 esp_err_t esp_ota_get_state_partition(const esp_partition_t *partition, esp_ota_img_states_t *ota_state);
 esp_err_t esp_ota_mark_app_valid_cancel_rollback(void);
+esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot(void);
 """,
     "xiaotai/esp_app.h": """\
 #pragma once
@@ -120,6 +121,7 @@ static bool g_flip_state_after_delay;
 static esp_ota_img_states_t g_state_after_delay;
 static esp_err_t g_confirm_rc;
 static int g_confirm_calls;
+static int g_rollback_calls;
 static xiaotai_err_t g_task_create_rc;
 static int g_task_create_calls;
 static xiaotai_task_config_t g_last_task_cfg;
@@ -145,6 +147,7 @@ static void reset_mocks(void)
     g_state_after_delay = ESP_OTA_IMG_UNDEFINED;
     g_confirm_rc = ESP_OK;
     g_confirm_calls = 0;
+    g_rollback_calls = 0;
     g_task_create_rc = XIAOTAI_OK;
     g_task_create_calls = 0;
     memset(&g_last_task_cfg, 0, sizeof(g_last_task_cfg));
@@ -189,6 +192,12 @@ esp_err_t esp_ota_mark_app_valid_cancel_rollback(void)
     return g_confirm_rc;
 }
 
+esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot(void)
+{
+    ++g_rollback_calls;
+    return ESP_FAIL; /* Success reboots and never returns. */
+}
+
 xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *config, xiaotai_task_t *task)
 {
     assert(config != NULL && task != NULL);
@@ -203,7 +212,7 @@ void xiaotai_task_exit(void) { ++g_task_exit_calls; }
 
 void xiaotai_delay_ms(uint32_t ms)
 {
-    assert(ms >= 1000U && g_confirm_calls == 0);
+    assert(ms >= 1000U && g_confirm_calls == 0 && g_rollback_calls == 0);
     assert(g_delay_calls < 30);
     ++g_delay_calls;
     g_elapsed_ms += ms;
@@ -277,7 +286,7 @@ int main(void)
     g_last_task_cfg.entry(g_last_task_cfg.arg);
     assert(g_delay_calls == 1 && g_last_delay_ms > 0U);
     assert(g_internal_stack_calls == 1);
-    assert(g_confirm_calls == 1);
+    assert(g_confirm_calls == 1 && g_rollback_calls == 0);
     assert(g_log_info_calls == 1 && g_log_warn_calls == 0);
     assert(g_task_exit_calls == 1);
 
@@ -353,19 +362,37 @@ int main(void)
     }
     assert(g_health_calls == 20 && g_confirm_calls == 0 && g_task_exit_calls == 0);
 
-    /* 12. Startup failure and unknown values cannot authorize a flash write. */
-    const xiaotai_app_ota_health_t refused[] = {
-        XIAOTAI_APP_OTA_START_FAILED, (xiaotai_app_ota_health_t)99,
-    };
-    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i) {
+    /* 12. Unknown health never authorizes either flash operation. */
+    reset_mocks();
+    g_running = &ota0;
+    g_state_val = ESP_OTA_IMG_PENDING_VERIFY;
+    g_initial_health = (xiaotai_app_ota_health_t)99;
+    ota_confirm_schedule();
+    g_last_task_cfg.entry(g_last_task_cfg.arg);
+    assert(g_health_calls == 1 && g_delay_calls == 0);
+    assert(g_confirm_calls == 0 && g_rollback_calls == 0 && g_task_exit_calls == 1);
+
+    /* 13. Recheck the trial and stack after scheduling, even on startup failure. */
+    enum { TRIAL, ALREADY_VALID, READ_ERROR, BAD_STACK };
+    for (int scenario = TRIAL; scenario <= BAD_STACK; ++scenario) {
         reset_mocks();
         g_running = &ota0;
         g_state_val = ESP_OTA_IMG_PENDING_VERIFY;
-        g_initial_health = refused[i];
+        g_initial_health = XIAOTAI_APP_OTA_START_FAILED;
         ota_confirm_schedule();
+        if (scenario == ALREADY_VALID) g_state_val = ESP_OTA_IMG_VALID;
+        if (scenario == READ_ERROR) g_state_rc = ESP_FAIL;
+        if (scenario == BAD_STACK) g_internal_stack_rc = XIAOTAI_ERR_INVALID_STATE;
         g_last_task_cfg.entry(g_last_task_cfg.arg);
         assert(g_health_calls == 1 && g_delay_calls == 0);
         assert(g_confirm_calls == 0 && g_task_exit_calls == 1);
+#if CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+        assert(g_rollback_calls == (scenario == TRIAL));
+        assert(g_internal_stack_calls == (scenario == TRIAL || scenario == BAD_STACK));
+        assert(g_log_warn_calls >= (scenario == TRIAL ? 2 : 1));
+#else
+        assert(g_rollback_calls == 0 && g_internal_stack_calls == 0);
+#endif
     }
 
     puts("esp_app_ota_confirm: ok");
@@ -376,6 +403,12 @@ int main(void)
 
 class EspAppOtaConfirmTest(unittest.TestCase):
     def test_state_machine_and_internal_stack_contract(self) -> None:
+        self.run_harness("-DCONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=1")
+
+    def test_rollback_disabled(self) -> None:
+        self.run_harness()
+
+    def run_harness(self, *flags: str) -> None:
         with tempfile.TemporaryDirectory(prefix="xiaotai-ota-confirm-") as tmp:
             tmp_dir = Path(tmp)
             inc_dir = tmp_dir / "include"
@@ -393,6 +426,7 @@ class EspAppOtaConfirmTest(unittest.TestCase):
                     "-Wall",
                     "-Wextra",
                     "-Werror",
+                    *flags,
                     f"-I{inc_dir}",
                     f"-I{ROOT / 'common/framework/include'}",
                     f"-I{APP_MAIN.parent}",
