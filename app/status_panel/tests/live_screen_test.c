@@ -15,6 +15,7 @@
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/port/clock.h"
 #include "xiaotai/ui_contract.h"
 
 #define W 128U
@@ -2579,9 +2580,129 @@ static void test_title_width(void)
     }
 }
 
+static uint8_t minute = 37;
+static bool clock_error;
+int64_t xiaotai_clock_unix_ms(void) { return 1; }
+xiaotai_err_t xiaotai_clock_local(int64_t ms, xiaotai_clock_fields_t *out)
+{
+    assert(ms == 1);
+    if (clock_error) return XIAOTAI_ERR_INVALID_STATE;
+    *out = (xiaotai_clock_fields_t){.year = 2026, .month = 12, .day = 30, .hour = 13, .minute = minute};
+    return XIAOTAI_OK;
+}
+
+/* FNV-1a over the entire 128x16 band, including the centered label's margins.
+ * Golden values use the original CJK16 glyphs in display order (MSB first). */
+static uint32_t label_pixels(unsigned top)
+{
+    uint32_t hash = 2166136261U;
+    for (unsigned y = top; y < top + 16; ++y)
+        for (unsigned x = 0; x < W; ++x)
+            hash = (hash ^ (g_screen[y][x] != 0)) * 16777619U;
+    return hash;
+}
+
+static void assert_text_pixels(unsigned top, unsigned left, const char *text, unsigned scale)
+{
+    const unsigned len = (unsigned)strlen(text);
+    for (unsigned y = 0; y < 7 * scale; ++y) {
+        for (unsigned x = 0; x < W; ++x) {
+            const unsigned col = (x - left) / scale;
+            bool lit = false;
+            if (x >= left && col / 6 < len && col % 6 < 5) {
+                const uint8_t *glyph = status_panel_font_glyph((unsigned char)text[col / 6]);
+                lit = (glyph[y / scale] & (16U >> (col % 6))) != 0;
+            }
+            assert(g_screen[top + y][x] == (lit ? UINT16_MAX : 0));
+        }
+    }
+}
+
+static void test_classic_pixels(void)
+{
+    const xiaotai_live_screen_config_t cfg = {
+        .width = W, .height = H, .strip_rows = ROWS, .strip = g_strip, .present = present_cb,
+    };
+    xiaotai_live_screen_t screen;
+    xiaotai_ui_snapshot_t snap = {.online = true, .binding.state = XIAOTAI_UI_BOUND};
+    bool painted;
+    assert(!xiaotai_live_screen_init(&screen, &cfg));
+    assert(!xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) && painted);
+    for (unsigned i = 0; i < 2; ++i) {
+        snap.online = i != 0;
+        assert(!xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) && painted);
+        const unsigned right = W - 2U - (snap.online ? 6U : 7U) * 6U;
+        for (unsigned y = 0; y < 13; ++y) {
+            for (unsigned x = 0; x < 3; ++x)
+                assert(!g_screen[y][x] && !g_screen[y][W - 1 - x]);
+            for (unsigned x = 3 + 11 * 6; x < right; ++x) assert(!g_screen[y][x]);
+        }
+        assert(g_screen[3][3] && g_screen[3][right + 1] && g_screen[3][W - 4]);
+    }
+    for (unsigned x = 0; x < W; ++x) assert(g_screen[13][x] == UINT16_MAX);
+    assert(!strcmp(screen.shown.lines[2].text, "--:--"));
+    assert(label_pixels(48) == 0xdd66ea2fU); /* 已绑定 */
+    snap.resident = true;
+    snap.time_synced = 1;
+    assert(!xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) && painted);
+    assert(!strcmp(screen.shown.lines[2].text, "13:37"));
+    assert(!strcmp(screen.shown.lines[3].text, "2026-12-30"));
+    assert_text_pixels(20, 34, "13:37", 2);
+    assert_text_pixels(38, 34, "2026-12-30", 1);
+    assert(label_pixels(48) == 0x8df102ffU); /* 待机 */
+    assert(!xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) && !painted);
+    ++minute;
+    assert(!xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) && painted);
+    --minute;
+    clock_error = true;
+    assert(!xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) && painted);
+    assert(!strcmp(screen.shown.lines[2].text, "--:--") && !screen.shown.lines[3].text[0]);
+    assert_text_pixels(20, 34, "--:--", 2);
+    assert_text_pixels(38, 34, "", 1);
+    clock_error = false;
+    snap.resident = false;
+#if PANEL_PHONE
+    snap.call.state = XIAOTAI_UI_CALL_TALKING;
+    assert(!xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) && painted);
+    assert(!strcmp(screen.shown.lines[0].text, "IN CALL"));
+    assert(label_pixels(26) == 0xa3b212a2U); /* 通话中 */
+    snap.call.state = XIAOTAI_UI_CALL_IDLE;
+#endif
+    snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+    snap.ai_phase = XIAOTAI_UI_AI_LISTENING;
+    assert(!xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) && painted);
+    assert(g_screen[52][50] && !g_screen[59][30]);
+    assert(label_pixels(24) == 0x51c81a64U); /* 请说话 */
+    snap.ai_phase = XIAOTAI_UI_AI_SPEAKING;
+    assert(!xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) && painted);
+    assert(!g_screen[52][50] && g_screen[59][30]);
+    assert(label_pixels(24) == 0x08601932U); /* 正在回答 */
+    snap.provisioning = XIAOTAI_UI_SETUP_WAITING;
+    strcpy(snap.setup_name, "Studio");
+    strcpy(snap.setup_address, "192.168.4.1");
+    assert(!xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) && painted);
+    assert(!screen.shown.ai_visible && !g_screen[59][30]);
+    assert(!strcmp(screen.shown.lines[1].text, "Studio") && !strcmp(screen.shown.lines[3].text, "192.168.4.1"));
+    assert(g_screen[53][33] && g_screen[59][32]);
+    assert(label_pixels(17) == 0x64fb2a0aU); /* 手机连接热点 */
+    snap.provisioning = XIAOTAI_UI_SETUP_REJECTED;
+    assert(!xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) && painted);
+    assert(!strcmp(screen.shown.lines[0].text, "CHECK WI-FI SETTINGS"));
+    assert(label_pixels(17) == 0x92d0337eU); /* 连接失败请重试 */
+
+    const xiaotai_product_policy_t spaced = {.branding.display_name = "A  B"};
+    fixture_policy = &spaced;
+    assert(!xiaotai_live_screen_draw_snapshot(&screen, &snap, &painted) && painted);
+    for (unsigned y = 0; y < 7; ++y)
+        for (unsigned x = 0; x < 5; ++x)
+            assert(!!g_screen[3 + y][21 + x] == !!(status_panel_font_glyph('B')[y] & (16U >> x)));
+    fixture_policy = &omitted;
+}
+
 int main(void)
 {
     test_start_notice();
+    test_classic_pixels();
     test_idle_main_double_click();
     test_ai_main_double_click();
     /* The remaining replays require the full product feature set. */
