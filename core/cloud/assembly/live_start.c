@@ -134,7 +134,8 @@ void cloud_refresh_diagnostics(void)
     };
     xiaotai_firmware_t fw = {0};
     xiaotai_firmware(&fw);
-    cloud_copy_bounded(diag.firmware_version, sizeof diag.firmware_version, fw.version);
+    cloud_copy_bounded(diag.firmware_version, sizeof diag.firmware_version,
+                       fw.version && *fw.version ? fw.version : "unknown");
     xiaotai_mem_stats_t stats = {0};
     xiaotai_mem_stats(XIAOTAI_MEM_INTERNAL, &stats);
     diag.internal_free_bytes = sat_u32(stats.free);
@@ -297,10 +298,13 @@ static void build_profile_fields(xiaotai_cloud_service_profile_fields *out)
         out->call.down_video = XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN;
     xiaotai_firmware_t fw = {0};
     xiaotai_firmware(&fw);
-    cloud_copy_bounded(out->version, sizeof(out->version), version_text_valid(fw.version) ? fw.version : "3.0.0-dev");
+    /* The profile requires three numeric components. The all-zero sentinel
+     * uses the dev suffix so the encoder omits the unknown build number. */
+    const bool has_version = version_text_valid(fw.version);
+    cloud_copy_bounded(out->version, sizeof(out->version), has_version ? fw.version : "0.0.0-dev");
 #ifdef XIAOTAI_LIVE_OTA_BUILD
     /* Use the same build as the OTA query, not the three-part version default. */
-    if (version_text_valid(fw.version)) out->build_number = XIAOTAI_LIVE_OTA_BUILD;
+    if (has_version) out->build_number = XIAOTAI_LIVE_OTA_BUILD;
 #endif
     cloud_copy_bounded(out->chip, sizeof(out->chip), (fw.chip && fw.chip[0]) ? fw.chip : "generic");
     cloud_copy_bounded(out->board, sizeof(out->board), XIAOTAI_PROFILE_MODEL);
