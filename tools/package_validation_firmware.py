@@ -362,7 +362,7 @@ def package_beken(root: Path, board: Board, output_dir: Path,
     if not version.startswith('1.'):
         if identity.get('board_id') != board.id or identity.get('ota_sha256') != sha256(ota_image):
             raise ValueError('BK OTA image does not match the finalized board and build')
-        cmake = (project_dir / 'ap/CMakeLists.txt').read_text()
+        cmake = (project_dir / 'ap/CMakeLists.txt').read_text(encoding="utf-8")
         model = re.search(r'(?m)^set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', cmake)
         if not model:
             raise ValueError('missing BK board model')
@@ -520,7 +520,7 @@ def package_candidates(root: Path, boards: list[Board], selected: list[Board],
             raise ValueError(f"firmware package location leaves the repository: {directory}")
 
     local.mkdir(exist_ok=True)
-    with (local / "firmware-packaging.lock").open("a") as lock:
+    with (local / "firmware-packaging.lock").open("a", encoding="utf-8") as lock:
         lock_exclusive(lock)
         with tempfile.TemporaryDirectory(prefix="firmware-packaging-", dir=local) as temp:
             staging = Path(temp)
@@ -553,23 +553,30 @@ def package_candidates(root: Path, boards: list[Board], selected: list[Board],
             delivery.mkdir(parents=True, exist_ok=True)
             for staged in candidates:
                 current = delivery / staged.name
-                archive = None
-                if current.exists():
-                    history.mkdir(exist_ok=True)
-                    archive = Path(tempfile.mkdtemp(prefix=f"{staged.name}-", dir=history))
-                    try:
-                        current.rename(archive)
-                    except OSError:
-                        archive.rmdir()
-                        raise
-                try:
+                if not current.exists():
                     staged.rename(current)
-                except OSError:
-                    if archive is not None:
-                        archive.rename(current)
-                    raise
-                if archive is not None:
-                    print(f"Previous firmware delivery archived: {archive}", file=sys.stderr)
+                    continue
+
+                history.mkdir(exist_ok=True)
+                backup_root = Path(tempfile.mkdtemp(prefix=f"{staged.name}-", dir=local))
+                backup = backup_root / "backup"
+                archive = history / backup_root.name
+                try:
+                    # Windows requires a nonexistent rename target, even for directories.
+                    current.rename(backup)
+                    previous = backup
+                    try:
+                        backup.rename(archive)
+                        previous = archive
+                        staged.rename(current)
+                    except OSError:
+                        previous.rename(current)
+                        raise
+                finally:
+                    # Never delete the old delivery if rollback itself failed.
+                    if not backup.exists():
+                        backup_root.rmdir()
+                print(f"Previous firmware delivery archived: {archive}", file=sys.stderr)
             return [delivery / artifact.relative_to(staging) for artifact in artifacts]
 
 

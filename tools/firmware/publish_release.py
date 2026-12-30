@@ -21,7 +21,7 @@ GITHUB_REPO = f"github.com/{REPO}"
 
 
 def run(root, *args):
-    return subprocess.check_output(args, cwd=root, text=True).strip()
+    return subprocess.check_output(args, cwd=root, encoding="utf-8").strip()
 
 
 def api(root, path, *args):
@@ -109,7 +109,8 @@ def download(root, image):
 
 
 def pages_at(root, ref):
-    return tuple(subprocess.check_output(["git", "show", f"{ref}:{path}"], cwd=root, text=True)
+    return tuple(subprocess.check_output(["git", "show", f"{ref}:{path}"],
+                                         cwd=root, encoding="utf-8")
                  for path in INDEX_PATHS)
 
 
@@ -196,7 +197,7 @@ def sync_pr(root, main, release, boards, *, stage_only=False, retry_push=True):
 def create_pr(root, branch, title, body):
     return subprocess.check_output(
         ["gh", "pr", "create", "--repo", GITHUB_REPO, "--base", "main", "--head", branch,
-         "--title", title, "--body-file", "-"], cwd=root, text=True, input=body
+         "--title", title, "--body-file", "-"], cwd=root, encoding="utf-8", input=body
     ).strip()
 
 

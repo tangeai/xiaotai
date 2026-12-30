@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 import sys
@@ -19,6 +21,57 @@ import github_guardrails as gates  # noqa: E402
 REPO = Path(__file__).resolve().parents[2]
 BK_LIBRARY = "platforms/beken/third_party/tirtc/lib/libTiRTC.a"
 SOURCES = "net/rtc/sources.json"
+
+
+def find_bash(platform):
+    if platform != "win32":
+        return "bash"
+
+    candidates = []
+    if os.environ.get("GIT_BASH"):
+        candidates.append(Path(os.environ["GIT_BASH"]))
+    git = shutil.which("git")
+    roots = [Path(git).parent.parent] if git else []
+    for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        if os.environ.get(key):
+            base = Path(os.environ[key])
+            roots.append(base / "Programs/Git" if key == "LOCALAPPDATA" else base / "Git")
+    for root in roots:
+        candidates.extend((root / "bin/bash.exe", root / "usr/bin/bash.exe"))
+    path_bash = shutil.which("bash")
+    if path_bash and Path(path_bash).parent.name.lower() == "bin":
+        candidates.append(Path(path_bash))
+    for candidate in candidates:
+        if candidate.parent.name.lower() != "system32" and candidate.is_file():
+            return str(candidate)
+    raise unittest.SkipTest("Git Bash unavailable on Windows, set GIT_BASH to its bash.exe")
+
+
+class BashTests(unittest.TestCase):
+    def test_windows_git_bash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git = root / "Git" / "cmd" / "git.exe"
+            bash = root / "Git" / "bin" / "bash.exe"
+            override = root / "custom" / "bash.exe"
+            wsl = root / "Windows" / "System32" / "bash.exe"
+            for exe in (git, bash, override, wsl):
+                exe.parent.mkdir(parents=True)
+                exe.touch()
+            with patch.dict(os.environ, {}, clear=True), patch.object(
+                shutil, "which", side_effect=lambda name: str(git if name == "git" else wsl)
+            ):
+                os.environ["GIT_BASH"] = str(override)
+                self.assertEqual(find_bash("win32"), str(override))
+                os.environ["GIT_BASH"] = str(wsl)
+                self.assertEqual(find_bash("win32"), str(bash))
+                bash.unlink()
+                with self.assertRaisesRegex(unittest.SkipTest, "Git Bash"):
+                    find_bash("win32")
+
+    def test_posix_uses_bash(self):
+        self.assertEqual(find_bash("linux"), "bash")
+        self.assertEqual(find_bash("darwin"), "bash")
 
 
 class ProtectedPathTests(unittest.TestCase):
@@ -291,7 +344,7 @@ class HistoryTests(unittest.TestCase):
         self.assertNotIn("legacy.c", result.stderr)
 
     def test_registered_library_cannot_be_replaced_then_restored(self):
-        manifest = json.loads((REPO / SOURCES).read_text())
+        manifest = json.loads((REPO / SOURCES).read_text(encoding="utf-8"))
         source = next(item for item in manifest["vendored"]
                       if item["origin_path"] == "platforms/beken/third_party/tirtc")
         real = (REPO / BK_LIBRARY).read_bytes()
@@ -451,25 +504,25 @@ class RepositoryGateTests(unittest.TestCase):
 
     def test_pr_runs_once_and_only_superseded_pr_runs_are_cancelled(self):
         workflows = REPO / ".github/workflows"
-        host = (workflows / "host-tests.yml").read_text()
+        host = (workflows / "host-tests.yml").read_text(encoding="utf-8")
         for event in ("push", "pull_request"):
             self.assertIn(f"  {event}:\n    branches: ['3.0']\n", host)
         # 许可工作流只监听 PR，github.ref 自带 PR 编号，不能扩展到主线推送。
-        license_checks = (workflows / "license-checks.yml").read_text()
+        license_checks = (workflows / "license-checks.yml").read_text(encoding="utf-8")
         self.assertIn("  pull_request:", license_checks)
         self.assertNotIn("  push:", license_checks)
         self.assertIn("group: license-checks-${{ github.workflow }}-${{ github.ref }}", license_checks)
         self.assertIn("cancel-in-progress: true", license_checks)
         for name in ("host-tests", "gates-3.0", "gates-shared", "protected-paths", "reject-main-pr"):
             with self.subTest(workflow=name):
-                text = (workflows / (name + ".yml")).read_text()
+                text = (workflows / (name + ".yml")).read_text(encoding="utf-8")
                 fallback = "github.run_id" if name in ("host-tests", "gates-3.0", "gates-shared") else "github.ref"
                 group = "group: ${{ github.workflow }}-${{ github.event.pull_request.number || " + fallback + " }}"
                 self.assertIn(group, text)
                 self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
 
     def test_hygiene_ci_checks_full_history_against_event_base(self):
-        text = (REPO / ".github/workflows/gates-shared.yml").read_text()
+        text = (REPO / ".github/workflows/gates-shared.yml").read_text(encoding="utf-8")
         job = text.split("  secrets:", 1)[1].split("  firmware-layout:", 1)[0]
         self.assertIn("fetch-depth: 0", job)
         self.assertIn("github.event.pull_request.base.sha", job)
@@ -502,13 +555,13 @@ class RepositoryGateTests(unittest.TestCase):
         self.assertIn("layer:", triage)
 
     def test_ledger_and_thread_gates(self):
-        gates = (REPO / ".github/workflows/gates-3.0.yml").read_text()
+        gates = (REPO / ".github/workflows/gates-3.0.yml").read_text(encoding="utf-8")
         metrics, boundaries = gates.split("  boundaries:", 1)
         self.assertIn("issues: read", metrics)
         self.assertIn("GH_TOKEN: ${{ github.token }}", metrics)
         self.assertIn("python3 tools/arch_metrics.py --check-orphan-issues", metrics)
         self.assertIn("python3 tools/diagnostics/thread_inventory.py", boundaries)
-        local = (REPO / "tools/check.sh").read_text()
+        local = (REPO / "tools/check.sh").read_text(encoding="utf-8")
         self.assertIn('python3 "$repo_dir/tools/diagnostics/thread_inventory.py"', local)
         self.assertNotIn("--check-orphan-issues", local)
 
@@ -524,8 +577,11 @@ class RepositoryGateTests(unittest.TestCase):
         self.assertIn("GH_REPO: ${{ github.repository }}", workflow)
         script = workflow.split("run: |\n", 1)[1]
         with tempfile.TemporaryDirectory() as tmp:
-            gh = Path(tmp) / "gh"
-            gh.write_text("""#!/bin/bash
+            bash = find_bash(sys.platform)
+            script_path = Path(tmp) / "triage.sh"
+            # A shell function keeps the workflow offline without executable file modes.
+            stub = """PATH=/usr/bin:/bin
+gh() (
 set -eu
 test "$GH_REPO" = owner/repo
 case "$*" in
@@ -533,16 +589,19 @@ case "$*" in
   "issue edit 42 --add-label needs-triage") echo added ;;
   *) exit 1 ;;
 esac
-""", encoding="utf-8")
-            gh.chmod(0o755)
+)
+"""
+            script_path.write_bytes((stub + script).encode("utf-8"))
             for labels, add in (("", True), ("bug", True), ("bug\nlayer:net", False),
                                 ("needs-triage", False), ("needs-triage-2", True),
                                 ("x-layer:net", True)):
                 with self.subTest(labels=labels):
-                    env = {"PATH": f"{tmp}:/usr/bin:/bin", "GH_REPO": "owner/repo",
+                    env = {"PATH": os.environ["PATH"], "GH_REPO": "owner/repo",
                            "ISSUE_NUMBER": "42", "LABELS": labels}
-                    result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp,
-                                            env=env, capture_output=True, text=True)
+                    if "SystemRoot" in os.environ:
+                        env["SystemRoot"] = os.environ["SystemRoot"]
+                    result = subprocess.run([bash, "-e", str(script_path)], cwd=tmp,
+                                            env=env, capture_output=True, encoding="utf-8")
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.splitlines().count("added"), int(add))
 
