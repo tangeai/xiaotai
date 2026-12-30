@@ -102,7 +102,7 @@ The first two ES7210 wire slots are MIC1 speech and MIC3 electrical speaker refe
 
 See the [audio review (Chinese)](../../../boards/m5stack/cores3-lite/OFFICIAL_AUDIO_REVIEW.md) for official-source checks, gain quantization, and evidence limits.
 
-If continuous conversation requires repetition or is hard to interrupt during playback, run `voice-diag 30` then `status` to capture playback, clipping, uplink, and I2S overflow in the same window. See [capture diagnostics (Chinese)](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md#cores3-持续对话采音观测).
+On 2.x firmware, if continuous conversation requires repetition or is hard to interrupt during playback, run `voice-diag 30` then `status` to capture playback, clipping, uplink, and I2S overflow in the same window. See [capture diagnostics (Chinese)](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md#cores3-持续对话采音观测).
 
 These commands read statistics without changing audio settings.
 
@@ -193,7 +193,7 @@ This board has hardware-use records. The current version is on [Downloads](../..
 See [Release records (Chinese)](FREEZE.md) for features/fixes and [Validation (Chinese)](../../../boards/m5stack/cores3-lite/VALIDATION.md) for build identity, scope, and historical logs.
 
 - Capture, AI interruption, and double-talk need ongoing testing. Unstable recognition of the short Chinese phrase “好的” and possible loss of initial speech remain unresolved.
-- This version does not offer experimental recording export to TF cards. For diagnostics, use `voice-diag` and `status`. The `face-animation` command is available only in 2.x firmware.
+- This version does not offer experimental recording export to TF cards. For serial diagnostics on 3.0, use `status`. Both `voice-diag` and `face-animation` are available only on 2.x firmware. Version 3.0 does not register the `AT+WAKE` handler required by `voice-diag`.
 - AEC and UI processing headroom during playback remains tight. Weak networks, repeated switching, and long runs need continued regression. See [Audio performance review (Chinese)](AUDIO_PERFORMANCE_REVIEW.md).
 - SD card, IMU, magnetometer, proximity sensor, and RTC are not integrated into XiaoTai features.
 

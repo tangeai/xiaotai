@@ -114,7 +114,7 @@ ES7210 前两线槽是 MIC1 人声和 MIC3 扬声器电气回采，板级整理�
 官方源码核对、驱动增益量化及当前证据边界见
 [音频核查](../../../boards/m5stack/cores3-lite/OFFICIAL_AUDIO_REVIEW.md)。
 
-持续对话需要重复或播放时难以打断时，可用 `voice-diag 30` 后接 `status`
+在 2.x 固件上，持续对话需要重复或播放时难以打断时，可用 `voice-diag 30` 后接 `status`
 采集同窗口播放、削顶、上行与 I2S 溢出观测，详见
 [采音诊断](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md#cores3-持续对话采音观测)。
 诊断命令只读取统计数据，不修改音频参数。
@@ -221,7 +221,7 @@ MIC3 回放参考不进入识别录音，阈值与实际声学表现仍待 M5 �
 [验证记录](../../../boards/m5stack/cores3-lite/VALIDATION.md)。
 
 - 收音、AI 打断和双讲效果仍需持续测试；短句“好的”识别不稳定、可能丢失句首的问题尚未修复。
-- 本版不提供录音导出到 TF 卡的实验功能。诊断可用 `voice-diag` 和 `status`；`face-animation` 仅适用于 2.x 固件。
+- 本版不提供录音导出到 TF 卡的实验功能。3.0 串口诊断请用 `status`。`voice-diag` 和 `face-animation` 仅适用于 2.x 固件；3.0 尚未注册 `voice-diag` 所需的 `AT+WAKE` 处理器。
 - 播放期间的 AEC 与 UI 实时处理余量仍偏紧；弱网、反复切换和长时间运行需持续回归。分析见[音频性能排查](AUDIO_PERFORMANCE_REVIEW.md)。
 - SD 卡、IMU、磁力计、接近传感器和 RTC 尚未接入小钛产品功能。
 
