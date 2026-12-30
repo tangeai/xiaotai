@@ -31,6 +31,7 @@
 #include "xiaotai/ui_surface.h"
 
 #ifdef __cplusplus
+#include <type_traits>
 #define CHECK(expr) static_assert((expr), #expr)
 #define ZERO {}
 #else
@@ -224,6 +225,13 @@ FIELD(rtc_backend_ops, subscribe_audio, 48, 96);
 FIELD(rtc_backend_ops, subscribe_video, 52, 104);
 FIELD(rtc_backend_ops, reject_service, 56, 112);
 TAIL(rtc_backend_ops, 60, 120);
+FIELD(rtc_backend_v1_1, base, 0, 0);
+FIELD(rtc_backend_v1_1, service_request, 68, 128);
+CHECK(sizeof(xiaotai_rtc_backend_v1_1_t) == ABI(72, 136));
+#ifdef __cplusplus
+CHECK(std::is_standard_layout_v<xiaotai_rtc_backend_ops_t>);
+CHECK(std::is_standard_layout_v<xiaotai_rtc_backend_v1_1_t>);
+#endif
 
 /* Discovery owns the version and byte count for each chip table, including
  * stream prefixes shared by camera, codec, display and PCM. */

@@ -158,6 +158,70 @@ static void answer(fake_t *f, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason)
 
 /* ------------------------------------------------------------ cases */
 
+static void received(void *ctx, xiaotai_err_t result, int detail, const char *response)
+{
+    if (*(unsigned *)ctx == 0)
+        CHECK(result == XIAOTAI_OK && detail == 0 && response && !strcmp(response, "{}"));
+    else
+        CHECK(result == XIAOTAI_ERR_INVALID_RESPONSE && detail == 403 && !response);
+    ++*(unsigned *)ctx;
+}
+
+static xiaotai_err_t fake_request(void *self, const char *path, const char *json_body, const char *token,
+                                  xiaotai_rtc_service_callback_t callback, void *ctx, int *detail)
+{
+    CHECK(self && path && callback && ctx && detail);
+    *detail = 0;
+    if (!strcmp(path, "/test")) {
+        CHECK(json_body && !strcmp(json_body, "{}") && !token);
+        callback(ctx, XIAOTAI_OK, 0, "{}");
+    } else {
+        CHECK(!strcmp(path, "/read") && !json_body && token && !strcmp(token, "client"));
+        callback(ctx, XIAOTAI_ERR_INVALID_RESPONSE, 403, NULL);
+    }
+    return XIAOTAI_OK;
+}
+
+static void service_extension_is_optional(void)
+{
+    CHECK(!xiaotai_rtc_service_request_op(NULL));
+    CHECK(!xiaotai_rtc_service_request_op(&FAKE_OPS));
+    xiaotai_rtc_backend_ops_t legacy = FAKE_OPS;
+    legacy.ops_version = (xiaotai_ops_version_t){1, 1, sizeof legacy};
+    CHECK(!xiaotai_rtc_service_request_op(&legacy));
+
+    xiaotai_rtc_backend_v1_1_t extended = {.base = FAKE_OPS};
+    extended.base.ops_version = (xiaotai_ops_version_t){1, 1, sizeof extended};
+    CHECK(!xiaotai_rtc_service_request_op(&extended.base));
+    extended.service_request = fake_request;
+    const xiaotai_rtc_backend_t backend = {.ops = &extended.base, .self = &extended};
+    CHECK(xiaotai_rtc_backend_valid(&backend));
+    xiaotai_rtc_service_request_t request = xiaotai_rtc_service_request_op(&extended.base);
+    CHECK(request == fake_request);
+    unsigned calls = 0;
+    int detail = -1;
+    CHECK(request && request(&extended, "/test", "{}", NULL, received, &calls, &detail) == XIAOTAI_OK);
+    CHECK(calls == 1 && detail == 0);
+
+    struct {
+        xiaotai_rtc_backend_v1_1_t v1_1;
+        unsigned extra;
+    } v1_2 = {.v1_1 = extended};
+    v1_2.v1_1.base.ops_version = (xiaotai_ops_version_t){1, 2, sizeof v1_2};
+    request = xiaotai_rtc_service_request_op(&v1_2.v1_1.base);
+    detail = -1;
+    CHECK(request && request(&v1_2, "/read", NULL, "client", received, &calls, &detail) == XIAOTAI_OK);
+    CHECK(calls == 2 && detail == 0);
+
+    extended.base.ops_version.struct_size = sizeof extended - 1;
+    CHECK(!xiaotai_rtc_service_request_op(&extended.base));
+    extended.base.ops_version.struct_size = sizeof extended;
+    extended.base.ops_version.minor = 0;
+    CHECK(!xiaotai_rtc_service_request_op(&extended.base));
+    extended.base.ops_version = (xiaotai_ops_version_t){2, 1, sizeof extended};
+    CHECK(!xiaotai_rtc_service_request_op(&extended.base));
+}
+
 static void contract_is_checked(void)
 {
     xiaotai_rtc_session_t s;
@@ -404,6 +468,7 @@ static void wrong_states_and_failures(void)
 
 int main(void)
 {
+    service_extension_is_optional();
     contract_is_checked();
     whole_call();
     refused_and_failed_dials();
