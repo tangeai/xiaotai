@@ -502,11 +502,34 @@ class RepositoryGateTests(unittest.TestCase):
         config = (root / "config.yml").read_text(encoding="utf-8")
         self.assertIn("blank_issues_enabled: true", config)
 
+    def test_core_workflow_branches_and_diff_bases(self):
+        workflows = REPO / ".github/workflows"
+        current = "['3.0', '3.1']"
+        shared = "['3.0', '3.1', '2.1']"
+        for name, pr, push in (
+            ("gates-3.0", current, current),
+            ("gates-shared", shared, current),
+            ("host-tests", current, current),
+            ("firmware-build-3.0", current, None),
+            ("license-checks", shared, None),
+            ("protected-paths", current, None),
+            ("rv1106-terminal", current, current),
+        ):
+            with self.subTest(workflow=name):
+                text = (workflows / f"{name}.yml").read_text(encoding="utf-8")
+                self.assertIn(f"  pull_request:\n    branches: {pr}\n", text)
+                if push:
+                    self.assertIn(f"  push:\n    branches: {push}\n", text)
+                else:
+                    self.assertNotIn("  push:", text)
+                self.assertNotIn("origin/3.0", text)
+        gates = (workflows / "gates-3.0.yml").read_text(encoding="utf-8")
+        self.assertIn("github.event.pull_request.base.sha || github.event.before", gates)
+        self.assertIn("github.base_ref || (github.ref == 'refs/heads/3.1' && '3.1' || '3.0')", gates)
+        self.assertIn('BASE="origin/$BASE_REF"', gates)
+
     def test_pr_runs_once_and_only_superseded_pr_runs_are_cancelled(self):
         workflows = REPO / ".github/workflows"
-        host = (workflows / "host-tests.yml").read_text(encoding="utf-8")
-        for event in ("push", "pull_request"):
-            self.assertIn(f"  {event}:\n    branches: ['3.0']\n", host)
         # 许可工作流只监听 PR，github.ref 自带 PR 编号，不能扩展到主线推送。
         license_checks = (workflows / "license-checks.yml").read_text(encoding="utf-8")
         self.assertIn("  pull_request:", license_checks)
@@ -533,11 +556,11 @@ class RepositoryGateTests(unittest.TestCase):
         gates_yml = (REPO / ".github" / "workflows" / "gates-3.0.yml").read_text(encoding="utf-8")
         for job in ("boundaries:", "validate:", "coverage:", "contract:"):
             self.assertIn(job, gates_yml)
-        self.assertIn("branches: [3.0]", gates_yml)
+        self.assertIn("branches: ['3.0', '3.1']", gates_yml)
         shared = (REPO / ".github" / "workflows" / "gates-shared.yml").read_text(encoding="utf-8")
         for job in ("secrets:", "firmware-layout:"):
             self.assertIn(job, shared)
-        self.assertIn("branches: [3.0, 2.1]", shared)
+        self.assertIn("branches: ['3.0', '3.1', '2.1']", shared)
         host = (REPO / ".github" / "workflows" / "host-tests.yml").read_text(encoding="utf-8")
         self.assertIn("bash tools/check.sh", host)
         self.assertIn("port-common-3-0:", host)

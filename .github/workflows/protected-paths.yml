@@ -2,7 +2,7 @@ name: Protected paths
 
 on:
   pull_request:
-    branches: [3.0]
+    branches: ['3.0', '3.1']
 
 permissions:
   contents: read
