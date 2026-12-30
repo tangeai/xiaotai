@@ -12,6 +12,9 @@
 #endif
 
 static live_view_model_t s_view;
+#if XIAOTAI_FEATURE_AI_TALK
+static atomic_uint s_contended_starts;
+#endif
 
 static xiaotai_err_t lock_revision(uint64_t revision, const void *out)
 {
@@ -36,6 +39,9 @@ const xiaotai_ui_snapshot_t *live_snap_locked(void)
 
 void live_view_reset_locked(void)
 {
+#if XIAOTAI_FEATURE_AI_TALK
+    atomic_store(&s_contended_starts, 0U);
+#endif
     xiaotai_live_wipe(&s_view, sizeof s_view);
 }
 
@@ -217,8 +223,46 @@ void live_publish_locked(void)
     advance_revision_locked();
 }
 
+/* A failed try-lock cannot wait for the owner or depend on queue capacity.
+ * Fold all such attempts into the next read or start transition in O(1). */
+#if XIAOTAI_FEATURE_AI_TALK
+void live_view_ai_start_contended(void)
+{
+    atomic_fetch_add(&s_contended_starts, 1U);
+}
+#endif
+
+static void flush_contended_starts_locked(void)
+{
+#if XIAOTAI_FEATURE_AI_TALK
+    const unsigned count = atomic_exchange(&s_contended_starts, 0U);
+    if (!count) return;
+    const uint64_t last = (uint64_t)s_view.snap.ai_start_error_seq + count;
+    s_view.snap.ai_start_error_seq = (uint8_t)(1U + (last - 1U) % UINT8_MAX);
+    /* Each repeated failure clears its predecessor before publishing. */
+    s_view.snap.revision += 2ULL * (count - 1U);
+    if (s_view.snap.ai_start_error) advance_revision_locked();
+    s_view.snap.ai_start_error = XIAOTAI_UI_AI_START_ERROR_RESOURCE;
+    advance_revision_locked();
+#endif
+}
+
+/* The last failure outlives the session. Zero is reserved for the initial sequence. */
+void live_view_ai_start_error_locked(xiaotai_ui_ai_start_error_t reason)
+{
+    flush_contended_starts_locked();
+    if (reason == XIAOTAI_UI_AI_START_ERROR_NONE && !s_view.snap.ai_start_error) return;
+    s_view.snap.ai_start_error = (uint8_t)reason;
+    if (reason != XIAOTAI_UI_AI_START_ERROR_NONE && !++s_view.snap.ai_start_error_seq)
+        s_view.snap.ai_start_error_seq = 1;
+    advance_revision_locked();
+}
+
 void live_view_init_locked(void)
 {
+#if XIAOTAI_FEATURE_AI_TALK
+    atomic_store(&s_contended_starts, 0U);
+#endif
     s_view.reg_boot_us = xiaotai_time_us();
     s_view.snap.version = XIAOTAI_UI_CONTRACT_VERSION;
     s_view.snap.size = sizeof(s_view.snap);
@@ -286,6 +330,7 @@ void live_view_output_locked(xiaotai_media_status_t status, unsigned volume, boo
 
 void live_view_build_locked(xiaotai_ui_snapshot_t *copy)
 {
+    flush_contended_starts_locked();
     *copy = s_view.snap;
     const int64_t now_us = xiaotai_time_us();
     if (copy->call.state == XIAOTAI_UI_CALL_TALKING && g_live.call.talk_start_us > 0 && now_us >= g_live.call.talk_start_us) {

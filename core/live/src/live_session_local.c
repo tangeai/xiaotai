@@ -77,13 +77,15 @@ static void opening_progress(live_opening_t *o, const xiaotai_live_media_ops_t *
     }
 }
 
-static bool opening_step(live_opening_t *o, const xiaotai_live_media_ops_t *media,
-                         live_open_event_t event, uint32_t limit_ms, uint32_t tail_ms)
+static xiaotai_media_status_t opening_step(live_opening_t *o, const xiaotai_live_media_ops_t *media,
+                                           live_open_event_t event, uint32_t limit_ms, uint32_t tail_ms,
+                                           xiaotai_err_t *timer_error)
 {
     if (event == OPEN_ACCEPT) {
         /* Fence before starting the pump, through the installed transport-aware control. */
-        if (!media->set_inputs || !media->progress ||
-            media->set_inputs(o->rtc, true, XIAOTAI_MEDIA_CAMERA_OFF)) return false;
+        if (!media->set_inputs || !media->progress) return XIAOTAI_MEDIA_UNSUPPORTED;
+        const xiaotai_media_status_t status = media->set_inputs(o->rtc, true, XIAOTAI_MEDIA_CAMERA_OFF);
+        if (status) return status;
         o->limit_us = xiaotai_time_us() + 1000LL * limit_ms;
     }
     if (event == OPEN_BEGIN) o->phase = OPEN_WAIT_END;
@@ -95,9 +97,10 @@ static bool opening_step(live_opening_t *o, const xiaotai_live_media_ops_t *medi
     if (event == OPEN_CUT || now >= o->limit_us || (o->phase == OPEN_TAIL && now >= o->tail_us)) {
         /* BUSY/IO can retain silence. Retire this session instead of
          * acknowledging a gate transition that never completed. */
-        if (media->set_inputs(o->rtc, false, XIAOTAI_MEDIA_CAMERA_OFF)) return false;
+        const xiaotai_media_status_t status = media->set_inputs(o->rtc, false, XIAOTAI_MEDIA_CAMERA_OFF);
+        if (status) return status;
         o->phase = OPEN_RELEASED;
-        return true;
+        return XIAOTAI_MEDIA_OK;
     }
     int64_t next = o->limit_us;
     /* Observe late admission at each 20 ms audio period and always
@@ -105,8 +108,9 @@ static bool opening_step(live_opening_t *o, const xiaotai_live_media_ops_t *medi
     if (o->phase != OPEN_WAIT_END && next - now > 20000) next = now + 20000;
     if (o->phase == OPEN_TAIL && o->tail_us < next) next = o->tail_us;
     o->token = xiaotai_generation_next();
-    return !xiaotai_timer_start((uint32_t)((next - now + 999) / 1000), opening_wake,
-                                (void *)(uintptr_t)o->token, &o->timer);
+    *timer_error = xiaotai_timer_start((uint32_t)((next - now + 999) / 1000), opening_wake,
+                                       (void *)(uintptr_t)o->token, &o->timer);
+    return XIAOTAI_MEDIA_OK;
 }
 
 bool live_opening_owner(uint64_t rtc, live_open_event_t event)
@@ -133,14 +137,20 @@ bool live_opening_owner(uint64_t rtc, live_open_event_t event)
     const xiaotai_live_media_ops_t media = *live_media_ops();
     live_lock_release();
 
-    const bool ok = opening_step(&o, &media, event, limit, tail);
+    xiaotai_err_t timer_error = XIAOTAI_OK;
+    const xiaotai_media_status_t status = opening_step(&o, &media, event, limit, tail, &timer_error);
+    const bool ok = !status && !timer_error;
     live_lock_acquire();
     const bool current = opening_current_locked(&o);
     if (current && ok) g_live_variant.opening = o;
     else if (o.timer) xiaotai_timer_cancel(o.timer);
     live_lock_release();
-    if (current && !ok)
-        live_sess_fail_ai_session_owner(o.biz, rtc, "opening_gate", XIAOTAI_FAIL, true);
+    /* opening_gate logs the raw media status (not a port error). Its UI
+     * reason comes from the media domain. opening_timer uses xiaotai_err_t. */
+    if (current && status)
+        live_sess_fail_ai_session_owner(o.biz, rtc, "opening_gate", (int)status, true, live_sess_ai_media_error(status));
+    else if (current && timer_error)
+        live_sess_fail_ai_session_owner(o.biz, rtc, "opening_timer", timer_error, true, XIAOTAI_UI_AI_START_ERROR_OTHER);
     return current && ok;
 }
 #endif

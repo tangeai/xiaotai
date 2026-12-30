@@ -438,6 +438,9 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
                 g_live.fg_lease = pfg.lease;
                 g_live.fg_lease.granted = true;
                 g_live.fg_lease_draining_rtc_gen = 0U;
+            } else if (pfg.kind == LIVE_PENDING_FG_AI && !g_live.ai.io_stopping) {
+                live_view_ai_start_error_locked(XIAOTAI_UI_AI_START_ERROR_RESOURCE);
+                live_publish_locked();
             }
             live_lock_release();
             if (!usable || sys_busy) {
@@ -522,6 +525,11 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
 
         live_lock_acquire();
         if (g_live.pending_fg.lease.active && lease_key_eq(g_live.pending_fg.lease.key, ev.key)) {
+            /* Local cancellation already detached the pending key. A matching
+             * cancellation here is an external denial of the reservation. */
+            if (g_live.pending_fg.kind == LIVE_PENDING_FG_AI)
+                live_view_ai_start_error_locked(timed_out ? XIAOTAI_UI_AI_START_ERROR_TIMEOUT
+                                                       : XIAOTAI_UI_AI_START_ERROR_RESOURCE);
             xiaotai_live_wipe(&g_live.pending_fg, sizeof g_live.pending_fg);
             live_view_count_last_failures_locked();
             live_publish_locked();

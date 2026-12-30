@@ -89,6 +89,8 @@ void live_view_count_busy_rejects_locked(void);
 void live_view_set_ai_elapsed_s_locked(uint32_t value);
 void live_view_set_ai_generation_locked(uint64_t value);
 void live_view_set_ai_state_locked(uint8_t value);
+void live_view_ai_start_error_locked(xiaotai_ui_ai_start_error_t reason);
+void live_view_ai_start_contended(void);
 void live_view_set_ai_level_locked(uint8_t value);
 void live_view_set_ai_phase_locked(uint8_t value);
 void live_view_set_ai_speaker_locked(uint8_t value);

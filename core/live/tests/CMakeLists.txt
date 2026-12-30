@@ -3,6 +3,14 @@ add_library(live_start_fixture STATIC live_start_fixture.c)
 target_include_directories(live_start_fixture PUBLIC . PRIVATE ../src)
 target_link_libraries(live_start_fixture PUBLIC xiaotai_desk)
 
+xiaotai_host_test(live_ai_start_error SOURCES ai_start_error_test.c
+    INCLUDE ../src LINK xiaotai_desk xiaotai_hal TIMEOUT 30)
+if(TEST live_ai_start_error)
+    target_link_options(live_ai_start_error PRIVATE LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_lease_request
+        LINKER:--wrap=xiaotai_mutex_lock LINKER:--wrap=xiaotai_cloud_ai_read)
+    set_tests_properties(live_ai_start_error PROPERTIES LABELS live)
+endif()
+
 xiaotai_host_test(desk_ota_transfer SOURCES live_ota_transfer_test.c ../src/live_ota_transfer.c
     INCLUDE ../src INCLUDE_ONLY xiaotai_framework xiaotai_api xiaotai_port TIMEOUT 30)
 if(TEST desk_ota_transfer)
