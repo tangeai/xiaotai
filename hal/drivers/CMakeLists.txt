@@ -41,6 +41,7 @@ if(XIAOTAI_HOST_TESTS)
                       INCLUDE_ONLY xiaotai_port LINK pthread)
     xiaotai_host_test(hal_axp2101 SOURCES axp2101/tests/contract.c axp2101/axp2101.c LINK xiaotai_port)
     xiaotai_host_test(hal_rx8025t SOURCES rx8025t/tests/contract.c rx8025t/rx8025t.c LINK xiaotai_port)
+    xiaotai_host_test(hal_qmi8658 SOURCES qmi8658/tests/contract.c qmi8658/qmi8658.c LINK xiaotai_port)
     xiaotai_host_test(hal_ft6336 SOURCES ft6336/tests/contract.c ft6336/ft6336.c
                       pca9557/pca9557.c LINK xiaotai_port)
     xiaotai_host_test(hal_st7789 SOURCES st7789/tests/contract.c st7789/st7789.c

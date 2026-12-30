@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "qmi8658": {
+      "role": "imu",
+      "models": ["QMI8658", "QMI8658A"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address", "accel", "gyro", "odr"],
+      "optional_parameters": ["check_revision", "expected_revision", "fast_boot_a"],
+      "capabilities": ["accelerometer", "gyroscope", "temperature"],
+      "sdk_components": [],
+      "targets": ["host"]
+    }
+  }
+}
