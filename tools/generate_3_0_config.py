@@ -174,7 +174,7 @@ def relative(root: Path, path: Path) -> str:
 
 
 def registered_platform(target: Any) -> str | None:
-    """芯片已属哪个登记平台（boards/ 的 esp-idf、beken、linux）；不属任何一个时为 None。"""
+    """芯片已属哪个登记平台（boards/ 的实板平台）；不属任何一个时为 None。"""
     for platform, targets in board_registry.PLATFORM_TARGETS.items():
         if target in targets:
             return platform
@@ -584,6 +584,8 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         flags["color"] = board["peripherals"].get("display", {}).get("kind") == "color-lcd"
     else:
         components = facts.shared_components()
+        if plugin is not None and plugin.product_components is not None:
+            components = plugin.product_components(product, components)
     values += tuple(("ENABLE_" + k.upper(), str(int(v))) for k, v in flags.items())
     if isolated:
         values += tuple(("BOARD_" + k.upper(), str(v if v is not None else -1))
@@ -749,7 +751,7 @@ def all_jobs(root: Path, *, check: bool):
     jobs = [(Path(b).parent.name, root / b, root / p, root / o) for b, p, o in TARGETS]
     if check:
         boards = board_registry.load_boards(root)
-        jobs.extend((b.id, b.manifest_path, root / COMPANION, None) for b in boards
+        jobs.extend((b.id, b.manifest_path, root / board_registry.default_product(b), None) for b in boards
                     if b.data["schema_version"] == 2 and b.project_dir not in board_registry.LEGACY_PROJECTS.values())
     return jobs
 

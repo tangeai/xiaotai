@@ -1,4 +1,6 @@
 import ast
+import contextlib
+import io
 import subprocess
 from pathlib import Path
 import sys
@@ -68,6 +70,49 @@ class Python39ScriptTests(unittest.TestCase):
                                 for expr in ast.walk(value):
                                     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
                                         self.fail(f"eager union annotation at line {expr.lineno}")
+
+
+class DiagnosticSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.boards = packaging.load_boards(ROOT)
+        self.board = packaging.find_board(self.boards, "ace86s-baseboard-v3")
+
+    def test_explicit_byle_rejected_before_dispatch(self):
+        for flags in ([], ["--output", "unused"]):
+            argv = ["package_validation_firmware.py", "--board", self.board.id, *flags]
+            with self.subTest(flags=flags), contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(sys, "argv", argv))
+                dispatch = [stack.enter_context(mock.patch.object(packaging, name, return_value=[]))
+                            for name in ("package_boards", "package_candidates")]
+                err = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                with self.assertRaises(SystemExit) as error:
+                    packaging.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(self.board.id, err.getvalue())
+                self.assertIn("diagnostic", err.getvalue())
+                for handler in dispatch:
+                    handler.assert_not_called()
+
+    def test_helpers_reject_whole_selection_before_writes(self):
+        beken = packaging.find_board(self.boards, "lckfb-bk7258")
+        args = packaging.argparse.Namespace(variant=None, beken_build_profile="development",
+                                            verification_status="BUILD_VERIFIED_HIL_PENDING")
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            root = Path(folder)
+            forbidden = [stack.enter_context(mock.patch.object(obj, name, side_effect=AssertionError(name)))
+                         for obj, name in ((Path, "mkdir"), (tempfile, "TemporaryDirectory"),
+                                           (packaging, "package_beken"), (packaging, "package_board"),
+                                           (packaging, "package_generated"))]
+            for selected in ([self.board], [beken, self.board]):
+                destinations = [(board, root / board.id) for board in selected]
+                for helper, params in ((packaging.package_boards, (destinations,)),
+                                       (packaging.package_candidates, (self.boards, selected))):
+                    with self.subTest(helper=helper.__name__, count=len(selected)), \
+                            self.assertRaisesRegex(packaging.PackageSelectionError, self.board.id):
+                        helper(root, *params, args)
+            for operation in forbidden:
+                operation.assert_not_called()
+            self.assertEqual(list(root.iterdir()), [])
 
 
 class ValidationPackagingTests(unittest.TestCase):

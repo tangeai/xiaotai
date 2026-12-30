@@ -9,11 +9,17 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 
 APP = Path(__file__).resolve().parent
 ROOT = APP.parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import generate_3_0_config as gen  # noqa: E402
+
+BOARD = ROOT / "boards/byle/ace86s-baseboard-v3/board.json"
+PRODUCT = ROOT / gen.board_registry.BYLE_PRODUCT
 PIN = json.loads((ROOT / "third_party/byle-sdk.pin").read_text(encoding="utf-8"))
 SDK_LIBS = ("cpu", "system", "btctrler")
 SDK_UNITS = (
@@ -99,7 +105,7 @@ def link(sdk, tc, out):
     strict = ["-Wall", "-Wextra", "-Werror", *includes]
     dirs = (sdk / "build/include_dir.mk").read_text(encoding="utf-8").split()
     entry_flags = [arg for arg in vendor if arg not in ("-w", "-Wundef")]
-    entry_flags += [*config, *("-isystem" + d[2:] for d in dirs if d.startswith("-I")), *strict]
+    entry_flags += ["-I", out / "generated", *config, *("-isystem" + d[2:] for d in dirs if d.startswith("-I")), *strict]
     port_flags = ["-target", "pi32v2", "-mcpu=r3", "-integrated-as", "-std=gnu11", "-Oz", "-flto",
                   "-mllvm", "-pi32v2-large-program=true", "-DCONFIG_CPU_BR28", "-DCONFIG_UCOS_ENABLE",
                   '-DXIAOTAI_PORT_ATOMIC_HEADER="xiaotai_atomic_port.h"', *strict,
@@ -243,7 +249,9 @@ def inspect_elf(tools, out):
     return result
 
 
-def build(repo, tc, out):
+def build(repo, tc, out, *, board=BOARD, product=PRODUCT):
+    require(board.resolve() == BOARD.resolve(), "Expected the registered BR28 board")
+    require(os.getenv("XIAOTAI_BUILD_PROFILE") != "release", "Diagnostic link only")
     # Publish one complete directory. A link with a bad entry can still leave an ELF.
     out = Path(os.path.abspath(out))
     require(not os.path.lexists(out), f"Output already exists: {out}")
@@ -251,6 +259,11 @@ def build(repo, tc, out):
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         stage = Path(temp) / "artifacts"
         stage.mkdir()
+        try:
+            drift = gen.run(gen.ROOT, board, product, stage / "generated", False)
+        except gen.ConfigError as exc:
+            raise SystemExit(str(exc)) from None
+        require(not drift, "; ".join(drift))
         with tempfile.TemporaryDirectory(dir=temp) as scratch:
             sdk = Path(scratch)
             prepare(repo, sdk)
@@ -263,7 +276,11 @@ def build(repo, tc, out):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sdk", required=True, type=Path, help="local SDK Git repository")
+    parser.add_argument("--board", type=Path, default=BOARD)
+    parser.add_argument("--product", type=Path, default=PRODUCT)
+    parser.add_argument("--sdk", type=Path, default=os.getenv("BYLE_SDK_DIR"), help="local SDK Git repository")
     parser.add_argument("--out", required=True, type=Path, help="new output directory")
     args = parser.parse_args()
-    print(build(args.sdk, toolchain(), args.out))
+    if not args.sdk:
+        parser.error("Pass --sdk or set BYLE_SDK_DIR to the local SDK Git repository")
+    print(build(args.sdk, toolchain(), args.out, board=args.board, product=args.product))

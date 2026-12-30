@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
-"""Exercise the ACE86S draft without installing a build manifest."""
+"""Check the registered ACE86S board, its hardware evidence and native dispatch."""
 import copy
 from importlib.metadata import version
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 BOARD = ROOT / "boards/byle/ace86s-baseboard-v3"
-SAMPLE = BOARD / "board.sample.json"
+MANIFEST = BOARD / "board.json"
 
 
 def read(path):
@@ -22,9 +23,11 @@ def build(*args):
     return subprocess.run([sys.executable, "tools/build.py", *args], cwd=ROOT, capture_output=True)
 
 
-class Ace86sSample(unittest.TestCase):
+class Ace86sBoard(unittest.TestCase):
     def test_identity_and_sources(self):
-        board = read(SAMPLE)
+        board = read(MANIFEST)
+        # The isolated HAL tests still consume this fixture.
+        self.assertEqual(read(BOARD / "board.sample.json"), board)
         self.assertEqual(BOARD, ROOT / "boards" / board["vendor"] / board["id"])
         self.assertEqual(board["status"], "bring-up")
         self.assertEqual(board["keys"], [{"name": "boot", "role": "system", "software_readable": True, "as": "main"}])
@@ -60,12 +63,12 @@ class Ace86sSample(unittest.TestCase):
     def test_validate_only(self):
         schema_version = version("jsonschema")
         self.assertGreaterEqual(tuple(map(int, schema_version.split(".")[:2])), (4, 10))
-        board = read(SAMPLE)
+        board = read(MANIFEST)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / BOARD.relative_to(ROOT) / "board.json"
             path.parent.mkdir(parents=True)
-            path.write_bytes(SAMPLE.read_bytes())
-            for source in (SAMPLE, path):
+            path.write_bytes(MANIFEST.read_bytes())
+            for source in (MANIFEST, path):
                 result = build("--validate-only", str(source), "--json")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(json.loads(result.stdout), [])
@@ -87,16 +90,44 @@ class Ace86sSample(unittest.TestCase):
                     expected = "/target" if pointer == "/platform" else pointer
                     self.assertIn(("SCHEMA", expected), [(e["code"], e["path"]) for e in errors])
 
-        print(f"{self.id()} jsonschema {schema_version}, both sample paths and {len(cases)} negative cases")
+        print(f"{self.id()} jsonschema {schema_version}, both manifest paths and {len(cases)} negative cases")
 
-    def test_not_registered(self):
-        self.assertFalse((BOARD / "board.json").exists())
+    def test_diagnostic_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "no output"
+            for profile, flags, message in (("release", [], b"diagnostic"),
+                                            ("", ["--release"], b"diagnostic"),
+                                            ("", [], b"BYLE_SDK_DIR")):
+                env = dict(os.environ, XIAOTAI_BUILD_PROFILE=profile)
+                env.pop("BYLE_SDK_DIR", None)
+                env.pop("BYLE_PI32_DIR", None)
+                result = subprocess.run([sys.executable, "tools/build.py", "--board", BOARD.name,
+                                         "--out", out, *flags], cwd=ROOT, capture_output=True, env=env)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(out.exists())
+
+    def test_registered_and_dispatched(self):
         result = build("--list-boards")
         self.assertEqual(result.returncode, 0, result.stderr)
-        ids = {line.split()[0] for line in result.stdout.splitlines() if line.strip()}
-        self.assertTrue(ids)
-        self.assertNotIn(BOARD.name.encode(), ids)
-        print(f"{self.id()} checked {len(ids)} registered board IDs")
+        rows = [line.split() for line in result.stdout.splitlines() if line.strip()]
+        entry, = [row for row in rows if row[0] == BOARD.name.encode()]
+        self.assertEqual(entry[1:3], [b"byle", b"br28"])
+        self.assertIn(b"project=firmware/byle/app", entry)
+        for extra in ((), ("--product", "voice-companion")):
+            result = build("--board", BOARD.name, "--dry-run", *extra)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            command = result.stdout.replace(b"\\", b"/")
+            for token in (b"firmware/byle/app/link.py", b"products/voice-companion/product.json",
+                          b"boards/byle/ace86s-baseboard-v3/board.json"):
+                self.assertIn(token, command)
+            for token in (b"idf.py", b"beken", b"build_3_0.py", b"flash.fw"):
+                self.assertNotIn(token, command)
+        for extra in (("--variant", "other"), ("--product", "companion"),
+                      ("--factory-updater", "image"), ("--tirtc-dir", "sdk")):
+            result = build("--board", BOARD.name, "--dry-run", *extra)
+            self.assertEqual(result.returncode, 2, extra)
+            self.assertNotIn(b"command:", result.stdout)
 
 
 if __name__ == "__main__":

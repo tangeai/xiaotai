@@ -456,11 +456,27 @@ class PackageSelectionError(ValueError):
     """Reject incomplete selections before creating any delivery or staging files."""
 
 
+IMAGE_PLATFORMS = {"esp-idf", "beken"}
+
+
+def require_image_target(board: Board) -> None:
+    platform = board.data["platform"]
+    if platform == "linux":
+        raise PackageSelectionError(f"{board.id}: package the Linux application with tools/build_linux.py --package")
+    if platform == "byle":
+        raise PackageSelectionError(f"{board.id}: Byle supports diagnostic linking only, no firmware image")
+    if platform not in IMAGE_PLATFORMS:
+        raise PackageSelectionError(f"{board.id}: unsupported firmware image platform {platform}")
+
+
 def generated_esp(board: Board) -> bool:
     return board.data["platform"] == "esp-idf" and board.data.get("schema_version") == 2
 
 
 def esp_build_dir(selected: list[Board], args: argparse.Namespace) -> Path | None:
+    # Both direct export and candidate staging must validate the entire selection before writing.
+    for board in selected:
+        require_image_target(board)
     build_dir = getattr(args, "build_dir", None)
     generated = any(map(generated_esp, selected))
     if generated and (len(selected) != 1 or build_dir is None):
@@ -475,8 +491,6 @@ def package_boards(root: Path, destinations: list[tuple[Board, Path]],
     artifacts = []
     build_dir = esp_build_dir([board for board, _ in destinations], args)
     for board, output_dir in destinations:
-        if board.data["platform"] == "linux":
-            raise ValueError(f"{board.id}: package the Linux application with tools/build_linux.py --package")
         if build_dir is not None:
             package = package_generated(root, board, root / (args.product or COMPANION),
                                         args.variant or board.default_variant(), build_dir, output_dir,
@@ -488,7 +502,7 @@ def package_boards(root: Path, destinations: list[tuple[Board, Path]],
             package = package_board(root, board.project_path(root), output_dir, board.id,
                                     verification_status=args.verification_status)
             artifacts.extend((package, merge_package(package)))
-        else:
+        elif board.data["platform"] == "beken":
             kwargs: dict[str, object] = {"variant": args.variant}
             if getattr(args, "product", None) is not None:
                 kwargs["product"] = args.product
@@ -588,7 +602,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--board",
-        help="package one firmware image or all image targets (Linux application bundles are separate)",
+        help="package one supported ESP-IDF or Beken image target, or all image targets",
     )
     parser.add_argument(
         '--variant', help='package one explicit board variant; defaults to its manifest default',
@@ -625,11 +639,13 @@ def main() -> int:
     boards = load_boards(root)
     if args.board:
         target = find_board(boards, args.board)
-        if target.data["platform"] == "linux":
-            parser.error(f"{target.id}: package the Linux application with tools/build_linux.py --package")
+        try:
+            require_image_target(target)
+        except PackageSelectionError as exc:
+            parser.error(str(exc))
         selected = [target]
     else:
-        selected = [board for board in boards if board.data["platform"] != "linux"]
+        selected = [board for board in boards if board.data["platform"] in IMAGE_PLATFORMS]
     try:
         if args.output:
             output = (root / args.output).resolve()

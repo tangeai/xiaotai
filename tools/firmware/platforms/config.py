@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Callable
 
 from .. import board_registry
-from . import beken, esp_idf_config, linux
+from . import beken, byle, esp_idf_config, linux
 from ._common import PlatformConfig
 
 
@@ -24,6 +24,7 @@ class ConfigPlugin:
     shared_components: Callable[[set[str], bool], tuple[str, ...]] | None = None
     standalone_requires: Callable[[set[str]], set[str]] | None = None
     preferred_stack: str | None = None
+    product_components: Callable[[dict, list[str]], list[str]] | None = None
 
     def supports_external(self, board):
         return not self.pin_wiring or "wiring" in board
@@ -37,5 +38,6 @@ CONFIG_PLUGINS = {
         standalone_requires=esp_idf_config.standalone_requires, preferred_stack="esp-hosted",
     ),
     "beken": ConfigPlugin(beken.render_config, pin_wiring=False, check_project=False, preferred_stack="esp-hosted"),
+    "byle": ConfigPlugin(byle.render_config, pin_wiring=False, product_components=byle.product_components),
     "linux": ConfigPlugin(linux.render_config, pin_wiring=False, preferred_stack="esp-hosted"),
 }

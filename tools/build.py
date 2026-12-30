@@ -74,7 +74,7 @@ def parse_args() -> argparse.Namespace:
     action.add_argument("--board", metavar="ID", help="build one registered board")
     action.add_argument("--all", action="store_true", help="build every registered board")
     parser.add_argument("--product", type=Path, help="schema 2 shared-app product ID or products/<id>/product.json")
-    parser.add_argument("--out", type=Path, help="output directory for schema 2 ESP-IDF shared-app builds")
+    parser.add_argument("--out", type=Path, help="output directory for ESP-IDF shared apps or a new Byle diagnostic link")
     parser.add_argument(
         "--factory-updater",
         type=Path,
@@ -325,8 +325,9 @@ def main() -> int:
             print(f"validated {len(boards)} board manifests")
             return 0
 
-        # An optional Linux SDK must not prevent existing firmware builds.
-        selected = (sorted(boards, key=lambda b: b.data["platform"] == "linux")
+        # Keep firmware order stable and defer targets that need optional local SDKs.
+        deferred = {"byle": 1, "linux": 2}
+        selected = (sorted(boards, key=lambda b: deferred.get(b.data["platform"], 0))
                     if args.all else [find_board(boards, args.board)])
         if args.all and args.variant:
             raise ManifestError("--variant can only be used with --board")
@@ -337,6 +338,12 @@ def main() -> int:
         effective_release = args.release or os.environ.get("XIAOTAI_BUILD_PROFILE") == "release"
         for index, board in enumerate(selected):
             linux = board.data["platform"] == "linux"
+            byle = board.data["platform"] == "byle"
+            if byle and effective_release:
+                if args.all:
+                    print(f"Skipping {board.id}: Byle supports diagnostic links only.")
+                    continue
+                raise ManifestError("Byle supports diagnostic links only")
             if linux and effective_release and args.all:
                 print(f"Skipping {board.id}: Linux application builds are local only.")
                 continue
@@ -348,6 +355,10 @@ def main() -> int:
             factory_updater = getattr(args, "factory_updater", None)
             cli_tirtc = getattr(args, "tirtc_dir", None)
             resolved_product = None
+            if byle:
+                if cli_tirtc is not None:
+                    raise ManifestError("--tirtc-dir requires a schema 2 ESP-IDF board")
+                override = override or board_registry.default_product(board)
             if override is not None:
                 import generate_3_0_config as gen
 
@@ -355,6 +366,9 @@ def main() -> int:
                 # validate() checks repository products. Beken also keys external builds by directory.
                 if board.project_dir == board_registry.BEKEN_APP and resolved_product["id"] != override.parent.name:
                     raise ManifestError("--product directory must match the product ID")
+                if byle:
+                    # Check the same product projection on dry runs before publishing a command.
+                    gen.render(root, board.manifest_path, root / override, variant=variant)
             if effective_release and getattr(board, "project_dir", None) == board_registry.GENERIC_APP:
                 import build_3_0
 
@@ -422,7 +436,7 @@ def main() -> int:
                 if drift:
                     raise ManifestError("; ".join(drift))
                 version, _ = gen.firmware_version(root)
-            elif board.data["platform"] == "linux":
+            elif linux or byle:
                 version = (root / "VERSION").read_text(encoding="ascii").strip()
             else:
                 version = read_board_version(root, board.id)

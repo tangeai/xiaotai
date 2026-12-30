@@ -651,6 +651,11 @@ class RepositoryLayoutTests(unittest.TestCase):
         boards = packages.load_boards(ROOT)
         for manifest in (ROOT / "boards").glob("*/*/board.json"):
             board = json.loads(manifest.read_text(encoding="utf-8"))
+            if board["platform"] == "byle":
+                target = packages.find_board(boards, board["id"])
+                with self.assertRaisesRegex(packages.PackageSelectionError, "diagnostic"):
+                    packages.esp_build_dir([target], None)
+                continue
             if board["platform"] == "linux":
                 # A Linux application bundle has a separate command. Require
                 # the image packager to reject it before creating any output.
