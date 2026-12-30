@@ -18,6 +18,7 @@ if(ESP_PLATFORM)
              "${dir}/ili9342c/ili9342c.c"
              "${dir}/st7735/st7735.c"
              "${dir}/sh1106/sh1106.c"
+             "${dir}/gc9a01/gc9a01.c"
              "${dir}/esp-idf/power_gpio.c" "${dir}/../adapters/network_wifi.c" "${dir}/esp-idf/display_spi_lcd.c"
              "${dir}/esp-idf/display_st7789.c" "${dir}/esp-idf/display_ssd1306.c"
              "${dir}/esp-idf/display_ili9342c.c"
@@ -36,6 +37,8 @@ if(XIAOTAI_HOST_TESTS)
                       INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_sh1106 SOURCES sh1106/tests/contract.c sh1106/sh1106.c
                       INCLUDE_ONLY xiaotai_port)
+    xiaotai_host_test(hal_gc9a01 SOURCES gc9a01/tests/contract.c gc9a01/gc9a01.c
+                      INCLUDE_ONLY xiaotai_port LINK pthread)
     xiaotai_host_test(hal_xl9555 SOURCES xl9555/tests/contract.c xl9555/xl9555.c INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_ili9342c SOURCES ili9342c/tests/contract.c ili9342c/ili9342c.c
                       INCLUDE_ONLY xiaotai_port LINK pthread)
