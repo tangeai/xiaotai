@@ -14,8 +14,7 @@ typedef struct {
 
 typedef struct {
     const char *model;
-    int (*open)(gc0308_t *, const xiaotai_i2c_ops_t *, xiaotai_i2c_t *,
-                void (*delay_ms)(uint32_t));
+    int (*open)(gc0308_t *, xiaotai_chip_query_t, xiaotai_i2c_t *);
 } gc0308_driver_t;
 
 extern const gc0308_driver_t gc0308_driver;

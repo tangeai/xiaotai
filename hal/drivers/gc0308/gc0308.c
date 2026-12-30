@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "gc0308.h"
 #include "settings.h"
+#include "xiaotai/port/os.h"
 #include <stddef.h>
 
 enum { ADDRESS = 0x21, PAGE = 0xfe, ANALOG = 0x1a, OUTPUT = 0x25, IO_MS = 50 };
@@ -62,15 +63,20 @@ int gc0308_standby(gc0308_t *d, bool idle)
     return power(d, idle);
 }
 
-static int sensor_open(gc0308_t *d, const xiaotai_i2c_ops_t *ops,
-                       xiaotai_i2c_t *bus, void (*delay_ms)(uint32_t))
+static int sensor_open(gc0308_t *d, xiaotai_chip_query_t query, xiaotai_i2c_t *bus)
 {
-    if (!d || !ops || !ops->transfer || !bus || !delay_ms)
+    if (!d || !query || !bus)
         return XIAOTAI_ERR_INVALID_ARG;
     if (d->state != GC0308_CLOSED)
         return XIAOTAI_ERR_INVALID_STATE;
 
-    gc0308_t probe = {.ops = ops, .bus = bus};
+    const xiaotai_chip_cap_t *cap = query(XIAOTAI_CHIP_I2C);
+    if (!cap || cap->struct_size < sizeof *cap || cap->id != XIAOTAI_CHIP_I2C ||
+        cap->major != 1 || cap->limit < 2 || cap->ops_size < sizeof *d->ops || !cap->ops)
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    gc0308_t probe = {.ops = cap->ops, .bus = bus};
+    if (!probe.ops->transfer)
+        return XIAOTAI_ERR_NOT_SUPPORTED;
     uint8_t id;
     int err = write_reg(&probe, PAGE, 0);
     if (!err)
@@ -83,7 +89,7 @@ static int sensor_open(gc0308_t *d, const xiaotai_i2c_ops_t *ops,
     *d = probe;
     d->state = GC0308_CLOSE_ONLY;
     err = write_reg(d, PAGE, 0x80);
-    delay_ms(5);
+    xiaotai_delay_ms(5);
     for (size_t i = 0; !err && i < sizeof qvga_yuyv / sizeof qvga_yuyv[0]; ++i)
         err = write_reg(d, qvga_yuyv[i][0], qvga_yuyv[i][1]);
     if (!err)
