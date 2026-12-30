@@ -17,6 +17,7 @@ if(ESP_PLATFORM)
              "${dir}/ft6336/ft6336.c"
              "${dir}/ov5647/ov5647.c"
              "${dir}/axp2101/axp2101.c"
+             "${dir}/ili9341/ili9341.c"
              "${dir}/ili9342c/ili9342c.c"
              "${dir}/st7735/st7735.c"
              "${dir}/st7796/st7796.c"
@@ -36,6 +37,8 @@ endif()
 
 # Standalone projects keep their own port and project setup.
 if(XIAOTAI_HOST_TESTS)
+    xiaotai_host_test(hal_ili9341 SOURCES ili9341/tests/contract.c ili9341/ili9341.c
+                      INCLUDE_ONLY xiaotai_port LINK pthread)
     xiaotai_host_test(hal_sc2336 SOURCES sc2336/tests/contract.c sc2336/sc2336.c LINK xiaotai_port)
     xiaotai_host_test(hal_st7735 SOURCES st7735/tests/contract.c st7735/st7735.c
                       INCLUDE_ONLY xiaotai_port)
