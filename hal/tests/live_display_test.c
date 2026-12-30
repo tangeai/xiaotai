@@ -43,17 +43,45 @@ void xiaotai_hal_live_test_stop(void);
 
 static uint32_t s_needs_sentinel = 0xDEADBEEFu;
 
+static xiaotai_err_t sentinel_present(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                      const uint16_t *rgb565)
+{
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    (void)rgb565;
+    abort();
+}
+
+static xiaotai_err_t sentinel_poll(xiaotai_live_input_t *out)
+{
+    (void)out;
+    abort();
+}
+
 static xiaotai_live_display_t make_display_sentinel(void)
 {
-    xiaotai_live_display_t d;
-    memset(&d, 0x5A, sizeof(d));
-    return d;
+    /* Use valid, nonzero values even for bool and function pointers. */
+    return (xiaotai_live_display_t){
+        .width = 0x5A5A,
+        .height = 0x5A5A,
+        .strip_rows = 0x5A5A,
+        .swap_bytes = true,
+        .present = sentinel_present,
+        .poll = sentinel_poll,
+        .declared_keys = 0x5A5A5A5AU,
+        .no_touch = true,
+    };
 }
 
 #if LIVE_DISPLAY_MODE != 3
 static bool display_equals(const xiaotai_live_display_t *a, const xiaotai_live_display_t *b)
 {
-    return memcmp(a, b, sizeof(*a)) == 0;
+    /* Structure assignment need not preserve padding between or after members. */
+    return a->width == b->width && a->height == b->height && a->strip_rows == b->strip_rows &&
+           a->swap_bytes == b->swap_bytes && a->present == b->present && a->poll == b->poll &&
+           a->declared_keys == b->declared_keys && a->no_touch == b->no_touch;
 }
 #endif
 

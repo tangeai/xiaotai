@@ -1,4 +1,9 @@
 # SPDX-License-Identifier: MIT
+# Test assertions also exercise the API. Keep them active in Release without
+# changing NDEBUG for production sources compiled into the same executables.
+file(GLOB hal_test_sources "${CMAKE_CURRENT_SOURCE_DIR}/*.c")
+set_property(SOURCE ${hal_test_sources} APPEND PROPERTY COMPILE_OPTIONS -UNDEBUG)
+
 # The query layer over a stub board: once with a board whose bring-up
 # succeeds, once with one whose bring-up fails.
 xiaotai_host_test(hal_queries SOURCES hal_test.c audio_aec_contract.c audio_handoff_contract.c
