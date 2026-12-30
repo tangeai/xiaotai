@@ -955,6 +955,12 @@ static void test_ai_audio_shortcut(void)
         if (book == EMPTY) assert(!xiaotai_live_set_contacts(NULL, 0));
         assert(!xiaotai_intent_post("companion.ai.start", NULL));
         owner_settle();
+        /* Worker idle does not fence the owner's queued start_session reply. */
+        const int64_t deadline = xiaotai_time_us() + 2000000LL;
+        while (snapshot().ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
+               xiaotai_time_us() < deadline) {
+            xiaotai_delay_ms(1U);
+        }
         assert(!xiaotai_run(owner_sync_cb, NULL));
         assert(xiaotai_signal_take(&s_owner_done, 5000U));
         const xiaotai_ui_snapshot_t before = snapshot();
