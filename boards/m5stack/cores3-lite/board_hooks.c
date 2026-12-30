@@ -23,6 +23,9 @@ xiaotai_err_t xiaotai_board_hook_init(xiaotai_i2c_bus_t *bus)
 {
     if (!bus) return XIAOTAI_ERR_INVALID_ARG;
     if (s_bus) return bus == s_bus ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t err = xiaotai_mutex_init(&s_control);
+    if (err != XIAOTAI_OK) return err;
+
     /* Latch outputs before directions. USB_OTG_EN and BUS_OUT_EN stay low;
      * keep the camera in reset and the backlight off until requested. */
     static const uint8_t sequence[][3] = {
@@ -32,20 +35,28 @@ xiaotai_err_t xiaotai_board_hook_init(xiaotai_i2c_bus_t *bus)
         {AXP, LDO, BASE_RAILS}, {AXP, 0x27, 0}, {AXP, 0x69, 0x11}, {AXP, 0x10, 0x30},
         {AXP, 0x30, 0x0f}, {AW, OUTPUT, BASE_OUTPUT},
     };
+    bool output_touched = false, ldo_touched = false;
     for (size_t i = 0; i < sizeof sequence / sizeof sequence[0]; ++i) {
         const uint8_t *step = sequence[i];
-        xiaotai_err_t err = write_reg(bus, step[0], step[1], step[2]);
-        if (err != XIAOTAI_OK) return err;
+        /* A timed-out write may already have enabled the rail. */
+        if (step[0] == AW && step[1] == OUTPUT) output_touched = true;
+        if (step[0] == AXP && step[1] == LDO) ldo_touched = true;
+        err = write_reg(bus, step[0], step[1], step[2]);
+        if (err != XIAOTAI_OK) goto rollback;
     }
     xiaotai_delay_ms(10);
-    xiaotai_err_t err = write_reg(bus, AW, OUTPUT, BASE_OUTPUT | LCD_RST_N);
-    if (err != XIAOTAI_OK) return err;
+    err = write_reg(bus, AW, OUTPUT, BASE_OUTPUT | LCD_RST_N);
+    if (err != XIAOTAI_OK) goto rollback;
     xiaotai_delay_ms(120);
-    err = xiaotai_mutex_init(&s_control);
-    if (err != XIAOTAI_OK) return err;
     s_rails = BASE_RAILS;
     s_bus = bus;
     return XIAOTAI_OK;
+
+rollback:
+    if (ldo_touched) (void)write_reg(bus, AXP, LDO, 0);
+    if (output_touched) (void)write_reg(bus, AW, OUTPUT, 0);
+    xiaotai_mutex_deinit(&s_control);
+    return err;
 }
 
 /* Hold s_control across the entire sequence, not just each I2C transaction.
