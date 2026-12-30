@@ -598,6 +598,73 @@ void lcd_home_lines(lcd_state_t *s, lcd_layer_t *out)
     caption_ground(s, out, own || out->view_words);
 }
 
+/* Never pass a partial or malformed sequence to LVGL. Consume one byte on
+ * error so a valid character following a broken sequence is still displayed. */
+static size_t decode(const unsigned char *s, uint32_t *cp)
+{
+    uint32_t c = *s;
+    *cp = 0xfffd;
+    if (c < 0x80) { *cp = c; return 1; }
+    if (c < 0xc2 || c > 0xf4) return 1;
+    size_t n = c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+    c &= 0x7f >> n;
+    for (size_t i = 1; i < n; ++i) {
+        if ((s[i] & 0xc0) != 0x80) return 1;
+        c = (c << 6) | (s[i] & 0x3f);
+    }
+    if ((n == 3 && c < 0x800) || (n == 4 && c < 0x10000) ||
+        (c >= 0xd800 && c <= 0xdfff) || c > 0x10ffff) return 1;
+    *cp = c;
+    return n;
+}
+
+static const char *missing(uint32_t cp, char code[16])
+{
+    switch (cp) {
+    case 0x1f60a: case 0x1f642: return "[微笑]";
+    case 0x1f600: case 0x1f601: case 0x1f604: return "[笑脸]";
+    case 0x1f602: return "[笑哭]";
+    case 0x1f44b: return "[挥手]";
+    case 0x1f44d: return "[赞]";
+    case 0x2764: return "[爱心]";
+    case 0xfffd: return "…";
+    }
+    if (cp >= 0x1f300 && cp < 0x1fb00) return "[表情]";
+    /* Keep unknown ideographs distinguishable, without guessing a homophone. */
+    snprintf(code, 16, "[U+%04X]", (unsigned)cp);
+    return code;
+}
+
+static void format_caption(char *out, size_t capacity, const char *text, const lv_font_t *font)
+{
+    if (!capacity) return;
+    size_t used = 0;
+    while (*text) {
+        uint32_t cp;
+        const char *piece = text;
+        size_t len = decode((const unsigned char *)text, &cp);
+        text += len;
+        if ((cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0100 && cp <= 0xe01ef) ||
+            (cp >= 0x1f3fb && cp <= 0x1f3ff) || (cp >= 0x200b && cp <= 0x200f) ||
+            cp == 0xfeff || (cp >= 0x7f && cp < 0xa0) ||
+            (cp < 32 && cp != '\n' && cp != '\t')) continue;
+        lv_font_glyph_dsc_t glyph;
+        char code[16];
+        if (cp == 0xa0 || cp == 0x3000 || (cp >= 0x2000 && cp <= 0x200a)) {
+            piece = " ";
+            len = 1;
+        } else if (cp == 0xfffd || (cp > 0x7f &&
+                   (!lv_font_get_glyph_dsc(font, &glyph, cp, 0) || glyph.is_placeholder))) {
+            piece = missing(cp, code);
+            len = strlen(piece);
+        }
+        if (len >= capacity - used) break;
+        memcpy(out + used, piece, len);
+        used += len;
+    }
+    out[used] = 0;
+}
+
 void lcd_home_update(lcd_state_t *s, lcd_layer_t *out, const xiaotai_ui_layer_t *layer,
                      const xiaotai_ui_scene_t *scene)
 {
@@ -616,6 +683,11 @@ void lcd_home_update(lcd_state_t *s, lcd_layer_t *out, const xiaotai_ui_layer_t 
                                       XIAOTAI_CHANGED_INDICATORS | XIAOTAI_CHANGED_FLAGS)))
         home_controls(s, out, view);
     if (layer->changed & (XIAOTAI_CHANGED_IDENTITY | XIAOTAI_CHANGED_ACTIONS | XIAOTAI_CHANGED_TEXT)) {
+        const char *text = view->text;
+        if (view->kind == XIAOTAI_VIEW_TALK && text) {
+            format_caption(s->caption_text, sizeof s->caption_text, text, s->m.text);
+            text = s->caption_text;
+        }
         const lcd_box_t box = caption_box(s, view);
         out->caption_at = box;
         lv_obj_set_width(out->body, box.width);
@@ -630,20 +702,20 @@ void lcd_home_update(lcd_state_t *s, lcd_layer_t *out, const xiaotai_ui_layer_t 
         if (view->speaker != XIAOTAI_SPEAKER_NONE) {
             /* What is being said: from its beginning, a page at a time as the voice reaches it (its
              * first page on the bottom of the box, where a hint stands). */
-            xiaotai_theme_lcd_caption_set(&out->caption, out->body, view->text, box.width, box.height,
+            xiaotai_theme_lcd_caption_set(&out->caption, out->body, text, box.width, box.height,
                                           XIAOTAI_THEME_LCD_CAPTION_BOTTOM, view->duration_ms);
         } else {
             out->caption = (xiaotai_theme_lcd_caption_t){0};
-            lcd_prose(s, out->body, view->text, box.width);
+            lcd_prose(s, out->body, text, box.width);
             lv_obj_align(out->body, LV_ALIGN_BOTTOM_MID, 0, 0);
         }
         const char *words = lv_label_get_text(out->body);
         out->view_words = words && words[0];
         /* A hint gives way to her words (a hint too long to keep does not); what is said does not. */
-        const size_t hint_bytes = view->speaker == XIAOTAI_SPEAKER_NONE && view->text ? strlen(view->text) : 0U;
+        const size_t hint_bytes = view->speaker == XIAOTAI_SPEAKER_NONE && text ? strlen(text) : 0U;
         out->view_said = out->view_words && (view->speaker != XIAOTAI_SPEAKER_NONE || hint_bytes >= sizeof(out->view_hint));
         if (out->view_said || !out->view_words) out->view_hint[0] = 0;
-        else memcpy(out->view_hint, view->text, hint_bytes + 1U);
+        else memcpy(out->view_hint, text, hint_bytes + 1U);
         /* The view's words, or none, take the place of hers. */
         out->own_words = out->own_hint = NULL;
         if (out->hint) lcd_text(out->hint, "");

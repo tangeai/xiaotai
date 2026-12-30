@@ -36,6 +36,7 @@ typedef struct {
     char clock_text[6];
     lv_area_t clock_box;
     atomic_bool check_settings, check_incoming_call, watch_ring;
+    atomic_bool check_caption, caption_seen;
     atomic_uint settings_seen, incoming_call_checked, ringing_frames;
     atomic_int incoming_card_height;
     atomic_uint presents;
@@ -199,6 +200,16 @@ static void slow_frame(lv_event_t *event)
     xiaotai_delay_ms(80);
 }
 
+static bool has_caption(lv_obj_t *obj)
+{
+    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return false;
+    if (lv_obj_check_type(obj, &lv_label_class))
+        return !strcmp(lv_label_get_text(obj), "好[微笑][赞][U+20000]");
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); ++i)
+        if (has_caption(lv_obj_get_child(obj, i))) return true;
+    return false;
+}
+
 static void capture_clock(capture_surface_t *s, lv_obj_t *obj)
 {
     if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return;
@@ -228,6 +239,8 @@ static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
         lv_display_add_event_cb(lv_display_get_default(), slow_frame, LV_EVENT_RENDER_START, s);
     if (atomic_load(&s->check_settings))
         atomic_store(&s->settings_seen, check_settings_buttons(lv_screen_active()));
+    if (atomic_load(&s->check_caption) && has_caption(lv_screen_active()))
+        atomic_store(&s->caption_seen, true);
     if (atomic_load(&s->check_incoming_call) && check_incoming_call_geometry(s, lv_screen_active()))
         atomic_fetch_add(&s->incoming_call_checked, 1U);
 
@@ -558,6 +571,16 @@ static void verify_resolution(uint16_t width, uint16_t height,
         {.kind = XIAOTAI_VIEW_NOTICE, .id = "notice", .title = "网络状态",
          .text = "无线网络已连接，当前信号良好。", .status = "192.168.1.10"},
     };
+
+    if ((width == 320 && height == 240) || (width == 480 && height == 320)) {
+        xiaotai_view_t caption = views[1];
+        caption.speaker = XIAOTAI_SPEAKER_ASSISTANT;
+        caption.text = "好\U0001F60A\u200D\U0001F44D\uFE0F\U00020000";
+        atomic_store(&surf.check_caption, true);
+        show_and_settle(&surf, &caption, true);
+        atomic_store(&surf.check_caption, false);
+        assert(atomic_load(&surf.caption_seen));
+    }
 
     if (width == 368 && height == 448 && !lcd_fallback) {
         atomic_store(&surf.check_settings, true);
