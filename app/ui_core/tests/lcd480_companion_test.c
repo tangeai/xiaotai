@@ -587,6 +587,56 @@ static void forms(void)
     }
 }
 
+static void room_pixels(void)
+{
+    const control_t open = control("companion.room.create_open", 0);
+    const control_t secret = control("companion.room.create_prot", 1);
+    const control_t join = control("companion.room.join_assigned", 2);
+    const control_t invite = control("companion.nav.room_invite", 1);
+    assert(open.x + open.width < secret.x && open.y == secret.y);
+    assert(join.y + join.height < invite.y);
+    const bool small = width == 320 && height == 240;
+    if (small) {
+        assert(open.width >= 114 && secret.width >= 114);
+        assert(join.y > open.y + open.height && join.width >= 280);
+    } else {
+        assert(secret.x + secret.width < join.x && join.y == open.y);
+    }
+    const control_t cards[] = {open, secret, join, invite};
+    for (unsigned i = 0; i < 4; ++i) {
+        const control_t c = cards[i];
+        const uint16_t bg = screen[c.y + c.height / 2][c.x + 4];
+        if (i == 3) assert(bg == (small ? 0x8f3f : 0x5e5e));
+        unsigned pixels = 0, black = 0, icon = 0, title = 0, detail = 0;
+        for (int y = 4; y < c.height - 4; ++y)
+            for (int x = 10; x < c.width - 10; ++x) {
+                const uint16_t pixel = screen[c.y + y][c.x + x];
+                if (pixel == bg) continue;
+                ++pixels;
+                black += pixel == 0;
+                if (small && i == 2) {
+                    /* Clear gutter after the icon; ink in the final glyph of each line. */
+                    assert(x < 34 || x >= 41);
+                    icon += x < 34;
+                    title += y < 29 && x >= 98 && x < 116;
+                    detail += y >= 29 && x >= 134 && x < 152;
+                }
+            }
+        assert(pixels > 40);
+        if (small && i == 2) assert(icon && title && detail);
+        if (small && i == 3) assert(black > 20);
+    }
+}
+
+static void assigned_menu(void)
+{
+    enter_room();
+    strcpy(snap.room_code, "000123");
+    snap.room.generation = 75;
+    refresh();
+    room_pixels();
+}
+
 static void rooms(void)
 {
     enter_room();
@@ -599,6 +649,7 @@ static void rooms(void)
     tap(control("companion.room.join_assigned", 2));
     snap.online = true;
     refresh();
+    room_pixels();
     control_t join = control("companion.room.join_assigned", 2);
     touch(join, true);
     strcpy(snap.room_code, "000124");
@@ -832,6 +883,13 @@ static void touch_home(uint16_t w, uint16_t h, const char *theme)
     xiaotai_ui_info_t info;
     assert(!xiaotai_ui_inspect(0, &info));
     assert(!strcmp(info.theme, theme) && !info.theme_refused && info.ready && info.awake);
+    if (w == 320) {
+        assigned_menu();
+        xiaotai_framework_reset();
+        provider.cleanup();
+        xiaotai_live_ui_reset();
+        return;
+    }
     if (w == h) {
         assert(!xiaotai_clock_synced());
         snap.online = false;
@@ -860,6 +918,7 @@ static void touch_home(uint16_t w, uint16_t h, const char *theme)
     swipe(w / 4, h / 2, w * 3 / 4, h / 2);
     expect("home");
     assert(posts == before);
+    if (w == 368) assigned_menu();
     if (w == h) {
         snap.online = false;
         refresh();
@@ -890,6 +949,7 @@ int main(void)
     touch_home(480, 480, "lcd480-square");
     touch_home(480, 320, "lcd480");
     touch_home(368, 448, "lcd320");
+    touch_home(320, 240, "lcd320");
     ui_driver_manual(false);
     ui_core_set_clock(NULL);
     xiaotai_signal_deinit(&done);

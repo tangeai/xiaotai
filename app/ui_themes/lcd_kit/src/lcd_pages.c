@@ -263,12 +263,26 @@ static void tab_action(lcd_pages_t *p, const xiaotai_view_t *v, int i, lcd_box_t
     lv_obj_set_style_text_color(control->label, lv_color_hex(selected ? LCD_ACCENT : LCD_MUTED), 0);
 }
 
+/* Two choices, optionally followed by a full-width descriptive row.
+ * Keep dense grids (keypads, galleries) on their original tracks. */
+static bool compact_choices(const lcd_pages_t *p, const xiaotai_view_t *v)
+{
+    return p->layout.width == 320 && p->layout.height == 240 && !p->overlay &&
+           v->kind == XIAOTAI_VIEW_LIST && (v->flags & XIAOTAI_VIEW_GRID) &&
+           (v->item_count == 2 || (v->item_count == 3 && text_some(v->items[2].detail))) &&
+           v->action_count == 2 && v->actions[1].role == XIAOTAI_ROLE_PRIMARY;
+}
+
 static void footer_action(lcd_pages_t *p, const xiaotai_view_t *v, int i, lcd_box_t logical)
 {
     const xiaotai_view_action_t *a = &v->actions[i];
     lcd_control_t *control = bind_action(p, v, (size_t)i);
     lcd_control_update(control, box(p, logical.x, logical.y, logical.width, logical.height), a->label,
                        p->overlay ? lcd_icon(a->icon) : action_icon(a), true, action_enabled(a), lcd_action_tone(a));
+    if (compact_choices(p, v) && action_enabled(a) && lcd_action_tone(a) == LCD_TONE_ACCENT) {
+        lv_obj_set_style_bg_color(control->obj, lv_color_hex(0x88e4ff), 0);
+        lv_obj_set_style_text_color(control->label, lv_color_black(), 0);
+    }
 }
 
 /* A dialog reads cancel first and the answer last, whatever order they came in. */
@@ -540,6 +554,7 @@ static lv_obj_t *rows(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, int32_t b
     const xiaotai_view_t *v = &layer->view;
     const bool list = p->kind == XIAOTAI_VIEW_LIST;
     const bool grid = list && (v->flags & XIAOTAI_VIEW_GRID);
+    const int columns = compact_choices(p, v) ? 2 : 3;
     const bool keys = list && !(xiaotai_ui_host_display(p->owner->host)->flags & XIAOTAI_UI_SURFACE_HAS_TOUCH);
     lv_obj_t *target = NULL;
     const int width = p->w - 2 * MARGIN;
@@ -559,13 +574,13 @@ static lv_obj_t *rows(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, int32_t b
             continue;
         }
         const xiaotai_view_item_t *item = &v->items[i];
-        const bool cell = grid && item->intent;
+        const bool cell = grid && item->intent && (columns == 3 || i < 2);
         const bool tall = item->intent || (list && text_some(item->detail));
         const bool two = tall && !cell && text_some(item->detail);
         const int row_h = !tall ? (p->kind == XIAOTAI_VIEW_CODE ? 24 : INFO_H) : p->overlay ? DIALOG_ROW : two ? TWO_H : ROW_H;
         const int stride = row_h + (tall ? ROW_GAP : 0);
         if (!cell && col) { col = 0; y += stride; }
-        const int cell_w = (width + ROW_GAP) / 3;
+        const int cell_w = (width + ROW_GAP) / columns;
         /* The canvas clips square displays at its bottom edge. Scrolling
          * content extends beyond that edge and is clipped by the viewport. */
         lcd_box_t a = box(p, cell ? col * cell_w : 0, 0, cell ? cell_w - ROW_GAP : width, row_h);
@@ -573,7 +588,7 @@ static lv_obj_t *rows(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, int32_t b
         const bool focused = layer->focus_kind == XIAOTAI_UI_FOCUS_ITEM && layer->focus == i;
         apply_row(p, row, item, i, a, cell, focused && (cell || keys));
         if (keys && focused) target = row->control.obj;
-        if (!cell || ++col == 3) { col = 0; y += stride; }
+        if (!cell || ++col == columns) { col = 0; y += stride; }
     }
     return target;
 }
