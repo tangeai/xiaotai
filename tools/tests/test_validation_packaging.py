@@ -412,7 +412,7 @@ class ValidationPackagingTests(unittest.TestCase):
 
     def _seed_beken_v2_workspace(self, root: Path, *, board_id: str = "lckfb-bk7258",
                                  version: str = "3.0.0-dev", build_number: int = 0) -> tuple[Board, Path, Path]:
-        (root / "VERSION").write_text(f"{version}\n", encoding="utf-8")
+        (root / "VERSION").write_bytes(f"{version}\n".encode("utf-8"))
         board_path = root / "boards/lckfb/bk7258/board.json"
         board_path.parent.mkdir(parents=True, exist_ok=True)
         board_data = {
@@ -629,7 +629,7 @@ class ValidationPackagingTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / "VERSION").write_text("3.0.0-dev\n", encoding="utf-8")
+            (root / "VERSION").write_bytes(b"3.0.0-dev\n")
             for rel in (
                 "boards/mgkfb/bk7258/board.json",
                 "products/companion/product.json",

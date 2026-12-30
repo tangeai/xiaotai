@@ -109,7 +109,7 @@ class FirmwareVersionTests(unittest.TestCase):
         for vendor, board_id in (("lckfb", "lckfb-bk7258"), ("mgkfb", "mgkfb-bk7258")):
             with self.subTest(board=board_id), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                (root / "VERSION").write_text("3.0.0-dev\n", encoding="utf-8")
+                (root / "VERSION").write_bytes(b"3.0.0-dev\n")
                 manifest = root / f"boards/{vendor}/bk7258/board.json"
                 manifest.parent.mkdir(parents=True)
                 manifest.write_text(
