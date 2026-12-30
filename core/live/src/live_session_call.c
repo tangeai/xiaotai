@@ -457,15 +457,18 @@ void live_sess_call_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev)
     }
     ++g_sess.view_depth;
     const bool wx = live_snap_locked()->call_is_wechat;
-    const bool confirm = wx && g_live.call.rtc_gen == ev->generation && live_snap_locked()->call.cloud_connected &&
+    /* Either event may arrive first. CONNECTED also retries the subscription
+     * gate, so remember the peer without advancing an unconnected call. */
+    const bool confirm = wx && ev->generation != 0U && g_live.call.rtc_gen == ev->generation &&
                          live_snap_locked()->call.state == XIAOTAI_UI_CALL_CONNECTING && g_live.call.peer != CALL_PEER_CONFIRMED;
+    const bool connected = live_snap_locked()->call.cloud_connected;
     const uint64_t gen = live_snap_locked()->call.generation;
     if (confirm) g_live.call.peer = CALL_PEER_CONFIRMED;
     live_lock_release();
 
     if (confirm) {
         XIAOTAI_LOGI(LIVE_TAG, "wechat call confirmed rtc=%llu", (unsigned long long)ev->generation);
-        try_commit_talking_owner(gen);
+        if (connected) try_commit_talking_owner(gen);
     }
     if (!wx) call_peer_confirmed(ev);
 

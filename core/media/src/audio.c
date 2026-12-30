@@ -827,6 +827,9 @@ static xiaotai_media_status_t open_input(media_session_t *s)
 
 static xiaotai_media_status_t open_output(media_session_t *s)
 {
+    /* Start and shared restart can retry a failed rollback without prepare. */
+    xiaotai_media_status_t prev = xt_pending_close();
+    if (prev) return prev;
     const xiaotai_audio_output_t *p = s->speaker;
     xiaotai_err_t err = xt_output_open(p);
     if (err) return media_error(err);
@@ -867,7 +870,9 @@ static bool close_output(media_session_t *s, bool clear_open_on_error)
     s->enabled = false;
     output_enable_attempted = false;
     if (s->speaker_open) {
-        xiaotai_err_t close_err = p->close(p->self);
+        /* A shared restart retains ownership on failure. Only a relinquished
+         * output may be retried by the pending-close path. */
+        xiaotai_err_t close_err = clear_open_on_error ? xt_output_close(p) : p->close(p->self);
         if (close_err != XIAOTAI_OK) {
             record_cleanup_error(s, CLEANUP_OUTPUT_CLOSE, close_err);
             ok = false;
