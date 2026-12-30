@@ -81,7 +81,11 @@ def build(source):
 
 
 def verify(data, expected):
-    if not 12 <= len(data) <= MAX_PACKAGE or not data.startswith(b"XAP1"):
+    if not 12 <= len(data) <= MAX_PACKAGE:
+        raise ValueError("invalid package header or length")
+    magic, app_id, count = struct.unpack_from("<4s6sH", data)
+    if (magic != b"XAP1" or not re.fullmatch(rb"[a-z]{6}", app_id)
+            or not 1 <= count <= 192 or len(data) != 12 + 8 * count):
         raise ValueError("invalid package header or length")
     if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), expected.lower()):
         raise ValueError("SHA-256 mismatch")
