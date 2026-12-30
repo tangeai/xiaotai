@@ -1,12 +1,12 @@
 # M5Stack CoreS3-Lite
 
-[ESP32 与 BK7258 串口命令](../../development/SERIAL_COMMANDS.md)
+[3.0 AT 速查与 USB 备份](AT.md) · [ESP32 与 BK7258 串口命令](../../development/SERIAL_COMMANDS.md)
 
 [返回开发板目录](../README.md) · [固件下载与发布说明](../../downloads.md#m5stack-cores3-lite)
 
 [中文](README.md) · [English](README.en.md)
 
-板卡 ID：`m5stack-cores3-lite`。当前固件版本见[固件下载](../../downloads.md#m5stack-cores3-lite)。
+板卡 ID：`m5stack-cores3-lite`。3.0 候选版见 [v3.0.0-rc.3](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.3)，与下载页的 2.1 正式版分开。
 短句识别、AI 打断和双讲效果仍需回归；详情见[验证状态与已知限制](#验证状态与已知限制)。
 
 ## 烧录
@@ -16,6 +16,10 @@
 本项目仅支持 **CoreS3-Lite K128-Lite / ILI9342C**。下载页只提供这一种完整镜像，
 不需要选择屏幕型号，也不提供其他面板的构建配置。
 
+USB `0x303a:0x1001` 不是唯一板号。核对丝印并插拔确认端口；本板是 Quad PSRAM + AW9523，
+不要混用立创实战派 S3（Octal PSRAM + PCA9557）的镜像。
+触摸器件 FT6336U 复用板表中的 FT5x06 系列驱动。写入前先[备份 NVS，或改用命令行烧录](AT.md#usb)。
+
 ### 网页烧录
 
 用 USB 数据线连接开发板的 Type-C 接口。长按底部复位键约 3 秒，绿灯亮起后松手，灯灭时即进入下载模式。关闭占用该串口的日志终端。
@@ -23,10 +27,9 @@
 完整镜像会覆盖 NVS 中的 Wi-Fi 凭证、设备绑定和服务发现地址。烧录后需要重新配网、绑定。
 
 1. 用电脑上的 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备**，在浏览器弹窗中选择本板串口。确认识别到 ESP32-S3。
-2. 在 **小钛固件** 下选择 **M5Stack开发板 · ESP32-S3(CoreS3-Lite)**。在 **固件版本** 中选择标有 `xiaotai`、版本号与下载页一致的条目。
-   已下载[发布镜像](../../downloads.md#m5stack-cores3-lite)时，切换到 **本地 BIN**，打开 `v<发行版本>_m5stack-cores3-lite_ili9342c_merged.bin`。
+2. 刷 3.0 时选择 **本地 BIN**，打开候选版的 `v3.0.0-rc.3_m5stack-cores3-lite_merged.bin`，不要选带屏幕型号后缀的 2.x 文件。
 3. 确认完整镜像起始地址为 `0x0`，点击 **开始烧录**。写入期间保持 USB 连接，在 **烧录过程** 中查看结果。
-4. 设备重启后，打开 **串口日志**，波特率设为 115200。确认项目名为 `m5stack_cores3_lite_xiaotai`，再将日志中的固件版本与发布说明里的内嵌版本对照。
+4. 重启后打开 115200 串口日志，核对项目名 `xiaotai_app`，再用 `AT+VERSION` 核对板卡 ID 和内嵌版本。共用项目名不能单独验板。
 
 ![小钛网页烧录工具中已选中M5Stack开发板 · ESP32-S3(CoreS3-Lite)](../../images/flashing/xiaotai-m5stack-cores3-lite.png)
 
@@ -201,8 +204,7 @@ bash tools/check.sh
 保持 PSRAM 初始化与内存测试开启，不用忽略 PSRAM 错误的选项绕过启动检查。
 
 屏幕不亮先确认 C/E 变体、PMIC 背光和 LCD 复位，再检查 SPI；不要套用立创背光 GPIO42。
-文字错行或画面只占部分区域时，检查 `cores3_display` 启动日志应为
-`native=320x240 UI=320x240 swap_xy=0 mirror=1/1`，并与实物 C/E 面板核对。
+文字错行或画面不全时，用 `AT+UI` 核对页面和 320×240 分辨率，用 `AT+UI PERF` 查刷新和错误计数，再肉眼核对显示与触摸。
 
 触摸异常检查 I²C0 SDA12/SCL11 和 0x38，屏幕原生横向坐标不交换。
 摄像头初始化失败检查 GC0308 PID、外部时钟及 AW9523/AXP 电源，不接受其他型号静默替代。
@@ -221,9 +223,21 @@ MIC3 回放参考不进入识别录音，阈值与实际声学表现仍待 M5 �
 [验证记录](../../../boards/m5stack/cores3-lite/VALIDATION.md)。
 
 - 收音、AI 打断和双讲效果仍需持续测试；短句“好的”识别不稳定、可能丢失句首的问题尚未修复。
-- 本版不提供录音导出到 TF 卡的实验功能。3.0 串口诊断请用 `status`。`voice-diag` 和 `face-animation` 仅适用于 2.x 固件；3.0 尚未注册 `voice-diag` 所需的底层唤醒监测处理器。
+- 本版不提供录音导出到 TF 卡的实验功能。3.0 串口诊断请用 `AT+STATUS`。`voice-diag` 和 `face-animation` 仅适用于 2.x 固件；3.0 尚未注册 `voice-diag` 所需的底层唤醒监测处理器。
 - 播放期间的 AEC 与 UI 实时处理余量仍偏紧；弱网、反复切换和长时间运行需持续回归。分析见[音频性能排查](AUDIO_PERFORMANCE_REVIEW.md)。
 - SD 卡、IMU、磁力计、接近传感器和 RTC 尚未接入小钛产品功能。
+
+## 3.0 首刷与 OTA
+
+首刷用完整包从 `0x0` 写入，OTA 只向非运行槽写应用，重启后试运行新槽。
+启用回滚时，待确认镜像须启动成功、绑定状态和启动网络选择已明确。
+已绑定且使用已保存、启动器或导入网络时，等平台接受设备档案才确认；
+未绑定或明确无启动网络时，开机满 10 秒后才确认。启动失败请求回滚。
+切槽、断电和回滚待实板验证。
+
+## 以下仅供 2.x 查阅
+
+3.0 请用 [AT 速查](AT.md)，不要照搬下列旧版恢复步骤。
 
 ## 串口配置时间服务器
 

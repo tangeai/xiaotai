@@ -74,7 +74,9 @@ For CoreS3-Lite **K128-Lite / ILI9342C**. Download the single complete image bel
 |---|---|---|---|
 | ILI9342C | `2.1.6+build.319` | [v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v2.1.6/v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin) | [Release notes](https://github.com/tangeai/xiaotai/releases/tag/v2.1.6) |
 
-[Flashing and board guide](boards/m5stack-cores3-lite/README.en.md)
+
+
+The table lists the stable 2.x image. For the 3.0 candidate without the panel suffix, see the [CoreS3-Lite 3.0 guide](boards/m5stack-cores3-lite/README.en.md#flashing).
 
 <a id="mgkfb-bk7258"></a>
 

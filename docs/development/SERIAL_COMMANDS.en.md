@@ -1,5 +1,7 @@
 # ESP32 and BK7258 serial commands
 
+CoreS3-Lite 3.0: start with `AT+HELP`, not a legacy prompt. See the [AT quick reference](../boards/m5stack-cores3-lite/AT.md).
+
 [中文](SERIAL_COMMANDS.md) · [English](SERIAL_COMMANDS.en.md)
 
 The two ESP32-S3 boards, Waveshare ESP32-P4 and both BK7258 boards share the service command names below starting with v1.2.0-beta.3. Use the flashed image’s help to check availability.
