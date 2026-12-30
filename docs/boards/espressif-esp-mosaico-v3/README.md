@@ -64,7 +64,7 @@ python3 tools/build.py --board espressif-esp-mosaico-v3 --product companion --ou
     --tirtc-dir tirtc-sdk/esp32s31-idf6.1
 ```
 
-输出目录须为空或尚不存在。固件为 `output/mosaico/build/xiaotai_app.bin`，工程在 `output/mosaico/project`。只验证本地功能时可略过 SDK 下载并显式传 `--tirtc-dir ""`，此时不能验证实时通话。
+输出目录须为空或尚不存在。固件为 `output/mosaico/build/xiaotai_app.bin`，工程在 `output/mosaico/project`。只验证本地功能时可略过 SDK 下载并显式传 `--tirtc-dir=`，此时不能验证实时通话。
 
 ## 测试
 
