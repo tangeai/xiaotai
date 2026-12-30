@@ -638,7 +638,11 @@ static const char *missing(uint32_t cp, char code[16])
 
 void lcd_format_caption(char *out, size_t capacity, const char *text, const lv_font_t *font)
 {
-    if (!capacity) return;
+    if (!out || !capacity) return;
+    if (!text) {
+        out[0] = '\0';
+        return;
+    }
     size_t used = 0;
     while (*text) {
         uint32_t cp;
@@ -655,7 +659,7 @@ void lcd_format_caption(char *out, size_t capacity, const char *text, const lv_f
             piece = " ";
             len = 1;
         } else if (cp == 0xfffd || (cp > 0x7f &&
-                   (!lv_font_get_glyph_dsc(font, &glyph, cp, 0) || glyph.is_placeholder))) {
+                   (!font || !lv_font_get_glyph_dsc(font, &glyph, cp, 0) || glyph.is_placeholder))) {
             piece = missing(cp, code);
             len = strlen(piece);
         }

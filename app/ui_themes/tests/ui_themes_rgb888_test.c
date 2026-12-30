@@ -11,6 +11,8 @@
  * concurrent reader + renderer + display teardown/reset cycles (ASan/UBSan/LSan).
  */
 #include "lvgl.h"
+#include "../compact/src/compact.h"
+#include "../internal/lcd_caption_format.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/mem.h"
@@ -393,6 +395,9 @@ static void show_and_settle(capture_surface_t *surf, const xiaotai_view_t *view,
         size_t count = 0;
         const xiaotai_err_t err = xiaotai_ui_controls(0, ctls, 16, &count, 5000U);
         assert(err == XIAOTAI_OK);
+        const bool narrow_call = view->kind == XIAOTAI_VIEW_CALL && view->action_count >= 4 &&
+                                 surf->width <= 320 && surf->width <= surf->height;
+        if (narrow_call) assert(count == view->action_count);
         for (size_t i = 0; i < count && i < 16U; ++i) {
             /* Only the landscape LCD uses five-character buttons; compact uses round icons. */
             if (surf->width == 320 && surf->height == 240 &&
@@ -405,6 +410,8 @@ static void show_and_settle(capture_surface_t *surf, const xiaotai_view_t *view,
             if (view->kind == XIAOTAI_VIEW_CALL && ctls[i].layer == view->layer) {
                 for (size_t j = 0; j < i; ++j) {
                     if (ctls[j].layer != view->layer) continue;
+                    if (narrow_call)
+                        assert(ctls[i].x + ctls[i].width < ctls[j].x || ctls[j].x + ctls[j].width < ctls[i].x);
                     assert(ctls[i].x + ctls[i].width <= ctls[j].x || ctls[j].x + ctls[j].width <= ctls[i].x ||
                            ctls[i].y + ctls[i].height <= ctls[j].y || ctls[j].y + ctls[j].height <= ctls[i].y);
                 }
@@ -636,7 +643,18 @@ static void verify_resolution(uint16_t width, uint16_t height,
         {.icon = XIAOTAI_ICON_CAMERA, .label = "摄像头已开", .intent = "call.camera"},
         {.icon = XIAOTAI_ICON_REFRESH, .label = "旋转画面", .intent = "call.rotate"},
         {.role = XIAOTAI_ROLE_BACK, .style = XIAOTAI_STYLE_DESTRUCTIVE, .icon = XIAOTAI_ICON_HANGUP, .label = "挂断", .intent = "call.hangup"},
+        {.icon = XIAOTAI_ICON_VOLUME, .label = "扬声器已开", .intent = "call.volume"},
     };
+
+    /* Boundary panels exercise only the dense call row, not the full home suite. */
+    if (width < 320 && !strcmp(expected_theme, XIAOTAI_THEME_COMPACT_NAME)) {
+        xiaotai_view_t call = {.kind = XIAOTAI_VIEW_CALL, .id = "call", .actions = call_actions};
+        for (size_t n = 4; n <= 5; ++n) {
+            call.action_count = n;
+            show_and_settle(&surf, &call, true);
+        }
+        goto teardown;
+    }
 
     const xiaotai_view_t views[] = {
         {.kind = XIAOTAI_VIEW_HOME, .id = "home", .title = "小钛", .status = "已在线",
@@ -931,6 +949,7 @@ static void verify_resolution(uint16_t width, uint16_t height,
         show_and_settle(&surf, &form, true);
         assert(atomic_load(&surf.geometry_seen) == 5);
     }
+teardown:
     xiaotai_ui_reset();
     xiaotai_framework_reset();
     /* After teardown, preview must cleanly report unavailable without UAF. */
@@ -1048,13 +1067,52 @@ static void test_host_preview_concurrent_lifecycle(void)
     fflush(stdout);
 }
 
+static void test_caption_backplate(void)
+{
+    lv_init();
+    lv_display_t *display = lv_display_create(300, 480);
+    cp_state_t state = {.small = LV_FONT_DEFAULT};
+    cp_layer_t page = {.built = XIAOTAI_VIEW_TALK, .s = &state, .figure = lv_screen_active()};
+    page.note = lv_obj_create(page.figure);
+    lv_obj_set_size(page.note, 200, 60);
+    page.text = lv_label_create(page.note);
+    xiaotai_ui_layer_t layer = {.changed = XIAOTAI_CHANGED_TEXT,
+                                .view = {.kind = XIAOTAI_VIEW_TALK, .text = "OK"}};
+    const xiaotai_ui_scene_t scene = {0};
+    cp_update(&page, &layer, &scene);
+    assert(lv_obj_get_style_bg_opa(page.text, 0) == LV_OPA_70);
+    layer.view.text = "\u200D\uFE0F\uFEFF";
+    cp_update(&page, &layer, &scene);
+    assert(!*lv_label_get_text(page.text));
+    assert(lv_obj_get_style_bg_opa(page.text, 0) == LV_OPA_TRANSP);
+    lv_display_delete(display);
+    lv_deinit();
+}
+
+static void test_caption_arguments(void)
+{
+    char out[32] = "keep";
+    lcd_format_caption(NULL, sizeof out, "OK", NULL);
+    lcd_format_caption(out, 0, "OK", NULL);
+    assert(!strcmp(out, "keep"));
+    lcd_format_caption(out, sizeof out, NULL, NULL);
+    assert(!*out);
+    lcd_format_caption(out, sizeof out, "A\U00020000", NULL);
+    assert(!strcmp(out, "A[U+20000]"));
+}
+
 int main(void)
 {
+    test_caption_backplate();
+    test_caption_arguments();
     static const char *const servers[] = {"clock.fixture.invalid"};
     CHECK(xiaotai_clock_init(&(xiaotai_clock_config_t){.servers = servers, .server_count = 1}) == XIAOTAI_OK);
     xiaotai_ui_set_tz_offset_min(480);
 
     verify_resolution(320, 240, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD320_NAME, true);
+    verify_resolution(300, 300, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
+    verify_resolution(300, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
+    verify_resolution(319, 400, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(320, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(480, 320, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD480_NAME, true);
     verify_resolution(800, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD480_NAME, true);
