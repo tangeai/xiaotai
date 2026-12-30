@@ -2336,7 +2336,7 @@ void starter_script_status(void)
 static bool decode_hex(const char *text, uint8_t *bytes, size_t size)
 {
     const char *digits = "0123456789abcdef";
-    if (strlen(text) != 2 * size) return false;
+    if (!text || !bytes || strlen(text) != 2 * size) return false;
     for (size_t i = 0; i < size; ++i) {
         const char *high = strchr(digits, text[2 * i]);
         const char *low = strchr(digits, text[2 * i + 1]);
@@ -2348,6 +2348,7 @@ static bool decode_hex(const char *text, uint8_t *bytes, size_t size)
 
 esp_err_t starter_script_begin(starter_script_route_t route, const char *digest)
 {
+    if ((unsigned)route >= SCRIPT_ROUTES || !digest) return ESP_ERR_INVALID_ARG;
     if (!s_ready) return ESP_ERR_INVALID_STATE;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (atomic_load(&s_trial_state)!=SCRIPT_TRIAL_IDLE) return ESP_ERR_INVALID_STATE;
@@ -2363,6 +2364,7 @@ esp_err_t starter_script_begin(starter_script_route_t route, const char *digest)
 
 esp_err_t starter_script_append(const char *offset, const char *hex)
 {
+    if (!offset || !hex) return ESP_ERR_INVALID_ARG;
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
     if (atomic_load(&s_trial_state)!=SCRIPT_TRIAL_IDLE) return ESP_ERR_INVALID_STATE;
 #endif
@@ -2521,10 +2523,7 @@ static bool reserve_package_writer(void)
 esp_err_t starter_script_install(void)
 {
 #ifdef CONFIG_STARTER_DUAL_SCRIPT_APP
-    if (!reserve_package_writer()) {
-        s_upload_open=false;
-        return ESP_ERR_INVALID_STATE;
-    }
+    if (!reserve_package_writer()) return ESP_ERR_INVALID_STATE;
     const esp_err_t status=install_package();
     atomic_store(&s_package_owner,SCRIPT_PACKAGE_IDLE);
     return status;

@@ -1310,6 +1310,33 @@ static void reattach_pending(void)
     assert(service_script_saves() && stored_save.words[1]==committed);
 }
 
+static void check_staged_upload(const char *digest)
+{
+    const unsigned before=writes;
+    assert(s_upload_open && s_upload.size && s_upload_route==SCRIPT_COMPANION);
+    assert(atomic_load(&s_loader)==SCRIPT_LOADER_IDLE);
+    assert(atomic_load(&s_package_owner)==SCRIPT_PACKAGE_IDLE);
+    atomic_store(&s_package_owner,SCRIPT_PACKAGE_DISPLAY);
+    assert(starter_script_install()==ESP_ERR_INVALID_STATE);
+    assert(s_upload_open && writes==before && atomic_load(&s_package_owner)==SCRIPT_PACKAGE_DISPLAY);
+    atomic_store(&s_package_owner,SCRIPT_PACKAGE_IDLE);
+
+    /* The display released the package but its loader has not finished closing. */
+    atomic_store(&s_loader,SCRIPT_LOADER_CANCELED);
+    assert(starter_script_install()==ESP_ERR_INVALID_STATE);
+    assert(s_upload_open && writes==before && atomic_load(&s_package_owner)==SCRIPT_PACKAGE_IDLE);
+    atomic_store(&s_loader,SCRIPT_LOADER_IDLE);
+
+    assert(starter_script_begin(SCRIPT_ROUTES,digest)==ESP_ERR_INVALID_ARG);
+    assert(starter_script_begin((starter_script_route_t)-1,digest)==ESP_ERR_INVALID_ARG);
+    assert(starter_script_begin(SCRIPT_LOCAL,NULL)==ESP_ERR_INVALID_ARG);
+    assert(starter_script_append(NULL,"00")==ESP_ERR_INVALID_ARG);
+    assert(starter_script_append("0",NULL)==ESP_ERR_INVALID_ARG);
+    uint8_t byte;
+    assert(!decode_hex(NULL,&byte,1) && !decode_hex("00",NULL,1));
+    assert(s_upload_open && s_upload_route==SCRIPT_COMPANION && writes==before);
+}
+
 static size_t read_bytes(const char *path,void *output,size_t capacity)
 {
     FILE *file=fopen(path,"rb");
@@ -1373,7 +1400,11 @@ int main(int argc,char **argv)
         }
         assert(count);
         if (!strcmp(args[0],"script-app")) {
+            const bool install=count==2 && !strcmp(args[1],"install");
+            const unsigned before=writes;
+            if (install) check_staged_upload(argv[2]);
             assert(command_script_app(count,args)==ESP_OK);
+            if (install) assert(!s_upload_open && writes==before+1);
         } else if (!strcmp(args[0],"expire-install") || !strcmp(args[0],"expire-running-install") ||
                    !strcmp(args[0],"fail-store-install")) {
             const unsigned before=writes;
@@ -1391,6 +1422,7 @@ int main(int argc,char **argv)
             const uint32_t generation=s_cached[SCRIPT_COMPANION].generation;
             char *install[]={"script-app","install"};
             assert(command_script_app(2,install)==ESP_ERR_INVALID_CRC);
+            assert(!s_upload_open);
             assert(writes==before && saves==saved_before && s_cached[SCRIPT_COMPANION].generation==generation);
         } else if (!strcmp(args[0],"reject-damaged-slot")) {
             reject_damaged_slot();
