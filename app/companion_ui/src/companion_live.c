@@ -16,7 +16,7 @@ static struct {
 #if COMPANION_VIDEO
     companion_video_t video;
 #endif
-    bool foreground, touch, ignore_contact;
+    bool foreground, touch, ignore_contact, missed_poll;
     uint8_t display_index;
     uint64_t session, revision;
     uint32_t epoch;
@@ -283,6 +283,7 @@ void companion_live_foreground(bool active)
 #endif
         if (live.touch) {
             live.ignore_contact = false;
+            live.missed_poll = false;
             live.last_sent.pressed = false;
             atomic_store(&cancel_touch, true);
         }
@@ -313,6 +314,12 @@ static bool ignore_touch(const xiaotai_live_input_t *input)
 static void publish_touch(const xiaotai_live_input_t *input, bool failed)
 {
     if (!live.touch || atomic_load(&cancel_touch)) return;
+    /* Keep the last contact for one missing poll, never for a real up or overflow. */
+    if (failed && live.last_sent.pressed && !live.missed_poll) {
+        live.missed_poll = true;
+        return;
+    }
+    live.missed_poll = false;
     const unsigned at = atomic_load(&head);
     if (failed || at - atomic_load(&tail) >= SAMPLES - 1) {
         live.last_sent.pressed = false;

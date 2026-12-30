@@ -858,7 +858,7 @@ static void run(uint16_t w, uint16_t h, bool has_touch)
 }
 
 /* Install the real product provider rather than forcing one theme. */
-static void touch_home(uint16_t w, uint16_t h, const char *theme)
+static void touch_home(uint16_t w, uint16_t h, const char *theme, bool menu_only)
 {
     width = w;
     height = h;
@@ -883,8 +883,28 @@ static void touch_home(uint16_t w, uint16_t h, const char *theme)
     xiaotai_ui_info_t info;
     assert(!xiaotai_ui_inspect(0, &info));
     assert(!strcmp(info.theme, theme) && !info.theme_refused && info.ready && info.awake);
-    if (w == 320) {
+    if (menu_only) {
         assigned_menu();
+        xiaotai_framework_reset();
+        provider.cleanup();
+        xiaotai_live_ui_reset();
+        return;
+    }
+    if (w == 320 && h == 240) {
+        label("点击开始对话");
+        tap((control_t){.x = 160, .y = 216});
+        assert(posts == 1 && last.action == XIAOTAI_UI_AI_START);
+        snap.ai.state = XIAOTAI_UI_SESSION_ACTIVE;
+        snap.ai.generation = 37;
+        snap.actions &= ~(UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT);
+        refresh();
+        expect("ai.talk");
+        const control_t stop = control("companion.ai.stop", 0);
+        touch(stop, true);
+        snap.actions |= UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT;
+        refresh();
+        touch(stop, false);
+        sent(1, XIAOTAI_UI_AI_STOP, 37);
         xiaotai_framework_reset();
         provider.cleanup();
         xiaotai_live_ui_reset();
@@ -946,10 +966,11 @@ int main(void)
     run(480, 320, false);
     static const char *const servers[] = {"clock.fixture.invalid"};
     assert(!xiaotai_clock_init(&(xiaotai_clock_config_t){.servers = servers, .server_count = 1}));
-    touch_home(480, 480, "lcd480-square");
-    touch_home(480, 320, "lcd480");
-    touch_home(368, 448, "lcd320");
-    touch_home(320, 240, "lcd320");
+    touch_home(480, 480, "lcd480-square", false);
+    touch_home(480, 320, "lcd480", false);
+    touch_home(368, 448, "lcd320", false);
+    touch_home(320, 240, "lcd320", true);
+    touch_home(320, 240, "lcd320", false);
     ui_driver_manual(false);
     ui_core_set_clock(NULL);
     xiaotai_signal_deinit(&done);
