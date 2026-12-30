@@ -25,7 +25,9 @@ static int failures;
 typedef struct {
     xiaotai_rtc_caps_t caps;
     const xiaotai_rtc_upcalls_t *up;
-    xiaotai_err_t start_result, connect_result, send_result;
+    xiaotai_err_t start_result, connect_result, send_result, disconnect_result;
+    int disconnect_detail;
+    bool stop_inline;
     bool started, uninited;
     uint32_t last_request;
     xiaotai_rtc_conn_t disconnected[4];
@@ -82,11 +84,12 @@ static xiaotai_err_t fake_cancel(void *self, uint32_t request)
 static xiaotai_err_t fake_disconnect(void *self, xiaotai_rtc_conn_t conn, int *detail)
 {
     fake_t *f = self;
-    *detail = 0;
+    *detail = f->disconnect_detail;
     if (f->disconnects < 4) f->disconnected[f->disconnects] = conn;
     ++f->disconnects;
     if (f->close_inline) f->up->on_closed(f->up->ctx, conn);
-    return XIAOTAI_OK;
+    if (f->stop_inline) f->up->on_system(f->up->ctx, XIAOTAI_RTC_SYSTEM_STOPPED, -110);
+    return f->disconnect_result;
 }
 
 static xiaotai_err_t fake_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *frame,
@@ -208,6 +211,7 @@ static void whole_call(void)
     CHECK(xiaotai_rtc_session_stop(&s) == XIAOTAI_ERR_INVALID_STATE); /* hang up first */
     CHECK(xiaotai_rtc_session_hangup(&s) == XIAOTAI_OK);
     CHECK(xiaotai_rtc_session_state(&s) == XIAOTAI_RTC_SESSION_HANGING_UP);
+    answer(&f, 7, XIAOTAI_RTC_END_NONE); /* duplicate result after release */
     CHECK(f.disconnects == 1 && f.disconnected[0] == 7);
     CHECK(xiaotai_rtc_session_send(&s, &AUDIO, pcm, sizeof pcm) == XIAOTAI_ERR_INVALID_STATE);
     f.up->on_closed(f.up->ctx, 7);
@@ -220,7 +224,7 @@ static void whole_call(void)
     xiaotai_rtc_session_stats(&s, &st);
     CHECK(st.starts == 1 && st.stops == 1 && st.unsolicited_stops == 0);
     CHECK(st.dials == 1 && st.connected == 1 && st.ended == 1);
-    CHECK(st.frames_in == 1 && st.frames_out == 1 && st.send_busy == 1 && st.stray == 1);
+    CHECK(st.frames_in == 1 && st.frames_out == 1 && st.send_busy == 1 && st.stray == 2);
     /* The session can start again. */
     CHECK(xiaotai_rtc_session_start(&s, &START) == XIAOTAI_OK);
     CHECK(xiaotai_rtc_session_state(&s) == XIAOTAI_RTC_SESSION_READY);
@@ -298,6 +302,56 @@ static void hangup_while_dialing(void)
     CHECK(st.connected == 0 && st.ended == 1);
 }
 
+static void disconnect_failure(void)
+{
+    xiaotai_rtc_session_t s;
+    fake_t f;
+    seen_t seen;
+    setup(&s, &f, &seen);
+    f.disconnect_result = XIAOTAI_ERR_BUSY;
+    f.disconnect_detail = -77;
+    CHECK(xiaotai_rtc_session_dial(&s, "peer", NULL) == XIAOTAI_OK);
+    answer(&f, 7, XIAOTAI_RTC_END_NONE);
+    CHECK(xiaotai_rtc_session_hangup(&s) == XIAOTAI_OK);
+    CHECK(xiaotai_rtc_session_state(&s) == XIAOTAI_RTC_SESSION_READY);
+    CHECK(seen.count == 3 && seen.kinds[2] == XIAOTAI_RTC_SESSION_EVENT_ENDED);
+    CHECK(seen.last_reason == XIAOTAI_RTC_END_LOCAL && seen.last_detail == -77);
+    CHECK(xiaotai_rtc_session_hangup(&s) == XIAOTAI_ERR_INVALID_STATE);
+    f.up->on_closed(f.up->ctx, 7);
+    CHECK(f.disconnects == 1 && seen.count == 3);
+
+    /* The original peer diagnostic takes precedence over a cleanup failure. */
+    CHECK(xiaotai_rtc_session_dial(&s, "peer", NULL) == XIAOTAI_OK);
+    answer(&f, 8, XIAOTAI_RTC_END_NONE);
+    f.up->on_ended(f.up->ctx, 8, XIAOTAI_RTC_END_REMOTE, 486);
+    CHECK(seen.count == 5 && seen.last_reason == XIAOTAI_RTC_END_REMOTE && seen.last_detail == 486);
+
+    f.disconnect_detail = 0;
+    f.caps.cancel_pending = false;
+    CHECK(xiaotai_rtc_session_dial(&s, "peer", NULL) == XIAOTAI_OK);
+    CHECK(xiaotai_rtc_session_hangup(&s) == XIAOTAI_OK);
+    answer(&f, 9, XIAOTAI_RTC_END_NONE);
+    CHECK(xiaotai_rtc_session_state(&s) == XIAOTAI_RTC_SESSION_READY);
+    CHECK(seen.count == 6 && seen.last_detail == XIAOTAI_ERR_BUSY);
+
+    /* Inline completion wins even if disconnect subsequently reports failure. */
+    f.close_inline = true;
+    CHECK(xiaotai_rtc_session_dial(&s, "peer", NULL) == XIAOTAI_OK);
+    answer(&f, 10, XIAOTAI_RTC_END_NONE);
+    CHECK(xiaotai_rtc_session_hangup(&s) == XIAOTAI_OK);
+    CHECK(seen.count == 8 && seen.last_reason == XIAOTAI_RTC_END_LOCAL && seen.last_detail == 0);
+    f.close_inline = false;
+    f.stop_inline = true;
+    CHECK(xiaotai_rtc_session_dial(&s, "peer", NULL) == XIAOTAI_OK);
+    answer(&f, 11, XIAOTAI_RTC_END_NONE);
+    CHECK(xiaotai_rtc_session_hangup(&s) == XIAOTAI_OK);
+    CHECK(xiaotai_rtc_session_state(&s) == XIAOTAI_RTC_SESSION_IDLE && f.uninited);
+    CHECK(seen.count == 11 && seen.kinds[10] == XIAOTAI_RTC_SESSION_EVENT_STOPPED);
+    xiaotai_rtc_session_stats_t st;
+    xiaotai_rtc_session_stats(&s, &st);
+    CHECK(st.ended == 5 && st.stray == 1 && f.disconnects == 5);
+}
+
 static void stack_stops_by_itself(void)
 {
     xiaotai_rtc_session_t s;
@@ -355,6 +409,7 @@ int main(void)
     refused_and_failed_dials();
     peer_hangs_up();
     hangup_while_dialing();
+    disconnect_failure();
     stack_stops_by_itself();
     wrong_states_and_failures();
     if (failures) {

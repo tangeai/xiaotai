@@ -253,7 +253,7 @@ static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_h
 }
 
 static xiaotai_signal_t delivered, stopped, frame;
-static Event events[144 + 3 * 4 + 16 + 32 + 5 * 4 + 19 * 3 + 7 * 3], last; /* Includes session pool checks. */
+static Event events[144 + 3 * 4 + 16 + 32 + 5 * 4 + 19 * 3 + 7 * 3 + 6 * 4], last; /* Includes session pool checks. */
 static atomic_uint published;
 static unsigned consumed;
 static xiaotai_signal_t dialing, resume, tick;
@@ -264,6 +264,8 @@ static atomic_bool fail_event, permit_stop, listening, duplicate_inbound, reject
 static atomic_bool duplicate_inbound_then_closed, duplicate_inbound_reuse, poll_barrier;
 static atomic_uint_fast64_t last_disconnected_conn;
 static atomic_uint starts, releases, services, devices;
+static bool quarantine;
+static pthread_key_t owner_exit;
 static xiaotai_rtc_tirtc_config_t cfg;
 static xiaotai_rtc_upcalls_t up;
 static pthread_t owner;
@@ -279,6 +281,13 @@ static atomic_uint disconnects;
 static bool slow_poll_tail;
 enum StopBatch { NONE, NO_RESULT, SUCCESS, CANCEL };
 static enum StopBatch batch;
+
+enum DrainCase { DRAIN_NONE, ASYNC_CLOSE, MISSING_CLOSE, DISCONNECT_ERROR, STOP_FIRST, EXTRA_CLOSE, LATE_CONNECT };
+static struct {
+    enum DrainCase mode;
+    unsigned polls, stops, mask, dial_polls;
+    bool stopped;
+} drain_case;
 
 int64_t __real_xiaotai_time_us(void);
 int64_t __wrap_xiaotai_time_us(void)
@@ -500,7 +509,6 @@ static xiaotai_err_t start(void *self, const xiaotai_rtc_start_t *o, const xiaot
                            int *detail)
 {
     (void)self;
-    (void)detail;
     owner = pthread_self();
     if (expected_id)
         assert(o->client_id && !strcmp(o->client_id, expected_id));
@@ -514,6 +522,11 @@ static xiaotai_err_t start(void *self, const xiaotai_rtc_start_t *o, const xiaot
     assert(!strcmp(o->endpoint, "http://rtc.test") && o->links == 1);
     up = *u;
     starts++;
+    if (quarantine) {
+        assert(!pthread_setspecific(owner_exit, &stopped));
+        *detail = starts == 1 ? -45 : 0;
+        return XIAOTAI_ERR_TIMEOUT;
+    }
     if (failed_start)
         return XIAOTAI_ERR_NO_MEM;
     if (expire_start)
@@ -651,12 +664,41 @@ static unsigned poll_backend(void *self)
         up.on_inbound(up.ctx, 11);
         xiaotai_signal_give(&dialing);
     }
+    if (late && !hold_dial && !pending_stop) {
+        now += 50000;
+        if (drain_case.mode == LATE_CONNECT && ++drain_case.dial_polls == 2) {
+            late = false;
+            up.on_connected(up.ctx, 1, 7, XIAOTAI_RTC_END_NONE, 0);
+        }
+    } else if (drain_case.mask && !pending_stop) {
+        const unsigned n = ++drain_case.polls;
+        now += 50000;
+        assert(n <= 20); /* A lost close must not wait forever. */
+        if (drain_case.mode == STOP_FIRST) {
+            drain_case.stopped = true;
+            up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STOPPED, 0);
+        } else if (drain_case.mode == EXTRA_CLOSE) {
+            if (n == 1) up.on_inbound(up.ctx, 9);
+            if (n == 2) {
+                up.on_closed(up.ctx, 8);
+                up.on_inbound(up.ctx, 9); /* duplicate while already closing */
+            }
+            if (n == 3) up.on_closed(up.ctx, 9);
+        } else if (drain_case.mode == MISSING_CLOSE) {
+            if (n == 3) up.on_inbound(up.ctx, 9); /* shares the original deadline */
+        } else if (n == 1) {
+            up.on_closed(up.ctx, 99); /* unrelated close cannot release the wait */
+        } else if (n == 2) {
+            up.on_closed(up.ctx, drain_case.mode == LATE_CONNECT ? 7 : 8);
+        }
+    }
     if (pending_stop) {
         if (atomic_exchange(&late, false))
             up.on_connected(up.ctx, 1, 7, XIAOTAI_RTC_END_NONE, 0);
         cfg.wake(cfg.wake_ctx); /* #202: synchronous owner re-arm */
         if (permit_stop) {
             pending_stop = false;
+            drain_case.stopped = true;
             up.on_system(up.ctx, XIAOTAI_RTC_SYSTEM_STOPPED, 0);
         }
     }
@@ -670,6 +712,16 @@ static xiaotai_err_t stop(void *self, int *detail)
     (void)self;
     (void)detail;
     assert(!polling && !pending_stop && pthread_equal(owner, pthread_self()));
+    if (drain_case.mode) {
+        ++drain_case.stops;
+        switch (drain_case.mode) {
+        case ASYNC_CLOSE: case LATE_CONNECT: assert(drain_case.polls == 2); break;
+        case MISSING_CLOSE: assert(drain_case.polls == 5); break; /* 250 ms total */
+        case DISCONNECT_ERROR: assert(!drain_case.polls); break;
+        case EXTRA_CLOSE: assert(drain_case.polls == 3); break;
+        default: assert(false);
+        }
+    }
     if (atomic_exchange(&reject_stop, false))
         return XIAOTAI_ERR_BUSY;
     if (atomic_exchange(&inline_stop, false)) {
@@ -684,6 +736,7 @@ static void uninit(void *self)
 {
     (void)self;
     assert(!pending_stop && !polling && pthread_equal(owner, pthread_self()));
+    assert(!drain_case.mode || drain_case.stopped);
     releases++;
 }
 static xiaotai_err_t connect_peer(void *self, const char *peer, const char *token, uint32_t request,
@@ -764,6 +817,15 @@ static xiaotai_err_t disconnect_peer(void *self, xiaotai_rtc_conn_t conn, int *d
     assert(!polling && pthread_equal(owner, pthread_self()));
     atomic_store(&last_disconnected_conn, (uint64_t)conn);
     disconnects++;
+    if (drain_case.mode) {
+        assert(conn >= 7 && conn <= 9 && !(drain_case.mask & (1U << conn)));
+        drain_case.mask |= 1U << conn;
+        if (drain_case.mode == DISCONNECT_ERROR) {
+            *detail = -438;
+            return XIAOTAI_FAIL;
+        }
+        return XIAOTAI_OK;
+    }
     up.on_closed(up.ctx, conn);
     return 0;
 }
@@ -2549,6 +2611,46 @@ static void video_pool_cases(Session *s, const CS(login_fields) *login)
     online_pool_cases(s, login, f);
 }
 
+static void drain_cases(Session *s)
+{
+    for (enum DrainCase mode = ASYNC_CLOSE; mode <= LATE_CONNECT; ++mode) {
+        const uint64_t gen = 97U + mode;
+        const unsigned before = releases;
+        memset(&drain_case, 0, sizeof drain_case);
+        drain_case.mode = mode;
+        permit_stop = true;
+        if (mode == LATE_CONNECT) {
+            Access access;
+            assert(!CS(ai_access)(s, &access));
+            assert(!CS(rtc_start)(s, RTC(DIAL), gen));
+            expect(gen, RTC(READY));
+            hold_dial = true;
+            late = true;
+            assert(!CS(rtc_connect)(s, gen, access.ref));
+            assert(xiaotai_signal_take(&dialing, 3000));
+            assert(CS(rtc_start)(s, RTC(IDLE), gen) == XIAOTAI_ERR_BUSY);
+            hold_dial = false;
+            xiaotai_signal_give(&resume);
+        } else {
+            assert(!CS(rtc_start)(s, RTC(LISTEN), gen));
+            expect(gen, RTC(READY));
+            listening = true;
+            cfg.wake(cfg.wake_ctx);
+            expect(gen, RTC(CONNECTED));
+            assert(CS(rtc_start)(s, RTC(IDLE), gen) == XIAOTAI_ERR_BUSY);
+        }
+        expect(gen, RTC(ENDED));
+        expect(gen, RTC(CLOSED));
+        idle(s, gen);
+        assert(releases == before + 1 && drain_case.stops == (mode != STOP_FIRST));
+        unsigned mask = 1U << (mode == LATE_CONNECT ? 7 : 8);
+        if (mode == EXTRA_CLOSE || mode == MISSING_CLOSE) mask |= 1U << 9;
+        assert(drain_case.mask == mask);
+    }
+    drain_case.mode = DRAIN_NONE;
+    permit_stop = false;
+}
+
 static void session_pool_cases(CS(session_options) options, const CS(login_fields) *login)
 {
     const CS(profile_scene) scene = {XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE, CODEC(PCMA), CODEC(PCMA),
@@ -2595,6 +2697,7 @@ static void session_pool_cases(CS(session_options) options, const CS(login_field
     assert(!CS(profile)(s, &fields));
     listen_pool(s, 97, false);
     expected_profiles = NULL;
+    drain_cases(s);
     assert(!CS(session_destroy)(&s));
 }
 
@@ -2830,6 +2933,32 @@ void cloud_extension_test(const char *only)
     options = {.override_base = "http://base.test", .bind_budget_ms = 500, .cleanup_margin_ms = 50};
     CS(login_fields) login = {.identity = {"fixture", "key"}, .fingerprint = "other"};
     Session *s, *other;
+    if (only && !strcmp(only, "quarantine")) {
+        /* The thread-specific destructor fences the owner's final access.
+         * This process deliberately ends with its second run quarantined. */
+        quarantine = true;
+        assert(!pthread_key_create(&owner_exit, owner_fence));
+        assert(!CS(session_create)(&options, &s) && !CS(session_login)(s, &login, 500));
+        for (unsigned gen = 1; gen <= 2; ++gen) {
+            assert(!CS(rtc_start)(s, RTC(LISTEN), gen));
+            expect(gen, RTC(ENDED));
+            assert(last.result == XIAOTAI_ERR_TIMEOUT && xiaotai_signal_take(&stopped, 3000));
+            if (gen == 1) {
+                expect(gen, RTC(CLOSED)); /* ordinary SDK timeout */
+                idle(s, gen);
+            }
+        }
+        assert(!pthread_key_delete(owner_exit));
+        assert(CS(rtc_start)(s, RTC(IDLE), 2) == XIAOTAI_ERR_BUSY);
+        assert(CS(rtc_start)(s, RTC(LISTEN), 3) == XIAOTAI_ERR_BUSY);
+        assert(CS(session_destroy)(&s) == XIAOTAI_ERR_BUSY && s);
+        cfg.wake(cfg.wake_ctx); /* producer resumes after owner exit */
+        assert(cfg.video_pool.storage);
+        cfg.video_pool.storage[0] = 1;
+        assert(outstanding_after_events() > 0 && published == 3 && !releases);
+        xiaotai_framework_reset();
+        return;
+    }
     assert(!CS(session_create)(&options, &s) && !CS(session_create)(&options, &other));
     Access stale, current, foreign;
     assert(CS(ai_access)(s, &current) == XIAOTAI_ERR_INVALID_STATE && !current.ref.opaque[0]);
