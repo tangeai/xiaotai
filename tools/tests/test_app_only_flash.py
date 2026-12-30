@@ -194,6 +194,33 @@ class AppOnlyFlash(unittest.TestCase):
                         go.struct.pack_into("<I", flash, at + 24, valid)
                     self.assertEqual(boot(flash, 0x10000, slots), new if confirmed else old)
 
+    def test_interrupted_selection_and_retry_after_explicit_rollback(self):
+        slots = (0x20000, 0x720000)
+        for sector in (0, 1):
+            with self.subTest(sector=sector), tempfile.TemporaryDirectory() as tmp:
+                build, project, table, otadata = self.two_slot_build(tmp)
+                # The running slot follows the sequence, not the sector index.
+                entries = [None, None]
+                entries[sector] = (2, go.ESP_OTA_IMG_VALID)
+                flash = bytearray(otadata_bytes(*entries))
+                otadata.write_bytes(flash)
+                plan = af.plan(build, project, protect_below=slots[0], board_table=table, board_otadata=otadata)
+                trial = plan["otadata"]
+                at = (1 - sector) * af.SECTOR
+                self.assertEqual((plan["offset"], trial["offset"]), (slots[0], 0x10000 + at))
+                flash[at:at + 28] = trial["data"][:28]  # power loss before sequence CRC
+                self.assertEqual(boot(flash, 0, slots), slots[1])
+                flash[at:at + af.SECTOR] = trial["data"]
+                self.assertEqual(boot(flash, 0, slots), slots[0])
+                otadata.write_bytes(flash)
+                with self.assertRaisesRegex(af.PlanError, "has not confirmed"):
+                    af.plan(build, project, protect_below=slots[0], board_table=table, board_otadata=otadata)
+                struct.pack_into("<I", flash, at + 24, go.ESP_OTA_IMG_INVALID)
+                self.assertEqual(boot(flash, 0, slots), slots[1])
+                otadata.write_bytes(flash)
+                retry = af.plan(build, project, protect_below=slots[0], board_table=table, board_otadata=otadata)
+                self.assertEqual(retry, plan)
+
     def test_two_slots_are_never_written_without_a_way_back(self):
         valid, pending, new = go.ESP_OTA_IMG_VALID, go.ESP_OTA_IMG_PENDING_VERIFY, go.ESP_OTA_IMG_NEW
         damaged = bytearray(otadata_bytes((1, valid)))
