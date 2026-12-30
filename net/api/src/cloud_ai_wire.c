@@ -187,9 +187,10 @@ static bool is_exact_digits(const char *s, size_t digits)
 }
 #endif
 
+static const char *const wrappers[] = {"data", "arguments", "args", "input", "payload", "parameters"};
+
 static View pick_tool_payload(View params)
 {
-    static const char *const wrappers[] = {"data", "arguments", "args", "input", "payload", "parameters"};
     if (params.type != XIAOTAI_JSON_OBJECT) return (View){0};
     for (size_t i = 0U; i < sizeof(wrappers) / sizeof(wrappers[0]); ++i) {
         const View nested = field(params, wrappers[i]);
@@ -550,10 +551,85 @@ static void parse_method_tool(View root, View method, xiaotai_cloud_ai_method *o
 #endif
 }
 
-xiaotai_err_t xiaotai_cloud_ai_tool_reply(const xiaotai_cloud_ai_message *request, bool ok,
-                                          int32_t error_code, const char *status, const char *message,
-                                          xiaotai_cloud_ai_channel channel, const char *target_id,
-                                          const char *matched_name, Packet *out)
+/* Scan both levels so a duplicate cannot be hidden by first-match lookup. */
+static xiaotai_cloud_ai_sound_status sound_value(View params, const char *action, const char *field_name,
+                                                  View *value)
+{
+    View payload = {0};
+    bool selected = false;
+    for (int level = 0; level < 2; ++level) {
+        View object = level ? payload : params;
+        if (!object.type) break;
+        if (object.type != XIAOTAI_JSON_OBJECT) return XIAOTAI_CLOUD_AI_SOUND_TYPE;
+        xiaotai_json_view_iter_t iter;
+        xiaotai_json_view_iter(&object, &iter);
+        View key, item;
+        while (xiaotai_json_view_next(&iter, &key, &item)) {
+            if (xiaotai_json_view_equals(&key, field_name)) {
+                if (value->type) return XIAOTAI_CLOUD_AI_SOUND_CONFLICT;
+                *value = item;
+                continue;
+            }
+            if (xiaotai_json_view_equals(&key, "action") || xiaotai_json_view_equals(&key, "name") ||
+                xiaotai_json_view_equals(&key, "tool") || xiaotai_json_view_equals(&key, "function")) {
+                char name[XIAOTAI_CLOUD_AI_ACTION_MAX];
+                if (selected || string(item, name, sizeof name)) return XIAOTAI_CLOUD_AI_SOUND_CONFLICT;
+                trim_ascii(name);
+                if (strcmp(name, action)) return XIAOTAI_CLOUD_AI_SOUND_CONFLICT;
+                selected = true;
+                continue;
+            }
+            size_t i = 0;
+            while (i < sizeof wrappers / sizeof wrappers[0] && !xiaotai_json_view_equals(&key, wrappers[i])) ++i;
+            if (level || payload.type || i == sizeof wrappers / sizeof wrappers[0])
+                return XIAOTAI_CLOUD_AI_SOUND_CONFLICT;
+            payload = item;
+        }
+    }
+    return XIAOTAI_CLOUD_AI_SOUND_VALID;
+}
+
+xiaotai_cloud_ai_sound_status xiaotai_cloud_ai_sound_args(const xiaotai_cloud_ai_message *request,
+                                                          xiaotai_cloud_ai_sound *out)
+{
+    if (out) memset(out, 0, sizeof *out);
+    if (!request || !out) return XIAOTAI_CLOUD_AI_SOUND_TYPE;
+    const xiaotai_cloud_ai_method *method = &request->u.method;
+    if (request->kind != XIAOTAI_CLOUD_AI_METHOD || method->tool_kind != XIAOTAI_CLOUD_AI_TOOL_ACTION ||
+        !method->action_count) return XIAOTAI_CLOUD_AI_SOUND_NONE;
+    const char *action = method->actions[0];
+    const bool volume = !strcmp(action, "set_volume") || !strcmp(action, "volume");
+    const bool mute = !strcmp(action, "mute");
+    const bool unmute = !strcmp(action, "unmute");
+    if (!volume && !mute && !unmute && strcmp(action, "set_mute")) return XIAOTAI_CLOUD_AI_SOUND_NONE;
+    if (method->action_count != 1) return XIAOTAI_CLOUD_AI_SOUND_CONFLICT;
+    View params = {0}, value = {0};
+    if (method->raw_params_size &&
+        xiaotai_json_view_parse(method->raw_params_json, method->raw_params_size, NULL, &params))
+        return XIAOTAI_CLOUD_AI_SOUND_TYPE;
+    xiaotai_cloud_ai_sound_status status = sound_value(params, action, volume ? "volume" : "muted", &value);
+    if (status != XIAOTAI_CLOUD_AI_SOUND_VALID) return status;
+    if (!value.type && !mute && !unmute) return XIAOTAI_CLOUD_AI_SOUND_MISSING;
+    if (volume) {
+        int64_t percent;
+        if (xiaotai_json_view_int(&value, &percent)) return XIAOTAI_CLOUD_AI_SOUND_TYPE;
+        if (percent < 0 || percent > 100) return XIAOTAI_CLOUD_AI_SOUND_RANGE;
+        out->has_volume = true;
+        out->volume = (uint8_t)percent;
+    } else {
+        bool muted = mute;
+        if (value.type && xiaotai_json_view_bool(&value, &muted)) return XIAOTAI_CLOUD_AI_SOUND_TYPE;
+        if (unmute && muted) return XIAOTAI_CLOUD_AI_SOUND_CONFLICT;
+        out->has_muted = true;
+        out->muted = muted;
+    }
+    return XIAOTAI_CLOUD_AI_SOUND_VALID;
+}
+
+static xiaotai_err_t encode_reply(const xiaotai_cloud_ai_message *request, bool ok, int32_t error_code,
+                                  const char *status, const char *message, xiaotai_cloud_ai_channel channel,
+                                  const char *target_id, const char *matched_name,
+                                  const xiaotai_cloud_ai_sound *actual, Packet *out)
 {
     if (out) memset(out, 0, sizeof *out);
 #if !CLOUD_DEVICE_CALL
@@ -596,6 +672,8 @@ xiaotai_err_t xiaotai_cloud_ai_tool_reply(const xiaotai_cloud_ai_message *reques
         xiaotai_json_put_bool(&w, "ok", true);
         xiaotai_json_put_string(&w, "status", status);
         xiaotai_json_put_string(&w, "message", message);
+        if (actual && actual->has_volume) xiaotai_json_put_int(&w, "volume", actual->volume);
+        if (actual && actual->has_muted) xiaotai_json_put_bool(&w, "muted", actual->muted);
         if (contact_type && contact_type[0]) xiaotai_json_put_string(&w, "contact_type", contact_type);
         if (target_id && target_id[0]) xiaotai_json_put_string(&w, "target_device_id", target_id);
         if (matched_name && matched_name[0]) xiaotai_json_put_string(&w, "matched_name", matched_name);
@@ -612,6 +690,27 @@ xiaotai_err_t xiaotai_cloud_ai_tool_reply(const xiaotai_cloud_ai_message *reques
     }
     xiaotai_json_object_end(&w);
     return finish(&w, out);
+}
+
+xiaotai_err_t xiaotai_cloud_ai_tool_reply(const xiaotai_cloud_ai_message *request, bool ok,
+                                          int32_t error_code, const char *status, const char *message,
+                                          xiaotai_cloud_ai_channel channel, const char *target_id,
+                                          const char *matched_name, Packet *out)
+{
+    return encode_reply(request, ok, error_code, status, message, channel, target_id, matched_name, NULL, out);
+}
+
+xiaotai_err_t xiaotai_cloud_ai_sound_reply(const xiaotai_cloud_ai_message *request, int32_t error_code,
+                                           const char *status, const char *message,
+                                           const xiaotai_cloud_ai_sound *actual, Packet *out)
+{
+    if (!error_code && (!actual || (!actual->has_volume && !actual->has_muted) ||
+                        (actual->has_volume && actual->volume > 100))) {
+        if (out) memset(out, 0, sizeof *out);
+        return XIAOTAI_ERR_INVALID_ARG;
+    }
+    return encode_reply(request, !error_code, error_code, status, message, XIAOTAI_CLOUD_AI_CHANNEL_AUTO,
+                        NULL, NULL, actual, out);
 }
 
 static xiaotai_cloud_ai_kind reply(View root, const char *request_id, xiaotai_cloud_ai_audio_t audio,
@@ -696,6 +795,21 @@ xiaotai_err_t xiaotai_cloud_ai_start(const char *request_id, const char *device_
     (void)audio;
     if (out) memset(out, 0, sizeof *out);
     return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+xiaotai_cloud_ai_sound_status xiaotai_cloud_ai_sound_args(const xiaotai_cloud_ai_message *request,
+                                                          xiaotai_cloud_ai_sound *out)
+{
+    if (out) memset(out, 0, sizeof *out);
+    return request && out ? XIAOTAI_CLOUD_AI_SOUND_NONE : XIAOTAI_CLOUD_AI_SOUND_TYPE;
+}
+
+xiaotai_err_t xiaotai_cloud_ai_sound_reply(const xiaotai_cloud_ai_message *request, int32_t error_code,
+                                           const char *status, const char *message,
+                                           const xiaotai_cloud_ai_sound *actual, Packet *out)
+{
+    (void)actual;
+    return xiaotai_cloud_ai_tool_reply(request, false, error_code, status, message, 0, NULL, NULL, out);
 }
 
 xiaotai_err_t xiaotai_cloud_ai_tool_reply(const xiaotai_cloud_ai_message *request, bool ok,

@@ -60,8 +60,109 @@ static void *handshake(void *arg)
     return NULL;
 }
 
+_Static_assert(XIAOTAI_CLOUD_AI_SOUND_MISSING == 2 && XIAOTAI_CLOUD_AI_SOUND_TYPE == 3 &&
+               XIAOTAI_CLOUD_AI_SOUND_RANGE == 4 && XIAOTAI_CLOUD_AI_SOUND_CONFLICT == 5,
+               "sound error codes must stay distinct and stable");
+#define SOUND_FIELD_TYPE(field, type) \
+    _Static_assert(_Generic(((xiaotai_cloud_ai_sound){0}).field, type: 1, default: 0), #field)
+SOUND_FIELD_TYPE(has_volume, bool);
+SOUND_FIELD_TYPE(volume, uint8_t);
+SOUND_FIELD_TYPE(has_muted, bool);
+SOUND_FIELD_TYPE(muted, bool);
+#undef SOUND_FIELD_TYPE
+
+static void sound_tools(void)
+{
+    xiaotai_cloud_ai_sound sound;
+    xiaotai_cloud_ai_packet packet;
+    const char *json = (const char *)packet.payload;
+    read_text("{\"id\":1,\"method\":\"device_action\",\"params\":{\"action\":\"set_volume\","
+              "\"data\":{\"volume\":0}}}", NULL);
+    CHECK(xiaotai_cloud_ai_sound_args(&m, &sound) == XIAOTAI_CLOUD_AI_SOUND_VALID);
+    CHECK(sound.has_volume && sound.volume == 0 && !sound.has_muted);
+    CHECK(!xiaotai_cloud_ai_sound_reply(&m, 0, "ok", "done", &sound, &packet));
+    CHECK(strstr(json, "\"volume\":0") && !strstr(json, "muted"));
+
+    read_text("{\"id\":\"x\",\"method\":\"tools/call\",\"params\":{\"name\":\"set_volume\","
+              "\"arguments\":{\"volume\":100}}}", NULL);
+    CHECK(xiaotai_cloud_ai_sound_args(&m, &sound) == XIAOTAI_CLOUD_AI_SOUND_VALID);
+    CHECK(sound.has_volume && sound.volume == 100);
+    sound.has_muted = true;
+    sound.muted = false;
+    CHECK(!xiaotai_cloud_ai_sound_reply(&m, 0, "ok", "done", &sound, &packet));
+    CHECK(!strcmp(json, "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"ok\":true,\"status\":\"ok\","
+                        "\"message\":\"done\",\"volume\":100,\"muted\":false}}"));
+    CHECK(xiaotai_cloud_ai_sound_reply(&m, 0, "ok", "done", NULL, &packet) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(!packet.size);
+    sound.volume = 101;
+    CHECK(xiaotai_cloud_ai_sound_reply(&m, 0, "ok", "done", &sound, &packet) == XIAOTAI_ERR_INVALID_ARG);
+    CHECK(!packet.size);
+    CHECK(!xiaotai_cloud_ai_sound_reply(&m, -32012, "failed", "failed", &sound, &packet));
+    CHECK(strstr(json, "\"code\":-32012") && strstr(json, "\"ok\":false") && !strstr(json, "result"));
+
+    read_text("{\"id\":3,\"method\":\"mute\"}", NULL);
+    CHECK(xiaotai_cloud_ai_sound_args(&m, &sound) == XIAOTAI_CLOUD_AI_SOUND_VALID);
+    CHECK(!sound.has_volume && sound.has_muted && sound.muted);
+    CHECK(!xiaotai_cloud_ai_sound_reply(&m, 0, "ok", "done", &sound, &packet));
+    CHECK(strstr(json, "\"muted\":true") && !strstr(json, "volume"));
+    read_text("{\"method\":\"unmute\"}", NULL);
+    CHECK(xiaotai_cloud_ai_sound_args(&m, &sound) == XIAOTAI_CLOUD_AI_SOUND_VALID);
+    CHECK(sound.has_muted && !sound.muted && !sound.has_volume);
+    read_text("{\"method\":\"device_action\",\"params\":{\"action\":\"unmute\",\"data\":{}}}", NULL);
+    CHECK(xiaotai_cloud_ai_sound_args(&m, &sound) == XIAOTAI_CLOUD_AI_SOUND_VALID);
+    CHECK(sound.has_muted && !sound.muted && !sound.has_volume);
+    read_text("{\"method\":\"tools/call\",\"params\":{\"name\":\"set_mute\",\"arguments\":{\"muted\":false}}}", NULL);
+    CHECK(xiaotai_cloud_ai_sound_args(&m, &sound) == XIAOTAI_CLOUD_AI_SOUND_VALID);
+    CHECK(sound.has_muted && !sound.muted);
+
+    read_text("{\"method\":\"volume\",\"params\":{\"volume\":42}}", NULL);
+    CHECK(xiaotai_cloud_ai_sound_args(&m, &sound) == XIAOTAI_CLOUD_AI_SOUND_VALID);
+    CHECK(sound.has_volume && sound.volume == 42 && !sound.has_muted);
+    read_text("{\"method\":\"device_action\",\"params\":{\"action\":\"mute\",\"muted\":false}}", NULL);
+    CHECK(xiaotai_cloud_ai_sound_args(&m, &sound) == XIAOTAI_CLOUD_AI_SOUND_VALID);
+    CHECK(sound.has_muted && !sound.muted && !sound.has_volume);
+
+    static const struct {
+        const char *text;
+        xiaotai_cloud_ai_sound_status expected;
+    } cases[] = {
+        {"{\"method\":\"SET_VOLUME\",\"params\":{\"volume\":42}}", XIAOTAI_CLOUD_AI_SOUND_NONE},
+        {"{\"method\":\"device_action\",\"params\":{\"action\":\"Mute\"}}", XIAOTAI_CLOUD_AI_SOUND_NONE},
+        {"{\"method\":\"tools/call\",\"params\":{\"name\":\"Unmute\"}}", XIAOTAI_CLOUD_AI_SOUND_NONE},
+        {"{\"method\":\"Set_Mute\",\"params\":{\"muted\":true}}", XIAOTAI_CLOUD_AI_SOUND_NONE},
+        {"{\"method\":\"mute\",\"params\":{\"action\":\"unmute\"}}", XIAOTAI_CLOUD_AI_SOUND_CONFLICT},
+        {"{\"method\":\"device_action\",\"params\":{\"action\":\"mute\",\"action\":\"mute\"}}",
+         XIAOTAI_CLOUD_AI_SOUND_CONFLICT},
+        {"{\"method\":\"set_volume\",\"params\":{\"volume\":2,\"args\":{\"volume\":3}}}",
+         XIAOTAI_CLOUD_AI_SOUND_CONFLICT},
+        {"{\"method\":\"caption\",\"params\":{\"caption_type\":0,\"text\":\"set_volume\"}}", XIAOTAI_CLOUD_AI_SOUND_NONE},
+        {"{\"method\":\"chat\",\"params\":{\"text\":\"mute\"}}", XIAOTAI_CLOUD_AI_SOUND_NONE},
+        {"{\"method\":\"set_volume\"}", XIAOTAI_CLOUD_AI_SOUND_MISSING},
+        {"{\"method\":\"set_mute\"}", XIAOTAI_CLOUD_AI_SOUND_MISSING},
+        {"{\"method\":\"set_volume\",\"params\":{\"volume\":-1}}", XIAOTAI_CLOUD_AI_SOUND_RANGE},
+        {"{\"method\":\"set_volume\",\"params\":{\"volume\":101}}", XIAOTAI_CLOUD_AI_SOUND_RANGE},
+        {"{\"method\":\"set_volume\",\"params\":{\"volume\":0.5}}", XIAOTAI_CLOUD_AI_SOUND_TYPE},
+        {"{\"method\":\"set_volume\",\"params\":{\"volume\":\"0\"}}", XIAOTAI_CLOUD_AI_SOUND_TYPE},
+        {"{\"method\":\"mute\",\"params\":{\"muted\":1}}", XIAOTAI_CLOUD_AI_SOUND_TYPE},
+        {"{\"method\":\"mute\",\"params\":{\"muted\":\"true\"}}", XIAOTAI_CLOUD_AI_SOUND_TYPE},
+        {"{\"method\":\"mute\",\"params\":{\"arguments\":null}}", XIAOTAI_CLOUD_AI_SOUND_TYPE},
+        {"{\"method\":\"set_volume\",\"params\":{\"volume\":1,\"volume\":2}}", XIAOTAI_CLOUD_AI_SOUND_CONFLICT},
+        {"{\"method\":\"unmute\",\"params\":{\"muted\":true}}", XIAOTAI_CLOUD_AI_SOUND_CONFLICT},
+        {"{\"id\":4,\"method\":\"set_mute\",\"params\":{\"muted\":null}}", XIAOTAI_CLOUD_AI_SOUND_TYPE},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        read_text(cases[i].text, NULL);
+        CHECK(xiaotai_cloud_ai_sound_args(&m, &sound) == cases[i].expected);
+        CHECK(!sound.has_volume && !sound.has_muted);
+    }
+    CHECK(!xiaotai_cloud_ai_sound_reply(&m, -32602, "invalid_params", "bad", NULL, &packet));
+    CHECK(!strcmp(json, "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32602,\"message\":\"bad\","
+                        "\"data\":{\"status\":\"invalid_params\",\"ok\":false}}}"));
+}
+
 int main(void)
 {
+    sound_tools();
     CHECK(xiaotai_cloud_ai_is_command(0x2100U) && xiaotai_cloud_ai_is_command(0x2101U));
     CHECK(xiaotai_cloud_ai_is_command(0x2100U << 1) && !xiaotai_cloud_ai_is_command(0x2200U));
 
