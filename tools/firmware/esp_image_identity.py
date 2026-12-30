@@ -26,7 +26,7 @@ def validate_application(project: Path, app: Path, elf: Path,
     if project.parts[-3:] == ('firmware', 'esp-idf', 'app'):
         raise ValueError('invalid firmware version source: shared ESP projects require --build-dir')
     match = re.search(r'set\(PROJECT_VER\s+"([^"]+)"\)',
-                      (project / 'CMakeLists.txt').read_text())
+                      (project / 'CMakeLists.txt').read_text(encoding="utf-8"))
     if match is None:
         raise ValueError('missing project firmware version')
     version = esp_build_version(project, match.group(1))

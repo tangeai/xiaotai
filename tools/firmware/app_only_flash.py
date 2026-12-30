@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Check an ESP-IDF build against its partition table and print the command
-that writes only the application, never the region a board's own system keeps.
+that writes the application and, for dual-slot trials only, one otadata sector.
 
 Boards such as ESP-Mosaico keep their factory system (bootloader, settings,
 recovery app) in the first 2 MB; the xiaotai app goes into one app slot. Others
@@ -21,7 +21,8 @@ A layout with two app slots needs both files read back from the board. The app
 then goes into the slot the board is not running, and a second command marks it
 as new in otadata: if it restarts before it confirms itself, the bootloader
 starts the old firmware again. That needs a bootloader built with
-CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE on the board.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE on the board. Only the inactive sector
+of the board's data/ota partition may be written below --protect-below.
 
 --board-partition-table checks the write against the table the board really
 has, read back from it beforehand (esptool read-flash 0x8000 0xc00 PT_BIN):
@@ -40,8 +41,11 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 from pathlib import Path
+import shlex
 import struct
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -54,6 +58,7 @@ ENTRY = struct.Struct("<2sBBII16sI")
 ENTRY_MAGIC = b"\xaa\x50"
 MD5_MAGIC = b"\xeb\xeb"
 SECTOR = 0x1000
+FIRST_PARTITION = 0x9000  # after the partition table at 0x8000
 TYPES = {"app": 0x00, "data": 0x01}
 SUBTYPES = {
     "app": {"factory": 0x00, "test": 0x20, **{f"ota_{i}": 0x10 + i for i in range(16)}},
@@ -147,11 +152,22 @@ def read_board_table(path):
     return rows
 
 
-def check_board(board, slot, app_offset, app_size):
+def check_write(kind, offset, size, protect_below=FIRST_PARTITION):
+    boundary = max(FIRST_PARTITION, protect_below)
+    if offset < boundary:
+        raise PlanError(f"{kind} offset 0x{offset:x} is inside the protected first 0x{boundary:x} bytes")
+    if offset % SECTOR:
+        raise PlanError(f"{kind} offset 0x{offset:x} is not sector aligned")
+    if size <= 0:
+        raise PlanError(f"{kind} size must be positive")
+
+
+def check_board(board, slot, app_offset, app_size, protect_below=FIRST_PARTITION):
     """Refuses a write that the board's own table does not hold; returns the board's slot."""
     def describe(rows):
         return ", ".join(f"{row[0]} @0x{row[3]:x} (0x{row[4]:x})" for row in rows) or "none"
 
+    check_write("app", app_offset, app_size, protect_below)
     apps = [row for row in board if row[1] == TYPES["app"]]
     same = [row for row in apps if row[0] == slot]
     if not same:
@@ -164,15 +180,21 @@ def check_board(board, slot, app_offset, app_size):
         raise PlanError(f"image does not fit: 0x{app_size:x} bytes into board slot {name} of 0x{size:x} "
                         f"(0x{app_size - size:x} bytes over)")
     end = app_offset + (app_size + SECTOR - 1) // SECTOR * SECTOR
+    check_overlap(board, same[0], app_offset, end)
+    if end > offset + size:
+        raise PlanError(f"sector erase ends at 0x{end:x} beyond board slot {name}")
+    return same[0]
+
+
+def check_overlap(board, target, start, end):
     for other in board:
-        if other is same[0]:
+        if other is target:
             continue
         other_end = other[3] + other[4]
-        if other[3] < end and app_offset < other_end:
-            overlap = min(end, other_end) - max(app_offset, other[3])
-            raise PlanError(f"overlap: writing 0x{app_offset:x}..0x{end:x} would overwrite 0x{overlap:x} bytes of "
+        if other[3] < end and start < other_end:
+            overlap = min(end, other_end) - max(start, other[3])
+            raise PlanError(f"overlap: writing 0x{start:x}..0x{end:x} would overwrite 0x{overlap:x} bytes of "
                             f"board partition {other[0]} @0x{other[3]:x} (0x{other[4]:x})")
-    return same[0]
 
 
 def ota_slots(table):
@@ -188,6 +210,10 @@ def trial(board, path):
     data = Path(path).read_bytes()
     if not len(data) == where[0][4] == gen_otadata.OTADATA_PARTITION_SIZE:
         raise PlanError(f"{path}: 0x{len(data):x} bytes, the board's otadata holds 0x{where[0][4]:x}")
+    # The app boundary does not apply here. Both sectors must belong exclusively to data/ota.
+    start, size = where[0][3:5]
+    check_write("otadata", start, size)
+    check_overlap(board, where[0], start, start + size)
     active = gen_otadata.active_entry(data)
     if active is None:
         raise PlanError(f"{path}: names no running slot; let the board start once, then read otadata again")
@@ -196,7 +222,10 @@ def trial(board, path):
     if state not in (gen_otadata.ESP_OTA_IMG_VALID, gen_otadata.ESP_OTA_IMG_UNDEFINED):
         raise PlanError(f"{running[0]} has not confirmed itself yet, so it is no fallback; "
                         "let it run until it does, then read otadata again")
-    return spare, {"running": running[0], "offset": where[0][3] + (1 - sector) * SECTOR,
+    offset = start + (1 - sector) * SECTOR
+    if not start <= offset <= start + size - SECTOR:
+        raise PlanError("trial sector outside board otadata")
+    return spare, {"running": running[0], "offset": offset,
                    "data": gen_otadata.otadata_entry(sequence + 1, gen_otadata.ESP_OTA_IMG_NEW).ljust(SECTOR, b"\xff")}
 
 
@@ -214,13 +243,12 @@ def plan(build, project, port="PORT", protect_below=PROTECT_BELOW, before=None, 
         raise PlanError("built partition table differs from partitions.csv")
     app_offset = int(args["app"]["offset"], 0)
     app_file = build / args["app"]["file"]
-    if app_offset < protect_below:
-        raise PlanError(f"app offset 0x{app_offset:x} is inside the protected first 0x{protect_below:x} bytes")
+    app_size = app_file.stat().st_size
+    check_write("app", app_offset, app_size, protect_below)
     slots = [row for row in table if row[1] == TYPES["app"] and row[3] == app_offset]
     if not slots:
         raise PlanError(f"no app partition starts at 0x{app_offset:x}")
     name, _, subtype, offset, size = slots[0]
-    app_size = app_file.stat().st_size
     if app_size > size:
         raise PlanError(f"app is 0x{app_size:x} bytes, slot {name} holds 0x{size:x}")
     two_slots = len(ota_slots(table)) > 1
@@ -236,7 +264,7 @@ def plan(build, project, port="PORT", protect_below=PROTECT_BELOW, before=None, 
         board = check_board(rows, name, app_offset, app_size)
         if two_slots:
             spare, otadata = trial(rows, board_otadata)
-            board = check_board(rows, spare[0], spare[3], app_size)
+            board = check_board(rows, spare[0], spare[3], app_size, protect_below)
             name, _, _, offset, size = board
             app_offset = offset
     extra = args["extra_esptool_args"]
@@ -256,13 +284,27 @@ def plan(build, project, port="PORT", protect_below=PROTECT_BELOW, before=None, 
             "command": write(app_offset, app_file, "no-reset" if otadata else after), "otadata": otadata}
 
 
+def format_command(command):
+    if os.name != "nt":
+        return shlex.join(command)
+    # list2cmdline quotes whitespace, but not cmd.exe operators on their own.
+    def quote(arg):
+        word = subprocess.list2cmdline([arg])
+        if not word.startswith('"') and any(c in arg for c in "&|<>^()"):
+            return f'"{word}"'
+        return word
+
+    return " ".join(quote(arg) for arg in command)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("build")
     parser.add_argument("--project", required=True)
     parser.add_argument("--port", default="PORT")
     parser.add_argument("--protect-below", type=lambda text: int(text, 0), default=PROTECT_BELOW,
-                        help="never write below this offset (default 0x200000)")
+                        help="minimum app offset (default 0x200000); only the board's inactive otadata "
+                             "sector may be written below it for a dual-slot trial")
     parser.add_argument("--before", choices=BEFORE, help="default: the build's (default-reset)")
     parser.add_argument("--after", choices=AFTER, default="watchdog-reset")
     parser.add_argument("--board-partition-table", metavar="PT_BIN",
@@ -287,11 +329,12 @@ def main(argv=None):
               "no other partition touched")
     print("not written (protected): " + ", ".join(result["skipped"]))
     if otadata:
-        print(f"OK: the board runs {otadata['running']}, which stays as it is; the second command starts "
+        print(f"OK: the board runs {otadata['running']}, which stays as it is; the second command writes "
+              f"only the inactive data/ota sector at 0x{otadata['offset']:x} and starts "
               f"{result['slot']} on trial. Run it only after the first one succeeded")
-    print(" ".join(result["command"]))
+    print(format_command(result["command"]))
     if otadata:
-        print(" ".join(otadata["command"]))
+        print(format_command(otadata["command"]))
     return 0
 
 
