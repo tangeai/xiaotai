@@ -190,12 +190,16 @@ static int destroy(device_t *d)
 
 int pcm_device_stop(void)
 {
-    int err = amp.codec && !amp.muted ? pcm_hw_control(PCM_AMP, 1) : 0;
-    if (!err) err = stop(&adc);
-    if (!err) err = stop(&amp);
-    if (!err) err = destroy(&adc);
-    if (!err) err = destroy(&amp);
-    return err;
+    /* A failed mute needs the live amp and clock for retry, not the ADC. */
+    int mute_err = amp.stop && !amp.muted ? pcm_hw_control(PCM_AMP, 1) : 0;
+    int adc_err = stop(&adc);
+    int amp_err = mute_err ? 0 : stop(&amp);
+    int adc_delete = adc.stop ? 0 : destroy(&adc);
+    int amp_delete = amp.stop ? 0 : destroy(&amp);
+    if (mute_err) return mute_err;
+    if (adc_err) return adc_err;
+    if (amp_err) return amp_err;
+    return adc_delete ? adc_delete : amp_delete;
 }
 #else
 int pcm_hw_control(uint32_t role, int value)
