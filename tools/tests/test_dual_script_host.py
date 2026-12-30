@@ -16,6 +16,27 @@ from test_s3_product_regressions import function
 
 
 class DualScriptHost(unittest.TestCase):
+    def test_windows_checkout_preserves_script_packages(self):
+        paths = subprocess.check_output(
+            ["git", "ls-files", "--", "product/lua_apps/*.lua",
+             "product/lua_apps/*.py", "product/python_apps/*.py"],
+            cwd=ROOT, text=True,
+        ).splitlines()
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(
+                ["git", "-c", "core.autocrlf=true", "checkout-index",
+                 f"--prefix={Path(tmp).as_posix()}/", "--", *paths],
+                cwd=ROOT, check=True,
+            )
+            for path in paths:
+                with self.subTest(path=path):
+                    self.assertEqual((Path(tmp) / path).read_bytes().count(b"\r\n"), 0)
+            source = (Path(tmp) / "product/lua_apps/aquarium.lua").read_bytes()
+            self.assertEqual(len(source), 7215)
+            package = pack("lua", "aquarm", 5, source, 1)
+            self.assertEqual(hashlib.sha256(package).hexdigest(),
+                             "ab0f6b7bcd4a65f4f7d61ac41bcecd75848d681848b8be89c0ea95b935f6b271")
+
     def test_bundle_permissions_and_versions(self):
         for engine in ("lua", "python"):
             data = pack(engine, "aquarm", 1, b"sample", 1)

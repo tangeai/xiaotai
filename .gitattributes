@@ -1,6 +1,10 @@
 # Shell scripts run under bash on Linux and WSL; keep LF even in Windows checkouts.
 *.sh text eol=lf
 *.patch -whitespace
+# Script packages and ROM source hashes depend on the exact checkout bytes.
+product/lua_apps/*.lua text eol=lf
+product/lua_apps/*.py text eol=lf
+product/python_apps/*.py text eol=lf
 # Beken SDK hashes cover the exact checkout bytes. tgtrp.h has mixed line endings.
 platforms/beken/third_party/tirtc/manifest/*.env text eol=lf
 platforms/beken/third_party/tirtc/README.md text eol=lf
