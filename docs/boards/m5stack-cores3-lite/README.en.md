@@ -60,21 +60,6 @@ The only 3.0 variant is `default`, with a fixed ILI9342C panel and the LVGL comp
 
 The `legacy-dual-ota` layout places `ota_0` at `0x20000` and `ota_1` at `0x720000`. Before flashing, check the actual partition table, active slot and `output/cores3/build/flasher_args.json` rather than reusing old flash addresses.
 
-**The commands and screenshot below apply only to matching 2.x sources. The per-board project was removed in 3.0.**
-
-Follow [Building from source](../../../README.en.md#build-from-source) to obtain the repository and install this board's ESP-IDF. From the root:
-
-```bash
-. tools/activate_esp_idf.sh
-python3 tools/build.py --board m5stack-cores3-lite --variant ili9342c
-cd firmware/esp-idf/esp32s3/m5stack-cores3-lite
-idf.py -p <serial-port> flash monitor
-```
-
-Default and explicit builds both select ILI9342C. Replace `<serial-port>` with the actual port; `idf.py` uses the project manifest and addresses. Ordinary upgrades do not use `erase-flash`. The screenshot is an example, not proof these commands ran on the current board:
-
-![CoreS3-Lite build and flash commands](../../images/flashing/project-m5stack-cores3-lite.png)
-
 ## Specifications
 
 | Item | Configuration |
@@ -117,7 +102,7 @@ The first two ES7210 wire slots are MIC1 speech and MIC3 electrical speaker refe
 
 See the [audio review (Chinese)](../../../boards/m5stack/cores3-lite/OFFICIAL_AUDIO_REVIEW.md) for official-source checks, gain quantization, and evidence limits.
 
-If continuous conversation requires repetition or is hard to interrupt during playback, run `voice-diag 30` then `status` to capture playback, clipping, uplink, and I2S overflow in the same window. See [capture diagnostics (Chinese)](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md#cores3-持续对话采音观测).
+On 2.x firmware, if continuous conversation requires repetition or is hard to interrupt during playback, run `voice-diag 30` then `status` to capture playback, clipping, uplink, and I2S overflow in the same window. See [capture diagnostics (Chinese)](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md#cores3-持续对话采音观测).
 
 These commands read statistics without changing audio settings.
 
@@ -166,32 +151,7 @@ In 3.0, `wiring.devices.display` in `board.json` mirrors both axes for the displ
 
 For 3.0, use the [shared project commands](#build-and-flash-from-source). The version comes from the repository's `VERSION` file. See [build receipts and application validation packages (Chinese)](../../../firmware/esp-idf/common/chips/README.md#单板构建与验证包).
 
-### Legacy standalone project (2.x only)
-
-Private component definition `XIAOTAI_UI_TEXT_PSRAM=1` places AI caption history (2048 bytes) and display text (2304 bytes) in static PSRAM BSS, reducing internal static allocation by 4352 bytes.
-
-It uses [ESP-IDF v6.1.1 external BSS](https://github.com/espressif/esp-idf/blob/v6.1.1/docs/en/api-guides/external-ram.rst), retaining fixed capacity, boot-time clearing, and UI-lifetime storage without per-conversation allocation/free.
-
-Effective configuration must enable `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY` or compilation fails. LCKFB S3/P4 do not enable this definition. DMA, locks, task stacks, and LVGL object pools retain their allocation policies.
-
-Reduced static usage does not prove equivalent contiguous-heap gains or faster AEC; measure the same build.
-
-From the root, select one screen only:
-
-```bash
-. tools/activate_esp_idf.sh
-idf.py --version
-python3 tools/build.py --board m5stack-cores3-lite --variant ili9342c
-
-```
-
-Omitting `--variant` selects the sole `ili9342c` option. The native project also rejects other panel configurations. Native output is `firmware/esp-idf/esp32s3/m5stack-cores3-lite/build/`; the application is `m5stack_cores3_lite_xiaotai.bin` / `.elf`. Use that directory's `flasher_args.json` for addresses.
-
-Independent `BUILD_NUMBER` increments on every build, including failures, without changing product version.
-
-Native CMake checks effective PSRAM configuration and rejects Octal or disabled PSRAM. Changing `sdkconfig.defaults` does not overwrite an existing Octal `sdkconfig`. In the project directory, run `idf.py menuconfig`, open `Component config → ESP PSRAM`, select Quad, save, and rebuild through the unified entry above.
-
-Retain other local settings; NVS erase is unnecessary.
+The standalone project was removed in 3.0. ILI9342C is the panel model, not a build variant.
 
 ## Testing
 
@@ -233,7 +193,7 @@ This board has hardware-use records. The current version is on [Downloads](../..
 See [Release records (Chinese)](FREEZE.md) for features/fixes and [Validation (Chinese)](../../../boards/m5stack/cores3-lite/VALIDATION.md) for build identity, scope, and historical logs.
 
 - Capture, AI interruption, and double-talk need ongoing testing. Unstable recognition of the short Chinese phrase “好的” and possible loss of initial speech remain unresolved.
-- This version does not offer experimental recording export to TF cards. Diagnose with `voice-diag`, `status`, and `face-animation`.
+- This version does not offer experimental recording export to TF cards. For serial diagnostics on 3.0, use `status`. Both `voice-diag` and `face-animation` are available only on 2.x firmware. Version 3.0 does not register the underlying wake-monitor handler required by `voice-diag`.
 - AEC and UI processing headroom during playback remains tight. Weak networks, repeated switching, and long runs need continued regression. See [Audio performance review (Chinese)](AUDIO_PERFORMANCE_REVIEW.md).
 - SD card, IMU, magnetometer, proximity sensor, and RTC are not integrated into XiaoTai features.
 
