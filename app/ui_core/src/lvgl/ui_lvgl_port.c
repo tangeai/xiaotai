@@ -16,7 +16,7 @@ typedef struct {
     void *buf2;
     void *rotated;
     uint8_t redraws;
-    bool failed, presented;
+    bool failed, presented, deferred;
 #if XIAOTAI_UI_PRESENT_TASK
     bool async_active;
     bool in_flight;
@@ -276,13 +276,21 @@ static void present_result(ui_display_t *display, port_display_state_t *st,
         if (st) st->presented = true;
         return;
     }
-    if (err != XIAOTAI_ERR_BUSY) {
+    if (err == XIAOTAI_ERR_BUSY) {
+        if (st) st->deferred = true;
+    } else {
         count_error(display);
-        if (!st || (err != XIAOTAI_ERR_TIMEOUT && err != XIAOTAI_FAIL)) return;
+        if (!st || !display->lvgl || (err != XIAOTAI_ERR_TIMEOUT && err != XIAOTAI_FAIL)) return;
         st->failed = true;
         if (st->redraws >= MAX_REDRAWS) return;
     }
     (void)ui_lvgl_defer_if_busy(display, area, true);
+}
+
+static bool skip_strip(ui_display_t *display, const port_display_state_t *st, const lv_area_t *area)
+{
+    /* Join skipped areas to a pending redraw, but never start one on the last attempt. */
+    return ui_lvgl_defer_if_busy(display, area, false) || (st && st->failed);
 }
 
 #if XIAOTAI_UI_PRESENT_TASK
@@ -353,7 +361,7 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
             memmove(data + (size_t)y * row, data + (size_t)y * stride, row);
     }
     if (!ui_lvgl_capture_flush(display, lv_area, data, (size_t)width * bpp) &&
-        !ui_lvgl_defer_if_busy(display, lv_area, false)) {
+        !skip_strip(display, st, lv_area)) {
         xiaotai_ui_surface_rect_t area = {.x = (uint16_t)lv_area->x1, .y = (uint16_t)lv_area->y1,
                                           .width = width, .height = height};
         const uint32_t pixels = (uint32_t)width * height;
@@ -381,7 +389,7 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
 #if XIAOTAI_UI_PRESENT_TASK
         if (st && st->async_active) {
             wait_inflight(root, st);
-            if (ui_lvgl_defer_if_busy(display, lv_area, false)) {
+            if (skip_strip(display, st, lv_area)) {
                 lv_display_flush_ready(root);
                 return;
             }
@@ -419,7 +427,7 @@ bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pi
 #if XIAOTAI_UI_PRESENT_TASK
     wait_inflight(root, st);
 #endif
-    if (ui_lvgl_defer_if_busy(display, area, false)) return false;
+    if (skip_strip(display, st, area)) return false;
     const xiaotai_ui_surface_rect_t rect = {.x = (uint16_t)area->x1, .y = (uint16_t)area->y1,
         .width = (uint16_t)lv_area_get_width(area), .height = (uint16_t)lv_area_get_height(area)};
     const uint32_t count = (uint32_t)rect.width * rect.height;
@@ -632,9 +640,10 @@ void ui_lvgl_port_settle(lv_display_t *root)
     if (st->failed) {
         st->redraws = st->redraws < MAX_REDRAWS ? st->redraws + 1 : 0;
         st->failed = false;
-    } else if (st->presented && err == XIAOTAI_OK) {
+    } else if (!st->deferred && st->presented && err == XIAOTAI_OK) {
         st->redraws = 0;
     }
+    st->deferred = false;
     if (err != XIAOTAI_ERR_BUSY) st->presented = false;
     preview_publish(display, err == XIAOTAI_OK);
 }
