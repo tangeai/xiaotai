@@ -2,7 +2,7 @@
 
 每个产品只维护一份 `products/<id>/product.json`，不因设备、平台或资源级别不同而复制，也不得出现芯片名、开发板型号或器件型号。各参考产品在开源框架下地位平等，通过各自清单与交互规约独立选择产品策略。现有正式参考产品：
 
-- [小钛（`companion`）](companion/product.json)（[交互规约](companion/INTERACTION_SPEC.md)）：官方默认参考产品，以 AI 语音对话与通话为必需功能，支持微信通话与多人对讲，实时查看与视频通话按摄像头能力选配；采用 `schema_version: 3` 显式声明手动接听、手机式仲裁、禁止高风险语音意图、开启救援键与默认品牌配置。
+- [小钛（`companion`）](companion/product.json)（[交互规约](companion/INTERACTION_SPEC.md)）：官方默认参考产品，以 AI 语音对话与通话为必需功能，支持微信通话与多人对讲，实时查看按摄像头能力选配，视频通话按摄像头与下行视频能力选配；采用 `schema_version: 3` 显式声明手动接听、手机式仲裁、禁止高风险语音意图、开启救援键与默认品牌配置。
 - [智能门铃（`doorbell`）](doorbell/product.json)：首页为门铃，以通话为必需功能，微信通话、AI 对话、多人对讲、实时查看、视频通话与远程硬件控制（`remote_control`）按能力选配；采用 `schema_version: 3` 显式声明自动接听、自动开摄、`doorbell` 仲裁优先级、`aux1`/`aux2` 扩展键映射与关闭语音控制。
 - [暖心看护（`elderly-care`）](elderly-care/product.json)（[产品说明](elderly-care/README.md)）：面向居家看护场景的参考产品，以通话为必需功能，微信通话、AI 对话、多人对讲、实时查看、视频通话与远程硬件控制（`remote_control`）按能力选配；采用 `schema_version: 3` 显式声明白名单延时自动接听与开摄、`care` 仲裁优先级、关闭单键清设备防误触、允许语音挂断、高音量无屏播报与空闲自动升级。
 
