@@ -66,8 +66,10 @@ xiaotai_err_t __wrap_xiaotai_companion_ui_poll_keys(uint32_t keys, uint32_t ms, 
     return XIAOTAI_OK;
 }
 
+static bool repeat_failure;
 static xiaotai_err_t input_poll(xiaotai_live_input_t *out)
 {
+    if (repeat_failure) return XIAOTAI_ERR_BUSY;
     ++reads;
     if (reads == 2) return XIAOTAI_ERR_BUSY;
     *out = (xiaotai_live_input_t){.x = reads % 6, .y = 1, .down = reads < 10,
@@ -103,9 +105,13 @@ static void test_callbacks(xiaotai_live_display_t d, const xiaotai_live_video_so
     now = 850;
     tick(NULL);
     assert(steps == 2 && long_keys == 1);
-    assert(pointer.read(pointer.ctx, &p) != XIAOTAI_OK || !p.pressed);
+    assert(pointer.read(pointer.ctx, &p) == XIAOTAI_OK && p.pressed && p.x == 1);
+    repeat_failure = true;
     tick(NULL);
-    assert(reads == 10 && steps == 10 && hold_ends == 1); /* release arrives after seven queued moves */
+    assert(pointer.read(pointer.ctx, &p) != XIAOTAI_OK || !p.pressed);
+    repeat_failure = false;
+    tick(NULL);
+    assert(reads == 10 && steps == 11 && hold_ends == 1); /* release arrives after seven queued moves */
     for (unsigned i = 0; i < 9; ++i) (void)pointer.read(pointer.ctx, &p);
     assert(!p.pressed);
     xiaotai_ui_snapshot_t snap = {.binding.state = XIAOTAI_UI_BOUND,

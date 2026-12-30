@@ -576,12 +576,7 @@ void companion_project_ai_talk(companion_ui_state_t *st)
 
     /* Manual local actions only; voice hangup and voice leave_room are forbidden. */
     size_t n_act = 0U;
-    if ((snap->actions & (UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT)) != 0U) {
-        actions[n_act++] = (xiaotai_view_action_t){
-            .intent = COMP_INTENT_AI_INTERRUPT,
-            .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
-        };
-    }
+    /* Keep the stop binding stable while interrupt availability changes mid-press. */
     actions[n_act++] = (xiaotai_view_action_t){
         .label = "结束对话",
         .icon = XIAOTAI_ICON_STOP,
@@ -589,6 +584,12 @@ void companion_project_ai_talk(companion_ui_state_t *st)
         .role = (uint8_t)XIAOTAI_ROLE_BACK,
         .style = (uint8_t)XIAOTAI_STYLE_DESTRUCTIVE,
     };
+    if ((snap->actions & (UINT64_C(1) << XIAOTAI_UI_AI_INTERRUPT)) != 0U) {
+        actions[n_act++] = (xiaotai_view_action_t){
+            .intent = COMP_INTENT_AI_INTERRUPT,
+            .role = (uint8_t)XIAOTAI_ROLE_PRIMARY,
+        };
+    }
 
     xiaotai_view_t view = {
         .kind = XIAOTAI_VIEW_TALK,

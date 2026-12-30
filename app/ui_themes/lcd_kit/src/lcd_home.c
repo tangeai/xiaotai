@@ -473,6 +473,11 @@ static void home_controls(lcd_state_t *s, lcd_layer_t *out, const xiaotai_view_t
         if (!special || !call_shortcut(a)) lcd_visible(control->image, false);
         if (face) {
             box = lcd_face_live_hit(s, view);
+            if (view->kind == XIAOTAI_VIEW_HOME && s->layout.width == 320 && s->layout.height == 240 &&
+                !lcd_face_live_acted(s) && !talk_over_face(view) && view->text && *view->text) {
+                const lcd_box_t hint = caption_box(s, view);
+                box.height = hint.y + hint.height - box.y;
+            }
             has_face = true;
             lcd_control_update(control, box, NULL, NULL, true, usable, LCD_TONE_QUIET);
             lv_obj_set_style_bg_opa(control->obj, LV_OPA_TRANSP, LV_STATE_PRESSED);
@@ -684,7 +689,8 @@ void lcd_home_update(lcd_state_t *s, lcd_layer_t *out, const xiaotai_ui_layer_t 
         lcd_text(out->status, view->status);
     }
     const bool replace = out->desk && lcd_clock_update(out->desk, view, scene);
-    if (replace || (layer->changed & (XIAOTAI_CHANGED_IDENTITY | XIAOTAI_CHANGED_TITLE | XIAOTAI_CHANGED_ACTIONS |
+    if (replace || (view->kind == XIAOTAI_VIEW_HOME && (layer->changed & XIAOTAI_CHANGED_TEXT)) ||
+        (layer->changed & (XIAOTAI_CHANGED_IDENTITY | XIAOTAI_CHANGED_TITLE | XIAOTAI_CHANGED_ACTIONS |
                                       XIAOTAI_CHANGED_INDICATORS | XIAOTAI_CHANGED_FLAGS)))
         home_controls(s, out, view);
     if (layer->changed & (XIAOTAI_CHANGED_IDENTITY | XIAOTAI_CHANGED_ACTIONS | XIAOTAI_CHANGED_TEXT)) {
