@@ -430,6 +430,29 @@ static xiaotai_err_t register_all_themes(void)
     return XIAOTAI_OK;
 }
 
+static void check_home_geometry(uint16_t width, uint16_t height)
+{
+    xiaotai_ui_control_t controls[16];
+    size_t count = 0;
+    assert(xiaotai_ui_controls(0, controls, 16, &count, 5000U) == XIAOTAI_OK);
+    lv_area_t face = {0}, phone = {0};
+    for (size_t i = 0; i < count && i < 16; ++i) {
+        const xiaotai_ui_control_t *c = &controls[i];
+        const lv_area_t box = {c->x, c->y, c->x + c->width - 1, c->y + c->height - 1};
+        if (!strcmp(c->intent, "ai.start")) face = box;
+        if (!strcmp(c->intent, "call.quick")) phone = box;
+    }
+    fprintf(stderr, "%ux%u home: face=(%d,%d)-(%d,%d) phone=(%d,%d)-(%d,%d)\n",
+            width, height, face.x1, face.y1, face.x2, face.y2, phone.x1, phone.y1, phone.x2, phone.y2);
+    assert(phone.x1 > width / 2 && phone.y1 > height / 2);
+    assert(face.x1 > 0 && face.x2 < width - 1);
+    assert(face.x1 + face.x2 == width - 1 && face.y1 + face.y2 == height - 1);
+    assert(!areas_overlap(&face, &phone));
+    if (width == 320) assert(lv_area_get_width(&face) == 224 && lv_area_get_height(&face) == 108);
+    if (width == 480) assert(lv_area_get_width(&face) == 298 && lv_area_get_height(&face) == 144);
+    if (width == 1024) assert(lv_area_get_width(&face) == 560 && lv_area_get_height(&face) == 270);
+}
+
 static void verify_resolution(uint16_t width, uint16_t height,
                               xiaotai_ui_surface_pixel_format_t pixel_format,
                               const char *expected_theme, bool lvgl_theme)
@@ -456,6 +479,7 @@ static void verify_resolution(uint16_t width, uint16_t height,
         .width = width,
         .height = height,
         .pixel_format = pixel_format,
+        .flags = width == 480 && height == 480 ? XIAOTAI_UI_SURFACE_FULL_UI_CAPABLE : 0,
         .mode = lvgl_theme ? XIAOTAI_UI_SURFACE_PARTIAL : XIAOTAI_UI_SURFACE_FULL,
         .strip_rows = lvgl_theme ? 32U : 0U,
         .ops = {.present = surf_present},
@@ -467,9 +491,12 @@ static void verify_resolution(uint16_t width, uint16_t height,
     static const xiaotai_module_t ui_mod = {
         .name = "ui", .init = xiaotai_engine_ui_init, .start = xiaotai_engine_ui_start
     };
-    static const xiaotai_application_t app = {.name = "themes_app", .init = register_all_themes};
+    /* Compact normally wins on portrait panels. Also exercise the LCD fallback without it. */
+    const bool lcd_fallback = width < height && !strcmp(expected_theme, XIAOTAI_THEME_LCD320_NAME);
+    const xiaotai_application_t app = {.name = "themes_app",
+        .init = lcd_fallback ? xiaotai_engine_theme_lcd320_init : register_all_themes};
     static const xiaotai_module_t *const mods[] = {&ui_mod};
-    static const xiaotai_application_t *const apps[] = {&app};
+    const xiaotai_application_t *const apps[] = {&app};
     assert(xiaotai_framework_start(&(xiaotai_framework_config_t){
         .modules = mods, .module_count = 1, .applications = apps, .application_count = 1
     }) == XIAOTAI_OK);
@@ -478,7 +505,7 @@ static void verify_resolution(uint16_t width, uint16_t height,
     assert(xiaotai_ui_inspect(0, &info) == XIAOTAI_OK);
     assert(info.ready && info.width == width && info.height == height);
     assert(!strcmp(info.theme, expected_theme));
-    check_theme_routes();
+    if (!lcd_fallback) check_theme_routes();
 
     static const xiaotai_view_indicator_t inds[] = {
         {.icon = XIAOTAI_ICON_WIFI, .level = 3},
@@ -532,7 +559,7 @@ static void verify_resolution(uint16_t width, uint16_t height,
          .text = "无线网络已连接，当前信号良好。", .status = "192.168.1.10"},
     };
 
-    if (width == 368 && height == 448) {
+    if (width == 368 && height == 448 && !lcd_fallback) {
         atomic_store(&surf.check_settings, true);
         for (unsigned first = 0; first < 3; ++first) {
             const xiaotai_view_t settings = {
@@ -554,6 +581,8 @@ static void verify_resolution(uint16_t width, uint16_t height,
     unsigned hash_changes = 0;
     for (size_t i = 0; i < sizeof(views) / sizeof(views[0]); ++i) {
         show_and_settle(&surf, &views[i], lvgl_theme);
+        if (i == 0 && lvgl_theme && strcmp(expected_theme, XIAOTAI_THEME_COMPACT_NAME))
+            check_home_geometry(width, height);
         if (i == 0 && surf.check_clock) verify_home_clock(&surf);
 
         (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
@@ -880,6 +909,8 @@ int main(void)
     verify_resolution(800, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD480_NAME, true);
     verify_resolution(1024, 600, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD480_NAME, true);
     verify_resolution(368, 448, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
+    verify_resolution(480, 480, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd480-square", true);
+    verify_resolution(368, 448, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_LCD320_NAME, true);
     verify_resolution(360, 360, XIAOTAI_UI_SURFACE_PIXEL_RGB565, XIAOTAI_THEME_COMPACT_NAME, true);
     verify_resolution(128, 64, XIAOTAI_UI_SURFACE_PIXEL_MONO1_VLSB, "test_frame", false);
     test_host_preview_concurrent_lifecycle();
