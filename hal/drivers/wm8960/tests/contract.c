@@ -39,6 +39,7 @@ static int transfer(xiaotai_i2c_t *b, uint32_t address, const uint8_t *tx, uint3
 {
     assert(b == &bus && address == 0x1a && tx && n == 2 && !rx && !len && timeout == 100);
     assert(count < COUNT(words) && (tx[0] >> 1) < 56);
+    if ((tx[0] >> 1) == 49) assert((tx[0] & 1) == 0); /* R49 D8 is reserved. */
     words[count++] = (uint16_t)((tx[0] << 8) | tx[1]);
     EXPECT(wm8960_close(&dev), XIAOTAI_ERR_BUSY);
     if (count == fail_at) return XIAOTAI_ERR_TIMEOUT;
@@ -122,7 +123,7 @@ static const uint16_t startup[] = {
     0x389c, 0x3380, 0x33c0, 0x32c0, 0x3808,
     0x4108, 0x4308, 0x0017, 0x0317, 0x4550, 0x4b50,
     0x0479, 0x0779, 0x5079, 0x5379,
-    0x32fe, 0x5e3c, 0x35f8, 0x63f7
+    0x32fe, 0x5e3c, 0x35f8, 0x62f7
 };
 
 static void lifecycle(void)
@@ -162,7 +163,7 @@ static void lifecycle(void)
     EXPECT(wm8960_standby(&dev), XIAOTAI_ERR_INVALID_STATE);
     EXPECT(wm8960_wake(&dev), 0);
     assert(!dev.shadow[5] && dev.shadow[10] == 128 && dev.shadow[11] == 384);
-    assert(dev.shadow[26] == 0x1f8 && dev.shadow[49] == 0x1f7);
+    assert(dev.shadow[26] == 0x1f8 && dev.shadow[49] == 0x0f7);
     EXPECT(wm8960_close(&dev), 0);
     assert(!dev.bus && !dev.ops && dev.state == WM8960_CLOSED);
     blocked();
@@ -236,7 +237,7 @@ int main(void)
         EXPECT(wm8960_driver.open(&dev, query, &bus, &c), 0);
         assert(dev.shadow[4] == (i % 2 ? 0x1b0 : 0) && dev.shadow[7] == 2 + 4 * (i % 4));
         assert(dev.shadow[26] == (i % 2 ? 0x1e0 : 0x198));
-        assert(dev.shadow[49] == (i % 2 ? 0x37 : 0x1f7));
+        assert(dev.shadow[49] == (i % 2 ? 0x37 : 0x0f7));
         assert(dev.shadow[10] == 255 && dev.shadow[11] == 255);
         EXPECT(wm8960_standby(&dev), 0);
         EXPECT(wm8960_close(&dev), 0);

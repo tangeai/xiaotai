@@ -67,7 +67,7 @@ static int enable_paths(wm8960_t *d)
     int err = write_reg(d, PWR1, 0x0fe); /* 50k VMID, VREF, inputs, ADCs, MICBIAS */
     if (!err) err = write_reg(d, PWR3, 0x03c); /* Input PGAs and output mixers */
     if (!err) err = write_reg(d, PWR2, outputs);
-    if (!err && (d->output & WM8960_SPEAKERS)) err = write_reg(d, CLASS_D, 0x1f7);
+    if (!err && (d->output & WM8960_SPEAKERS)) err = write_reg(d, CLASS_D, 0x0f7);
     if (!err && !d->muted) err = mute_dac(d, false);
     return err;
 }
