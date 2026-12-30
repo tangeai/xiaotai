@@ -69,24 +69,6 @@ python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
 `ota_0` 和 `ota_1` 分别位于 `0x20000` 和 `0x720000`。烧录前核对本板分区表、运行槽和
 `output/cores3/build/flasher_args.json`，不要沿用旧工程的烧录地址。
 
-**以下命令和截图仅用于对应的 2.x 源码，3.0 已移除该按板目录。**
-
-按[源码获取说明](../../../README.md#从源码编译)准备仓库，并安装本板要求的 ESP-IDF。
-在仓库根目录执行：
-
-```bash
-. tools/activate_esp_idf.sh
-python3 tools/build.py --board m5stack-cores3-lite --variant ili9342c
-cd firmware/esp-idf/esp32s3/m5stack-cores3-lite
-idf.py -p <串口> flash monitor
-```
-
-默认与显式构建均选择 ILI9342C。
-`<串口>` 换成本机实际端口；`idf.py` 会使用工程烧录清单和正确地址。
-普通升级不执行 `erase-flash`。示例命令截图不代表已在当前硬件执行：
-
-![M5Stack CoreS3-Lite 工程编译及烧录命令](../../images/flashing/project-m5stack-cores3-lite.png)
-
 ## 规格
 
 | 项目 | 配置 |
@@ -191,35 +173,7 @@ GPIO0 用作音频 MCLK，不作为业务按键。电源键/RST 保留硬件功�
 3.0 使用[上面的共享工程命令](#从源码编译后烧录)，版本取自仓库根目录 `VERSION`。
 构建收据和应用验证包见[单板构建与验证包](../../../firmware/esp-idf/common/chips/README.md#单板构建与验证包)。
 
-### 仅适用于 2.x 的独立工程
-
-M5 工程通过组件私有定义 `XIAOTAI_UI_TEXT_PSRAM=1`，将 AI 字幕历史（2048 字节）
-和显示文本（2304 字节）放入 PSRAM 的静态 BSS，减少 4352 字节内部静态占用。
-它采用 [ESP-IDF v6.1.1 外部 BSS 机制](https://github.com/espressif/esp-idf/blob/v6.1.1/docs/en/api-guides/external-ram.rst)，
-保留固定容量、开机清零和整个 UI 生命周期，不增加每轮对话的分配/释放。
-
-有效配置必须开启 `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY`，否则编译拒绝。
-立创 S3/P4 未启用这个定义；DMA、锁、任务栈与 LVGL 对象池保持原分配策略。
-静态占用降低不等于运行时连续堆块等量增加，也不代表 AEC 耗时降低；需同版实测。
-
-在仓库根目录执行，一次只选一种屏幕：
-
-```bash
-. tools/activate_esp_idf.sh
-idf.py --version
-python3 tools/build.py --board m5stack-cores3-lite --variant ili9342c
-
-```
-
-省略 `--variant` 选择唯一的 `ili9342c`，原生工程也拒绝其他面板配置。
-原生输出在 `firmware/esp-idf/esp32s3/m5stack-cores3-lite/build/`，应用为
-`m5stack_cores3_lite_xiaotai.bin` / `.elf`；烧录地址以同目录 `flasher_args.json` 为准。
-独立 `BUILD_NUMBER` 每次编译递增，失败也消耗编号，不自动改变产品版本。
-
-原生 CMake 检查最终生效的 PSRAM 配置，拒绝 Octal 或关闭 PSRAM 的构建。
-若已有 `sdkconfig` 保存了旧的 Octal 设置，修改 `sdkconfig.defaults` 不会覆盖它：
-在工程目录执行 `idf.py menuconfig`，进入 `Component config → ESP PSRAM`，
-将模式改为 Quad，保存后通过上述统一入口重新编译。保留其他本机设置，无需擦除 NVS。
+3.0 已移除 2.x 的独立工程。ILI9342C 是面板型号，不是构建变体。
 
 ## 测试
 
@@ -267,7 +221,7 @@ MIC3 回放参考不进入识别录音，阈值与实际声学表现仍待 M5 �
 [验证记录](../../../boards/m5stack/cores3-lite/VALIDATION.md)。
 
 - 收音、AI 打断和双讲效果仍需持续测试；短句“好的”识别不稳定、可能丢失句首的问题尚未修复。
-- 本版不提供录音导出到 TF 卡的实验功能。诊断使用 `voice-diag`、`status` 和 `face-animation`。
+- 本版不提供录音导出到 TF 卡的实验功能。诊断可用 `voice-diag` 和 `status`；`face-animation` 仅适用于 2.x 固件。
 - 播放期间的 AEC 与 UI 实时处理余量仍偏紧；弱网、反复切换和长时间运行需持续回归。分析见[音频性能排查](AUDIO_PERFORMANCE_REVIEW.md)。
 - SD 卡、IMU、磁力计、接近传感器和 RTC 尚未接入小钛产品功能。
 
