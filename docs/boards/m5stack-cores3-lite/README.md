@@ -221,7 +221,7 @@ MIC3 回放参考不进入识别录音，阈值与实际声学表现仍待 M5 �
 [验证记录](../../../boards/m5stack/cores3-lite/VALIDATION.md)。
 
 - 收音、AI 打断和双讲效果仍需持续测试；短句“好的”识别不稳定、可能丢失句首的问题尚未修复。
-- 本版不提供录音导出到 TF 卡的实验功能。3.0 串口诊断请用 `status`。`voice-diag` 和 `face-animation` 仅适用于 2.x 固件；3.0 尚未注册 `voice-diag` 所需的 `AT+WAKE` 处理器。
+- 本版不提供录音导出到 TF 卡的实验功能。3.0 串口诊断请用 `status`。`voice-diag` 和 `face-animation` 仅适用于 2.x 固件；3.0 尚未注册 `voice-diag` 所需的底层唤醒监测处理器。
 - 播放期间的 AEC 与 UI 实时处理余量仍偏紧；弱网、反复切换和长时间运行需持续回归。分析见[音频性能排查](AUDIO_PERFORMANCE_REVIEW.md)。
 - SD 卡、IMU、磁力计、接近传感器和 RTC 尚未接入小钛产品功能。
 
