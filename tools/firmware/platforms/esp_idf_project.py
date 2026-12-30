@@ -130,9 +130,9 @@ def configure(project, board):
     if not size:
         raise ValueError("Unsupported flash capacity")
     defaults = project / "sdkconfig.defaults"
-    text = defaults.read_text().replace("FLASHSIZE_16MB", "FLASHSIZE_" + size)
+    text = defaults.read_text(encoding="utf-8").replace("FLASHSIZE_16MB", "FLASHSIZE_" + size)
     text = text.replace('FLASHSIZE="16MB"', f'FLASHSIZE="{size}"')
-    defaults.write_text(psram_defaults(text, resources))
+    defaults.write_text(psram_defaults(text, resources), encoding="utf-8")
     if not write_declared_partitions(project, board):
         # Keep any reserved tail outside the factory image, aligned to an erase sector.
         reserved = resources.get("reserved_bytes", {}).get("flash_bytes", 0)
@@ -141,7 +141,7 @@ def configure(project, board):
             "# Name, Type, SubType, Offset, Size\n"
             "nvs, data, nvs, 0x9000, 0x6000\n"
             "phy_init, data, phy, 0xf000, 0x1000\n"
-            f"factory, app, factory, {FACTORY_OFFSET:#x}, {factory:#x}\n")
+            f"factory, app, factory, {FACTORY_OFFSET:#x}, {factory:#x}\n", encoding="utf-8")
     devices = board["wiring"]["devices"]
     panel = devices.get("display", {}).get("driver")
     # The standalone startup does not install the signalling engine.
@@ -149,10 +149,10 @@ def configure(project, board):
                 "esp_h264": "camera", "esp_lcd_st7796": "st7796", "esp_lcd_co5300": "co5300"}
     # Profiles pin each registry dependency in a two-line name/version block.
     manifest = project / "main/idf_component.yml"
-    text = manifest.read_text()
+    text = manifest.read_text(encoding="utf-8")
     for dep, role in optional.items():
         needed = panel == role if role in ("st7796", "co5300") else role in devices
         if not needed:
             text = re.sub(rf"(?m)^  espressif/{dep}:\n    version: .*\n", "", text)
-    manifest.write_text(text)
+    manifest.write_text(text, encoding="utf-8")
     (project / "dependencies.lock").unlink(missing_ok=True)

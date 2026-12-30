@@ -6,8 +6,11 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import shlex
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -70,6 +73,17 @@ def replace(rows, label, **fields):
 
 
 class DeclaredPartitions(unittest.TestCase):
+    def test_esp_project_text_io_is_explicitly_utf8(self):
+        for module in ("esp_image_identity.py", "esp_validation_package.py", "platforms/esp_idf_project.py"):
+            source = ROOT / "tools/firmware" / module
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"), feature_version=(3, 9))):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in (
+                        "read_text", "write_text"):
+                    with self.subTest(module=module, line=node.lineno):
+                        encodings = [kw.value.value for kw in node.keywords
+                                     if kw.arg == "encoding" and isinstance(kw.value, ast.Constant)]
+                        self.assertEqual(encodings, ["utf-8"])
+
     def test_dual_slot_csv_preserves_exact_lf_bytes(self):
         for section, tables in (("s3", product_build.S3_PARTITIONS), ("p4", product_build.P4_PARTITIONS)):
             for layout, table in tables.items():
@@ -153,14 +167,67 @@ class AppOnlyFlash(unittest.TestCase):
                     if not code:  # bootloader, table and the build's blank otadata are never written
                         self.assertIn("not written (protected): 0x0, 0x10000, 0x8000", out.getvalue())
 
-    def two_slot_build(self, tmp):
+    def two_slot_build(self, tmp, app_offset=0x20000):
         project = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"
         rows = af.read_csv(project / "partitions.csv")
         build = Path(tmp) / "build"
         build.mkdir()
-        self.build(build, rows, app_offset=0x20000, chip="esp32s3")
+        self.build(build, rows, app_offset=app_offset, chip="esp32s3")
         (Path(tmp) / "pt.bin").write_bytes(board_bytes(rows))
         return build, project, Path(tmp) / "pt.bin", Path(tmp) / "otadata.bin"
+
+    def test_spare_must_also_clear_the_app_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build, project, table, otadata = self.two_slot_build(tmp, app_offset=0x720000)
+            otadata.write_bytes(otadata_bytes(None, (2, go.ESP_OTA_IMG_VALID)))
+            with self.assertRaisesRegex(af.PlanError, "0x20000.*protected"):
+                af.plan(build, project, board_table=table, board_otadata=otadata)
+
+    def test_unsafe_app_ranges_with_and_without_readback(self):
+        for offset, size in ((0x8000, 1), (0x10001, 1), (0x10000, 0)):
+            with self.subTest(offset=offset, size=size), tempfile.TemporaryDirectory() as tmp:
+                rows = [("factory", 0, 0, offset, 0x10000)]
+                with self.assertRaises(af.PlanError):
+                    af.check_board(rows, "factory", offset, size)
+                build = self.build(tmp, rows, app_offset=offset, app_size=size)
+                (build / "partitions.csv").write_text(f"factory,app,factory,{offset},64K\n", encoding="utf-8")
+                with self.assertRaises(af.PlanError):
+                    af.plan(build, build, protect_below=0)
+        with self.assertRaisesRegex(af.PlanError, "sector erase"):
+            af.check_board([("factory", 0, 0, 0x10000, 0x1001)], "factory", 0x10000, 0x1001)
+
+    def test_trial_refuses_boot_unaligned_and_shared_otadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build, project, table, otadata = self.two_slot_build(tmp)
+            rows = af.read_board_table(table)
+            otadata.write_bytes(otadata_bytes(None, (2, go.ESP_OTA_IMG_VALID)))
+            for offset in (0x8000, 0x10001, 0x9000, 0xf000):
+                with self.subTest(offset=offset), self.assertRaises(af.PlanError):
+                    table.write_bytes(board_bytes(replace(rows, "otadata", offset=offset)))
+                    af.plan(build, project, protect_below=0x20000, board_table=table, board_otadata=otadata)
+
+    def test_p4_trial_quotes_both_commands_and_only_selects_in_otadata(self):
+        with tempfile.TemporaryDirectory(prefix="build & test ") as tmp:
+            project = Path(tmp)
+            (project / "partitions.csv").write_bytes(product_build.P4_PARTITIONS["factory-dual-ota"].encode())
+            rows = af.read_csv(project / "partitions.csv")
+            build = self.build(tmp, rows, app_offset=0x200000, chip="esp32p4")
+            table, otadata = project / "pt.bin", project / "ota.bin"
+            table.write_bytes(board_bytes(rows))
+            for data, offset in ((otadata_bytes((1, go.ESP_OTA_IMG_VALID)), 0xe000),
+                                 (otadata_bytes(None, (2, go.ESP_OTA_IMG_VALID)), 0xd000)):
+                otadata.write_bytes(data)
+                plan = af.plan(build, project, board_table=table, board_otadata=otadata)
+                self.assertEqual(plan["otadata"]["offset"], offset)
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(af.main([tmp, "--project", tmp, "--board-partition-table", str(table),
+                                              "--board-otadata", str(otadata)]), 0)
+                lines = [line for line in out.getvalue().splitlines() if "write-flash" in line]
+                commands = [plan["command"], plan["otadata"]["command"]]
+                if os.name == "nt":
+                    self.assertEqual(lines, [subprocess.list2cmdline(cmd) for cmd in commands])
+                else:
+                    self.assertEqual([shlex.split(line) for line in lines], commands)
 
     def test_new_firmware_goes_on_trial_and_the_old_one_comes_back(self):
         """写没在用的槽。没确认就重启要回到旧固件，确认过才留下；两个槽轮着用都一样。"""

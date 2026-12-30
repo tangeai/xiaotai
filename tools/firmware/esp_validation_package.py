@@ -187,7 +187,7 @@ def package_board(
     if not version.startswith('1.'):
         product_version, number = version.split('+build.')
         cmake = project_dir / 'components/starter_runtime/CMakeLists.txt'
-        model = re.search(r'(?m)^set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', cmake.read_text())
+        model = re.search(r'(?m)^set\(XIAOTAI_BOARD_MODEL "([^"]+)"\)', cmake.read_text(encoding="utf-8"))
         if not model:
             raise ValueError('missing board model in build configuration')
         ota = {'path': f'{board_id}-{version}-ota.bin', 'size': app_path.stat().st_size,
