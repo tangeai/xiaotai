@@ -20,6 +20,10 @@ Each board guide covers flashing, first use, specifications, media parameters, d
 ## Development and maintenance
 
 - [Architecture and development](../ARCHITECTURE.en.md): product layers, session and media lifecycles, and directory boundaries.
+- [Board capabilities, displays, and interaction](framework/board-capability-and-display-guide.md): manifest examples for six board types and steps to validate the configuration.
+- [Framework requirements and reviews](framework/architecture/README.md): 3.0 reviews and assessments, with the [architecture PRD v2.1](framework/architecture/prd-framework-architecture.md) as the sole architectural reference.
+- [Repository instructions](../AGENTS.md): start here when using AI development tools. See the [architecture decision records](adr/README.md) for the rationale behind design choices.
+- [Architecture and collaboration](collaboration.md): the seven layers, requirements, issue categories, responsibilities, branches, and releases.
 - [Unified release policy](development/release-policy.en.md): version timeline, BIN names, and release gates.
 - [Contributing](../CONTRIBUTING.en.md): adaptation workflow, tests, documentation, and releases.
 - [Third-party assets](../THIRD_PARTY.en.md): distribution notes for the project SDK, model, and bundled components.
