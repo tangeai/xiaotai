@@ -174,7 +174,7 @@ def compile_layers(gcc: Path) -> tuple[list[str], list[str], int]:
         merged = work / "layers_m33.o"
         subprocess.run([probe_m33.tool(gcc, "ld"), "-r", *map(str, objects), "-o", str(merged)], check=True)
         undefined = subprocess.run([probe_m33.tool(gcc, "nm"), "-u", str(merged)], capture_output=True, text=True,
-                                   check=True).stdout.split()
+                                   encoding="utf-8", check=True).stdout.split()
     return [], sorted({word for word in undefined if word != "U"}), len(sources)
 
 

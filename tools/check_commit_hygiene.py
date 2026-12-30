@@ -29,7 +29,7 @@ def scan_history(root: Path, base: str) -> list[str]:
 
     findings = []
     commits = subprocess.check_output(
-        ["git", "rev-list", "--reverse", f"{base}..HEAD", "--"], cwd=root, text=True,
+        ["git", "rev-list", "--reverse", f"{base}..HEAD", "--"], cwd=root, text=True, encoding="utf-8",
     )
     for commit in commits.splitlines():
         # 禁用重命名检测，确保改名为禁用后缀也能命中。-z 保留中文及换行等路径字符。
