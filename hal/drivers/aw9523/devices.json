@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "aw9523": {
+      "role": "gpio_expander",
+      "models": ["AW9523", "AW9523B"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address", "outputs", "levels"],
+      "optional_parameters": ["push_pull_p0"],
+      "capabilities": ["gpio_input", "masked_output"],
+      "sdk_components": [],
+      "targets": ["host"]
+    }
+  }
+}
