@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +33,10 @@ const esp_partition_t *esp_partition_find_first(int type, int subtype, const cha
     assert(type == ESP_PARTITION_TYPE_DATA && subtype == ESP_PARTITION_SUBTYPE_ANY);
     assert(!strcmp(label, XIAOTAI_SCRATCH_PARTITION));
     /* Replay a second caller between discovery and publication. */
-    if (++probes == 1) assert(xiaotai_scratch_size() == part.size);
+    if (++probes == 1) {
+        size_t size = xiaotai_scratch_size();
+        assert(size == part.size);
+    }
     return &part;
 }
 
@@ -38,14 +44,19 @@ int main(void)
 {
     xiaotai_kv_handle_t h = 7;
     stack_error = XIAOTAI_ERR_INVALID_STATE;
-    assert(xiaotai_kv_backend_open("test", false, &h) == stack_error);
-    assert(xiaotai_kv_backend_open("test", true, &h) == stack_error);
+    int result = xiaotai_kv_backend_open("test", false, &h);
+    assert(result == stack_error);
+    result = xiaotai_kv_backend_open("test", true, &h);
+    assert(result == stack_error);
     assert(!opens && h == 7);
     stack_error = 0;
-    assert(!xiaotai_kv_backend_open("test", false, &h) && h == 42 && opens == 1);
-    assert(xiaotai_scratch_size() == part.size);
+    result = xiaotai_kv_backend_open("test", false, &h);
+    assert(!result && h == 42 && opens == 1);
+    size_t size = xiaotai_scratch_size();
+    assert(size == part.size);
     int count = probes;
-    assert(xiaotai_scratch_size() == part.size && probes == count);
+    size = xiaotai_scratch_size();
+    assert(size == part.size && probes == count);
     return 0;
 }
 
