@@ -53,23 +53,19 @@ static void check_video(bool manual, bool delayed, bool untrusted)
     assert(g_media.prepared == XIAOTAI_VIDEO_H264 && g_asm.last_pump_video);
 }
 
-static void check_mismatch(bool reject, bool delayed)
+static void check_mismatch(bool immediate)
 {
     ai313_setup(false);
-    const uint64_t before = last_tone;
     policy_ring("dev-living", true);
-    if (!reject && delayed) answer_manually();
-    if (reject) {
+    if (!immediate) {
         const xiaotai_ui_snapshot_t s = snap_now();
-        assert(s.call.state == XIAOTAI_UI_CALL_IDLE && !s.call.ringing && last_tone == before);
-        assert(!(s.actions & (UINT64_C(1) << XIAOTAI_UI_ANSWER)));
-        assert(g_cloud.call_reject_calls == 1 && !strcmp(g_cloud.last_rejected_room, "policy"));
-        assert(!g_cloud.last_rtc_gen && !g_media.prepare_calls && !g_media.start_calls && !g_asm.pump_starts);
-        assert(xiaotai_lease_idle());
-    } else {
-        assert(call_talking() && !snap_now().call.video && !snap_now().call_video_dir);
-        assert(g_media.start_calls && g_media.prepared == XIAOTAI_VIDEO_OFF && !g_asm.last_pump_video);
+        assert(s.call.ringing && !s.call.video && !s.call.video_dir && !s.call_video_dir);
+        assert(tone_asset == XIAOTAI_MEDIA_PROMPT_RINGTONE && (s.actions & (UINT64_C(1) << XIAOTAI_UI_ANSWER)));
+        answer_manually();
     }
+    assert(!g_cloud.call_reject_calls);
+    assert(call_talking() && !snap_now().call.video && !snap_now().call_video_dir);
+    assert(g_media.start_calls && g_media.prepared == XIAOTAI_VIDEO_OFF && !g_asm.last_pump_video);
 }
 
 static void check_hangup(bool automatic, bool allowed)
@@ -114,7 +110,7 @@ int main(int argc, char **argv)
     assert(!xiaotai_signal_init(&s_settled));
     if (!strcmp(argv[2], "answer")) check_video(manual, delayed, false);
     else if (!strcmp(argv[2], "untrusted")) check_video(manual, delayed, true);
-    else if (!strcmp(argv[2], "mismatch")) check_mismatch(manual, delayed);
+    else if (!strcmp(argv[2], "mismatch")) check_mismatch(immediate);
     else if (!strcmp(argv[2], "voice")) check_hangup(immediate, delayed);
     else if (!strcmp(argv[2], "skill")) check_skill(immediate, delayed);
     else assert(0);

@@ -9,7 +9,7 @@
     "answer_mode": "manual",
     "auto_answer_delay_s": 0,
     "camera_permit": "manual_confirm",
-    "video_mismatch": "reject",
+    "video_mismatch": "fallback_audio",
     "busy_policy": "busy_reject",
     "resume_room_after_call": false,
     "ring_timeout_s": 30

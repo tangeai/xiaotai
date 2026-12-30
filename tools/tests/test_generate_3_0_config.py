@@ -218,7 +218,7 @@ class PolicyGenerationTest(unittest.TestCase):
         checks = {
             "companion": """
                 assert(c.answer_mode == XIAOTAI_ANSWER_MANUAL && c.ring_timeout_s == 30);
-                assert(c.video_mismatch == XIAOTAI_VIDEO_MISMATCH_REJECT);
+                assert(c.video_mismatch == XIAOTAI_VIDEO_MISMATCH_FALLBACK_AUDIO);
                 assert(i.voice.enabled_mode == XIAOTAI_POLICY_ENABLED && XIAOTAI_PRODUCT_VOICE_CONTROL);
                 assert(i.rescue_key.mode == XIAOTAI_POLICY_ENABLED && !i.key_binding_count);
                 assert(!strcmp(b.display_name, "小钛") && !strcmp(b.ap_ssid_prefix, "XiaoTai-"));
