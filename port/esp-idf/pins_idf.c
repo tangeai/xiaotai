@@ -414,25 +414,31 @@ static int map_esp_err(esp_err_t err)
 /* Reboot-safe backlight shutdown hook: drives the registered backlight pin to
  * its inactive level and latches it with gpio_hold_en() inside esp_restart()
  * before DPI/DMA teardown stops panel clocks. Next boot releases the hold via
- * gpio_hold_dis() in bus_register_backlight_shutdown() before display init. */
-static struct {
-    atomic_int pin;
-    atomic_uint off_level;
-    atomic_bool armed;
-    bool handler_registered;
-} s_bl_shutdown = {
-    .pin = -1,
-    .off_level = 0u,
-    .armed = false,
-    .handler_registered = false,
+ * gpio_hold_dis() in bus_register_backlight_shutdown() before display init.
+ *
+ * All handler-read state (armed, off_level, pin) is packed into a single
+ * atomic_uint word so dual-core updates and shutdown snapshots never tear. */
+enum {
+    BL_STATE_ARMED = 1u << 16,
+    BL_STATE_OFF_HIGH = 1u << 8,
+    BL_STATE_PIN_MASK = 0x7fu,
 };
+
+static atomic_uint s_bl_shutdown_state = 0u;
+static bool s_bl_handler_registered = false;
+
+static unsigned int bl_pack_state(int pin, uint32_t off_level)
+{
+    return BL_STATE_ARMED | (off_level ? BL_STATE_OFF_HIGH : 0u) | ((unsigned int)pin & BL_STATE_PIN_MASK);
+}
 
 static void backlight_shutdown_handler(void)
 {
-    if (!atomic_exchange_explicit(&s_bl_shutdown.armed, false, memory_order_acq_rel))
+    const unsigned int state = atomic_exchange_explicit(&s_bl_shutdown_state, 0u, memory_order_acq_rel);
+    if ((state & BL_STATE_ARMED) == 0u)
         return;
-    const int pin = atomic_load_explicit(&s_bl_shutdown.pin, memory_order_relaxed);
-    const uint32_t off_level = atomic_load_explicit(&s_bl_shutdown.off_level, memory_order_relaxed);
+    const int pin = (int)(state & BL_STATE_PIN_MASK);
+    const uint32_t off_level = (state & BL_STATE_OFF_HIGH) ? 1u : 0u;
     if (pin < 0 || pin >= 64 || !GPIO_IS_VALID_OUTPUT_GPIO(pin))
         return;
 
@@ -458,14 +464,12 @@ int bus_register_backlight_shutdown(int pin, bool active_low)
         return XIAOTAI_ERR_INVALID_ARG;
 
     const uint32_t off_level = active_low ? 1u : 0u;
+    const unsigned int desired = bl_pack_state(pin, off_level);
     int lock_err = bus_registry_lock();
     if (lock_err)
         return lock_err;
 
-    const bool same = atomic_load_explicit(&s_bl_shutdown.armed, memory_order_relaxed) &&
-                      atomic_load_explicit(&s_bl_shutdown.pin, memory_order_relaxed) == pin &&
-                      atomic_load_explicit(&s_bl_shutdown.off_level, memory_order_relaxed) == off_level;
-    if (same) {
+    if (atomic_load_explicit(&s_bl_shutdown_state, memory_order_acquire) == desired) {
         bus_registry_unlock();
         return XIAOTAI_OK;
     }
@@ -493,19 +497,15 @@ int bus_register_backlight_shutdown(int pin, bool active_low)
         return map_esp_err(hold_err);
     }
 
-    atomic_store_explicit(&s_bl_shutdown.armed, false, memory_order_release);
-    atomic_store_explicit(&s_bl_shutdown.pin, pin, memory_order_relaxed);
-    atomic_store_explicit(&s_bl_shutdown.off_level, off_level, memory_order_relaxed);
-
-    if (!s_bl_shutdown.handler_registered) {
+    if (!s_bl_handler_registered) {
         esp_err_t reg_err = esp_register_shutdown_handler(backlight_shutdown_handler);
         if (reg_err != ESP_OK && reg_err != ESP_ERR_INVALID_STATE) {
             bus_registry_unlock();
             return map_esp_err(reg_err);
         }
-        s_bl_shutdown.handler_registered = true;
+        s_bl_handler_registered = true;
     }
-    atomic_store_explicit(&s_bl_shutdown.armed, true, memory_order_release);
+    atomic_store_explicit(&s_bl_shutdown_state, desired, memory_order_release);
     bus_registry_unlock();
     return XIAOTAI_OK;
 }

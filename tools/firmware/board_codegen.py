@@ -390,7 +390,7 @@ def render(board, quote):
             spec["role"] = quote(btn_role)
         elif role == "display":
             bl_pin = spec.get("backlight_pin", -1)
-            if isinstance(bl_pin, int) and bl_pin >= 0:
+            if isinstance(bl_pin, int) and not isinstance(bl_pin, bool) and bl_pin >= 0:
                 bl_active_low = bool(spec.get("backlight_active_low", False))
                 check(f"bus_register_backlight_shutdown({bl_pin}, {literal(bl_active_low)})")
             w, h = parts[role]["width"], parts[role]["height"]

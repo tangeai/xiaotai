@@ -1028,7 +1028,34 @@ static void test_idf_backlight_shutdown(void)
     s_gpio.next_hold_dis_err = ESP_ERR_NOT_SUPPORTED;
     assert(bus_register_backlight_shutdown(23, false) == XIAOTAI_OK);
     s_gpio.next_hold_dis_err = ESP_FAIL;
-    assert(bus_register_backlight_shutdown(22, false) == ESP_FAIL);
+    assert(bus_register_backlight_shutdown(22, false) == XIAOTAI_FAIL);
+
+    /* 9. Atomic single-word state overwrite: switching both pin and polarity while
+     *    already armed updates (armed, off_level, pin) in one release store; shutdown
+     *    atomically exchanges to 0u, driving only the latest pin and disarming once. */
+    const uint32_t pin_old = 21U;
+    const uint32_t pin_new = 20U;
+    assert(bus_register_backlight_shutdown((int)pin_old, true) == XIAOTAI_OK);
+    assert(s_gpio.level[pin_old] == 1U && !s_gpio.held[pin_old]);
+    /* Simulate pin_old turned ON (LOW) and pin_new turned ON (HIGH) before overwrite. */
+    assert(gpio_set_level((gpio_num_t)pin_old, 0U) == ESP_OK);
+    assert(bus_register_backlight_shutdown((int)pin_new, false) == XIAOTAI_OK);
+    assert(s_gpio.level[pin_new] == 0U && !s_gpio.held[pin_new]);
+    assert(gpio_set_level((gpio_num_t)pin_new, 1U) == ESP_OK);
+    const int new_holds_before = s_gpio.hold_en_calls[pin_new];
+    const int old_holds_before = s_gpio.hold_en_calls[pin_old];
+    sim_esp_restart();
+    assert(s_gpio.hold_en_calls[pin_new] == new_holds_before + 1);
+    assert(s_gpio.hold_en_calls[pin_old] == old_holds_before);
+    assert(s_gpio.held[pin_new] && s_gpio.level[pin_new] == 0U && s_gpio.held_pad_level[pin_new] == 0U);
+    assert(!s_gpio.held[pin_old] && s_gpio.level[pin_old] == 0U);
+    /* Second restart after atomic consume must be a strict no-op. */
+    sim_esp_restart();
+    assert(s_gpio.hold_en_calls[pin_new] == new_holds_before + 1);
+    assert(s_gpio.hold_en_calls[pin_old] == old_holds_before);
+    /* Next boot releases hold on pin_new cleanly. */
+    assert(bus_register_backlight_shutdown((int)pin_new, false) == XIAOTAI_OK);
+    assert(!s_gpio.held[pin_new] && s_gpio.level[pin_new] == 0U);
     assert(s_gpio.gpio_reserve_conflicts == 0 && s_gpio.ledc_reserve_conflicts == 0);
 }
 
