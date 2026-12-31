@@ -42,7 +42,8 @@ static ppa_client_handle_t s_srm_client;
 static ppa_client_handle_t s_fill_client;
 static size_t s_int_align;
 static size_t s_ext_align;
-static bool s_align_ready;
+static bool s_int_align_ready;
+static bool s_ext_align_ready;
 
 static xiaotai_err_t map_esp_err(esp_err_t err)
 {
@@ -92,10 +93,34 @@ static xiaotai_err_t ensure_lock(void)
 
 static xiaotai_err_t ensure_clients_locked(void)
 {
-    if (!s_align_ready) {
-        (void)esp_cache_get_alignment(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA, &s_int_align);
-        (void)esp_cache_get_alignment(MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA, &s_ext_align);
-        s_align_ready = true;
+    if (!s_int_align_ready) {
+        size_t align = 0U;
+        const esp_err_t err = esp_cache_get_alignment(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA, &align);
+        if (err != ESP_OK) {
+            XIAOTAI_LOGE(PPA_TAG, "esp_cache_get_alignment(INTERNAL) failed: err=%d", (int)err);
+            return map_esp_err(err);
+        }
+        if (align != 0U && (align & (align - 1U)) != 0U) {
+            XIAOTAI_LOGE(PPA_TAG, "invalid internal cache alignment: %lu", (unsigned long)align);
+            return XIAOTAI_FAIL;
+        }
+        s_int_align = align;
+        s_int_align_ready = true;
+    }
+    if (!s_ext_align_ready) {
+        size_t align = 0U;
+        const esp_err_t err = esp_cache_get_alignment(MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA, &align);
+        if (err == ESP_OK) {
+            if (align != 0U && (align & (align - 1U)) != 0U) {
+                XIAOTAI_LOGE(PPA_TAG, "invalid external cache alignment: %lu", (unsigned long)align);
+                return XIAOTAI_FAIL;
+            }
+            s_ext_align = align;
+            s_ext_align_ready = true;
+        } else if (err != ESP_ERR_NOT_SUPPORTED) {
+            XIAOTAI_LOGE(PPA_TAG, "esp_cache_get_alignment(SPIRAM) failed: err=%d", (int)err);
+            return map_esp_err(err);
+        }
     }
     if (!s_srm_client) {
         const ppa_client_config_t srm_cfg = {
@@ -129,21 +154,29 @@ static xiaotai_err_t ensure_clients_locked(void)
     return XIAOTAI_OK;
 }
 
-static size_t dst_cache_alignment(const void *ptr)
-{
-    return esp_ptr_external_ram(ptr) ? s_ext_align : s_int_align;
-}
-
 static bool valid_dst_buffer(const void *dst, uint32_t capacity, size_t *align_out)
 {
     if (!dst || capacity == 0U) return false;
-    if (!esp_ptr_internal(dst) && !esp_ptr_external_ram(dst)) return false;
-    const size_t align = dst_cache_alignment(dst);
+    const bool is_ext = esp_ptr_external_ram(dst);
+    if (!is_ext && !esp_ptr_internal(dst)) return false;
+    if (is_ext ? !s_ext_align_ready : !s_int_align_ready) return false;
+    const size_t align = is_ext ? s_ext_align : s_int_align;
     if (align > 0U && ((((uintptr_t)dst & (align - 1U)) != 0U) || ((capacity & (align - 1U)) != 0U))) {
         return false;
     }
     if (align_out) *align_out = align;
     return true;
+}
+
+static bool window_needs_c2m_pre_flush(uint16_t pic_w, uint16_t x, uint16_t y,
+                                       uint16_t w, uint16_t h, size_t align)
+{
+    if (align == 0U || w == 0U || h == 0U || pic_w == 0U) return false;
+    if (x > 0U || w < pic_w) return true;
+    if (align <= 1U) return false;
+    const uint64_t off = (uint64_t)y * (uint64_t)pic_w * 2ULL;
+    const uint64_t len = (uint64_t)h * (uint64_t)pic_w * 2ULL;
+    return ((off & (align - 1U)) != 0ULL) || (((off + len) & (align - 1U)) != 0ULL);
 }
 
 static void sync_window_cache(uint8_t *dst, uint32_t dst_capacity, uint32_t pic_w,
@@ -180,9 +213,12 @@ static void flush_window_c2m(uint8_t *dst, uint32_t dst_capacity, uint32_t pic_w
 static xiaotai_err_t fill_rgb565_locked(uint8_t *dst, uint32_t dst_capacity,
                                         uint16_t pic_w, uint16_t pic_h,
                                         uint16_t x, uint16_t y, uint16_t w, uint16_t h,
-                                        uint16_t color_rgb565, size_t dst_align)
+                                        uint16_t color_rgb565, size_t dst_align, bool pre_flushed)
 {
     if (s_fill_client) {
+        if (!pre_flushed && window_needs_c2m_pre_flush(pic_w, x, y, w, h, dst_align)) {
+            flush_window_c2m(dst, dst_capacity, pic_w, y, h, dst_align);
+        }
         const uint8_t r5 = (uint8_t)((color_rgb565 >> 11U) & 0x1FU);
         const uint8_t g6 = (uint8_t)((color_rgb565 >> 5U) & 0x3FU);
         const uint8_t b5 = (uint8_t)(color_rgb565 & 0x1FU);
@@ -347,20 +383,25 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
 
-    /* ESP-IDF ppa_srm.c executes DIR_M2C invalidation (without C2M writeback) on
-     * the full cache-line-aligned row span covering [dst_y, dst_y + actual_out_h).
-     * Flush C2M first whenever the caller marks CPU-dirty pixels OR the SRM write
-     * does not completely overwrite every byte in that aligned row span (partial
-     * row borders, 1/16 quantized right margin, or unaligned top/bottom boundary). */
+    /* ESP-IDF ppa_srm.c / ppa_fill.c execute DIR_M2C invalidation (without C2M
+     * writeback) on the full cache-line-aligned row span covering the written
+     * destination rows. Flush C2M first across [dst_y, dst_y + flush_h) whenever
+     * the caller marks CPU-dirty pixels OR SRM / uncovered-band fills do not
+     * completely overwrite every byte in the aligned row span. */
+    const uint32_t flush_h =
+        (op->clear_uncovered_dst && actual_out_h < op->dst_h) ? op->dst_h : actual_out_h;
+    bool dst_pre_flushed = false;
     if (dst_align > 0U) {
-        const uint64_t win_off = (uint64_t)op->dst_y * (uint64_t)op->dst_pic_w * 2ULL;
-        const uint64_t win_len = (uint64_t)actual_out_h * (uint64_t)op->dst_pic_w * 2ULL;
-        const bool partial_or_unaligned =
-            op->dst_x > 0U || actual_out_w < op->dst_pic_w ||
-            (dst_align > 1U && (((win_off & (dst_align - 1U)) != 0ULL) ||
-                                (((win_off + win_len) & (dst_align - 1U)) != 0ULL)));
-        if (op->flush_dst_before || partial_or_unaligned) {
-            flush_window_c2m(op->dst, op->dst_capacity, op->dst_pic_w, op->dst_y, actual_out_h, dst_align);
+        const bool srm_partial_or_unaligned =
+            window_needs_c2m_pre_flush(op->dst_pic_w, op->dst_x, op->dst_y,
+                                       (uint16_t)actual_out_w, (uint16_t)actual_out_h, dst_align);
+        const bool clear_partial_or_unaligned =
+            op->clear_uncovered_dst &&
+            window_needs_c2m_pre_flush(op->dst_pic_w, op->dst_x, op->dst_y,
+                                       op->dst_w, op->dst_h, dst_align);
+        if (op->flush_dst_before || srm_partial_or_unaligned || clear_partial_or_unaligned) {
+            flush_window_c2m(op->dst, op->dst_capacity, op->dst_pic_w, op->dst_y, flush_h, dst_align);
+            dst_pre_flushed = true;
         }
     }
 
@@ -404,13 +445,13 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
                 err = fill_rgb565_locked(op->dst, op->dst_capacity, op->dst_pic_w, op->dst_pic_h,
                                          (uint16_t)(op->dst_x + actual_out_w), op->dst_y,
                                          (uint16_t)(op->dst_w - actual_out_w), (uint16_t)actual_out_h,
-                                         0U, dst_align);
+                                         0U, dst_align, dst_pre_flushed);
             }
             if (err == XIAOTAI_OK && actual_out_h < op->dst_h) {
                 err = fill_rgb565_locked(op->dst, op->dst_capacity, op->dst_pic_w, op->dst_pic_h,
                                          op->dst_x, (uint16_t)(op->dst_y + actual_out_h),
                                          op->dst_w, (uint16_t)(op->dst_h - actual_out_h),
-                                         0U, dst_align);
+                                         0U, dst_align, dst_pre_flushed);
             }
         }
         if (err == XIAOTAI_OK) {
@@ -449,7 +490,7 @@ xiaotai_err_t xt_ppa_fill_rgb565(uint8_t *dst, uint32_t dst_capacity,
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
 
-    err = fill_rgb565_locked(dst, dst_capacity, pic_w, pic_h, x, y, w, h, color_rgb565, dst_align);
+    err = fill_rgb565_locked(dst, dst_capacity, pic_w, pic_h, x, y, w, h, color_rgb565, dst_align, false);
     xiaotai_mutex_unlock(&s_ppa_lock);
     return err;
 }
@@ -464,7 +505,8 @@ void xt_ppa_test_reset(void)
             s_fill_client = NULL;
             s_int_align = 0U;
             s_ext_align = 0U;
-            s_align_ready = false;
+            s_int_align_ready = false;
+            s_ext_align_ready = false;
             xiaotai_mutex_unlock(&s_ppa_lock);
         }
         xiaotai_mutex_deinit(&s_ppa_lock);

@@ -61,6 +61,13 @@ static struct {
     gpio_int_type_t intr_type[64];
     gpio_isr_t isr_fn[64];
     void *isr_arg[64];
+    atomic_int isr_add_calls[64];
+    atomic_int isr_remove_calls[64];
+    atomic_bool hold_in_isr_add;
+    atomic_bool in_isr_add;
+    atomic_bool hold_in_isr_remove;
+    atomic_bool in_isr_remove;
+    pthread_mutex_t isr_lock;
     int isr_service_calls;
     uint64_t reserved_mask;
     int gpio_reserve_conflicts;
@@ -179,16 +186,36 @@ esp_err_t gpio_install_isr_service(int intr_alloc_flags)
 esp_err_t gpio_isr_handler_add(gpio_num_t gpio_num, gpio_isr_t isr_handler, void *args)
 {
     assert(gpio_num >= 0 && gpio_num < 64);
+    atomic_fetch_add_explicit(&s_gpio.isr_add_calls[gpio_num], 1, memory_order_acq_rel);
+    if (atomic_load_explicit(&s_gpio.hold_in_isr_add, memory_order_acquire)) {
+        atomic_store_explicit(&s_gpio.in_isr_add, true, memory_order_release);
+        while (atomic_load_explicit(&s_gpio.hold_in_isr_add, memory_order_acquire)) {
+            xiaotai_delay_ms(1U);
+        }
+        atomic_store_explicit(&s_gpio.in_isr_add, false, memory_order_release);
+    }
+    pthread_mutex_lock(&s_gpio.isr_lock);
     s_gpio.isr_fn[gpio_num] = isr_handler;
     s_gpio.isr_arg[gpio_num] = args;
+    pthread_mutex_unlock(&s_gpio.isr_lock);
     return ESP_OK;
 }
 
 esp_err_t gpio_isr_handler_remove(gpio_num_t gpio_num)
 {
     assert(gpio_num >= 0 && gpio_num < 64);
+    atomic_fetch_add_explicit(&s_gpio.isr_remove_calls[gpio_num], 1, memory_order_acq_rel);
+    if (atomic_load_explicit(&s_gpio.hold_in_isr_remove, memory_order_acquire)) {
+        atomic_store_explicit(&s_gpio.in_isr_remove, true, memory_order_release);
+        while (atomic_load_explicit(&s_gpio.hold_in_isr_remove, memory_order_acquire)) {
+            xiaotai_delay_ms(1U);
+        }
+        atomic_store_explicit(&s_gpio.in_isr_remove, false, memory_order_release);
+    }
+    pthread_mutex_lock(&s_gpio.isr_lock);
     s_gpio.isr_fn[gpio_num] = NULL;
     s_gpio.isr_arg[gpio_num] = NULL;
+    pthread_mutex_unlock(&s_gpio.isr_lock);
     return ESP_OK;
 }
 
@@ -301,7 +328,7 @@ BaseType_t xQueueReceive(QueueHandle_t q, void *buf, TickType_t wait)
         }
         if (wait != portMAX_DELAY) return pdFALSE;
     }
-    return pdFALSE;
+    pthread_exit(NULL);
 }
 static pthread_t s_irq_thread;
 static bool s_irq_thread_started;
@@ -310,9 +337,7 @@ static task_wrap_t s_task_wrap;
 static void *task_trampoline(void *p)
 {
     task_wrap_t *w = (task_wrap_t *)p;
-    (void)w;
-    /* Run deliver loop only while not stopping; tests invoke ISR synchronously if needed. */
-    while (!atomic_load(&s_mock_stop)) xiaotai_delay_ms(5U);
+    w->fn(w->arg);
     return NULL;
 }
 BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
@@ -1016,13 +1041,144 @@ static void test_idf_kv_ro(void)
     for (int i = 0; i < 4; ++i) assert(s_nvs.parts[i].deinit_calls == 0);
 }
 
+typedef struct {
+    xiaotai_signal_t entered;
+    xiaotai_signal_t release;
+    atomic_bool active;
+} blocking_irq_ctx_t;
+
+static void blocking_irq(void *ctx, uint32_t lvl, uint64_t ts)
+{
+    (void)lvl;
+    (void)ts;
+    blocking_irq_ctx_t *b = (blocking_irq_ctx_t *)ctx;
+    atomic_store_explicit(&b->active, true, memory_order_release);
+    xiaotai_signal_give(&b->entered);
+    assert(xiaotai_signal_take(&b->release, 5000U));
+    atomic_store_explicit(&b->active, false, memory_order_release);
+}
+
+typedef struct {
+    uint32_t pin;
+    uint32_t edges;
+    uint32_t timeout_ms;
+    int rc;
+} pin_op_ctx_t;
+
+static void *watch_thread_fn(void *arg)
+{
+    pin_op_ctx_t *c = (pin_op_ctx_t *)arg;
+    c->rc = bus_watch(c->pin, c->edges, dummy_irq, NULL);
+    return NULL;
+}
+
+static void *unwatch_thread_fn(void *arg)
+{
+    pin_op_ctx_t *c = (pin_op_ctx_t *)arg;
+    c->rc = bus_unwatch(c->pin, budget_start(c->timeout_ms));
+    return NULL;
+}
+
+static void test_idf_gpio_watch_unwatch_guards(void)
+{
+    /* 1. P2-a regression: bus_watch() MUST NOT clobber l->running to false
+     * while deliver() is executing an in-flight callback (breaks bus_unwatch
+     * drain fence -> UAF). */
+    const uint32_t pin_fence = 9U;
+    blocking_irq_ctx_t bctx = {0};
+    assert(xiaotai_signal_init(&bctx.entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&bctx.release) == XIAOTAI_OK);
+    atomic_init(&bctx.active, false);
+
+    assert(bus_watch(pin_fence, XIAOTAI_GPIO_FALLING, blocking_irq, &bctx) == 0);
+    pthread_mutex_lock(&s_gpio.isr_lock);
+    gpio_isr_t isr = s_gpio.isr_fn[pin_fence];
+    void *isr_arg = s_gpio.isr_arg[pin_fence];
+    pthread_mutex_unlock(&s_gpio.isr_lock);
+    assert(isr != NULL);
+    isr(isr_arg);
+    assert(xiaotai_signal_take(&bctx.entered, 2000U));
+    assert(atomic_load_explicit(&bctx.active, memory_order_acquire));
+
+    const int rem_before_fence = atomic_load(&s_gpio.isr_remove_calls[pin_fence]);
+    assert(bus_unwatch(pin_fence, budget_start(15U)) == XIAOTAI_ERR_TIMEOUT);
+    assert(atomic_load(&s_gpio.isr_remove_calls[pin_fence]) == rem_before_fence + 1);
+
+    /* Attempting bus_watch while old callback is still draining MUST return BUSY
+     * and MUST keep l->running == true intact so bus_unwatch still blocks/times out. */
+    assert(bus_watch(pin_fence, XIAOTAI_GPIO_FALLING, dummy_irq, NULL) == XIAOTAI_ERR_BUSY);
+    assert(atomic_load_explicit(&bctx.active, memory_order_acquire));
+    assert(bus_unwatch(pin_fence, budget_start(15U)) == XIAOTAI_ERR_TIMEOUT);
+
+    /* Once callback completes, bus_unwatch drains cleanly without double-removing ISR. */
+    xiaotai_signal_give(&bctx.release);
+    assert(bus_unwatch(pin_fence, budget_start(2000U)) == 0);
+    assert(!atomic_load_explicit(&bctx.active, memory_order_acquire));
+    assert(atomic_load(&s_gpio.isr_remove_calls[pin_fence]) == rem_before_fence + 1);
+    assert(bus_watch(pin_fence, XIAOTAI_GPIO_FALLING, dummy_irq, NULL) == 0);
+    assert(bus_unwatch(pin_fence, budget_start(500U)) == 0);
+    xiaotai_signal_deinit(&bctx.entered);
+    xiaotai_signal_deinit(&bctx.release);
+
+    /* 2. P2-b regression: concurrent bus_unwatch() while bus_watch() is inside
+     * gpio_isr_handler_add() MUST wait for install to finish and remove the ISR
+     * cleanly (never returning early and leaking a dangling ISR). */
+    const uint32_t pin_add = 10U;
+    atomic_store(&s_gpio.hold_in_isr_add, true);
+    atomic_store(&s_gpio.in_isr_add, false);
+    pin_op_ctx_t wop = {.pin = pin_add, .edges = XIAOTAI_GPIO_RISING, .rc = -999};
+    pin_op_ctx_t uop = {.pin = pin_add, .timeout_ms = 2000U, .rc = -999};
+    pthread_t tw, tu;
+    assert(pthread_create(&tw, NULL, watch_thread_fn, &wop) == 0);
+    while (!atomic_load_explicit(&s_gpio.in_isr_add, memory_order_acquire)) xiaotai_delay_ms(1U);
+    assert(pthread_create(&tu, NULL, unwatch_thread_fn, &uop) == 0);
+    xiaotai_delay_ms(15U);
+    atomic_store_explicit(&s_gpio.hold_in_isr_add, false, memory_order_release);
+    assert(pthread_join(tw, NULL) == 0);
+    assert(pthread_join(tu, NULL) == 0);
+    assert(wop.rc == 0 && uop.rc == 0);
+    pthread_mutex_lock(&s_gpio.isr_lock);
+    assert(s_gpio.isr_fn[pin_add] == NULL);
+    pthread_mutex_unlock(&s_gpio.isr_lock);
+    /* Pin must be cleanly unwatched and re-watchable. */
+    assert(bus_watch(pin_add, XIAOTAI_GPIO_RISING, dummy_irq, NULL) == 0);
+    assert(bus_unwatch(pin_add, budget_start(500U)) == 0);
+
+    /* 3. P2-b regression: concurrent bus_unwatch() + bus_watch() while another
+     * bus_unwatch() is inside gpio_isr_handler_remove() MUST remove ISR exactly
+     * once and reject concurrent bus_watch() with BUSY. */
+    const uint32_t pin_rem = 11U;
+    assert(bus_watch(pin_rem, XIAOTAI_GPIO_RISING, dummy_irq, NULL) == 0);
+    const int rem_before = atomic_load(&s_gpio.isr_remove_calls[pin_rem]);
+    atomic_store(&s_gpio.hold_in_isr_remove, true);
+    atomic_store(&s_gpio.in_isr_remove, false);
+    pin_op_ctx_t u1 = {.pin = pin_rem, .timeout_ms = 2000U, .rc = -999};
+    pin_op_ctx_t u2 = {.pin = pin_rem, .timeout_ms = 2000U, .rc = -999};
+    pthread_t tu1, tu2;
+    assert(pthread_create(&tu1, NULL, unwatch_thread_fn, &u1) == 0);
+    while (!atomic_load_explicit(&s_gpio.in_isr_remove, memory_order_acquire)) xiaotai_delay_ms(1U);
+    assert(bus_watch(pin_rem, XIAOTAI_GPIO_RISING, dummy_irq, NULL) == XIAOTAI_ERR_BUSY);
+    assert(pthread_create(&tu2, NULL, unwatch_thread_fn, &u2) == 0);
+    xiaotai_delay_ms(15U);
+    atomic_store_explicit(&s_gpio.hold_in_isr_remove, false, memory_order_release);
+    assert(pthread_join(tu1, NULL) == 0);
+    assert(pthread_join(tu2, NULL) == 0);
+    assert(u1.rc == 0 && u2.rc == 0);
+    assert(atomic_load(&s_gpio.isr_remove_calls[pin_rem]) == rem_before + 1);
+    pthread_mutex_lock(&s_gpio.isr_lock);
+    assert(s_gpio.isr_fn[pin_rem] == NULL);
+    pthread_mutex_unlock(&s_gpio.isr_lock);
+}
+
 int main(void)
 {
+    assert(pthread_mutex_init(&s_gpio.isr_lock, NULL) == 0);
     int err = bus_unwatch(40, (bus_budget){0});
     assert(err == XIAOTAI_ERR_NOT_FOUND);
     err = bus_watch(40, 1, NULL, NULL);
     assert(err == XIAOTAI_ERR_NOT_FOUND);
     test_idf_gpio_pull();
+    test_idf_gpio_watch_unwatch_guards();
     test_idf_pwm_gpio_reserve();
     test_idf_kv_ro();
     atomic_store(&s_mock_stop, true);
@@ -1030,6 +1186,7 @@ int main(void)
         assert(pthread_join(s_irq_thread, NULL) == 0);
         vQueueDelete(&s_mock_queue);
     }
+    pthread_mutex_destroy(&s_gpio.isr_lock);
     puts("port_gpio_kvro_idf: ok");
     return 0;
 }

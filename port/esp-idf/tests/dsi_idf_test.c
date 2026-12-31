@@ -84,6 +84,11 @@ static struct {
     unsigned log_errors;
     int current_core;
     pthread_t dpi_open_thread;
+    atomic_bool hold_in_draw;
+    atomic_bool in_draw;
+    atomic_bool hold_in_panel_del;
+    atomic_bool in_panel_del;
+    atomic_int panel_del_calls;
 } s_dsi_mock;
 
 BaseType_t xPortGetCoreID(void)
@@ -248,6 +253,14 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t panel, int x_start, i
     s_dsi_mock.last_x1 = x_end;
     s_dsi_mock.last_y1 = y_end;
     s_dsi_mock.last_color_data = color_data;
+    if (atomic_load_explicit(&s_dsi_mock.hold_in_draw, memory_order_acquire)) {
+        atomic_store_explicit(&s_dsi_mock.in_draw, true, memory_order_release);
+        while (atomic_load_explicit(&s_dsi_mock.hold_in_draw, memory_order_acquire)) {
+            xiaotai_delay_ms(1);
+        }
+        atomic_store_explicit(&s_dsi_mock.in_draw, false, memory_order_release);
+    }
+    assert(s_dsi_mock.dpi_live == 1);
     const size_t pixels = (size_t)(x_end - x_start) * (size_t)(y_end - y_start);
     if (pixels <= 64u) memcpy(s_dsi_mock.captured_pixels, color_data, pixels * sizeof(uint16_t));
     if (s_dsi_mock.draw_err != ESP_OK) return s_dsi_mock.draw_err;
@@ -265,6 +278,15 @@ esp_err_t esp_lcd_panel_del(esp_lcd_panel_handle_t panel)
      * panel while DMA2D is still enabled is rejected with ESP_ERR_INVALID_STATE. */
     if (s_dsi_mock.dma2d_enabled) return ESP_ERR_INVALID_STATE;
     if (s_dsi_mock.del_dpi_err != ESP_OK) return s_dsi_mock.del_dpi_err;
+    if (atomic_load_explicit(&s_dsi_mock.hold_in_panel_del, memory_order_acquire)) {
+        atomic_store_explicit(&s_dsi_mock.in_panel_del, true, memory_order_release);
+        while (atomic_load_explicit(&s_dsi_mock.hold_in_panel_del, memory_order_acquire)) {
+            xiaotai_delay_ms(1);
+        }
+        atomic_store_explicit(&s_dsi_mock.in_panel_del, false, memory_order_release);
+    }
+    assert(s_dsi_mock.dpi_live == 1);
+    atomic_fetch_add_explicit(&s_dsi_mock.panel_del_calls, 1, memory_order_acq_rel);
     --s_dsi_mock.dpi_live;
     s_dsi_mock.panel_inited = false;
     s_dsi_mock.done_cb = NULL;
@@ -295,6 +317,142 @@ static void *delayed_dma_worker(void *arg)
     assert(s_dsi_mock.done_cb != NULL);
     s_dsi_mock.done_cb((esp_lcd_panel_handle_t)&s_dpi_token, &ev, s_dsi_mock.done_ctx);
     return NULL;
+}
+
+typedef struct {
+    const xiaotai_display_ops_t *disp;
+    xiaotai_stream_t *stream;
+    const uint8_t *pixels;
+    const xiaotai_buffer_t *buf;
+    xiaotai_job_t *job;
+    xiaotai_err_t err;
+    xiaotai_err_t wait_res;
+    uint32_t wait_prod;
+} concurrent_disp_ctx_t;
+
+static void *submit_worker(void *arg)
+{
+    concurrent_disp_ctx_t *c = (concurrent_disp_ctx_t *)arg;
+    c->err = c->disp->submit(c->stream, c->pixels, c->buf, NULL, NULL, 0, &c->job);
+    return NULL;
+}
+
+static void *close_worker(void *arg)
+{
+    concurrent_disp_ctx_t *c = (concurrent_disp_ctx_t *)arg;
+    c->err = c->disp->close(c->stream, 100);
+    return NULL;
+}
+
+static void *wait_worker(void *arg)
+{
+    concurrent_disp_ctx_t *c = (concurrent_disp_ctx_t *)arg;
+    c->err = c->disp->wait(c->job, 5000, &c->wait_res, &c->wait_prod);
+    return NULL;
+}
+
+static void test_dsi_concurrent_disp_lifecycle(const xiaotai_dsi_ops_t *dsi,
+                                               const xiaotai_display_ops_t *disp,
+                                               const xiaotai_stream_config_t *scfg)
+{
+    xiaotai_dsi_t *h = NULL;
+    xiaotai_stream_t *stream = NULL;
+    uint32_t align = 0;
+    uint16_t pixels[4] = {0xF800, 0x07E0, 0x001F, 0xFFFF};
+    xiaotai_buffer_t buf = {
+        .struct_size = sizeof(buf), .capacity = sizeof(pixels), .bytes = sizeof(pixels),
+        .stride = 4, .x = 10, .y = 20, .width = 2, .height = 2,
+    };
+
+    assert(dsi->open(0, &h) == XIAOTAI_OK && h != NULL);
+
+    /* Case 1: Concurrent disp_close() while disp_submit() is mid-draw_bitmap()
+     * MUST return BUSY without tearing down dpi_panel or done_sem (no UAF). */
+    s_dsi_mock.fire_done_on_draw = true;
+    assert(disp->open(scfg, &stream, &align) == XIAOTAI_OK && stream != NULL);
+    atomic_store(&s_dsi_mock.hold_in_draw, true);
+    atomic_store(&s_dsi_mock.in_draw, false);
+    concurrent_disp_ctx_t sub = {.disp = disp, .stream = stream,
+                                 .pixels = (const uint8_t *)pixels, .buf = &buf};
+    pthread_t th;
+    assert(pthread_create(&th, NULL, submit_worker, &sub) == 0);
+    while (!atomic_load_explicit(&s_dsi_mock.in_draw, memory_order_acquire)) xiaotai_delay_ms(1);
+    assert(disp->close(stream, 100) == XIAOTAI_ERR_BUSY);
+    assert(s_dsi_mock.dpi_live == 1 && s_dsi_mock.dma2d_enabled);
+    atomic_store_explicit(&s_dsi_mock.hold_in_draw, false, memory_order_release);
+    assert(pthread_join(th, NULL) == 0);
+    assert(sub.err == XIAOTAI_OK && sub.job != NULL);
+    xiaotai_err_t res = XIAOTAI_FAIL;
+    uint32_t produced = 99;
+    assert(disp->wait(sub.job, 100, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == 0);
+    /* Close stopped admission per stream contract; retry close now succeeds. */
+    xiaotai_job_t *after_job = NULL;
+    assert(disp->submit(stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0, &after_job) ==
+           XIAOTAI_ERR_INVALID_STATE);
+    assert(disp->close(stream, 100) == XIAOTAI_OK && s_dsi_mock.dpi_live == 0);
+
+    /* Case 2: Concurrent disp_close() vs disp_close() MUST serialize teardown so
+     * esp_lcd_panel_del() / vSemaphoreDelete() is called exactly once (no double-free). */
+    assert(disp->open(scfg, &stream, &align) == XIAOTAI_OK && stream != NULL);
+    atomic_store(&s_dsi_mock.panel_del_calls, 0);
+    atomic_store(&s_dsi_mock.hold_in_panel_del, true);
+    atomic_store(&s_dsi_mock.in_panel_del, false);
+    concurrent_disp_ctx_t cls = {.disp = disp, .stream = stream};
+    assert(pthread_create(&th, NULL, close_worker, &cls) == 0);
+    while (!atomic_load_explicit(&s_dsi_mock.in_panel_del, memory_order_acquire)) xiaotai_delay_ms(1);
+    assert(disp->close(stream, 100) == XIAOTAI_ERR_BUSY);
+    atomic_store_explicit(&s_dsi_mock.hold_in_panel_del, false, memory_order_release);
+    assert(pthread_join(th, NULL) == 0);
+    assert(cls.err == XIAOTAI_OK);
+    assert(atomic_load(&s_dsi_mock.panel_del_calls) == 1 && s_dsi_mock.dpi_live == 0);
+    assert(disp->close(stream, 100) == XIAOTAI_ERR_INVALID_STATE);
+
+    /* Case 3: disp_wait() blocked on done_sem MUST NOT hold slot->lock so
+     * concurrent disp_close() returns BUSY immediately (no deadlock, no UAF),
+     * and concurrent second disp_wait() returns BUSY cleanly. */
+    s_dsi_mock.fire_done_on_draw = false;
+    assert(disp->open(scfg, &stream, &align) == XIAOTAI_OK && stream != NULL);
+    xiaotai_job_t *job = NULL;
+    assert(disp->submit(stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0, &job) == XIAOTAI_OK && job != NULL);
+    concurrent_disp_ctx_t wctx = {.disp = disp, .stream = stream, .job = job,
+                                  .wait_res = XIAOTAI_FAIL, .wait_prod = 99};
+    assert(pthread_create(&th, NULL, wait_worker, &wctx) == 0);
+    xiaotai_delay_ms(15);
+    assert(disp->close(stream, 100) == XIAOTAI_ERR_BUSY);
+    xiaotai_err_t res2 = XIAOTAI_FAIL;
+    uint32_t prod2 = 77;
+    assert(disp->wait(job, 5, &res2, &prod2) == XIAOTAI_ERR_BUSY);
+    esp_lcd_dpi_panel_event_data_t ev = {0};
+    assert(s_dsi_mock.done_cb != NULL);
+    s_dsi_mock.done_cb((esp_lcd_panel_handle_t)&s_dpi_token, &ev, s_dsi_mock.done_ctx);
+    assert(pthread_join(th, NULL) == 0);
+    assert(wctx.err == XIAOTAI_OK && wctx.wait_res == XIAOTAI_OK && wctx.wait_prod == 0);
+    assert(disp->close(stream, 100) == XIAOTAI_OK && s_dsi_mock.dpi_live == 0);
+
+    /* Case 4: Repeated submit/close race stress under ASan/UBSan. */
+    s_dsi_mock.fire_done_on_draw = true;
+    for (int iter = 0; iter < 50; ++iter) {
+        assert(disp->open(scfg, &stream, &align) == XIAOTAI_OK && stream != NULL);
+        concurrent_disp_ctx_t s2 = {.disp = disp, .stream = stream,
+                                    .pixels = (const uint8_t *)pixels, .buf = &buf};
+        concurrent_disp_ctx_t c2 = {.disp = disp, .stream = stream};
+        pthread_t ts, tc;
+        assert(pthread_create(&ts, NULL, submit_worker, &s2) == 0);
+        assert(pthread_create(&tc, NULL, close_worker, &c2) == 0);
+        assert(pthread_join(ts, NULL) == 0);
+        assert(pthread_join(tc, NULL) == 0);
+        if (s2.err == XIAOTAI_OK) {
+            assert(c2.err == XIAOTAI_ERR_BUSY && s2.job != NULL);
+            assert(disp->wait(s2.job, 100, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
+            assert(disp->close(stream, 100) == XIAOTAI_OK);
+        } else {
+            assert(s2.err == XIAOTAI_ERR_INVALID_STATE && c2.err == XIAOTAI_OK);
+        }
+        assert(s_dsi_mock.dpi_live == 0);
+    }
+
+    assert(dsi->close(h) == XIAOTAI_OK);
+    assert(s_dsi_mock.io_live == 0 && s_dsi_mock.bus_live == 0 && s_dsi_mock.ldo_live == 0);
 }
 
 static void test_dsi_and_ldo3(void)
@@ -522,6 +680,9 @@ static void test_dsi_and_ldo3(void)
     assert(dsi->close(h) == XIAOTAI_OK);
     assert(s_dsi_mock.io_live == 0 && s_dsi_mock.bus_live == 0 && s_dsi_mock.ldo_live == 0);
     assert(s_dsi_mock.ldo_acquires == s_dsi_mock.ldo_releases);
+
+    /* P1 regression: concurrent disp_submit/disp_wait/disp_close synchronization. */
+    test_dsi_concurrent_disp_lifecycle(dsi, disp, &scfg);
 
     /* P1 regression: if disp_open() rollback itself fails (disable_dma2d fails),
      * log ESP_LOGE and retain live panel/slot state instead of blindly clearing
