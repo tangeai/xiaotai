@@ -405,7 +405,7 @@ static void publish_state_locked(uint8_t state, uint8_t delivery, const char *co
         s_bind.state.code[n] = '\0';
     } else {
         wipe_bytes(s_bind.state.code, sizeof(s_bind.state.code));
-        s_bind.expiry = (xiaotai_cloud_service_expiry){0};
+        s_bind.expiry = (xiaotai_cloud_service_expiry){.known = false};
     }
     if (s_bind.env.on_state || s_bind.env.on_expiry) {
         (void)xiaotai_run(notify_state_owner, NULL);
@@ -436,7 +436,7 @@ static void worker_publish_ex(bind_worker_ctx_t *w, uint8_t state, uint8_t deliv
         if (expiry) {
             s_bind.expiry = *expiry;
         } else {
-            s_bind.expiry = (xiaotai_cloud_service_expiry){0};
+            s_bind.expiry = (xiaotai_cloud_service_expiry){.known = false};
         }
         publish_state_locked(state, delivery, code);
         if (mark_idle) {
@@ -898,7 +898,7 @@ static xiaotai_err_t ensure_worker_locked(void)
 /* A server-unbound identity signs the report but is not a usable login. */
 static xiaotai_err_t check_login_identity(const xiaotai_live_binding_env_t *env)
 {
-    first_credentials_t stored = {0};
+    first_credentials_t stored = {.device_id = ""};
     const xiaotai_err_t st = env->load(stored.device_id, sizeof stored.device_id,
                                        stored.device_key, sizeof stored.device_key);
     env->service->clear(&stored);
@@ -972,7 +972,7 @@ void xiaotai_live_binding_reset_timeout(uint32_t wait_ms)
     memset(&s_bind.env, 0, sizeof s_bind.env);
     wipe_bytes(s_bind.fingerprint, sizeof s_bind.fingerprint);
     wipe_bytes(&s_bind.state, sizeof s_bind.state);
-    s_bind.expiry = (xiaotai_cloud_service_expiry){0};
+    s_bind.expiry = (xiaotai_cloud_service_expiry){.known = false};
     s_bind.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
     s_bind.configured = false;
     s_bind.busy = false;
@@ -1340,7 +1340,7 @@ xiaotai_err_t xiaotai_live_binding_mark_unbound(void)
     s_bind.state.state = XIAOTAI_UI_UNBOUND;
     s_bind.state.generation = 0U; /* Identity invalidation is not user cancellation. */
     s_bind.state.delivery = XIAOTAI_UI_DELIVERY_NOT_SENT;
-    s_bind.expiry = (xiaotai_cloud_service_expiry){0};
+    s_bind.expiry = (xiaotai_cloud_service_expiry){.known = false};
     s_bind.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
     wipe_bytes(s_bind.state.code, sizeof(s_bind.state.code));
     if (need_close) {

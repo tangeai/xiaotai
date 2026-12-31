@@ -331,7 +331,7 @@ void cloud_reset_step(xiaotai_cloud_service_session *session, uint32_t factory_r
                 (void)cloud_business.binding(&unbound);
                 xiaotai_identity_publish_restart_erase();
                 if (release_hold) xiaotai_restart_release();
-                xiaotai_args_t rargs = {0};
+                xiaotai_args_t rargs = {.value = 0};
                 cloud_copy_bounded(rargs.text, sizeof(rargs.text), XIAOTAI_QUIESCE_BINDING);
                 if (xiaotai_intent_post(XIAOTAI_INTENT_SYSTEM_RESTART, &rargs) != XIAOTAI_OK) {
                     void (*volatile restart_fn)(void) = xiaotai_restart;

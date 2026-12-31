@@ -27,7 +27,7 @@ void live_station_start(const xiaotai_station_service_t *defaults)
 void live_station_reset(void)
 {
     sealed = false;
-    station = (xiaotai_station_service_t){0};
+    station = (xiaotai_station_service_t){.profiles = NULL};
 }
 
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI

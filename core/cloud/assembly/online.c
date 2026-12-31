@@ -96,7 +96,7 @@ static bool ensure_clock_synced(void)
 void cloud_log_mqtt_stats(xiaotai_cloud_service_session *session, const char *reason)
 {
     if (!session) return;
-    xiaotai_cloud_service_online_stats st = {0};
+    xiaotai_cloud_service_online_stats st = {.connected = false};
     const xiaotai_err_t serr = xiaotai_cloud_service_online_snapshot(session, &st);
     if (serr == XIAOTAI_OK) {
         XIAOTAI_LOGI(TAG,
@@ -138,7 +138,7 @@ static bool publish_profile(xiaotai_cloud_service_session *session)
     const uint64_t online = cloud_link.gen;
     const uint32_t network = cloud_link.session_net_gen;
     cloud_coord_unlock();
-    xiaotai_cloud_service_profile_fields profile = {0};
+    xiaotai_cloud_service_profile_fields profile = {.version = ""};
     cloud_business.profile(&profile);
     xiaotai_err_t perr = XIAOTAI_FAIL;
     for (unsigned n = 0; n < 3; ++n) {
@@ -377,7 +377,7 @@ static xiaotai_err_t login_with_identity(xiaotai_cloud_service_session *session,
     XIAOTAI_LOGI(TAG, "cloud online stage=clock_sync ok");
 
     const uint32_t id_gen_before = xiaotai_identity_generation();
-    xiaotai_identity_t id = {0};
+    xiaotai_identity_t id = {.device_id = ""};
     xiaotai_err_t err = xiaotai_identity_get(&id);
     const uint32_t id_gen_after = xiaotai_identity_generation();
     if (err != XIAOTAI_OK) {
@@ -389,7 +389,7 @@ static xiaotai_err_t login_with_identity(xiaotai_cloud_service_session *session,
     (void)cloud_business.device_id(id.device_id);
     XIAOTAI_LOGI(TAG, "cloud online stage=identity ok");
 
-    xiaotai_cloud_service_login_fields login = {0};
+    xiaotai_cloud_service_login_fields login = {.fingerprint = ""};
     cloud_copy_bounded(login.identity.device_id, sizeof(login.identity.device_id), id.device_id);
     cloud_copy_bounded(login.identity.device_key, sizeof(login.identity.device_key), id.device_key);
     err = xiaotai_identity_fingerprint(mac, login.fingerprint, sizeof(login.fingerprint));
@@ -431,9 +431,9 @@ void cloud_on_net_up_event(const xiaotai_event_t *event, void *ctx)
     (void)ctx;
     cloud_refresh_views(NULL);
     const xiaotai_err_t err = cloud_business.refresh_network();
-    xiaotai_media_video_capabilities_t caps = {0};
+    xiaotai_media_video_capabilities_t caps = {.up_mask = 0};
     if (cloud_live_video_capabilities(&caps) != XIAOTAI_MEDIA_OK)
-        caps = (xiaotai_media_video_capabilities_t){0};
+        caps = (xiaotai_media_video_capabilities_t){.up_mask = 0};
     cloud_business.video_caps(caps);
     cloud_coord_lock();
     cloud_link.video = caps;

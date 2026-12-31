@@ -140,11 +140,11 @@ void cloud_refresh_diagnostics(void)
         .build_number = XIAOTAI_LIVE_OTA_BUILD,
 #endif
     };
-    xiaotai_firmware_t fw = {0};
+    xiaotai_firmware_t fw = {.version = NULL};
     xiaotai_firmware(&fw);
     cloud_copy_bounded(diag.firmware_version, sizeof diag.firmware_version,
                        fw.version && *fw.version ? fw.version : "unknown");
-    xiaotai_mem_stats_t stats = {0};
+    xiaotai_mem_stats_t stats = {.total = 0};
     xiaotai_mem_stats(XIAOTAI_MEM_INTERNAL, &stats);
     diag.internal_free_bytes = sat_u32(stats.free);
     diag.internal_min_free_bytes = sat_u32(stats.minimum_free);
@@ -153,7 +153,7 @@ void cloud_refresh_diagnostics(void)
         diag.bulk_free_bytes = sat_u32(stats.free);
     }
     if (atomic_load(&cloud_sync_ready) && xiaotai_mutex_lock(&s_session_lock, 0U)) {
-        xiaotai_cloud_service_online_stats sample = {0};
+        xiaotai_cloud_service_online_stats sample = {.connected = false};
         if (!s_cloud_session || xiaotai_cloud_service_online_snapshot(s_cloud_session, &sample) != XIAOTAI_ERR_BUSY)
             s_last_cloud = sample;
         session_unlock();
@@ -249,7 +249,7 @@ xiaotai_media_status_t cloud_live_video_capabilities(xiaotai_media_video_capabil
 static void live_board_identity(xiaotai_at_board_identity_t *identity)
 {
     if (!identity) return;
-    xiaotai_firmware_t fw = {0};
+    xiaotai_firmware_t fw = {.version = NULL};
     xiaotai_firmware(&fw);
     identity->model = XIAOTAI_BOARD_ID;
 #ifdef XIAOTAI_BOARD_REVISION
@@ -304,7 +304,7 @@ static void build_profile_fields(xiaotai_cloud_service_profile_fields *out)
         out->call.up_video = XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN;
     if (out->call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE)
         out->call.down_video = XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN;
-    xiaotai_firmware_t fw = {0};
+    xiaotai_firmware_t fw = {.version = NULL};
     xiaotai_firmware(&fw);
     /* The profile requires three numeric components. The all-zero sentinel
      * uses the dev suffix so the encoder omits the unknown build number. */
@@ -609,7 +609,7 @@ static xiaotai_err_t live_module_init(void)
         return err;
     }
 
-    xiaotai_ui_binding_t initial_bind = {0};
+    xiaotai_ui_binding_t initial_bind = {.generation = 0};
     const xiaotai_identity_state_t identity = xiaotai_identity_state();
     if (identity == XIAOTAI_IDENTITY_VALID) atomic_store(&cloud_boot_health, BOOT_BOUND);
     else if (identity == XIAOTAI_IDENTITY_ABSENT || identity == XIAOTAI_IDENTITY_INCOMPLETE)
@@ -631,7 +631,7 @@ static void live_module_start(void)
 {
     s_link_timer = 0;
     s_diag_net_state = INT32_MIN;
-    s_last_cloud = (xiaotai_cloud_service_online_stats){0};
+    s_last_cloud = (xiaotai_cloud_service_online_stats){.connected = false};
     cloud_refresh_views(NULL);
     const xiaotai_err_t snapshot = xiaotai_live_refresh_net_snapshot();
     if (!s_cloud_session || !atomic_load(&cloud_sync_ready)) return;
@@ -763,7 +763,7 @@ xiaotai_err_t xiaotai_live_start_last_error(void) { return s_last_err; }
 xiaotai_err_t xiaotai_live_start_online_stats(xiaotai_cloud_service_online_stats *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
-    *out = (xiaotai_cloud_service_online_stats){0};
+    *out = (xiaotai_cloud_service_online_stats){.connected = false};
     if (!atomic_load(&cloud_sync_ready)) return XIAOTAI_ERR_INVALID_STATE;
     session_lock();
     const xiaotai_err_t err =

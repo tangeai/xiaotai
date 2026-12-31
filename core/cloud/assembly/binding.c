@@ -84,7 +84,7 @@ void cloud_handle_bound_receipt_busy(void)
         return;
     }
 
-    xiaotai_ui_binding_t b = {0};
+    xiaotai_ui_binding_t b = {.generation = 0};
     if (xiaotai_live_binding_state(&b) != XIAOTAI_OK) return;
     if (b.state != XIAOTAI_UI_BOUND || b.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED) return;
     if (xiaotai_live_binding_wait_idle(0U) != XIAOTAI_OK) return;
@@ -166,7 +166,7 @@ xiaotai_err_t cloud_live_bind_action_bridge(uint8_t action, uint64_t generation,
 
 void cloud_cancel_pending_bind(void)
 {
-    xiaotai_ui_binding_t b = {0};
+    xiaotai_ui_binding_t b = {.generation = 0};
     if (xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.generation != 0U &&
         (b.state == XIAOTAI_UI_BIND_WAITING || b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM)) {
         (void)xiaotai_live_binding_action(XIAOTAI_UI_BIND_CANCEL, b.generation, false);
