@@ -8,11 +8,23 @@
 #include "xiaotai/drivers/camera_csi.h"
 #include "xiaotai/port/camera.h"
 #include "xiaotai/port/i2c.h"
+#include "xiaotai/port/os.h"
 
 static int wire, handle, token;
 static uint8_t pixels[48];
-static unsigned step, opens;
+static unsigned step, opens, prepares, delays, busy_count;
+static int open_error;
+static int64_t now_us, open_us, oversleep_us;
 static int tx_error, start_error, poll_error, info_error, release_error, close_error;
+
+int64_t xiaotai_time_us(void) { return now_us; }
+
+void xiaotai_delay_ms(uint32_t ms)
+{
+    assert(ms == 10 && step == 1);
+    ++delays;
+    now_us += ms * 1000 + oversleep_us;
+}
 
 int xiaotai_i2c_bus_port(const xiaotai_i2c_bus_t *bus)
 {
@@ -23,7 +35,11 @@ int xiaotai_i2c_bus_port(const xiaotai_i2c_bus_t *bus)
 static int bus_open(uint32_t port, uint32_t hz, xiaotai_i2c_t **out)
 {
     ++opens;
-    assert(port == 1 && hz == 100000 && opens == 1);
+    assert(port == 1 && hz == 100000 && step == 1);
+    now_us += open_us;
+    *out = (void *)&token; /* Failed opens must not publish this handle. */
+    if (opens <= busy_count) return XIAOTAI_ERR_BUSY;
+    if (open_error) return open_error;
     *out = (void *)&wire;
     return 0;
 }
@@ -55,6 +71,7 @@ static int transfer(xiaotai_i2c_t *bus, uint32_t addr, const uint8_t *tx, uint32
 static int prepare(uint32_t endpoint, uint32_t port, uint32_t hz)
 {
     assert(!endpoint && port == 1 && (hz == 0 || hz == 100000));
+    ++prepares;
     step = 1;
     return 0;
 }
@@ -151,8 +168,31 @@ int main(void)
     rc = cam->set_power(self, true);
     assert(rc == XIAOTAI_ERR_NOT_SUPPORTED);
     cap.minor++;
+    busy_count = 11;
     rc = cam->set_power(self, true);
-    assert(!rc);
+    assert(rc == XIAOTAI_ERR_BUSY && opens == 10 && delays == 9);
+    assert(prepares == 1 && step == 1);
+
+    opens = delays = busy_count = 0;
+    open_error = XIAOTAI_ERR_TIMEOUT;
+    rc = cam->set_power(self, true);
+    assert(rc == open_error && opens == 1 && !delays && prepares == 2 && step == 1);
+
+    opens = open_error = 0;
+    busy_count = 2;
+    open_us = 91000;
+    rc = cam->set_power(self, true);
+    assert(rc == XIAOTAI_ERR_BUSY && opens == 1 && !delays && prepares == 3 && step == 1);
+
+    opens = open_us = 0;
+    oversleep_us = 90000;
+    rc = cam->set_power(self, true);
+    assert(rc == XIAOTAI_ERR_BUSY && opens == 1 && delays == 1 && prepares == 4 && step == 1);
+
+    opens = delays = 0;
+    oversleep_us = 0;
+    rc = cam->set_power(self, true);
+    assert(!rc && opens == 3 && delays == 2 && prepares == 5 && step == 3);
     tx_error = XIAOTAI_FAIL;
     close_error = XIAOTAI_ERR_TIMEOUT;
     rc = cam->open(self, &mode);
@@ -184,7 +224,7 @@ int main(void)
     assert(!rc);
     for (unsigned i = 0; i < 100; ++i) {
         rc = cam->set_power(self, true);
-        assert(!rc);
+        assert(!rc && prepares == 6 + i && step == 3);
         rc = cam->open(self, &mode);
         assert(!rc);
         rc = cam->borrow(self, &f);
@@ -212,6 +252,6 @@ int main(void)
         rc = cam->set_power(self, false);
         assert(!rc);
     }
-    assert(opens == 1);
+    assert(opens == 3 && delays == 2);
     return 0;
 }

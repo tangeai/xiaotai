@@ -6,7 +6,7 @@
 
 e454 对 21201、31201 分别写后校验并读回原生 ILI9342C `2.1.2+build.180 / ota_0`。同一应用 4,126,416 字节，OTA SHA-256 `828abd3b2186193e7b312b4bc47baf95b8a32d22df0764382fa7189003197906`，ESP-IDF 6.1.1，XAP1、音频包跟踪和流水线诊断均关闭。逐板最终启动日志第 117–118、125 行记录 ESP-SR `FD_LOW_COST / AGGRESSIVE / 512`、媒体初始化和灵敏度档 4 对应的 **请求值** 33 dB。没有实板 PGA 寄存器回读。
 
-取证按 `.local/diagnostics/aquarium-visit-motion/snapshot` 的代码、已编译配置和 e454 烧录日志核对。双板当前听感来自用户。e454 自动化采样止于启动、入网和自家鱼缸。[build.180 证据索引](05-evidence.md#build180-到访动画证据)
+取证按 `.local/diagnostics/aquarium-visit-motion/snapshot` 的代码、已编译配置和 e454 烧录日志核对。双板当前听感来自用户。e454 自动化采样止于启动、入网和自家鱼缸。基础代码证据见[固定提交代码证据](05-evidence.md)（原 build.180 到访动画分段未随库收录）。
 
 | 边界 | build.180 的实际实现和增益 |
 | --- | --- |

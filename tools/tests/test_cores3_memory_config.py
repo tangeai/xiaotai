@@ -82,6 +82,8 @@ class CoreS3MemoryConfigTest(unittest.TestCase):
         self.assertEqual(values.get("CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY"), "y")
         self.assertEqual(values.get("CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL"), "64")
         self.assertEqual(values.get("CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL"), "131072")
+        self.assertEqual(values.get("CONFIG_XIAOTAI_UI_TASK_PRIORITY"), "5")
+        self.assertEqual(values.get("CONFIG_XIAOTAI_UI_TASK_CORE"), "0")
         for option in ("ESP_WIFI_IRAM_OPT", "ESP_WIFI_RX_IRAM_OPT"):
             self.assertIn(f"# CONFIG_{option} is not set", defaults)
 

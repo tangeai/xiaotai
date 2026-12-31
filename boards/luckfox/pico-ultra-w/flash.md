@@ -3,7 +3,7 @@
 
 [中文](flash.md) · [English](flash.en.md)
 
-源码编译和已有设备的更新步骤见同版本源码中的 `docs/boards/luckfox-pico-ultra-w/README.md`。
+本页用于首次安装。源码编译与[已有设备的更新](../../../docs/boards/luckfox-pico-ultra-w/README.md#烧录与应用安装)请查同版本板卡指南。
 
 适用 **RV1106 · Ultra W · eMMC · 720×720 屏 · GT911 · MIS5001**。新板分两次操作，先在 Windows 烧录幸狐系统，再用 USB 安装小钛。**整机烧录会清空板上数据，请先备份。已有小钛的设备不要重刷或使用首次安装器。**
 
@@ -13,10 +13,18 @@
 
 | 文件 | 获取方式 | 用途 |
 | --- | --- | --- |
-| `update.img` | 解压[幸狐官方底包](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing)（[百度网盘](https://pan.baidu.com/s/1Mhf5JMpkFuZo_TuaGSxBYg?pwd=2sf8)，提取码 `2sf8`）。确认文件名为 `Luckfox_Pico_Ultra_W_EMMC_250607.zip` | 交给 SocToolKit，包含引导、内核、驱动和 Buildroot 系统 |
+| `update.img` | 解压[幸狐官方底包](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing)。确认文件名为 `Luckfox_Pico_Ultra_W_EMMC_250607.zip` | 交给 SocToolKit，包含引导、内核、驱动和 Buildroot 系统 |
 | `xiaotai-ultra-w.zip` | 在 Linux 上[准备构建环境](download/README.md#从源码编译)，运行 `python3 tools/build_rv1106.py`。将 `port/linux/rv1106/dist/` 下的 ZIP 复制到 Windows | 解压后运行 `install.cmd` |
 
-电脑需安装[瑞芯微 USB 驱动](https://github.com/LuckfoxTECH/luckfox-aura-docs/releases/download/v0.0.1/DriverAssitant_v5.13.zip)，重启后解压 [SocToolKit](https://files.luckfox.com/wiki/Luckfox-Pico/Software/SocToolKit_v1.98_20240705_01_win.zip) 和 [Windows Platform-Tools](https://developer.android.com/tools/releases/platform-tools)。将整个 `platform-tools` 文件夹放到 `install.cmd` 旁边。在该目录打开 PowerShell，运行以下联网检查。
+也可直接下载 [rc.4 公开首装包](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) `v3.0.0-rc.4_luckfox-pico-ultra-w_usb.zip`，代替本地的 `xiaotai-ultra-w.zip`。两个 ZIP 任选一个，都不含整机镜像。公开包已编译，待实板验证。
+
+解压前用 `Get-FileHash -Algorithm SHA256` 核对 ZIP。rc.4 公开包的 SHA-256 为 `2cdd72b74236d0bec0392b32687b043b7ce10021656718d7d09f26b9d9ccc546`。本地包用本次构建的摘要。校验不符时停止。
+
+电脑需安装[瑞芯微 USB 驱动](https://github.com/LuckfoxTECH/luckfox-aura-docs/releases/download/v0.0.1/DriverAssitant_v5.13.zip)，重启后解压 [SocToolKit](https://files.luckfox.com/wiki/Luckfox-Pico/Software/SocToolKit_v1.98_20240705_01_win.zip)。
+
+再下载并解压 [Windows Platform-Tools](https://developer.android.com/tools/releases/platform-tools)。
+
+将整个 `platform-tools` 文件夹放到 `install.cmd` 旁边。在该目录打开 PowerShell，运行以下联网检查。
 
 ```powershell
 .\install.cmd check
@@ -24,7 +32,7 @@
 
 看到 **Package verified.** 再接板。这一步下载音频配置并校验安装文件的 SHA-256。
 
-烧录前用 `Get-FileHash` 核对以下 SHA-256。应用 ZIP 以本次编译输出的摘要为准。
+烧录前用 `Get-FileHash` 核对以下系统文件的 SHA-256。
 
 | 文件 | SHA-256 |
 |---|---|
@@ -41,7 +49,7 @@
 
 ## 3. 启用触摸
 
-在 `install.cmd` 所在目录的 PowerShell 里检查连接并进入板端。
+在 `install.cmd` 所在目录打开 PowerShell，通过 ADB（安卓调试桥）检查连接并进入板端。
 
 ```powershell
 .\platform-tools\adb.exe -d get-state
@@ -65,4 +73,6 @@
 
 安装器只接受全新的官方 250607 系统，核对原厂文件后复用板上运行库。下次启动停用原厂 SSH、Telnet、SMB、RTSP 预览、测试音和重复的校时服务，保留 USB 调试。
 
-**遇到问题**　ADB 离线时确认已松开 BOOT，换数据线或 USB 口，检查虚拟机是否占用设备。屏亮但不能触摸时，先核对触摸配置，再断电检查排线。校验或安装失败时查看首条报错及 `install.log`（如有），核对 Ultra **W**、eMMC 和 **250607** 版本，勿跳过校验。
+**遇到问题**　ADB 离线时确认已松开 BOOT，换数据线或 USB 口，检查虚拟机是否占用设备。屏亮但不能触摸时，先核对触摸配置，再断电检查排线。
+
+校验或安装失败时查看首条报错及 `install.log`（如有），核对 Ultra **W**、eMMC 和 **250607** 版本，勿跳过校验。

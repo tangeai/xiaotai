@@ -1,6 +1,6 @@
 # Skill 清单与推荐指南总览
 
-[3.0 入口](../../README.3.0.md) · [AGENTS.md](../../AGENTS.md) · [PRD v2.1](../framework/architecture/prd-framework-architecture.md) · [分层协作框架](../framework/分层目录与Agent-Skill协作框架.md)
+[3.0 入口](../../ARCHITECTURE.md) · [AGENTS.md](../../AGENTS.md) · [PRD v2.1](../framework/architecture/prd-framework-architecture.md) · [分层协作框架](../framework/分层目录与Agent-Skill协作框架.md)
 
 Skill 是写给 AI 开发工具和人照着执行的检查说明书，放在仓库根目录的 `skills/<名称>/SKILL.md`。
 架构唯一基准是 PRD v2.1。旧六层 Skill 正文已按七层与模块依赖矩阵改写。

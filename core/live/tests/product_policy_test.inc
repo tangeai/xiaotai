@@ -200,6 +200,131 @@ static void test_policy_standby(void)
     assert(snap_now().ai.state == XIAOTAI_UI_SESSION_ACTIVE && snap_now().call.state == XIAOTAI_UI_CALL_IDLE);
 }
 
+typedef enum { ROOM_ANSWER, ROOM_REJECT, ROOM_TIMEOUT, ROOM_WITHDRAW, ROOM_ANSWER_BUSY } room_call_result_t;
+
+static void check_room_continues(uint64_t generation, bool speaking)
+{
+    const xiaotai_ui_snapshot_t s = snap_now();
+    assert(s.room.state == XIAOTAI_UI_SESSION_ACTIVE && s.room.generation == generation);
+    assert(!strcmp(s.room_code, "412345") && s.ptt == speaking && g_media.last_transmit == speaking);
+    assert(g_cloud.renewing && !g_cloud.left_calls && !g_cloud.room_leave_calls && !g_media.stop_calls);
+}
+
+static void room_incoming(bool wechat, bool speaking, room_call_result_t result)
+{
+    test_product = &companion;
+    boot_env(30000, 1500);
+    install_extensions(&g_cloud);
+    assert(!xiaotai_live_set_binding(&(xiaotai_ui_binding_t){.state = XIAOTAI_UI_BOUND, .generation = 1}));
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){
+        .assigned = true, .version = 1, .id = "interrupted", .code = "412345"};
+    view_post(XIAOTAI_UI_ROOM_JOIN_ASSIGNED, 0);
+    join_ack();
+    const uint64_t room = snap_now().room.generation;
+    if (speaking) {
+        view_post(XIAOTAI_UI_ROOM_TALK, room);
+        feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_MIC_RESULT, 2, XIAOTAI_OK, NULL);
+    }
+    if (wechat) wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 46);
+    else policy_ring("visitor", false);
+    const xiaotai_ui_snapshot_t ring = snap_now();
+    assert(ring.call.state == XIAOTAI_UI_CALL_RINGING && ring.call_is_wechat == wechat);
+    check_room_continues(room, speaking);
+    if (result == ROOM_ANSWER || result == ROOM_ANSWER_BUSY) {
+        const unsigned captures = g_media.capture_calls;
+        if (result == ROOM_ANSWER_BUSY) atomic_store(&g_cloud.business_held, true);
+        view_post(XIAOTAI_UI_ANSWER, ring.call.generation);
+        if (result == ROOM_ANSWER_BUSY) {
+            live_lock_acquire();
+            assert(g_live.room.drain == ROOM_DRAIN_LEFT);
+            live_lock_release();
+            atomic_store(&g_cloud.business_held, false);
+            pass_ms(LIVE_RTC_DRAIN_RETRY_MS + 1U);
+        }
+        if (wechat) feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
+        assert(call_talking() && !room_open() && !snap_now().ptt);
+        assert(g_media.capture_calls > captures && !g_media.last_transmit);
+        assert(g_cloud.left_calls == 1 && !g_cloud.renewing);
+        assert(g_cloud.room_leave_calls == 0);
+        assert(!strcmp(snap_now().room_code, "412345"));
+        return;
+    }
+    if (result == ROOM_REJECT) view_post(XIAOTAI_UI_REJECT, ring.call.generation);
+    else if (result == ROOM_TIMEOUT) pass_ms(30001);
+    else if (wechat) wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED, 0, 46);
+    else {
+        const xiaotai_cloud_service_call_signal cancel = {
+            .online_generation = 1, .kind = XIAOTAI_CLOUD_SERVICE_CALL_CANCEL, .room_id = "policy"};
+        assert(!xiaotai_live_feed_call_signal(&cancel));
+        settle();
+    }
+    assert(call_idle() && snap_now().call.end_reason == (result == ROOM_REJECT ? XIAOTAI_UI_LOCAL_REJECT :
+           result == ROOM_TIMEOUT ? XIAOTAI_UI_RING_TIMEOUT : XIAOTAI_UI_PEER_CANCEL));
+    check_room_continues(room, speaking);
+}
+
+static void hang_up_without_resume(void)
+{
+    const unsigned starts = g_media.start_calls;
+    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+    assert(call_idle() && !room_open() && !snap_now().ptt && !g_media.last_transmit);
+    assert(g_media.start_calls == starts && !g_live.call.resume_online && !g_live.call.resume_room.id[0]);
+    assert(g_cloud.left_calls == 1 && !g_cloud.room_leave_calls);
+}
+
+static void test_room_call_policy(void)
+{
+    for (unsigned wechat = 0; wechat < 2; ++wechat) {
+        for (unsigned speaking = 0; speaking < 2; ++speaking) {
+            for (room_call_result_t result = ROOM_ANSWER; result <= ROOM_WITHDRAW; ++result) {
+                room_incoming(wechat, speaking, result);
+                if (result == ROOM_ANSWER) {
+                    hang_up_without_resume();
+                    assert(g_cloud.room_assignment_calls == 1 && !strcmp(snap_now().room_code, "412345"));
+                    view_post(XIAOTAI_UI_ROOM_SYNC, 0);
+                    assert(g_cloud.room_assignment_calls == 2 && !strcmp(snap_now().room_code, "412345"));
+                    view_post(XIAOTAI_UI_ROOM_JOIN_ASSIGNED, 0);
+                    join_ack();
+                    assert(snap_now().room.state == XIAOTAI_UI_SESSION_ACTIVE && !snap_now().ptt);
+                    assert(!g_media.last_transmit && !g_cloud.room_create_calls && !g_cloud.room_leave_calls);
+                }
+                view_post(XIAOTAI_UI_ROOM_LEAVE, snap_now().room.generation);
+                assert(!room_open() && !snap_now().room_code[0] && g_cloud.room_leave_calls == 1);
+            }
+        }
+    }
+
+    xiaotai_cloud_service_room_signal sig = {.online_generation = 1, .assignment_version = 2,
+        .kind = XIAOTAI_CLOUD_SERVICE_ROOM_ASSIGNMENT_CHANGED, .room_id = "replacement"};
+    room_incoming(false, false, ROOM_ANSWER_BUSY);
+    g_cloud.assigned_room = (xiaotai_cloud_service_room){
+        .assigned = true, .version = 2, .id = "replacement", .code = "654321"};
+    assert(!xiaotai_run(room_job, &sig));
+    settle();
+    assert(call_talking() && !strcmp(snap_now().room_code, "654321"));
+    hang_up_without_resume();
+    assert(!strcmp(snap_now().room_code, "654321"));
+
+    room_incoming(true, true, ROOM_ANSWER);
+    sig.kind = XIAOTAI_CLOUD_SERVICE_ROOM_CLOSED;
+    assert(!xiaotai_run(room_job, &sig));
+    settle();
+    assert(!strcmp(snap_now().room_code, "412345"));
+    strcpy(sig.room_id, "interrupted");
+    assert(!xiaotai_run(room_job, &sig));
+    settle();
+    assert(call_talking() && !snap_now().room_code[0]);
+    hang_up_without_resume();
+    /* The assignment query still returns the old version. */
+    view_post(XIAOTAI_UI_ROOM_SYNC, 0);
+    assert(!snap_now().room_code[0]);
+
+    room_incoming(false, true, ROOM_ANSWER);
+    assert(!xiaotai_run(remote_unbind_owner, NULL));
+    settle();
+    assert(call_idle() && !room_open() && !snap_now().room_code[0] && !g_cloud.room_leave_calls);
+}
+
 typedef enum { RESUME_READY, RESUME_UNBOUND, RESUME_NO_CONNECT } resume_case_t;
 
 static void test_policy_room(resume_case_t scenario)

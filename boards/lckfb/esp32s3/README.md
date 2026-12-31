@@ -1,18 +1,17 @@
 # 立创·实战派 ESP32-S3
 
-> 板卡照片待补。本板使用 `ESP32-S3-WROOM-1-N16R8` 模组；请以
-> SZPI ESP32-S3 AIROBOT 和 PCB（印刷电路板）V1.0.1 丝印核对实物。
+[实物图](../../../docs/images/boards/lckfb-esp32s3.webp)只供选型。核对 `ESP32-S3-WROOM-1-N16R8` 模组、SZPI ESP32-S3 AIROBOT 与 PCB（印刷电路板）V1.0.1 丝印，照片中的版次仍需核实。
 
-完整的环境、构建、烧录和验证步骤见
-[板卡使用说明](../../../docs/boards/lckfb-esp32s3/README.md)。本页只记录板级代码职责。
+本页只适用 [2.x 独立工程 `lckfb-esp32s3`](../../../docs/boards/lckfb-esp32s3/README.md)。同一块板使用 3.0 时，请转到 [共享工程 `lckfb-szpi-esp32s3`](../../../docs/boards/lckfb-szpi-esp32s3/README.md)，不要混用工程或镜像。
 
 当前工程使用 **ESP-IDF v6.1.1**；先在仓库根目录执行
-`. tools/activate_esp_idf.sh`，用 `idf.py --version` 核对后再构建。
+`. tools/activate_esp_idf.sh`，再进入下列工程目录核对工具版本。
 
 ## 构建与烧录
 
     python3 tools/build.py --board lckfb-esp32s3
     cd firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai
+    idf.py --version
     idf.py -p <串口> flash monitor
 
 首次操作和已知限制见[工程说明](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/README.md)。
@@ -27,8 +26,7 @@ ESP-IDF（乐鑫物联网开发框架）平台组件和独立板级适配层。
 - `board_display.c` 管理屏幕、触摸和背光；
 - `starter_media` 处理 AEC（声学回声消除）、音视频编码和会话媒体队列。
 
-完整固件和实板产品流程已经跑通。发布前仍需按统一的 HIL（硬件在环测试）格式，
-归档固件校验值、测试日期和日志摘要。
+2.x 的实板范围见[历史记录](../../../docs/boards/lckfb-esp32s3/README.md#验证状态与已知限制)，仅适用于所列构建。
 
 ## 原配与可选外围设备
 

@@ -9,7 +9,27 @@
  * layer of it, and its first frame would be an empty screen. */
 #include "lcd_internal.h"
 
-enum { ENTER_MS = 140, WIDTH_MS = 220, STEP_MS = 16, LOOP_STEP_MS = 60, SLOW_STEP_MS = 40 };
+enum {
+    ENTER_MS = 140,
+    WIDTH_MS = 220,
+    STEP_MS = 16,
+    LOOP_STEP_MS = 60,
+    SLOW_STEP_MS = 40,
+    /* ui_driver_step renders in the same step, so next tick delta is
+     * max(LOOP_STEP_MS, frame_ms); > 75 ms means the frame overran the step. */
+    SLOW_LOOP_MS = LOOP_STEP_MS + 15,
+};
+
+static void drop_pulses(lcd_state_t *s)
+{
+    for (size_t i = 0; i < LCD_MOVES; ++i) {
+        lcd_move_t *move = &s->moves[i];
+        if (move->kind != LCD_MOVE_PULSE) continue;
+        if (move->obj) lv_obj_add_flag(move->obj, LV_OBJ_FLAG_HIDDEN);
+        move->kind = LCD_MOVE_NONE;
+        move->obj = NULL;
+    }
+}
 
 static lcd_move_t *claim(lcd_state_t *s, const lv_obj_t *obj, lcd_move_kind_t kind)
 {
@@ -50,6 +70,13 @@ void lcd_move_width(lcd_state_t *s, lv_obj_t *obj, int32_t to, uint32_t now_ms)
 
 void lcd_move_loop(lcd_state_t *s, lv_obj_t *obj, lcd_move_kind_t kind, uint16_t period_ms)
 {
+    if (s->slow && kind == LCD_MOVE_PULSE) {
+        if (obj) {
+            lcd_move_drop(s, obj);
+            lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
     lcd_move_t *move = claim(s, obj, kind);
     if (!obj || !move || move->kind == kind) return;
     *move = (lcd_move_t){.obj = obj, .kind = kind, .duration_ms = period_ms,
@@ -85,11 +112,19 @@ uint32_t lcd_move_tick(lcd_state_t *s, uint32_t now_ms)
 {
     uint32_t next = 0;
     bool settling = false;
-    for (size_t i = 0; i < LCD_MOVES; ++i) settling |= s->moves[i].kind == LCD_MOVE_ENTER && s->moves[i].started;
+    bool pulsing = false;
+    for (size_t i = 0; i < LCD_MOVES; ++i) {
+        settling |= s->moves[i].kind == LCD_MOVE_ENTER && s->moves[i].started;
+        pulsing |= s->moves[i].kind == LCD_MOVE_PULSE && s->moves[i].started;
+    }
     /* The frame of the step before took that long. */
-    if (settling && s->moved_ms && now_ms - s->moved_ms > SLOW_STEP_MS) {
+    if ((settling && s->moved_ms && now_ms - s->moved_ms > SLOW_STEP_MS) ||
+        (!settling && pulsing && s->moved_ms && now_ms - s->moved_ms > SLOW_LOOP_MS)) {
         s->slow = true;
         lcd_move_settle(s);
+        drop_pulses(s);
+    } else if (s->slow) {
+        drop_pulses(s);
     }
     s->moved_ms = 0;
     for (size_t i = 0; i < LCD_MOVES; ++i) {

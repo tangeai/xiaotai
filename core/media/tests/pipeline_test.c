@@ -57,7 +57,7 @@ static xiaotai_err_t open_part(void *p)
 static xiaotai_err_t close_part(void *p)
 {
     if (p != &mic_tag) speaker_live = false;
-    if (p == &mic_tag && queued && !speaker_live) {
+    if (p == &mic_tag && queued) {
         if (reset_failed) return XIAOTAI_FAIL;
         flushed = true;
         next_block = 2; /* close drops all unread input, including B */
@@ -298,9 +298,12 @@ static void privacy(void)
 {
     xiaotai_media_config_t capture = {.capture = true, .decode_audio = true, .playback = true};
     queued = true;
-    assert(!xiaotai_media_prepare(9, &capture) && !xiaotai_media_start(9));
+    assert(!xiaotai_media_prepare_profile(9, &capture, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE));
+    assert(!xiaotai_media_start(9));
+    const unsigned outputs = speaker_attempts, inputs = mic_attempts;
     assert(xiaotai_signal_take(&entered, 3000));
     assert(!xiaotai_media_set_capture(9, true));
+    assert(speaker_live && speaker_attempts == outputs && mic_attempts == inputs + 1 && flushed);
     xiaotai_signal_give(&resume);
     int64_t limit = xiaotai_time_us() + 3000000;
     xiaotai_frame_result_t r;
@@ -311,38 +314,64 @@ static void privacy(void)
     assert(!r);
     for (unsigned i = 0; i < 4; ++i) {
         assert(!xiaotai_media_set_capture(9, false));
+        assert(xiaotai_media_take(9, XIAOTAI_FRAME_AUDIO, fresh) == XIAOTAI_FRAME_INACTIVE);
         assert(!xiaotai_media_set_capture(9, true));
+        assert(speaker_live && speaker_attempts == outputs && mic_attempts == inputs + 2 + i);
     }
     assert(!xiaotai_media_set_capture(9, false));
     reset_failed = true;
     assert(xiaotai_media_set_capture(9, true) == XIAOTAI_MEDIA_IO);
     assert(xiaotai_media_take(9, XIAOTAI_FRAME_AUDIO, fresh) == XIAOTAI_FRAME_INACTIVE);
+    assert(speaker_live && speaker_attempts == outputs);
     reset_failed = false;
     assert(!xiaotai_media_stop(9, 0));
     queued = false;
+}
+
+static void call_gates(void)
+{
+    /* Continuous audio that started duplex must not become PTT on mute.
+     * A listen-first video session must also retain the full group cycle. */
+    xiaotai_media_config_t call = cfg;
+    for (uint64_t g = 11; g <= 12; ++g) {
+        assert(!xiaotai_media_prepare_profile(g, &call, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE));
+        assert(!xiaotai_media_start(g));
+        const unsigned outputs = speaker_attempts, inputs = mic_attempts;
+        if (call.transmit) {
+            assert(!xiaotai_media_set_inputs(g, true, XIAOTAI_MEDIA_CAMERA_OFF));
+            assert(!xiaotai_media_set_inputs(g, false, XIAOTAI_MEDIA_CAMERA_OFF));
+            assert(speaker_attempts == outputs && mic_attempts == inputs + 1);
+            assert(!xiaotai_media_set_capture(g, false));
+        }
+        assert(!xiaotai_media_set_capture(g, true));
+        assert(speaker_attempts == outputs + 1 && speaker_live);
+        assert(!xiaotai_media_stop(g, 0) && opens == closes);
+        call.transmit = false;
+        call.video = XIAOTAI_VIDEO_MJPEG;
+    }
 }
 
 static void terminal(void)
 {
     speaker_dead = true;
     unsigned attempts = speaker_attempts;
-    assert(!xiaotai_media_prepare(11, &cfg));
-    assert(xiaotai_media_start(11) == XIAOTAI_MEDIA_IO && opens == closes);
-    assert(xiaotai_media_start(11) == XIAOTAI_MEDIA_IO && opens == closes);
+    assert(!xiaotai_media_prepare(21, &cfg));
+    assert(xiaotai_media_start(21) == XIAOTAI_MEDIA_IO && opens == closes);
+    assert(xiaotai_media_start(21) == XIAOTAI_MEDIA_IO && opens == closes);
     assert(speaker_attempts == attempts + 1);
-    assert(!xiaotai_media_stop(11, 0));
-    assert(xiaotai_media_prepare(12, &cfg) == XIAOTAI_MEDIA_IO);
+    assert(!xiaotai_media_stop(21, 0));
+    assert(xiaotai_media_prepare(22, &cfg) == XIAOTAI_MEDIA_IO);
     assert(speaker_attempts == attempts + 1);
     xiaotai_media_config_t capture = {.capture = true};
-    assert(!xiaotai_media_prepare(13, &capture) && !xiaotai_media_start(13));
-    assert(!xiaotai_media_stop(13, 0));
+    assert(!xiaotai_media_prepare(23, &capture) && !xiaotai_media_start(23));
+    assert(!xiaotai_media_stop(23, 0));
     attempts = mic_attempts;
     mic_dead = true;
-    assert(!xiaotai_media_prepare(14, &capture));
-    assert(xiaotai_media_start(14) == XIAOTAI_MEDIA_IO);
-    assert(xiaotai_media_start(14) == XIAOTAI_MEDIA_IO);
-    assert(!xiaotai_media_stop(14, 0));
-    assert(xiaotai_media_prepare(15, &capture) == XIAOTAI_MEDIA_IO);
+    assert(!xiaotai_media_prepare(24, &capture));
+    assert(xiaotai_media_start(24) == XIAOTAI_MEDIA_IO);
+    assert(xiaotai_media_start(24) == XIAOTAI_MEDIA_IO);
+    assert(!xiaotai_media_stop(24, 0));
+    assert(xiaotai_media_prepare(25, &capture) == XIAOTAI_MEDIA_IO);
     assert(mic_attempts == attempts + 1 && opens == closes);
 }
 
@@ -455,7 +484,9 @@ int main(int argc, char **argv)
     assert(!xiaotai_media_start(2) && volume == 0);
     assert(!xiaotai_media_set_capture(2, false));
     assert(xiaotai_media_take(2, XIAOTAI_FRAME_AUDIO, reject) == XIAOTAI_FRAME_INACTIVE);
+    const unsigned previous = speaker_attempts;
     assert(!xiaotai_media_set_capture(2, true));
+    assert(speaker_attempts == previous + 1);
     unsigned before = opens;
     assert(!xiaotai_media_flush_playback(2) && opens == before);
     assert(!xiaotai_media_get_output(&v, &mute) && v == 100 && mute);
@@ -510,8 +541,9 @@ int main(int argc, char **argv)
     assert(!xiaotai_media_prepare(8, &cfg) && !xiaotai_media_stop(8, 0));
     privacy();
     camera_audio_start_rollback();
+    call_gates();
     terminal();
-    assert(xiaotai_media_prepare(17, NULL) == XIAOTAI_MEDIA_INVALID);
+    assert(xiaotai_media_prepare(27, NULL) == XIAOTAI_MEDIA_INVALID);
 done:
     xiaotai_signal_deinit(&entered);
     xiaotai_signal_deinit(&resume);

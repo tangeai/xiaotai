@@ -1,13 +1,12 @@
 # 微雪 ESP32-P4-WIFI6-Touch-LCD-4.3
 
-[ESP32 与 BK7258 串口命令](../../development/SERIAL_COMMANDS.md)
+[3.0 AT 串口速查](AT.md) · [分版本串口手册](../../development/SERIAL_COMMANDS.md)
 
-[返回开发板目录](../README.md) · [固件下载与发布说明](../../downloads.md#waveshare-esp32p4-touch-lcd-43c-v10)
+[返回开发板目录](../README.md) · [正式版下载与发布说明](../../downloads.md#waveshare-esp32p4-touch-lcd-43c-v10)
 
 [中文](README.md) · [English](README.en.md)
 
-板卡 ID：`waveshare-esp32p4-touch-lcd-43c-v10`。当前版本见[固件下载](../../downloads.md#waveshare-esp32p4-touch-lcd-43c-v10)。
-实板验证范围见文末记录及下载页对应的发布说明。
+板卡 ID：`waveshare-esp32p4-touch-lcd-43c-v10`。以下以 3.0 候选版 [v3.0.0-rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 为例，请勿混用正式版下载页的其他版本。
 
 ## 烧录
 
@@ -15,24 +14,23 @@
 
 用 USB 数据线连接标有 **USB TO UART** 的 Type-C 接口。关闭占用该串口的日志终端。
 
-完整镜像会覆盖 NVS 中的 Wi-Fi 凭证、设备绑定和服务发现地址。烧录后需要重新配网、绑定。
+先备份，按 [rc.4 校验清单](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 中 `v3.0.0-rc.4_SHA256SUMS.txt` 的 SHA-256 核验文件。校验不符就停止。整片包用 esptool 或下方网页工具的本地 BIN 模式从 `0x0` 写入，会覆盖 NVS（非易失存储）。写完需要重新配网和绑定。
 
 1. 用电脑上的 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备**，在浏览器弹窗中选择本板串口。若连接失败，按住 BOOT，按一下 RESET，再松开 BOOT。确认识别到 ESP32-P4。如果显示 ESP32-C6，请检查接线。
-2. 在 **小钛固件** 下选择 **微雪开发板 · ESP32-P4（4.3寸屏）**。在 **固件版本** 中选择标有 `xiaotai`、版本号与下载页一致的条目。
-   已下载[发布镜像](../../downloads.md#waveshare-esp32p4-touch-lcd-43c-v10)时，切换到 **本地 BIN**，打开 `v<发行版本>_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin`。
+2. 选择 **本地 BIN**，打开候选版完整镜像 `v3.0.0-rc.4_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin`。
 3. 确认完整镜像起始地址为 `0x0`，点击 **开始烧录**。写入期间保持 USB 连接，在 **烧录过程** 中查看结果。
-4. 设备重启后，打开 **串口日志**，波特率设为 115200。确认项目名为 `xiaotai_esp32p4`，再将日志中的固件版本与发布说明里的内嵌版本对照。
+4. 打开 **串口日志**（115200 波特）。首启先运行 `factory` 槽的 `xiaotai_c6_factory_updater`，再自动重启进入 `ota_0` 的 `xiaotai_app`。**更新期间切勿断电、拔线或按复位键。**
 
 ![小钛网页烧录工具中已选中微雪开发板 · ESP32-P4（4.3寸屏）](../../images/flashing/xiaotai-waveshare-esp32p4-touch-lcd-43c-v10.png)
 
 接口与下载模式详见[板卡官方说明](https://docs.waveshare.net/ESP32-P4-WIFI6-Touch-LCD-4.3/)。
 
-如需校验，使用发布说明中的 BIN SHA-256；Windows 用 `Get-FileHash -Algorithm SHA256 "实际BIN路径"`，
+烧录前校验，使用发布说明中的 BIN SHA-256；Windows 用 `Get-FileHash -Algorithm SHA256 "实际BIN路径"`，
 Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路径"`。
 
 ## 首次使用
 
-确认完整 `_merged.bin` 已从 `0x0` 烧录且设备正常重启，然后配网和绑定。
+> **首启请等待，切勿断电。** 完整包从 `0x0` 写入后，P4 会先核对板载 C6 固件，必要时更新。此时主界面和 AT 控制台可能尚未就绪。等 `xiaotai_app` 启动后再配网，先发 `AT+HELP`，再用可用的 `AT+VERSION` 核对板卡 ID 和 `3.0.0-rc.4`，不能只看共享工程名。
 
 ### 1. 配置 Wi-Fi
 
@@ -40,7 +38,7 @@ Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路
 `XiaoTai-XXXX` 热点。用手机连接该热点；提示“无互联网”属于正常现象。配网页没有
 自动打开时，访问 `http://192.168.6.1`，选择 2.4 GHz Wi-Fi，输入路由器密码并提交。
 热点重新出现表示联网失败，需要检查密码、信号覆盖和 ESP-Hosted（P4 与 C6 的联网方案）。
-配网页面及文案不在板卡手册中另行定义，统一以[产品需求 4.11](../../product/PRODUCT_REQUIREMENTS.md#411-启动无网络与-ap-配网)为准。
+
 
 ### 2. 绑定设备
 
@@ -56,29 +54,6 @@ Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路
 配网页打不开时确认手机仍连接设备热点；绑定页没有验证码时检查 IP 地址、系统时间和
 服务发现。需要更换网络或重新绑定时，进入“设备设置 → 重置设备”，确认后重新配网并
 绑定。不要擦除整片 Flash。
-
-## 其他烧录方式
-
-### 从源码编译后烧录
-
-按[源码获取说明](../../../README.md#从源码编译)准备仓库，并安装本板要求的 ESP-IDF。
-在仓库根目录先拉取官方 TiRTC 预编译库（写入本地被忽略的 `tirtc-sdk/esp32p4-idf6.1`，构建时自动探测并启用 `CONFIG_FREERTOS_HZ=1000`；如需指定其他目录可追加 `--tirtc-dir <路径>`），再执行构建与烧录：
-
-```bash
-python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
-. tools/activate_esp_idf.sh
-python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建输出目录>
-idf.py -C <构建输出目录>/project -B <构建输出目录>/build -p <串口> flash monitor
-```
-
-3.0 使用 `factory-dual-ota`：主应用 `xiaotai_app.bin` 写入 `ota_0`（`0x200000`），`ota_1` 位于 `0x930000`。
-开发构建不带更新器时，完整烧录保留 `factory`（`0x10000`），初始化 `otadata` 指向 `ota_0`。
-发布构建必须通过 `--factory-updater <c6-updater.img 路径>` 或板目录的 `factory/c6-updater.img` 提供 C6 更新器，完整烧录会将它写入 `factory`。
-
-`<串口>` 换成本机实际端口；`idf.py` 会使用工程烧录清单和正确地址。
-普通升级不执行 `erase-flash`。示例命令截图不代表已在当前硬件执行：
-
-![微雪 ESP32-P4-WIFI6-Touch-LCD-4.3 工程编译及烧录命令](../../images/flashing/project-waveshare-esp32p4-touch-lcd-43c-v10.png)
 
 ## 规格
 
@@ -96,72 +71,19 @@ idf.py -C <构建输出目录>/project -B <构建输出目录>/build -p <串口>
 实物以完整型号、商品编号 33875 和 PCB（印刷电路板）V1.0 丝印为准。
 本板只能使用与 `waveshare-esp32p4-touch-lcd-43c-v10` 对应的配置和固件包。
 
-## 音视频参数
-
-以下参数和工程路径对应 2.x 发布固件。
-
-音频参数如下。音频均为单声道，每包 20 毫秒。
-
-| 场景 | 方向 | 编码与采样率 | 包大小 |
-|---|---|---|---|
-| AI 对讲 | 上行；下行 | 上行 A-law / 16 kHz；下行 Opus / 16 kHz | 上行 320 字节；Opus 包长可变 |
-| H5 对讲、设备呼叫、多人对讲、微信通话 | 双向 | A-law / 8 kHz | 160 字节 |
-
-视频参数由工程 `main/media/media_tuning.h` 定义，均为目标值，实际吞吐以实板日志为准：
-
-| 业务 | 设备上行 | 设备下行 | 采集与呈现 |
-| --- | --- | --- | --- |
-| H5 实时查看 | H.264 1280×960、20 fps、目标 3 Mbit/s | A-law 对讲音频（流 14） | 1280×960 全幅采集；H5 按上报的顺时针 270° 旋转 |
-| 设备互呼 | MJPEG 640×480、8 fps、JPEG 质量 75、4 Mbit/s 发送预算 | MJPEG，P4 硬件 JPEG 解码 | 1280×960 全幅采集后等比半缩为 UYVY；640×480 画布用 `contain`，本地默认 0° |
-| 微信 VoIP | H.264 Annex-B 320×240、15 fps、目标 200 kbit/s、GOP30 | MJPEG，P4 硬件 JPEG 解码 | 1280×960 全幅采集后等比缩小；下行本地顺时针 90°、`cover` |
-
-设备互呼和微信通话的高、低拥塞档位分别保持相同的编码参数；持续拥塞可暂停本端视频
-上行，音频与下行继续。4 Mbit/s 是设备互呼 JPEG 净载荷的发送预算，不是固定质量
-JPEG 的编码器目标码率。切档和停发条件见[音视频合同](../../product/MEDIA_CONTRACT.md#视频上行参数)。
-build.102/103 的 H.264 QVGA 设备互呼下行是历史实验，不适用于当前 MJPEG 路径。
-
-音频先在 16 kHz PCM 域完成 AEC（声学回声消除）。AI 上行继续执行激进 NS（噪声抑制）
-和目标 -3 dBFS 的数字 AGC（自动增益控制）后，直接编码 16 kHz A-law；其他 8 kHz 通话链路降采样后执行
-最大 30 dB、目标 -1 dBFS、带限幅的 AGC 并编码 A-law；运行日志周期性报告 AGC
-前后平均幅度、峰值和处理失败数，失败帧回退原始 PCM，不会编码未定义数据。设置页可用相同的减/加控件
-调节音量和 1–5 档麦克风灵敏度，灵敏度默认 4 档。
-
-Opus 编码和解码工作任务各使用 40 KiB PSRAM 栈，并周期输出栈最低余量；该预算覆盖
-SILK/CELT 的深调用路径，不能退回通用音频任务的 6 KiB 栈配置。
-完整流编号见[音视频参数与媒体处理](../../product/MEDIA_CONTRACT.md)。
-
-设备显示六位绑定码时，请使用浏览器打开 `https://xiaotai.chat`，进入设备绑定并输入验证码。
-
-微信通话的音频收发已经统一使用协议规定的流 0，主机测试会检查实现常量。
-
-TODO：下一次实板回归时，重新保存主叫、被叫、上行首包和双向通话证据。
-发布验证需把这些结果绑定到本次固件哈希。
-
-## 固件配置与布局
+### 固件配置与布局
 
 3.0 共享工程的完整烧录见[从源码编译后烧录](#从源码编译后烧录)。[单板验证包](../../../firmware/esp-idf/common/chips/README.md#单板构建与验证包)只含应用、符号和说明文件，不含出厂更新器。
 
-### 2.x 发布固件
+### 屏幕布局与字体约束
 
-微雪 P4 的紧凑首刷包从 `0x0` 烧录。首次启动由独立 factory 升级器核验板载 C6，再启动 `ota_0` 中的小钛。线上升级只下发 `xiaotai_esp32p4.bin`。同型号旧布局设备保留原分区表，两种布局都可在各自的两个 0x730000 字节应用槽之间切换。
+3.0 的 [companion 产品](../../../products/companion/product.json)按显示面匹配主题。本板 **800×480 横屏使用 `lcd480`**，主题名不是屏幕宽度。更换屏幕后需重新验证字号、换行和触摸区域。
 
-串口修改服务发现基址：`ep-show` 查看覆盖项，`ep-set http://ep-open.tangeopen.com/pre`
-保存后重启并请求 `/pre/services`，`ep-reset` 清除覆盖项。TiRTC 地址取自服务发现响应的
-`tirtc-srv`。恢复出厂设置也会清除 `ep-set` 覆盖项；保存或清除失败不能报成功。
+## 音视频参数
 
+ES7210 采集，ES8311 播放。3.0 默认网络音频为 G.711 A 律（`alaw`），8 kHz 单声道。AI 默认双向使用此格式，请求写 `g711a`，响应兼容 `alaw`。
 
-## 屏幕布局与字体约束
-
-3.0 的 [companion 产品](../../../products/companion/product.json)默认使用 LVGL 伴侣界面，按实际显示面匹配主题，布局不由板卡变体选择。
-
-2.x 的屏幕适配为 **800×480 横屏**，variant 选择 **`large`** 布局，产品正文、
-按钮、设置值、联系人与动态字幕统一使用 **24 像素**字库。每个固件只链接所选字号，
-不允许缺字后回退到另一字号。字号由 `product/interaction/profiles.json` 的
-`font_size_px` 约束，不按芯片类型自行推断。
-
-更换屏幕时必须重新登记分辨率、方向与布局，并验证字号、换行和触摸区域。当前屏幕
-硬件证据仍以本板 Hardware IR / 探针资料为准；布局配置不能替代硬件证据。完整要求见
-[产品交互规范 §1.3](../../product/PRODUCT_INTERACTION_PROFILES.md#13-屏幕布局与字库约束)。
+OV5647 的安装方向与屏幕方向分开。rc.4 的摄像头清单为 `rotation=3`，后续 3.0 源码改为 `rotation=1`。核对时记录实际版本并在接收端检查方向、帧率和码率。800×480 是屏幕尺寸。
 
 ## 环境与依赖
 
@@ -173,15 +95,10 @@ TODO：下一次实板回归时，重新保存主叫、被叫、上行首包和�
 | TiRTC（3.0） | 2.6.3，`lib/libTiRTC.a` | [官方来源清单](../../../net/rtc/sources.json) 的 `esp32p4-idf6.1` | `b2340c660f902667acebda28b0f9216f7ae4482ca7f1d8019b14e8b6bbd2fff5` |
 | ESP-IDF 组件（3.0） | `esp_wifi_remote` 1.6.5、`esp_hosted` 3.0.7 | [P4 依赖](../../../firmware/esp-idf/common/chips/esp32p4/main/idf_component.yml) | [锁定文件](../../../firmware/esp-idf/common/chips/esp32p4/dependencies.lock) |
 
-3.0 按[板卡清单](../../../boards/waveshare/esp32p4-touch-lcd-43c/board.json)选择 C6 协议 3.0.7（`eh_cp_wifi_sta`）。TiRTC 使用上面的官方组件和 `sdkconfig.tirtc`（newlib、1000 Hz），不从旧工程按芯片修订分目录取库。
+[板卡清单](../../../boards/waveshare/esp32p4-touch-lcd-43c/board.json)指定 ESP-Hosted 协议 3.0.7。C6 从机工程为 `xiaotai_c6_cp`，与 P4 上的出厂更新器不是同一工程。
 
-2.x 工程的库和 C6 从机固件：
-
-| 依赖项 | 固定版本或文件 | 来源或下载链接 | SHA-256 |
-| --- | --- | --- | --- |
-| TiRTC | 2.6.3，`lib/libTiRTC.a` | [rev < 3 SDK 说明](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/README.md) | `6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d` |
-| TiRTC | 2.6.3，`lib/libTiRTC.a` | [rev ≥ 3.1 SDK 说明](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-ge3-idf6.1.1/README.md) | `a69998af384df2a8037c5b01ab46639ab47def42ca737007444bcfb393cbe68a` |
-| C6 从机固件 | 2.13.1，SDIO streaming，4 MB；rev v1.3 实测旧 C6 升级、版本读回、配网和绑定通过。build.73 在绑定后触发 TiRTC 非法指令异常 | [上游从机源码](https://github.com/espressif/esp-hosted-mcu/tree/v2.13.1/slave) | 应用 BIN：`37646ad5cd708ff207afc9012de964bfffce1cffc68c5e68dae3e89c70410c8b` |
+排查误用旧库：若 `libTiRTC.a` 的 SHA-256 为 `6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d`，
+这是旧工程的 rev < 3 库，不是上表的 3.0 依赖。请按源码构建步骤重新拉取。
 
 ## 原理图与硬件资料
 
@@ -212,9 +129,7 @@ xiaotai/
 构建产物由 `tools/build.py`（底层调用 `tools/build_3_0.py`）隔离生成在 `--out` 指定的外部目录中，
 不污染源码树。采集、编解码和显示的历史诊断数据记在[媒体诊断记录](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md)。
 
-面向用户的音视频参数以[媒体合同](../../product/MEDIA_CONTRACT.md)为准；
-未完成的实板验收项见[开发板问题清单](../ISSUES_AND_REQUIREMENTS.md)。
-引脚、外设及证据等级以本板 [`hardware-ir.json`](hardware-ir.json) 为准。
+引脚、外设及证据等级见 [`hardware-ir.json`](hardware-ir.json)。云服务装配见 `core/cloud`，实时会话见 `core/live`。
 
 ### 按任务查找代码
 
@@ -247,6 +162,31 @@ python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建
 共享工程入口为 `firmware/esp-idf/app/`。如需附带出厂 ESP32-C6 更新器镜像，追加
 `--factory-updater <c6-updater.img 路径>`，并在生成目录确认 `flash_args` 将应用写入 `0x200000`。
 
+### 其他烧录方式
+
+#### 从源码编译后烧录
+
+按[源码获取说明](../../../README.md#从源码编译)准备仓库，并安装本板要求的 ESP-IDF。
+在仓库根目录先拉取官方 TiRTC 预编译库（写入本地被忽略的 `tirtc-sdk/esp32p4-idf6.1`，构建时自动探测并启用 `CONFIG_FREERTOS_HZ=1000`；如需指定其他目录可追加 `--tirtc-dir <路径>`），再执行构建与烧录：
+
+以下按源码清单分文件写入。先核对生成的 `flasher_args.json`，确认引导程序、分区表和启动记录可以更新后再执行最后一行。它不是单应用升级。
+
+```bash
+python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
+. tools/activate_esp_idf.sh
+python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建输出目录>
+idf.py -C <构建输出目录>/project -B <构建输出目录>/build -p <串口> flash monitor
+```
+
+3.0 使用 `factory-dual-ota`：主应用 `xiaotai_app.bin` 写入 `ota_0`（`0x200000`），`ota_1` 位于 `0x930000`。
+开发构建不带更新器时，完整烧录保留 `factory`（`0x10000`），初始化 `otadata` 指向 `ota_0`。
+发布构建必须通过 `--factory-updater <c6-updater.img 路径>` 或板目录的 `factory/c6-updater.img` 提供 C6 更新器，完整烧录会将它写入 `factory`。
+
+`<串口>` 换成本机实际端口；`idf.py` 会使用工程烧录清单和正确地址。
+普通升级不执行 `erase-flash`。示例命令截图不代表已在当前硬件执行：
+
+![微雪 ESP32-P4-WIFI6-Touch-LCD-4.3 工程编译及烧录命令](../../images/flashing/project-waveshare-esp32p4-touch-lcd-43c-v10.png)
+
 ## 测试
 
 ```bash
@@ -259,90 +199,14 @@ VoIP。音视频分别记录实际帧率、码率、丢帧、首包、AEC 参考
 
 ## 排查
 
-- 无法联网：先检查 C6 slave 固件版本、SDIO 初始化和 ESP-Hosted 状态。
-- 视频方向或比例错误：分别核对 H5 H.264 1280×960、设备互呼 MJPEG 640×480、微信上行 H.264 320×240 的配置。设备互呼下行从本地 0° 开始；微信核对 `down_video_rotation=0` 和 P4 本地 `cw90`，不要混用上下行旋转值。
+- 无法联网：用 `AT+NET` 查网络状态，再用 `AT+COMPANION LIVE` 实时读 C6 信息。若读取失败，检查 SDIO 和 ESP-Hosted 初始化日志；能读到 `xiaotai_c6_cp` 但仍掉线时，用 `AT+NET DIAG` 查看连接尝试、地址获取与断线记录。
+- OTA 后反复重启：仅待验证镜像才调度 `ota_confirm`。在 `xiaotai_app` 日志中找 `confirmed valid`；若出现 `confirm failed`、`ota confirm task create failed` 或 `requesting rollback`，保留分区名、错误码及之前的启动日志。普通启动没有确认日志不代表失败。
+- 视频方向或比例错误：分开记录业务、上下行、采集方向和实际显示方向。
 - 单向无声：核对业务类型、音频流编号、订阅状态和首包统计，微信音频固定使用流 0。
 - 会话结束后异常：检查旧 generation（会话代次）回调是否被拒绝，以及相机和音频资源是否释放。
 
 ## 验证状态与已知限制
 
-当前源码支持 AI 音频识别：空闲时从 MIC2 原始 16 kHz PCM 检测声音，
-保留最多 5 秒预录并继续录制 10 秒上传，上传后至少冷却 60 秒；通话、实时查看、
-AI 对话和房间业务期间暂停。首页 AI 图标可开关，框内底色显示冷却，文字显示阶段，
-结果滚动两次并播放语音。各发布版本的实测范围以[下载页](../../downloads.md#waveshare-esp32p4-touch-lcd-43c-v10)
-所链接的发布说明为准；这些源码参数本身不构成实板验证结论。
+rc.4 已编译，待实板验证。快速接听和挂断有复位风险。复现时保存版本、启动槽、复位原因和脱敏日志，避免连续重试。
 
-已验证的 `1.0.1+build.20` 完整 BIN SHA-256 为
-`f451b706940a551c1ddd4d7f5d164618e514f45495e7e95a14002d67e22dc4d1`；
-用户确认该版 P4 实板验证可用、使用无问题。反馈未附逐项测试日志，
-因此下列旧构建的性能数据不能作为 build.20 的帧率、音质或长时间稳定性指标。
-
-项目方确认该型号的 PCB V1.0 实板已有跑通记录。“已验证”只适用于记录中的固件和
-测试范围，不代表从任意提交构建的固件已经验收。
-
-设备互呼 build.112（ELF SHA-256 前缀 `a14250e62`）双机日志显示：上行实际约
-6.3–6.6 fps、2.67–3.30 Mbit/s；下行约 8 fps 接收、约 7.2 fps 解码、
-约 4.8 fps 提交显示，解码失败和音频接收缓冲溢出均为零。`presented` 是向显示
-队列交付的计数，不能单凭它证明液晶实际刷新率或端到端延迟。
-
-同版约 15 分钟日志显示，积压约 75 KiB 时本端视频上行因持续拥塞停发，
-音频和下行继续；人工重新打开摄像头后上行恢复。四向旋转的几何日志正常，
-但该版 90°/270° 因 `cover` 策略曾中心裁切；build.14 已改为 `contain` 显示策略。
-
-历史 v1.0.0 首版固件
-为 build.113（应用 BIN SHA-256 `b46088f12733d76b202e01958392c0989448169b948a896b363a24a85008cd94`）。
-用户提供的该版设备互呼日志中，10 秒窗口上行 7.9 fps、80 帧发送无丢帧，
-音频接收缓冲溢出为零；同期累计下行接收 776 帧、解码 689 帧、提交显示 442 帧。
-这已是实板运行证据，但不能据此确认液晶实际刷新率和全场景验收。
-
-旧版 build.87 与 build.101/103 的 H.264 试验仅作历史对照。双机日志、比较条件和限制见
-[通话诊断记录](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md)及[视频性能记录](../../product/P4_VIDEO_PERFORMANCE.md)。
-
-板级配置位于 `boards/waveshare/esp32p4-touch-lcd-43c/board.json`；硬件事实和证据等级见
-[`hardware-ir.json`](hardware-ir.json)。
-
-## 串口配置时间服务器
-
-`ntp-show` 查看已保存的主 NTP 服务器覆盖项（`default` 表示没有覆盖项）。
-使用 `ntp-set time.example.com` 或 `ntp-set 192.168.1.10` 保存；
-`ntp-reset` 恢复默认。保存或恢复成功后设备会重启，中断正在进行的通话；
-保存失败不重启。
-
-支持最长 253 字符的 DNS 主机名或 IPv4 地址，不支持 URL、端口、路径、空格或 IPv6；
-NTP 使用 UDP/123。原有备用服务器保留，因此这是主服务器优先配置，不是唯一时间源。
-恢复出厂设置会清除覆盖项。重启后先确认校时成功，再测试通话。
-
-## 启动异常时使用串口
-
-恢复配置命令在媒体、界面和联网之前开放，不依赖 Wi-Fi 连接、设备绑定、校时、鉴权或平台上线成功。
-可使用 `wifi-set`、`wifi-clear`、`tirtc-clear`、`ntp-show/set/reset`、`ep-show/set/reset` 和 `restart`；
-具体参数仍按本板命令说明输入。BK 命令须加 `ap_cmd` 前缀，ESP32 直接输入命令。
-
-本地业务未就绪时，`status` 只提示恢复模式，通话、媒体、语音诊断等业务命令返回 `Local runtime not ready`。
-修改配置成功后按命令提示重启；写入失败不会报告保存成功或重启。
-此入口不能修复串口驱动不可用、系统死机或 Flash 损坏；存储初始化失败时可以查看提示并重启，但保存配置可能失败。
-
-验收应覆盖未配网、未绑定、NTP 不可达、鉴权失败、媒体初始化失败和断网重连；
-每种情况下执行查询、修改、重启，并确认配置保留。主机故障注入不能替代当前镜像的实板串口验证。
-
-NTP IPv4 地址使用不带前导零的十进制格式，例如 `10.0.0.1`；`010.0.0.1` 会被拒绝。
-
-`tirtc-set` / `tirtc-clear` 成功后会阻止后台绑定在重启前覆盖身份；存储忙时请重试。
-凭证现在以整条版本记录保存，兼容读取旧版三键格式，并在成功更新前清理旧字段。升级不要求重新绑定；
-修改凭证后若需降级到不支持新格式的旧固件，应先在当前固件清除绑定，降级后重新绑定，避免读取旧凭证。
-
-Wi-Fi 名称和密码也以整条记录保存，兼容读取旧格式；保存失败不会把新名称与旧密码混用。
-保存尝试可能完成格式迁移，即使最终更新失败；降级到不支持新格式的固件需要重新配网。
-音量、扬声器/麦克风静音等设置也改用整条记录，兼容读取旧设置。迁移后降级会恢复旧固件默认值，
-请重新核对声音和静音设置。
-
-`wifi-set` / `wifi-clear` 成功后，重启前的后台配网不能覆盖串口恢复结果。
-网页保存成功但自动重启启动失败时，会提示手动重启；可执行 `restart` 或重新上电。
-恢复出厂设置会阻止后台配置写回；若提示存储忙或清除失败，请稍后重试。
-
-TiRTC 异步启动等待超过 30 秒时，设备保留串口恢复入口并关闭业务指令入口。
-可以检查或修改配置，再执行 `restart`；不会在旧 SDK 状态不明时反复初始化。
-
-## 升级到 2.0.0
-
-首次通过 USB 烧录 2.0.0 完整包，后续在线升级使用应用 BIN。首刷布局为 factory 0x10000, ota_0 0x200000, ota_1 0x930000 (0x730000 字节/槽)。设备联网且平台接受能力上报后确认新镜像。断电与回滚仍待实板验证。
+TODO：硬件按键映射待不同批次 PCB 复核，以实板为准。

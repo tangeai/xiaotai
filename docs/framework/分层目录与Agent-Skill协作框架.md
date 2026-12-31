@@ -1,6 +1,6 @@
 # 分层目录与协作框架
 
-[3.0 入口](../../README.3.0.md) · [AGENTS.md](../../AGENTS.md) · [PRD v2.1](architecture/prd-framework-architecture.md) · [Skill 清单](../skills/Skill清单与推荐指南总览.md) · [ADR](../adr/README.md) · [代码所有者](../../.github/CODEOWNERS) · [PR 模板](../../.github/pull_request_template.md)
+[3.0 架构入口](../../ARCHITECTURE.md) · [AGENTS.md](../../AGENTS.md) · [PRD v2.1](architecture/prd-framework-architecture.md) · [Skill 清单](../skills/Skill清单与推荐指南总览.md) · [ADR](../adr/README.md) · [代码所有者](../../.github/CODEOWNERS) · [PR 模板](../../.github/pull_request_template.md)
 
 本文说明 3.0 代码放哪个目录、跨层如何改接口、静态门禁与例外台账如何执行，以及提交前跑哪些检查。
 架构唯一基准是 [PRD v2.1](architecture/prd-framework-architecture.md)，全仓统一按七层模块（① ② ③ ④a ④b ⑤ ⑥ ⑦）加公共基础执行。
@@ -17,29 +17,38 @@ xiaotai/（3.0 分支）
 ├── hal/                            ⑤ 外设抽象；hal/drivers/ 为 ⑥ 驱动
 ├── boards/<厂商>/<板>/             board.json 与板级硬件事实
 ├── port/                           ⑦ 统一芯片接口与移植
-├── firmware/<平台>/<芯片>/<工程>/  ⑦ 最小原厂工程
-├── common/                         公共基础；仲裁过渡实现可在 framework/
+├── firmware/<平台>/app/            ⑦ 共享工程入口
+├── assembly/                       装配入口与模块连接
+├── common/                         公共基础，③ 仲裁实现在 framework/
 ├── products/<产品>/product.json    产品功能清单
 ├── skills/                         分层检查与专项 Skill
 ├── docs/framework/architecture/    架构基准
 ├── docs/adr/                       架构决策记录
-├── product/、platforms/            2.x 代码，按模块逐步迁出
+├── product/                        2.x 产品运行时，assets/ 含共享资源
+├── platforms/                      2.x 平台适配与部分共享依赖
 ├── tools/                          构建、校验与测试工具
 ├── tests/                          测试
 └── .github/
-    ├── CODEOWNERS                  按层代码所有者（受保护路径由仓库主人审批）
+    ├── CODEOWNERS                  按层代码所有者（受保护路径由代码所有者审批）
     └── pull_request_template.md    轻 PR 模板（含分层检查）
 ```
+
+### 定位现有实现
+
+- ESP-IDF、Beken、Linux 分别从 [firmware/esp-idf/app/](../../firmware/esp-idf/app/)、[firmware/beken/app/](../../firmware/beken/app/) 和 [firmware/linux/app/](../../firmware/linux/app/) 进入。各平台按板卡清单选择配置。[BR28 最小工程](../../firmware/byle/app/README.md)用于启动验证，尚未注册板卡。
+- [assembly/live_start.c](../../assembly/live_start.c) 通过公开接口连接模块。原厂工程只保留启动、板表和工程配置。维护 2.x 时先核对[独立 S3 工程](../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/ARCHITECTURE.md)和板卡 ID。
+- 迁移前查实际构建引用。例如，[媒体管线](../../core/media/CMakeLists.txt)仍嵌入 [product/assets/ 下的铃声](../../product/assets/audio/rings/embed.cmake)，[Linux 工程](../../firmware/linux/app/CMakeLists.txt)仍引用 `platforms/common/include/`。
+- `app/contract/` 和 `docs/framework/ui-contract/` 是预留的受保护路径。当前[界面契约](../../common/framework/include/xiaotai/ui_contract.h)和[资源租约](../../common/framework/include/xiaotai/resource_lease.h)位于公共框架。④b 仍在 `core/media/` 和 `core/media_plugins/`，独立媒体目录是规划目标。
 
 ## 模块与目录对照
 
 | 模块 | 目录 | 规则入口 | 检查 Skill |
 |---|---|---|---|
 | ① 界面与交互 | `app/` | [app/AGENTS.md](../../app/AGENTS.md) | [layer-l1-app](../../skills/layer-l1-app/SKILL.md)、[product-ui](../../skills/product-ui/SKILL.md) |
-| ② 业务 | `core/` | [core/AGENTS.md](../../core/AGENTS.md) | [layer-l2-core](../../skills/layer-l2-core/SKILL.md) |
+| ② 业务 | `core/` 中除媒体管线和分析插件外的业务目录 | [core/AGENTS.md](../../core/AGENTS.md) | [layer-l2-core](../../skills/layer-l2-core/SKILL.md) |
 | ③ 资源仲裁 | 过渡期 `common/framework/` | [common/AGENTS.md](../../common/AGENTS.md) | [guide-call-arbitration](../../skills/guide-call-arbitration/SKILL.md) |
 | ④a 云服务与传输 | `net/` | [net/AGENTS.md](../../net/AGENTS.md) | [layer-l3-net](../../skills/layer-l3-net/SKILL.md) |
-| ④b 独立媒体管线 | 过渡期 `core/media/` | [core/AGENTS.md](../../core/AGENTS.md) | 媒体处理不得留在 ④a |
+| ④b 独立媒体管线 | `core/media/`、`core/media_plugins/` | [core/AGENTS.md](../../core/AGENTS.md) | 媒体处理不得留在 ④a |
 | ⑤ 外设抽象 | `hal/include/`、`hal/src/`、`boards/` | [hal/AGENTS.md](../../hal/AGENTS.md)、[boards/AGENTS.md](../../boards/AGENTS.md) | [layer-l4-hal](../../skills/layer-l4-hal/SKILL.md) |
 | ⑥ 跨芯片外设驱动 | `hal/drivers/` | [hal/AGENTS.md](../../hal/AGENTS.md) | [new-peripheral-driver](../../skills/new-peripheral-driver/SKILL.md) |
 | ⑦ 芯片 SDK 与移植 | `port/`、`firmware/` | [port/AGENTS.md](../../port/AGENTS.md)、[firmware/AGENTS.md](../../firmware/AGENTS.md) | [layer-l5-port](../../skills/layer-l5-port/SKILL.md)、[layer-l6-chip](../../skills/layer-l6-chip/SKILL.md)、[port-new-chip](../../skills/port-new-chip/SKILL.md) |
@@ -51,17 +60,17 @@ xiaotai/（3.0 分支）
 
 `tools/check_3_0_boundaries.py` 按 PRD v2.1 第 1.4 节模块依赖矩阵与第 6 节六条铁律（CR-01～CR-06、FR-HAL-03）执行静态门禁：
 
-- **头文件判层与白名单矩阵**：以头文件实际所在目录判层（`app/contract/` 为界面契约、`app/` 为 ①、`core/media/` 为 ④b、`core/` 其余为 ②、`common/` 为公共基础且 `framework.h` 维持归公共基础、`net/rtc/tirtc/` 为 TiRTC 薄适配、`net/` 其余为 ④a、`hal/drivers/` 为 ⑥、`hal/` 其余为 ⑤、`port/include/` 为 ⑦ 公开、`port/` 其余为 ⑦ 私有、`firmware/` 为启动装配、`boards/` 为 ⑤ 板级），解析相对路径 `#include` 后按白名单判定；未列出即禁止。`port/http.h`、`port/mqtt.h` 仅限 ④a 使用；② 仅允许引用 ④a 云服务公开头（`net/api/include/` 下如 `cloud_service.h`），禁止引用 `net.h`、`presence.h`、`discovery.h`、`net/rtc/` 等 ④a 底层头；混合头按头按层裁定：`xiaotai/media.h` 允许 ② 使用、禁止 ④a 使用，`xiaotai/api.h` 仅在头文件级禁止 ② 使用。
-- **取消 `firmware/` 整体豁免**：启动装配仅按路径模式许可，不记入台账——`firmware/**/generated/xiaotai_board_gen.c` 须带生成器精确横幅（其内容真实性依赖 `python3 tools/generate_3_0_config.py --all --check` 交叉验证），且只允许引用 `board_ops.h` 和 `hal/drivers` 公开头；`firmware/**/main/main.c` 入口只允许引用 SDK 头、⑦ 公开非网络头、芯片中立入口 `xiaotai/app_start.h` 和过渡兼容入口 `xiaotai/esp_app.h`（拆分后删除）。
-- **受控存量例外台账（`tools/3_0_boundary_exceptions.json`）**：存量越界按“规则 + 文件路径 + 引用目标头或符号 + 出现次数”精确登记（不用行号，禁止通配），2.x 遗留工程及旧板适配目录按目录、**按规则**登记（不做跨规则豁免，零发现的休眠目录判过期），两块手写板 `board.c` 登记入账。每条须写明理由、迁移 issue（非引导台账禁止“待建”，不得写 `169`）与删除条件。
-- **受信基线、只减不增与 CI 权威**：检查器通过 `git show origin/3.0:tools/3_0_boundary_exceptions.json` 读取目标分支基线，不认同一 PR 内的自改基线；只许删减条目或下调 `count`，禁止新增、增长、等量替换、重引入已退役条目及篡改同键条目的 `issue`/`reason`/`remove_when`；存量清除、次数减少或目录条目无同规则发现后未同步更新台账即判失败。台账受 `.github/CODEOWNERS` 与 `tools/github_guardrails.py` 保护。**CI 是唯一权威，本地结果仅供参考**（浅克隆缺失 `origin/3.0` 时检查器只读 `git fetch` 获取目标基线，`3.0` 分支推送触发时以 `HEAD` 自身为基线）。
-- **已知缺口（待裁定挂起项）**：以下事项对应回归测试暂保持挂起，检查器暂不判，待后续专项裁定后收紧：① Lua 运行时越权（由主机 Lua 沙箱测试覆盖）；② `framework.h` 内 ③ 仲裁误用与公共只读查询（待拆出独立头）；③ ⑥ 使用 `port/log.h`；④ ④a 直接引用 ⑤ `hal.h`；⑤ ①② 使用 ⑦ 非网络基础头的细化清单；⑥ 模块级 `tests/` 目录（仅限 `<顶层>/tests/` 与 `<顶层>/<模块>/tests/`，不适用于 `firmware/`、`boards/` 及 `src/tests/`）内主机替身与测试代码的扫描范围；⑦ ⑤ 公开头中以 `void*` 承载原厂句柄的判据（显式原厂 SDK 类型名已由 FR-HAL-03 强制拦截）；⑧ 桌面仿真样例在 `firmware/` 下的长期归属（跟踪 `#180`）。
+- **头文件判层与依赖矩阵**。按头文件实际目录和[头文件登记表](../../tools/3_0_header_layers.json)判层，解析相对路径 `#include` 后检查白名单，未列出即禁止。例如 `framework.h` 属公共基础，`resource_lease.h` 属 ③。装配目录只可使用许可的公开契约和基础原语，其他模块不得反向链接装配入口。
+- **跨层调用**。`port/http.h`、`port/mqtt.h` 仅限 ④a 使用。② 访问 ④a 时只用 `net/api/include/` 下的云服务公开头，禁止引用 `net.h`、`presence.h`、`discovery.h`、`net/rtc/` 等底层入口。允许 ② 使用 `xiaotai/media.h`，禁止 ④a 使用。② 禁止引用 `xiaotai/api.h`。
+- **启动装配**。`firmware/` 无整体豁免。生成板表 `firmware/**/generated/xiaotai_board_gen.c` 须带生成器横幅，只允许引用 `board_ops.h` 和驱动公开头。运行 `python3 tools/generate_3_0_config.py --all --check` 核对内容。启动入口按路径检查，含 `main/main.c` 和 `firmware/linux/app/main.c`，具体许可见检查器的 `boot_entry_headers`。
+- **存量例外**。[例外台账](../../tools/3_0_boundary_exceptions.json)按规则、路径、目标头或符号和次数登记，禁止通配。旧工程和旧板适配的目录条目只适用于指定规则。逐项说明理由、迁移议题与删除条件，启动装配许可不记入台账。
+- **受信基线**。3.0 PR 从 `origin/3.0` 读取台账，不能用本次修改充当基线。只许删减条目或下调 `count`，禁止新增、增长、等量替换、重引入已退役条目或篡改同键条目的 `issue`、`reason`、`remove_when`。次数减少、存量清除或目录条目无同规则发现时必须同步更新台账。
+- **检查范围**。台账由 [CODEOWNERS](../../.github/CODEOWNERS) 与 [保护规则](../../tools/github_guardrails.py)共同保护。以目标分支 CI 为准。静态检查不能代替运行时验证，例如 Lua 权限还须运行主机沙箱测试。模块测试替身的扫描范围和不透明句柄的判断见[边界回归](../../tools/tests/test_p0_boundary_matrix.py)中的跳过说明。
 
 ## 协作规则
 
-- 一个 issue 一个短分支，从最新 `3.0` 创建，PR 目标为 `3.0`。不直接推送 `3.0`。
-- `2.1` 紧急修复提到 `2.1`。`main` 只用于已发布稳定版。完整约定见 [docs/collaboration.md](../collaboration.md)。
-- 合并前变基到最新 `3.0` 并重跑检查。
+- 每个议题从最新目标线建一个短分支。3.0 缺陷、必要测试和文档修正投 `3.0`，新功能、新板、新芯片和新驱动投 `3.1`，旧系列紧急修复投 `2.1`。3.x 议题与 PR 各用一个匹配目标线的版本标签。
+- 合并前变基到最新目标分支并重跑检查。不直接推送长期分支，不向默认发布线 `main` 提开发 PR。完整约定见[协作规范](../collaboration.md#10-分支pr-与合并)。
 - 跨层公开接口、受保护路径或依赖规则先单独提接口 PR，必要时附 [ADR](../adr/README.md)，合并后再提实现 PR。
 - 需要其他模块提供新能力时，提交跨层接口变更单，不直接改对方目录。
 - 规则文件的修改必须单独 PR。不得为让检查通过而改规则、检查脚本或放宽阈值。

@@ -1162,7 +1162,8 @@ static xiaotai_err_t reject_http(Session *s, VoipRef ref, uint8_t reason)
     const char *path = CLOUD_REJECT_PATH;
     if (reason != CLOUD(VOIP_DECLINED) && reason != CLOUD(VOIP_BUSY)) return voip_result(path, NULL, XIAOTAI_ERR_INVALID_ARG);
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
-    if (e) return voip_result(path, NULL, e);
+    /* Contention has not sent a request. Only diagnose terminal errors. */
+    if (e) return e == XIAOTAI_ERR_BUSY ? e : voip_result(path, NULL, e);
     Request *r = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *r);
     size_t len = 0;
     signal_lock(s);
@@ -1198,8 +1199,8 @@ static xiaotai_err_t reject_http(Session *s, VoipRef ref, uint8_t reason)
             cloud_clear_invitation(v);
         }
         signal_unlock(s);
+        voip_result(path, NULL, e);
     }
-    voip_result(path, NULL, e);
     if (r) {
         erase(r, sizeof *r);
         xiaotai_mem_free(r);

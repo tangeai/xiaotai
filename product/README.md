@@ -1,6 +1,10 @@
-# XiaoTai shared product core
+# XiaoTai shared product core（2.x 产品核心与跨版本共享资产）
 
-This directory contains product behavior that is independent of a chip SDK,
+> **版本定位**：本目录中的 `src/`、`include/` 与 `interaction/` 为 **2.x 现行固件**（以及尚未迁出的过渡工程）使用的共享产品核心代码。
+> **3.0 共享框架入口**：实时通话、AI、房间与会话状态机位于 [`core/live/`](../core/live/README.md)（配合 `core/cloud/`、`core/media/`），各产品策略清单统一声明在 [`products/`](../products/README.md)（如 `products/companion/product.json`）。
+> **共享资产**：[`product/assets/`](assets/README.md)（字库、图标、唤醒模型、表情与提示音资源）继续由 2.x 与 3.0 工程共同使用，不属于待移除遗留代码。
+
+This directory contains 2.x product behavior that is independent of a chip SDK,
 RTOS, board pin map, display controller, audio driver, or TiRTC port.
 
 Current shared modules:
@@ -37,9 +41,11 @@ Current shared modules:
 
 Chip projects link the sources under `src` and provide platform adapters around
 them. Do not add SDK headers, board conditionals, sockets, tasks, mutexes, or
-media drivers here. Add portable host tests under `tests` whenever shared
-behavior changes; each consuming chip project must also pass its native build
-and contract checks before the behavior is considered integrated.
+media drivers here.
+
+Add portable host tests under `tests` whenever shared behavior changes; each
+consuming chip project must also pass its native build and contract checks
+before the behavior is considered integrated.
 
 Run the repository-level product and board checks with:
 
@@ -47,6 +53,11 @@ Run the repository-level product and board checks with:
 python3 -m unittest discover -s tools/tests -v
 ```
 
-Platform-independent behavior must be added here first. Chip projects retain
-only SDK lifecycle, transport, media, hardware, tasking, and rendering adapters;
-they may not fork these product contracts locally.
+For 2.x chip projects, platform-independent behavior belongs here first, while
+chip projects retain only SDK lifecycle, transport, media, hardware, tasking,
+and rendering adapters.
+
+For 3.0 development, implement business state machines under
+[`core/live/`](../core/live/README.md) and declare product-level policies under
+[`products/`](../products/README.md); do not fork product contracts inside board
+or chip firmware projects.

@@ -41,9 +41,15 @@ Only the generated WAV is distributed. The model, voice weights and tools are ex
 
 ## Optional local wake word detection
 
-The [Voicute audio front end and classifier](https://github.com/voicute/onnx-wakeword/tree/8002ba9a14d80c0f71447920d3f1c8ee986b1432/esp32/idf/voicute) use the [MIT license](core/media/sense/third_party/voicute-kws/LICENSE). The original `mel_filterbank.h` at `8002ba9a14d80c0f71447920d3f1c8ee986b1432` has SHA-256 `6c4c0fb990de06dfa61c99c3050e0a11b30ce077e2619789c1d465abe6137c15`. The [source records](core/media/sense/third_party/voicute-kws/provenance.json) identify the existing copy with identical coefficients. This entry covers only the referenced files and leaves the ESP32 subset above unchanged.
+The [Voicute audio front end and classifier](https://github.com/voicute/onnx-wakeword/tree/8002ba9a14d80c0f71447920d3f1c8ee986b1432/esp32/idf/voicute) use the [MIT license](core/media/sense/third_party/voicute-kws/LICENSE).
 
-Verify the [model and classifier head](core/media/sense/third_party/voicute-kws/wake_profiles.json) as a pair. Voice R2 uses project-owned assets. Users obtain the external model under a separate license. Only its checksums are recorded here. Build the [optional runtime dependencies](core/media/sense/third_party/voicute-kws/kws-runtime-sources.txt) from Git and retain their licenses. To verify each manifest, check out the specified commit and run `git ls-tree -r -z HEAD | sha256sum`.
+The original `mel_filterbank.h` at `8002ba9a14d80c0f71447920d3f1c8ee986b1432` has SHA-256 `6c4c0fb990de06dfa61c99c3050e0a11b30ce077e2619789c1d465abe6137c15`.
+
+The [source records](core/media/sense/third_party/voicute-kws/provenance.json) identify the existing copy with identical coefficients. This entry covers only the referenced files and leaves the ESP32 subset above unchanged.
+
+Verify the [model and classifier head](core/media/sense/third_party/voicute-kws/wake_profiles.json) as a pair. Voice R2 uses project-owned assets. Users obtain the external model under a separate license. Only its checksums are recorded here.
+
+Build the [optional runtime dependencies](core/media/sense/third_party/voicute-kws/kws-runtime-sources.txt) from Git and retain their licenses. To verify each manifest, check out the specified commit and run `git ls-tree -r -z HEAD | sha256sum`.
 
 | Source and commit | License | Git file manifest SHA-256 |
 | --- | --- | --- |
@@ -55,22 +61,26 @@ Verify the [model and classifier head](core/media/sense/third_party/voicute-kws/
 ## External JL701N development environment
 
 Developers obtain the Byle AI Audio UI SDK and ByleStudio toolchain under the vendor's terms. This repository records the [versions and digests](third_party/byle-sdk.pin), verification tools and [setup instructions](port/byle/README.md).
+
 The replay test uses nine templates from [Build 31](https://github.com/tangeai/xiaotai/tree/1b5d8cefb90e9c3064be84edc9a9bdaea62d8fb5/third_party) in a temporary local clone. This repository does not distribute the vendor SDK, toolchain or patched sources.
 
 ## JL701N development package
 
 The `development` section of the [source manifest](net/rtc/sources.json) records a TiRTC Nano 2.7.0 mini CI build from the publisher.
 `commit` identifies the TiRTC source, `sdk_commit` identifies the vendor SDK, and `build` names the original build.
+
 The code owner reviews the URL and digests. Hashes verify integrity. Only the publisher's channel is accepted.
 The repository contains the record only. Switch to the publisher's release and revalidate before shipping.
 
 Run `python3 tools/tirtc_sources.py url jl701n-nano-mini-ci` and download the original archive outside the repository.
 Run `python3 tools/tirtc_sources.py verify jl701n-nano-mini-ci <archive>` to verify the archive, library, headers and build metadata.
+
 `check` only checks manifest rules and the repository binary policy. ESP-IDF selection and release downloads exclude this build.
 
 ## BK7258 vendored migration package
 
 The `vendored` section of the [source manifest](net/rtc/sources.json) records the BK7258 TiRTC-Nano 2.6.3 mini build (entry `bk7258-avdk3.1.1.10-mini`, source package `tirtc__beken-bk7258__gcc-arm-none-eabi-10.3-2021.10__v2.6.3__mini`).
+
 This entry tracks the 2.1 in-repository artifact at `platforms/beken/third_party/tirtc` during 3.0 migration; `net/rtc/` carries no binary library files.
 
 - Target chip and ABI: BK7258, ARM Cortex-M33 (ARMv8-M Mainline), `eabi-hard-float` (`-mfpu=fpv5-sp-d16 -mfloat-abi=hard`), built against official `bk_avdk_smp` `release/v3.1.1.10` (`398cab28b938e69ba2071a597daf00845dd080b6`) with `gcc-arm-none-eabi-10.3-2021.10` (GCC 10.3.1).
@@ -79,6 +89,7 @@ This entry tracks the 2.1 in-repository artifact at `platforms/beken/third_party
 - License and replacement note: the maintainer confirms the TiRTC SDK is project-owned and may be redistributed (SPDX identifier remains `待确认` as in the table above). Replace this migration record with a verifiable publisher release archive and re-verify its outer archive digest when available.
 
 Run `python3 tools/tirtc_sources.py check` offline to validate manifest rules, the `net/rtc/` no-binary policy, and every pinned SHA-256 and `build-info.env` field in the BK7258 vendored directory.
+
 Run `python3 tools/tirtc_sources.py locate bk7258-avdk3.1.1.10-mini --json` or `python3 tools/tirtc_sources.py verify bk7258-avdk3.1.1.10-mini platforms/beken/third_party/tirtc` to inspect or verify this entry directly. ESP-IDF selection and `fetch` exclude this entry.
 
 ## Local builds for embedded Linux
@@ -99,7 +110,9 @@ The SHA-256 values cover the upstream source archives. Run `sha256sum <filename>
 
 ## System shared libraries
 
-The embedded Linux HTTP client uses `libcurl >= 7.85` from the target system. The reference system uses OpenSSL for TLS and cJSON for JSON parsing. Cross-compile with the SDK headers and shared libraries that match the target system. HTTPS uses the target system’s CA trust store by default. This repository does not distribute these libraries or a CA bundle.
+The embedded Linux HTTP client uses `libcurl >= 7.85` from the target system. The reference system uses OpenSSL for TLS and cJSON for JSON parsing.
+
+Cross-compile with the SDK headers and shared libraries that match the target system. HTTPS uses the target system’s CA trust store by default. This repository does not distribute these libraries or a CA bundle.
 
 The table identifies the versions in the reference SDK and the SHA-256 hashes of their upstream source archives. Obtain hashes of the shared libraries from the system vendor. Deploy compatible versions maintained by the vendor.
 

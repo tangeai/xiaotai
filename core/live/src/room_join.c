@@ -392,6 +392,14 @@ void live_room_signal(const xiaotai_cloud_service_room_signal *sig)
         (refresh || (online_match && sig->kind == XIAOTAI_CLOUD_SERVICE_ROOM_CLOSED &&
                     (current || !sig->assignment_version) && sig->room_id[0] &&
                     !strcmp(sig->room_id, g_live.call.resume_room.id)))) {
+        /* A closed room has no foreground session left to tear down during
+         * a call. Retire its displayed code unless a newer sync replaced it. */
+        if (!refresh && g_live.call.resume_room.version == g_live.room.assignment_version) {
+            if (sig->assignment_version > g_live.room.assignment_version)
+                g_live.room.assignment_version = sig->assignment_version;
+            live_view_clear_room_code_locked();
+            live_publish_locked();
+        }
         live_clear_resume_locked();
     }
     if (close && sig->assignment_version > g_live.room.assignment_version) {

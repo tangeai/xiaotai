@@ -413,8 +413,15 @@ int main(void)
     assert(stamps[LOAD_FRAME + 2] - stamps[LOAD_FRAME + 1] == 90000 + 42000);
     assert(stamps[LOAD_FRAME + 3] - stamps[LOAD_FRAME + 2] == 83000);
 #else
-    for (unsigned i = 1; i < PACED_FRAMES; ++i)
-        assert(stamps[i] - stamps[i - 1] == 125000 + (i == 16 ? 178000 : i == LATE_FRAME ? 20000 : 0));
+    for (unsigned i = 1; i < PACED_FRAMES; ++i) {
+        if (i == LOAD_FRAME + 2) {
+            /* Consecutive heavy encodes at 8 fps must also reserve half a period
+             * after both loans return instead of starving UI/touch on Core 1. */
+            assert(stamps[i] - stamps[i - 1] == 90000 + 63000);
+        } else {
+            assert(stamps[i] - stamps[i - 1] == 125000 + (i == 16 ? 178000 : i == LATE_FRAME ? 20000 : 0));
+        }
+    }
 #endif
     assert(borrowed == returned && loans == releases);
 

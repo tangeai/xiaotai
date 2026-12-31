@@ -8,7 +8,9 @@ Hardware checks, current status and acceptance steps for the dedicated native aq
 
 [中文](README.md) · [English](README.en.md)
 
-Board ID: `lckfb-esp32s3`. See [Downloads](../../downloads.en.md#lckfb-esp32s3) for the current release. Hardware validation scope is recorded at the end of this guide and in the linked release notes.
+This guide covers the [2.x release](../../downloads.en.md#lckfb-esp32s3) and its standalone `lckfb-esp32s3` project. The browser options, `lckfb_esp32s3_xiaotai` name, controls and serial commands below apply to that project. See the release notes and the validation section for hardware results.
+
+For 3.0 on the same PCB V1.0.1, use [`lckfb-szpi-esp32s3` (Chinese)](../lckfb-szpi-esp32s3/README.md) and the shared `xiaotai_app` project. Decide whether to keep settings before choosing a full image or an inactive-slot update.
 
 ## Flashing
 
@@ -16,11 +18,10 @@ Board ID: `lckfb-esp32s3`. See [Downloads](../../downloads.en.md#lckfb-esp32s3) 
 
 Connect the board’s Type-C port to the computer with a USB data cable. Close any serial monitor using this port.
 
-The full image overwrites saved Wi-Fi credentials, device binding and service-discovery settings in NVS. After flashing, configure Wi-Fi and bind the device again.
+Back up first. The full image overwrites saved Wi-Fi credentials, device binding and service-discovery settings in nonvolatile storage (NVS). After flashing, configure Wi-Fi and bind the device again.
 
-1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Under **芯片平台** (chip platform), select **乐鑫 Espressif（ESP32 系列）**. Click **连接设备** (connect device) and select the board’s serial port in the browser prompt. If the connection fails, hold BOOT while cycling power, release BOOT and select the port again. Check that the tool detects ESP32-S3.
-2. Under **小钛固件** (published firmware), choose **立创实战派开发板 · ESP32-S3** under **开发板型号** (board model), then choose the **固件版本** (version) entry labeled `xiaotai` that matches the release on the downloads page.
-   If you already have the BIN, choose **本地 BIN** (local BIN) and open the [release file](../../downloads.en.md#lckfb-esp32s3) named `v<release-version>_lckfb-esp32s3_merged.bin`.
+1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Select **乐鑫 Espressif（ESP32 系列）**. Click **连接设备** and select the port. If needed, hold BOOT while cycling power, release it and reconnect. Confirm ESP32-S3.
+2. For 2.x, select **小钛固件**, **立创实战派开发板 · ESP32-S3** and the matching `xiaotai` version. For a downloaded [release file](../../downloads.en.md#lckfb-esp32s3), use **本地 BIN** and select `v<release-version>_lckfb-esp32s3_merged.bin`.
 3. Confirm the complete image starts at `0x0` and click **开始烧录** (start flashing). Keep the board connected until **烧录过程** (flash log) reports completion.
 4. After reboot, open **串口日志** (serial log) at 115200 baud. Look for project name `lckfb_esp32s3_xiaotai` and compare the reported firmware version with the embedded version in the release notes.
 
@@ -68,23 +69,6 @@ Result text scrolls twice before disappearing, and the analysis is spoken. “�
 
 See [Interaction profiles (Chinese)](../../product/PRODUCT_INTERACTION_PROFILES.md) for full behavior.
 
-## Other flashing methods
-
-### Build and flash from source
-
-Obtain the repository using [Building from source](../../../README.en.md#build-from-source) and install the required ESP-IDF. From the root:
-
-```bash
-. tools/activate_esp_idf.sh
-python3 tools/build.py --board lckfb-esp32s3
-cd firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai
-idf.py -p <serial-port> flash monitor
-```
-
-Replace `<serial-port>` with the actual serial port. `idf.py` uses the project's manifest and addresses. Do not run `erase-flash` for ordinary upgrades. The command screenshot is an example, not evidence of execution on the current board:
-
-![LCKFB ESP32-S3 build and flash commands](../../images/flashing/project-lckfb-esp32s3.png)
-
 ## Specifications
 
 | Item | Details |
@@ -102,6 +86,22 @@ Replace `<serial-port>` with the actual serial port. `idf.py` uses the project's
 
 The public model name is “立创·实战派 ESP32-S3” (LCKFB ESP32-S3), using Espressif module `ESP32-S3-WROOM-1-N16R8`. Match physical hardware using the SZPI ESP32-S3 AIROBOT and PCB V1.0.1 markings.
 
+### Firmware configuration and layout
+
+Serial `ep-show` displays the service-discovery base URL. `ep-set http://ep-open.tangeopen.com/pre` saves it and reboots, requesting `/pre/services`; `ep-reset` removes the override. TiRTC uses `tirtc-srv` from the `/services` response.
+
+Factory reset removes the override; use `ep-reset` to restore only the default address.
+
+### Display layout and font constraints
+
+The board uses **320×240 landscape** and the **`compact`** variant layout. Body text, buttons, settings, contacts, and dynamic captions use a **16-pixel** font. Each firmware links only its selected size, with no fallback to another size for missing glyphs.
+
+`font_size_px` in `product/interaction/profiles.json` sets the size; do not infer it from the chip.
+
+A replacement screen requires registered resolution, orientation, and layout, plus checks for fonts, wrapping, and touch regions. Hardware IR/probe evidence still defines actual display hardware; layout configuration is not hardware proof.
+
+See [Interaction profiles §1.3 (Chinese)](../../product/PRODUCT_INTERACTION_PROFILES.md#13-屏幕布局与字库约束).
+
 ## Audio and video parameters
 
 All audio is mono, with 20 ms packets.
@@ -114,22 +114,6 @@ All audio is mono, with 20 ms packets.
 | H5 live video | Uplink 11 | MJPEG | 320×240, target 8 fps, maximum frame 128 KiB |
 
 Microphone and speaker-reference capture enter acoustic echo cancellation (AEC) at 16 kHz. AI uplink directly encodes the resulting 16 kHz PCM. H5 and voice calls still downsample to 8 kHz; AI downlink plays at 16 kHz. See the [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md) for the full pipeline.
-
-## Firmware configuration and layout
-
-Serial `ep-show` displays the service-discovery base URL. `ep-set http://ep-open.tangeopen.com/pre` saves it and reboots, requesting `/pre/services`; `ep-reset` removes the override. TiRTC uses `tirtc-srv` from the `/services` response.
-
-Factory reset removes the override; use `ep-reset` to restore only the default address.
-
-## Display layout and font constraints
-
-The board uses **320×240 landscape** and the **`compact`** variant layout. Body text, buttons, settings, contacts, and dynamic captions use a **16-pixel** font. Each firmware links only its selected size, with no fallback to another size for missing glyphs.
-
-`font_size_px` in `product/interaction/profiles.json` sets the size; do not infer it from the chip.
-
-A replacement screen requires registered resolution, orientation, and layout, plus checks for fonts, wrapping, and touch regions. Hardware IR/probe evidence still defines actual display hardware; layout configuration is not hardware proof.
-
-See [Interaction profiles §1.3 (Chinese)](../../product/PRODUCT_INTERACTION_PROFILES.md#13-屏幕布局与字库约束).
 
 ## Environment and dependencies
 
@@ -213,6 +197,23 @@ python3 tools/build.py --board lckfb-esp32s3
 
 The project is `firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/`. Use its default `build/`; do not reuse a CMake cache copied from another path.
 
+### Other flashing methods
+
+#### Build and flash from source
+
+Obtain the repository using [Building from source](../../../README.en.md#build-from-source) and install the required ESP-IDF. From the root:
+
+```bash
+. tools/activate_esp_idf.sh
+python3 tools/build.py --board lckfb-esp32s3
+cd firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai
+idf.py -p <serial-port> flash monitor
+```
+
+Replace `<serial-port>` with the actual serial port. `idf.py` uses the project's manifest and addresses. Do not run `erase-flash` for ordinary upgrades. The command screenshot is an example, not evidence of execution on the current board:
+
+![LCKFB ESP32-S3 build and flash commands](../../images/flashing/project-lckfb-esp32s3.png)
+
 ## Testing
 
 ```bash
@@ -255,7 +256,7 @@ feed 270° clockwise according to `camera_rotation=270` and scales it to fit acc
 Home quick-call defaults to video, and WeChat contacts offer voice and video. Device calls use audio only.
 Video and audio in outgoing and incoming WeChat calls, hanging up and redialing, and H5 handover still require hardware validation.
 
-## Serial time-server configuration
+### Serial time-server configuration
 
 `ntp-show` displays the saved primary NTP override (`default` means no override).
 Use `ntp-set time.example.com` or `ntp-set 192.168.1.10` to save it;
@@ -271,7 +272,7 @@ this is a primary-server preference, not an exclusive time source.
 Factory reset
 clears the override. Confirm synchronization after reboot before testing calls.
 
-## Serial recovery during startup failures
+### Serial recovery during startup failures
 
 Recovery configuration commands open before media, UI, and networking initialization. They do not depend on
 Wi-Fi connectivity, binding, time synchronization, authentication, or platform availability.
@@ -318,7 +319,7 @@ Factory reset blocks background configuration writes. Retry later if storage is 
 If asynchronous TiRTC startup exceeds 30 seconds, recovery commands remain available while business commands are disabled.
 Inspect or update configuration, then run `restart`. The firmware does not repeatedly initialize an SDK whose lifecycle state is unknown.
 
-## Updating to 2.0.0
+### Updating to 2.0.0
 
 Install the full 2.0.0 package over USB once. Subsequent online updates use the application BIN. The initial layout is otadata 0x10000, ota_0 0x20000, ota_1 0x720000 (0x700000 each).
 

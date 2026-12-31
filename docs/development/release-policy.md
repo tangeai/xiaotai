@@ -1,41 +1,119 @@
-# 统一发行版本与 BIN 发布规则
+# 小钛固件发布政策
 
 [中文](release-policy.md) · [English](release-policy.en.md)
 
-从本次整理起，一个发行版本对应一个 GitHub Release，每个可烧录板卡/变体提供一个完整 BIN。
-不上传固件 ZIP，用户下载后直接烧录。版本号放在文件名最前面，校验值和烧录说明写在发布页。
-Release 标题与 tag 完全一致，例如 `v1.2.0-beta.1`；板卡数量、型号及中英文说明放在正文。
-GitHub 自动生成的 Source code 压缩包不是固件，也不受固件附件规则控制。
+找正式固件时，按板卡和变体查[固件下载](../downloads.md)。参加 3.0 测试时，从对应的 [GitHub Release](https://github.com/tangeai/xiaotai/releases) 选择附件，先看写入范围。**Mosaico 禁止整片烧录，幸狐 USB ZIP 只供首装。**
 
 ## 时间线与版本
 
-以下是按源码时间线整理的统一发行里程碑，不修改原有板卡版本历史。
-下表记录当时的统一版本 tag，现行固件见各板下载索引。按板卡命名的旧 Release 已从 GitHub 删除，旧附件地址失效。
-新增 tag 使用带说明的 annotated tag，说明补录时间和含义。
-不得将 tag 创建时间伪装成历史发布时间。
+| 分支 | 职责 | 发布边界 |
+|---|---|---|
+| `main` | 默认分支，维护者从 `3.0` 同步稳定发布线 | 仅接受带 `release` 的发版 PR。正式索引工具从这里运行 |
+| `3.0` | 缺陷修复、必要的测试与文档修正 | 核对与 `main` 同步的准确提交后构建候选 |
+| `3.1` | 新功能、新板、新芯片和驱动 | 独立验证，不混入 3.0 候选 |
+| `2.1` | 旧系列紧急修复 | 先确认维护分支可用，向同名分支提交，按需另提移植 |
 
-| tag | 源码日期 | 提交 | 含义 |
-|---|---|---|---|
-| `v1.0.0` | 2026-11-06 | `01841cb8d0dee54e1d302e3b8ee92e66905a7903` | 五板功能与声音识别整合；补录的历史源码里程碑 |
-| `v1.1.0` | 2026-11-11 | `0540ad0fe9c6166625220147ba8d0d822c5c1b77` | 五板媒体缓冲与四观看端对讲策略统一；补录的历史源码里程碑 |
-| `v1.2.0-beta.1` | 2026-11-21 | `1e9f0811f251c8d9fdab7b910ba2c74bc7596ec1` | PLC/FEC、SDK、串口恢复与生命周期修复 |
-| `v1.2.0-beta.2` | 2026-11-23 | `4dc2f93d278d0fcb39be9bc7f7bbfe651f000a55` | 五板重新构建，TiRTC 2.6.3，待实板验收 |
-| `v1.2.0-beta.3` | 2026-11-23 | `6b6a9d607f1f2bb181298ac32f068e011261bff6` | AI 短包与并发接收修复，统一维护串口，待实板验收 |
-| `v1.2.0` | 2026-11-23 | `3db47969be8bd17bce5068a10fc4bbd65d51505f` | 正式发行：AI 对讲词间停顿还原与播放缓冲调整，五板同源 |
+开发者从对应目标线分支。[贡献指南](../../CONTRIBUTING.md#分支pr-与发布流程)说明唯一版本标签。发布者另用干净检出，记录合入提交并重跑检查。分支名称、GitHub 的 Latest 标记和各板最新正式版各有含义，不能互推。
 
-`v1.0.0` 和 `v1.1.0` 按时间线补录源码 tag，并归档当时真实的完整 BIN。各板保持原始
-内嵌版本、构建源码和哈希，不宣称历史 BIN 全部由统一 tag 编译。M5 只归档 ILI9342C，
-`v1.1.0` 复用其较早的 build.48；立创 S3 build.68 仍有已知问题，因此 v1.1.0 保留 pre-release。
+一个发行版本对应一个带说明的 Git tag 和一个同名 Release。正式版用 `vX.Y.Z`，候选用 `vX.Y.Z-rc.N` 或 `vX.Y.Z-beta.N`。修复、兼容功能和不兼容变更分别递增补丁、次版本和主版本。已发布 tag 与附件不可移动、覆盖或删除，修正时递增版本或候选序号。
 
-按板卡命名的旧 Release 已删除，附件地址失效。下载页用统一版本归档代替这些入口。
-
-复现历史源码使用发布说明中的提交 SHA。现有版本 tag 不移动、不覆盖。一次性清理旧板卡 Release 不构成日后随意删除 tag 的授权。后续兼容修复用 `1.2.1`，兼容功能用
-`1.3.0`，不兼容变更用 `2.0.0`；构建次数不决定 minor 版本。
+维护者核对远端标签保护，覆盖 `refs/tags/v*` 和历史 `refs/tags/*-v*`，禁止更新和删除。文档约定不会自动改变仓库设置。
 
 ## 发行身份与固件身份
 
-历史候选 `1.2.0-beta.1` 的统一版本标签与复用的固件内嵌版本分别记录。
-复用已验证构建时必须保留原始身份，不得声称设备会显示 `1.2.0`。
+每板记录板卡 ID、变体、产品、原始构建提交、整合提交、工具链与 SDK（软件开发工具包）、运行期版本、构建号、产物字节数和 SHA-256。若构建与标签提交不同，保留源码等价性证据。明确记录隔离构建中的版本覆盖，不凭外部文件名认定内部版本。
+
+以 [v3.0.0-rc.5](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.5) 为例，`main` 与 `3.0` 的共同提交是 `e6ace9b23bd40b34720b815712c87080f1d06f10`。隔离构建只将 `VERSION` 设为 `3.0.0-rc.5`，十板均为 build 5。该版已编译，主机或 CI 已验证，待实板验证。
+
+## 下载文件
+
+**3.0 全量候选必须打包全部 10 板。** 在仓库根目录运行 `python3 tools/build.py --list-boards`。11 个 ID 中，`lckfb-esp32s3` 属于 2.x 独立工程，同一实物的 3.0 ID 是 `lckfb-szpi-esp32s3`。样例清单不计入。注册表变化时逐项核对，不静默漏板。
+
+下表给出文件名前缀 `v<版本>_<board-id>` 后要追加的内容。多变体在板卡 ID 后加 `_<variant>`，唯一默认变体可省略。按当前矩阵应有 **11 个交付件和 1 份 `v<版本>_SHA256SUMS.txt`**。GitHub 自动生成的源码归档另计。
+
+| 板卡 ID | 后缀 | 工具和写入范围 |
+|---|---|---|
+| `lckfb-szpi-esp32s3` | `_merged.bin` | esptool，整片从 `0x0` 写入 |
+| `m5stack-cores3-lite` | `_merged.bin` | esptool，整片从 `0x0` 写入 |
+| `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | `_merged.bin` | esptool，整片从 `0x0` 写入 |
+| `waveshare-esp32p4-touch-lcd-43c-v10` | `_merged.bin` | esptool，整片从 `0x0` 写入，首次更新协处理器时保持供电 |
+| `waveshare-esp32-c6-touch-amoled-1-8-v2` | `_merged.bin` | esptool，整片从 `0x0` 写入 |
+| `xmini-c3-v3` | `_merged.bin` | esptool，整片从 `0x0` 写入 |
+| `espressif-esp-mosaico-v3` | `_app.bin` 和 `.irisfw` | 仅写应用选前者，兼容的 Vibe Mode 更新选后者 |
+| `lckfb-bk7258` | `_all-app.bin` | 原厂 BKFIL，`0x0`，保留射频校准和出厂数据 |
+| `mgkfb-bk7258` | `_all-app.bin` | 原厂 BKFIL，`0x0`，保留射频校准和出厂数据 |
+| `luckfox-pico-ultra-w` | `_usb.zip` | Windows USB 首装，无固定偏移 |
+
+**六款 ESP 整片镜像会覆盖间隙内的非易失存储（NVS）。** 先备份，准备重新配网和绑定。镜像内应用分区的地址只用于核验布局。开发时仅更新应用，先读回设备分区表并核对运行槽。
+
+**[Mosaico V3](../boards/espressif-esp-mosaico-v3/README.md) 禁止整片擦除或从 `0x0` 写入。** 原始应用只写 `main_app 0x210000`，保护前 2 MiB 和 `0x200000` 共享 NVS。未签名的 IrisFW 要求兼容的 Vibe Mode 恢复版本 ≥ 0.2.0，会更新 `0x8000` 分区表扇区和应用。两种文件择一。
+
+**BK7258** 只用本板的原厂镜像和工具，禁用 esptool。`CP 0x11000` 和 `AP 0x165000` 是包内布局。先备份，按[板卡指南](../boards/README.md)确认配置和校准区的保留范围。
+
+**[幸狐 RV1106](../../boards/luckfox/pico-ultra-w/flash.md)** 核对 Ultra W eMMC、原厂 Buildroot 250607、720×720 触摸屏、MIS5001、ADB 调试连接和系统根证书。备份后在 Windows 解压，联网执行 `.\install.cmd check`，检查通过再安装。已有小钛的设备用同版本完整更新 `.tar`，不能使用首装 ZIP 或内部 `app.tar`。
+
+## 本地固件产物
+
+验收件放 `output/validation/<发行版本>-candidate/<board-id>/`，日志放 `.local/`。保留同次原生工程输出、分区表、构建收据、清单、符号和验证记录。把 ELF、MAP 和未剥离符号限制在内部归档中，检查附件及日志不含凭据、设备身份或本机路径。
+
+[传统打包器](../../tools/package_validation_firmware.py)默认按产品版本归档，旧目录移至 `.local/firmware-history/`。指定 `--output` 时传入候选目录下的板卡子目录，自行保存历史。完整包支持范围和共享 ESP 收据限制见[编译与打包](../../CONTRIBUTING.md#编译与打包)。
+
+把核验过的文件逐字节复制到候选目录的 `public/`，仅更改公开名称。保留原文件并比对摘要。内部验证 ZIP、单独的在线升级（OTA）包、调试符号均不作为公开附件。
+
+## 发布门槛与流程
+
+### 方案 A 验包
+
+在授权的干净环境按目标逐板构建。当前由发布者汇总验证，单个持续集成任务通过不能证明全套附件齐备。以下各项都要留下证据。任何一板漏包、构建失败、依赖缺失、身份或校验不符，都停止发布。修复后重跑，不借用旧产物。
+
+1. **核身份。** 从产物核对运行期版本和构建号。扫描所有交付件、解包内容、生成头、ELF、MAP 和取证文件，`3.0.0-dev` 必须零命中。逐件确认签名状态和适用系统，无签名的包不得标为已签名。
+2. **核七款 ESP。** 比对应用描述符、目标芯片、版本与 ELF 摘要。六个整片按本次 `flasher_args.json` 逐段核地址、原始字节、总长、`0xFF` 填充、分区表 MD5 和适用的 OTA 初值与校验和。4.3C 另核 `0x10000` 升级器内嵌的本次 C6 固件。
+3. **核 Mosaico 双件。** 用 `tools/firmware/app_only_flash.py` 核对应用写入计划。用 `python3 tools/firmware/irisfw_package.py --read <文件.irisfw>` 回读，核对分区表扇区、应用偏移、容量、组件摘要及与独立应用的一致性。
+4. **核两款 BK。** 反汇编核对运行期身份，校验每个 CRC16 块，将双核载荷与同次 CP、AP 构建逐字节比对。核对分区边界和 AP 上限 2,621,440 字节。公开文件与原厂 `all-app.bin` 摘要相同。
+5. **核 RV1106。** 解开 USB ZIP 和内层包，核对安装清单、文件摘要、ARMv7 EABI5 硬浮点架构与运行期版本。确认首装脚本及依赖齐备。
+6. **核全集。** 按上表逐一清点名称和字节数，排除缺件、重复和额外附件。生成 SHA-256 清单，再从 `public/` 复验全部 11 件。以 rc.5 的文件名为例，以下命令应逐件返回 `OK`。
+
+```bash
+shasum -a 256 -c v3.0.0-rc.5_SHA256SUMS.txt
+```
+
+### 发布与回读
+
+使用[双语模板](../../.github/release_notes_template.md)及[发布说明规则](../../CONTRIBUTING.md#发布说明模板)，逐板列实物图、中英文型号、变体、准确附件链接、写入方式、风险和验证范围。基线须为同板同变体。已有内部验证包可用 `python3 tools/release_firmware.py --package <ZIP> --notes-file <说明>`，ESP 完整包另加 `--merged <BIN>`。
+
+`notes_validated: true` 只说明结构检查通过。旧工具生成的板级 tag 和标题不能用于公开命名。十板验包与双语内容仍由发布者逐项确认。
+
+- 主机和构建通过、尚未完成硬件在环测试（HIL）时，保留 `BUILD_VERIFIED_HIL_PENDING`。只建草稿或标为 Pre-release，不设 Latest，不更新正式索引。
+- 每块板、每个变体按准确文件哈希记录实测。正式发布只收录通过验收且身份符合正式版要求的产物。重新编译或修改内嵌版本必须重验，不能把候选改名冒充正式版。
+- 发布后回读 tag 指向、同名标题、渠道、发布时间、双语正文和附件全集。核对每项 `uploaded`、字节数及 `digest` 中的 `sha256:<值>`。摘要未生成时等待再查，不一致时停止切换。切换正式入口前实际下载并复算摘要。
+
+## 正式发布与索引同步
+
+[正式索引校验器](../../tools/firmware/download_index.py)仅接受已登记发布板的正式 `vX.Y.Z` 整片 BIN（`merged` 或 `all-app`）。它按板卡和变体比较数字版本，保留较新的正式入口和历史记录。旧 M5 的 `_ili9342c` 后缀继续保留。十板候选和校验清单不能直接送入此流程。
+
+1. 发布者在最新 `main` 检出核对附注 tag 的提交可从 `origin/main` 到达。使用获授权的 Git、`gh` 与 `curl`。草稿双语说明中逐项列下载链接、`X.Y.Z+build.N` 身份、字节数和 SHA-256。
+2. [发布事件工作流](../../.github/workflows/release-download-index.yml)从 `main` 检出并核实正式状态。符合条件时准备 `docs/download-index-vX.Y.Z` 分支，发布者从摘要链接开索引 PR。向 `main` 提交时必须补齐 `release` 标签。
+3. 仅在获准发布正式草稿时使用 `python3 tools/release_firmware.py --publish-draft vX.Y.Z`。已发布后用 `--sync-download-index vX.Y.Z` 同步，`--check-download-index vX.Y.Z` 只核验。发布事件本身不能证明正式资格。
+4. 审查中英文索引、公开附件和板级记录，合并后复核跳转与摘要。未被索引器支持的格式需先补齐兼容性验证，保留现有正式链接。
+
+## 平台 OTA 文件
+
+OTA 平台另取 ESP 应用 BIN 或 BK7258 原厂双核压缩包。按适用平台用 `<board-id>-<version>+build.<N>-ota.bin`，字节数与 SHA-256 取自验证清单。先核对[升级协议和适用范围](../../CONTRIBUTING.md#ota-检查响应)。
+
+## 历史归档
+
+以下日期对应源码。补录 tag 要说明补录时间和含义，不倒签。旧板级 Release 链接已经失效，复现时按原始构建提交与哈希核对。
+
+| tag | 源码日期 | 提交 | 含义 |
+|---|---|---|---|
+| `v1.0.0` | 2026-11-06 | `01841cb8d0dee54e1d302e3b8ee92e66905a7903` | 五板功能与声音识别整合，补录的历史源码里程碑 |
+| `v1.1.0` | 2026-11-11 | `0540ad0fe9c6166625220147ba8d0d822c5c1b77` | 五板媒体缓冲与四观看端对讲策略统一，补录的历史源码里程碑 |
+| `v1.2.0-beta.1` | 2026-11-21 | `1e9f0811f251c8d9fdab7b910ba2c74bc7596ec1` | PLC/FEC、SDK、串口恢复与生命周期修复 |
+| `v1.2.0-beta.2` | 2026-11-23 | `4dc2f93d278d0fcb39be9bc7f7bbfe651f000a55` | 五板重新构建，TiRTC 2.6.3，待实板验收 |
+| `v1.2.0-beta.3` | 2026-11-23 | `6b6a9d607f1f2bb181298ac32f068e011261bff6` | AI 短包与并发接收修复，统一维护串口，待实板验收 |
+| `v1.2.0` | 2026-11-23 | `3db47969be8bd17bce5068a10fc4bbd65d51505f` | 正式发行，AI 对讲词间停顿还原与播放缓冲调整，五板同源 |
+
+前两个版本保留原始镜像身份。M5 只归档 ILI9342C，`v1.1.0` 复用 build.48，立创 S3 build.68 有已知问题，该版保持预发布。三次 `v1.2.0-beta.N` 保留源码标签。下表记录 beta.1 当时复用的身份，beta.2 起五板基础版本为 `1.2.0`，旧构建计数按板独立递增。
 
 | 板卡 / 变体 | 复用的内嵌固件身份 |
 |---|---|
@@ -44,134 +122,3 @@ GitHub 自动生成的 Source code 压缩包不是固件，也不受固件附件
 | 立创 ESP32-S3 | `1.1.0+build.82` |
 | 微雪 ESP32-P4 | `1.1.0+build.48` |
 | M5 ILI9342C | `1.1.0+build.91` |
-
-发布说明记录发行版本、渠道、board ID、变体、内嵌版本、构建号、原始构建提交、整合提交及
-下载 BIN 的 SHA-256。原始构建提交不同于发布 tag 时，要提供源码等价核对证据，不能混称。
-从 beta.2 起，五板基础产品版本统一为 `1.2.0`。
-各板构建号继续独立递增，失败和重试也消耗编号。
-
-## 下载文件
-
-附件格式：`v<发行版本>_<board-id>[_<variant>]_<镜像类型>.bin`，默认且唯一变体可省略后缀。
-发布说明顶部及下载页必须逐行列出开发板中文名、英文名、主页对应实物图与完整 BIN 下载链接（不单列屏幕列）。
-镜像类型固定为 ESP 的 `merged` 或 BK 的 `all-app`，必须出现在文件名中。
-当前五板五份完整镜像的文件如下；版本与硬件身份都保留，避免下载后混淆。
-
-```text
-v1.2.0-beta.1_lckfb-bk7258_all-app.bin
-v1.2.0-beta.1_mgkfb-bk7258_all-app.bin
-v1.2.0-beta.1_lckfb-esp32s3_merged.bin
-v1.2.0-beta.1_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin
-v1.2.0-beta.1_m5stack-cores3-lite_ili9342c_merged.bin
-```
-
-正式版的 `<发行版本>` 不带 `-beta.N`，例如 `v1.2.0_lckfb-esp32s3_merged.bin`；其余规则相同。
-
-## 本地固件产物
-
-原生编译在各板工程的 `build/` 生成镜像和中间文件，临时编译日志保存在仓库根目录的 `.local/`。
-
-实板验收用的文件统一交付到 `output/validation/<发行版本>-candidate/`，每块板使用
-`<board-id>/` 子目录。`tools/package_validation_firmware.py` 默认按固件产品版本归档，
-例如 `output/validation/2.0.0-candidate/`。指定不同发行版本时，用 `--output`
-传入对应的候选目录下的板卡子目录。
-
-提交哈希和构建号记入交付清单。使用默认目录重新打包时，脚本先生成并校验新包，
-再把原候选目录整体归档到 `.local/firmware-history/`，并将未重打包的板卡包保留在候选目录。
-旧的五板汇总清单、完整镜像副本和整包随原候选目录归档。
-
-显式指定 `--output` 时按调用者约定管理历史文件。需要重新交付全板汇总时，
-用新候选目录中的板卡包生成汇总。校验后移除为打包临时创建的工作树。
-
-验收通过的镜像字节可直接作为公开附件：
-
-1. 内部验证 ZIP、OTA BIN 和原始名称的完整 BIN 留在各板子目录。
-2. `public/` 子目录放五个公开名称的 BIN。它们是已校验 BIN 的逐字节副本，只更改文件名：
-   ESP 取 `merge_esp_firmware.py` 的输出，BK 取验证包内的 `all-app.bin`。
-3. `public/SHA256SUMS.txt` 逐行记录这五个文件；发布说明和验收记录引用同一份哈希。
-4. 构建号、`BUILD_VERIFIED_HIL_PENDING` 状态和各板原始构建提交写入发布说明，
-   不写入文件名。
-
-ESP 下载完整 raw BIN，从本次原生 `flasher_args.json` 的实际地址合并，基址 `0x0`。
-校验每段原始字节、地址、总长度及 `0xFF` 填充；不得遗漏 P4 的 OTA 初始化数据。
-完整烧录覆盖间隙内 NVS，需重新配置 Wi-Fi 和绑定，不承诺保留配置或 OTA。
-
-BK 下载官方 `all-app.bin` 的逐字节副本，仅更改外部文件名，核对 SHA-256 不变。
-使用本板指南中的 BK 串口工具与参数，不使用 esptool，不把扩展名相同理解为格式相同。
-按完整烧录准备重新配置；配置影响以原生分区和实际烧录操作为准。
-
-维护者保留原生分文件、ELF、清单、校验值与测试证据，不上传为默认固件附件。
-现有 `tools/release_firmware.py --package <ZIP> --notes-file <说明>` 继续用于内部校验；
-ESP 加 `--merged <原始名称的完整 BIN>`。校验后复制为公开名称，逐字节比对，不增加构建号。
-当前工具输出的旧 tag/标题只是旧格式元数据；公开发布按本页规则生成，不能直接照搬旧名称。
-
-## 发布门槛与流程
-
-从最新 `main` 建短期分支，经 PR、CI、审查和 Squash 合并，验证整合提交后发布。
-不使用 `develop`，不创建日常 `release` 集成分支。配置 tag 规则同时保护 `refs/tags/v*`
-与旧前缀 `refs/tags/*-v*`，禁止更新和删除。一次性迁移删除只临时放行准确旧 ref，
-完成后恢复保护并回读验证；不能仅修改规则文档而不检查 GitHub 实际设置。
-
-发布前按[双语模板](../../.github/release_notes_template.md)核对明确基线和逐板实际变化。
-同一栏目可逐板列出；中文版与英文版的版本、哈希、已知问题和验证范围一致。
-主机检查和原生构建通过但实板待测时，只发布 pre-release、不设 Latest，保留
-`BUILD_VERIFIED_HIL_PENDING`。未成功构建的变体不能拿旧镜像冒充，缺席原因要说明。
-
-发布后读取 GitHub 的 tag 指向、Release 标题、发布状态和附件元数据。逐项比对附件集合、文件名、
-上传状态（`uploaded`）、字节数，以及 GitHub 提供的 `digest`（`sha256:<值>`）与本地发布清单。
-
-在本地计算 BIN 的 SHA-256。摘要和字节数一致即可确认上传内容。GitHub 摘要尚未生成时标记为待核验并稍后重试。摘要或字节数不一致时先排查。
-正式索引切换前还要实际下载公开 BIN 并核对摘要与字节数。
-
-`v1.0.0` 为历史正式归档，`v1.1.0` 因已知问题保持 pre-release。`v1.2.0-beta.1`、
-`v1.2.0-beta.2` 和 `v1.2.0-beta.3` 当前为仅源码标签。
-当前正式版、历史发行及源码入口见[固件下载](../downloads.md)。历史发布及附件不覆盖。
-
-实板验收绑定精确 BIN。通过后可复用同一 BIN 发布正式版本，外部改名不改变哈希；
-若更改内嵌版本或重新编译，必须重新验证。正式版仅收录已验收的板卡/变体，不能借用其他变体结论。
-测试中修复问题时发布 `beta.2` 等新候选，不覆盖 `beta.1`。
-
-## 正式发布与索引同步
-
-发布负责人在包含此工具的最新 `main` 检出中操作，使用已登录且能发布、推送普通分支和开 PR 的
-`gh` 账号、可推送到同一 GitHub 仓库的 Git 凭据和可访问公开附件的 `curl`。保持现有构建与实板门禁。
-
-先为已验证的主干提交推送 annotated tag，在 GitHub 建立正式草稿并上传已校验的公开 BIN。
-双语概览逐板列出准确的公开 BIN 链接和来自构建产物的内嵌身份，例如 `2.1.5+build.308`。
-双语正文还各提供一次同一文件的 SHA-256 校验记录。表格格式见[发布说明模板](../../.github/release_notes_template.md)。
-草稿可以先用预期的公开 URL 填写 BIN 链接。
-
-上传完成后，通过 GitHub 网页或 `gh release` 发布正式版。版本标签包含工作流后，
-`release.published` 会启动 Prepare firmware download index，检验正式状态、标签、
-双语构建身份，以及公开 BIN 的字节数、SHA-256 和内嵌身份。
-工作流读取最新 `main`，把中英文变更推到普通分支 `docs/download-index-vX.Y.Z`。
-在工作流摘要中打开 PR 链接，由发布者发起 PR，再按正常流程运行 `Host tests`、审查和 Squash 合并。
-
-仓库现有设置限制 Actions 令牌创建 PR。工作流只为本次任务声明分支写入和 PR 读取权限。
-发布者如已有授权，可用下面的命令发布草稿并在同一次操作中自动开 PR：
-
-```bash
-python3 tools/release_firmware.py --publish-draft vX.Y.Z
-```
-
-命令核对标签指向、正式状态、双语身份与附件清单，发布草稿后重新读取已发布记录，
-并沿用同一套 BIN 校验和索引生成逻辑。每个板型和变体按数字版本比较，旧版回放可补历史记录。
-较新的当前链接继续保留，索引随 PR 合并生效。
-
-若主干前进或已有待合并的索引 PR，发布者运行 `--sync-download-index vX.Y.Z` 更新该 PR。
-若发布事件到达时附件仍不可用，等待上传和摘要就绪后重跑工作流或使用相同命令。
-`--check-download-index vX.Y.Z` 只核验已发布记录、公开 BIN 和本地索引。
-旧标签尚无此工作流时，可通过发布者命令同步。
-
-若要网页发布后自动创建 PR，还需一个可供自动化使用的 PR 写入身份，例如具备相应权限的
-GitHub App 安装凭据。当前流程使用已登录的发布者创建 PR，保持现有主干保护。
-
-GitHub 的 `release.published` 也包括由草稿发布的预发布版本，事件本身不能判定正式资格。使用 Actions 的 `GITHUB_TOKEN` 发布时，GitHub 不会触发此工作流。
-本流程核对发布状态及 `published_at`，按板型和变体比较版本，不使用仓库级 `releases/latest`。
-
-[GitHub 发布事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)
-· [GitHub Actions 令牌触发规则](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs)
-
-## 平台 OTA 文件
-
-ESP 使用应用 BIN，BK7258 使用 SDK 生成的 CP 与 AP 压缩包。将 `<board-id>-<version>+build.<N>-ota.bin` 上传到 OTA 平台，字节数和 SHA-256 取自验证包清单。GitHub Release 附件沿用公开命名规则。

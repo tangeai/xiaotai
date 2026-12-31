@@ -1,5 +1,21 @@
 # Build identity
 
+## 3.0 shared project
+
+Use the [board guide (Chinese)](README.md#编译) to prepare the SDK. From the repository root run:
+
+```sh
+python3 tools/build.py --board lckfb-bk7258 --product products/companion/product.json
+```
+
+The dispatcher supplies the variant, output and generated directory to [the shared build script](../../../firmware/beken/app/tools/build.sh). Check `VERSION` and `firmware/beken/app/build/lckfb-bk7258/companion/default/out/all-app.bin` for this build.
+
+The shared script applies station networking and microphone DMA/FIFO fixes from [its own patch directory](../../../firmware/beken/app/tools/patches). The TCP and camera patches below belong to the earlier project.
+
+## 2.x project reference
+
+The following values describe the legacy platform build. For [rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4), check the release manifest and digest separately.
+
 | Item | Locked value |
 | --- | --- |
 | Product | XiaoTai for LCKFB BK7258 |
@@ -46,16 +62,18 @@ contracts differ even when the final link succeeds. The one-object SDP
 compatibility experiment has been retired. Runtime video behavior must be
 revalidated with this complete replacement archive before further bisection.
 
-The SDK delta is reproducible: `platforms/beken/tools/build.sh` applies
+The legacy `platforms/beken/tools/build.sh` applied
 `platforms/beken/tools/patches/bk-avdk-lwip-tcp-pcb-12.patch`.
 
 This changes `MAX_SOCKETS_TCP` from 8 to 12, which also changes
 `MEMP_NUM_TCP_PCB` from 8 to 12 and `MEMP_NUM_NETCONN` from 20 to 24. It does
 not increase the configured 80 KiB lwIP heap or the per-connection TCP windows.
 
-`tools/patches/bk-avdk-gc0308-20fps.patch` changes the official GC0308 profile
-from 24 MHz/FPS25 to 20 MHz/FPS20. The product requests FPS20 from DVP and the
-H.264 timing block, sends every encoded frame, and reports measured fps/kbps at
+`platforms/beken/tools/patches/bk-avdk-gc0308-20fps.patch` changed the official GC0308 profile
+from 24 MHz/FPS25 to 20 MHz/FPS20.
+
+The legacy product requested FPS20 from DVP and the
+H.264 timing block, sent every encoded frame, and reported measured fps/kbps at
 runtime. This clock-derived frame rate remains subject to board measurement.
 
 `tools/patches/bk-avdk-touch-read-failure-release.patch` changes the official

@@ -22,9 +22,9 @@ This file is a project convention, not an automatically applied GitHub feature.
 | 版本 / 类型 | {{统一发行版本}} · {{正式发布 / pre-release}} |
 | 比较基线 | {{同板同变体的上一版本或明确的源码提交；缺失时如实说明}} |
 
-| 开发板（中文） | Board (English) | 开发板实物图 | BIN 下载链接 | 内嵌固件身份 |
-| --- | --- | --- | --- | --- |
-| {{中文型号}} | {{English model}} | {{主页对应开发板图片}} | {{实际 BIN 链接}} | {{内嵌身份，使用反引号包裹的 X.Y.Z+build.N}} |
+| 开发板（中文） | Board (English) | 开发板实物图 | 格式与用途 | 下载链接 | 内嵌固件身份 |
+| --- | --- | --- | --- | --- | --- |
+| {{中文型号与变体}} | {{English model and variant}} | {{主页对应开发板图片}} | {{整片 BIN、应用 BIN、BK 原厂 BIN、IrisFW 或 Linux USB 首装包（ZIP）}} | {{准确附件名和直达链接}} | {{内嵌身份，使用反引号包裹的 X.Y.Z+build.N}} |
 
 ### 新增
 
@@ -48,14 +48,14 @@ This file is a project convention, not an automatically applied GitHub feature.
 - 实板：{{精确镜像、板卡/变体、测试来源、场景和结果；用户反馈与自动化/HIL 测量分开。}}
 - 待验证：{{未覆盖的场景、弱网/AEC/长时间运行等；没有证据不能填“通过”。}}
 
-| 整片文件 | 字节数 | SHA-256 |
+| 发布附件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
 | `{{准确附件名}}` | {{实际字节数}} | `{{实际 SHA-256}}` |
 
 ### 下载与升级
 
-- 附件：{{每个板卡/变体一个 BIN；使用实际资产名称与 SHA-256，无固件 ZIP。}}
-- 升级影响：{{烧录地址、配置是否保留、分区/硬件兼容性、必要的迁移步骤。}}
+- 附件：{{按板卡和变体逐件列出附件名与 SHA-256。同板多种格式分行列出，说明如何选择。}}
+- 升级影响：{{写入工具与范围、适用地址或首装步骤、配置保留、分区与硬件兼容性、风险和迁移步骤。}}
 - 来源：{{源码提交与验证记录链接；如实区分原始构建身份和打包提交。}}
 
 ## English
@@ -70,9 +70,9 @@ This file is a project convention, not an automatically applied GitHub feature.
 | Version / channel | {{Unified distribution version}} · {{Stable / pre-release}} |
 | Comparison baseline | {{Previous version for the same board/variant or explicit source commit; disclose if unavailable}} |
 
-| 开发板（中文） | Board (English) | Board photo | BIN download link | Embedded firmware identity |
-| --- | --- | --- | --- | --- |
-| {{Chinese model}} | {{English model}} | {{Matching board image from the homepage}} | {{Actual BIN link}} | {{Embedded identity as X.Y.Z+build.N in backticks}} |
+| 开发板（中文） | Board (English) | Board photo | Format and use | Download link | Embedded firmware identity |
+| --- | --- | --- | --- | --- | --- |
+| {{中文型号与变体}} | {{English model and variant}} | {{Matching board image from the homepage}} | {{Full-flash BIN, application BIN, BK vendor BIN, IrisFW, or Linux USB installer ZIP for first installation}} | {{Exact asset filename and direct link}} | {{Embedded identity as X.Y.Z+build.N in backticks}} |
 
 ### Added
 
@@ -96,12 +96,12 @@ This file is a project convention, not an automatically applied GitHub feature.
 - Hardware: {{Exact image, board/variant, evidence source, scenarios, and results; distinguish user feedback from measured HIL.}}
 - Pending: {{Unverified scenarios, weak-network/AEC/long-run checks; never claim success without evidence.}}
 
-| Full image | Bytes | SHA-256 |
+| Release asset | Bytes | SHA-256 |
 | --- | ---: | --- |
 | `{{Exact asset filename}}` | {{Actual byte count}} | `{{Actual SHA-256}}` |
 
 ### Downloads and upgrade
 
-- Assets: {{One BIN per board/variant; give actual asset names and SHA-256, with no firmware ZIP.}}
-- Upgrade impact: {{Flash addresses, configuration retention, partition/hardware compatibility, and required migration.}}
+- Assets: {{List filenames and SHA-256 for each board and variant. Give each format its own row and explain how to choose.}}
+- Upgrade impact: {{Tool, write scope, applicable address or first-install steps, configuration retention, partition and hardware compatibility, risks and migration steps.}}
 - Provenance: {{Source commit and validation-record link; distinguish original build identity from the packaging commit.}}

@@ -265,7 +265,7 @@ CoreS3-Lite 和立创·实战派 ESP32-S3 共用产品鱼缸核心、ESP UI 与�
 - build.222 作为独立单板候选保留。混合版本空闲窗口复读为 `opt-in=on tx=8k (volatile)`，未记录真实 CALL。16 kHz 实际协商、双向声音及单向无声成因仍待实板取证。
 - 主人补充，build.195 在 AI 正在对话时进入鱼缸会显示来访弹窗。有无历史到访的宿主回放均复现，build.221 在鱼缸视图不可用时默认隐藏或撤下弹窗，真正来访的审批及拒绝对照通过。实体输入与显示仍待实板确认。
 - 事项 e525 中，主人反馈 build.192 试音听感较此前好，并确认开麦后等顶栏收起，点右上角能直接关麦。该反馈未附 16 kHz 协商包长、AEC 或声压数据。
-- 主人在 build.192 双板到访时看到房主端的访客鱼正确游入，发起端却像是对方来自己家。build.195 修复发起端的进出场角色，宿主回放通过，实际到访体验仍待实板验收。验证包状态为 `BUILD_VERIFIED_HIL_PENDING`。 [逐帧证据与双端回放](05-evidence.md#build192-与-build195-到访证据)
+- 用户在 build.192 双板到访时看到房主端的访客鱼正确游入，发起端却像是对方来自己家。build.195 修复发起端的进出场角色，宿主回放通过，实际到访体验仍待实板验收。验证包状态为 `BUILD_VERIFIED_HIL_PENDING`。 [固定提交代码证据](05-evidence.md)（原 build.192/build.195 到访分段未随库收录）
 - build.181 留作历史发端增益候选。现有真机日志记录了历史 AEC 超时和部分近满幅输入，接收音量成因、双讲和连续性仍待受控验证。 [媒体取证与实板 A/B](15-cores3-call-audio.md)
 - **build.162** 是收起顶栏的交互基线。25 项宿主检查、13 对宿主和每块板各 10 对送屏前像素比较通过。
 - **build.164** 增加鳗草式水草、生长曲线、分型游姿及局部水纹。ESP-IDF 6.1.1 原生构建、37 项定向自动回归、双向隔离重放及顶栏测试通过。首板先完成 893 秒空闲和存档检查，第二板随后完成 34 秒空闲检查。
@@ -316,7 +316,7 @@ python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, "tools"); f
 
 1. **物理重影和触屏。** 曾报告无申请弹窗、重影、触摸无响应。采集串口时两板意外复位，原现场丢失。实板夹具已复测按键命中和送屏前像素；早先像素差异来自旧按压样式和刷新调用推进动画。这些结果无法确认照片中重影的物理原因，也无法衡量手指触控。正式 build.160 的空闲冒烟只覆盖观察窗口内未误弹。
 2. **真实语音和并发。** build.141 的实板通话用 G.711 A-law、8 kHz 单声道、20 ms 一帧，曾测到回声消除（AEC）超过 32 ms 的处理窗口。build.160 用原版服务端、真实测试 Broker 做了 8 类隔离联调，双板回放也通过；测试音频经 USB 转发，正式 build.160 的两板真实 TiRTC 语音、实屏帧率和播放欠载仍待测。切换水景时曾测到约 7.5 万待刷像素的回放峰值，不能换算成真屏实际帧率。
-3. **build.195 回放与硬件边界。** 双向宿主回放及 Linux 全量检查已通过。近期双板实测覆盖启动、联网、自家鱼缸及存档复核，仍需核对出入缸轨迹、LCD/SPI 刷新间隔、实体触控、实际到访审批及 TiRTC 双向语音。其他 ESP 或 Beken 板仍需各自验证显示、内存和音频并发。 [逐帧证据与宿主测量范围](05-evidence.md#build192-与-build195-到访证据)
+3. **build.195 回放与硬件边界。** 双向宿主回放及 Linux 全量检查已通过。近期双板实测覆盖启动、联网、自家鱼缸及存档复核，仍需核对出入缸轨迹、LCD/SPI 刷新间隔、实体触控、实际到访审批及 TiRTC 双向语音。其他 ESP 或 Beken 板仍需各自验证显示、内存和音频并发。 [固定提交代码证据](05-evidence.md)（原 build.192/build.195 到访分段未随库收录）
 4. **本机读回和回退。** 试验夹具与正常镜像分开，正常刷写只更新应用分区。需要再接串口时先判断是否会触发 USB 复位。自动测试优先，实体触控、光学重影和隔离媒体条件不足时记录缺口，避免把注入事件算成手指或真实通话。
 
 本地证据保存在工作区的下列路径。协作者可从事项附件取得相应版本。
@@ -326,7 +326,7 @@ python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, "tools"); f
 - build.164 动效、成长与双板 `.local/diagnostics/aquarium-natural-motion/report.md`
 - build.176 烧录与双板实读 `.local/diagnostics/aquarium-right-touch/e425-rollout/report.md`
 - build.180 双板实读、存档核验与各板回滚备份见 `.local/diagnostics/aquarium-visit-motion/e454-rollout/report.md`。
-- build.180 动画修复的原速对照、数据与候选见 [本地证据索引](05-evidence.md#build180-到访动画证据)
+- build.180 动画修复的原速对照、数据与候选见 [固定提交代码证据](05-evidence.md)（原 build.180 到访动画分段未随库收录）。
 - build.195 双板安装、物理身份映射、各板回滚及宽带交接见 `.local/diagnostics/aquarium-visitor-entry/build195-rollout/report.md`。
 - build.221 双板安装、回退资料核验、宽带交接及 AI 进入鱼缸回放见 `.local/diagnostics/aquarium-stale-popup-fix/build221-rollout/report.md`。
 

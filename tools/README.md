@@ -7,7 +7,18 @@ python3 tools/build.py --list-boards
 python3 tools/build.py --board <board-id>
 ```
 
-3.0 ESP-IDF 共享工程的应用验证包与完整烧录包不同。S3、P4、C3、C6 按板构建后，须同时指定 `--board` 和 `--build-dir <输出目录>/build`，不能只给板名。版本、收据与命令示例见[单板构建与验证包](../firmware/esp-idf/common/chips/README.md#单板构建与验证包)。
+### 共享工程应用验证包
+
+3.0 ESP-IDF 共享工程覆盖 S3、S31、P4、C3 和 C6。只有 S3、P4、C3 和 C6 支持生成构建收据和单板验证 ZIP。ZIP 包含应用和符号等文件，不能替代发行整片 BIN。
+
+满足下方版本和环境要求后，每次选择一块板，使用新的或空的输出目录。打包时传入同一次构建的 `build/` 子目录，供脚本核对收据。
+
+```bash
+python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
+python3 tools/package_validation_firmware.py --board m5stack-cores3-lite --build-dir output/cores3/build
+```
+
+环境和版本要求见[单板构建与验证包](../firmware/esp-idf/common/chips/README.md#单板构建与验证包)。
 
 ### 完整烧录包
 
@@ -28,13 +39,13 @@ bash tools/check.sh
 打包读取并保留板卡工程的 `build/`。打包产物默认交付到
 `output/validation/<产品版本>-candidate/<board-id>/`。
 两块 BK7258 使用 `--release` 编译时，打包需传 `--beken-build-profile release`。
-省略打包命令的 `--board` 会依次处理全部登记的板，遇到不支持的板就报错停下。
+省略 `--board` 时，默认选择包含共享工程板卡，无法满足单板和显式构建目录要求，预检会在生成任何包之前拒绝该选择。
 
 使用默认目录重打包时，旧交付归档到 `.local/firmware-history/`，同版本目录显示新包。
 
 ### 打包命令不支持的板
 
-ESP-Mosaico V3 不走上述验证包流程，只写 [`main_app` 应用槽](../docs/boards/espressif-esp-mosaico-v3/README.md#烧录)，保留出厂系统。
+ESP-Mosaico V3（S31）不生成构建收据，不走单板验证 ZIP 流程。开发烧录只写 [`main_app` 应用槽](../docs/boards/espressif-esp-mosaico-v3/README.md#烧录)，保留出厂系统。
 
 ### 共享工程开发烧录
 

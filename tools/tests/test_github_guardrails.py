@@ -212,13 +212,21 @@ class ProtectedPathTests(unittest.TestCase):
             "tools/3_0_header_layers.json",
             "AGENTS.md",
             "docs/collaboration.md",
-            "README.3.0.md",
+            "docs/framework/architecture/README.md",
             "skills/master-gate/SKILL.md",
             "app/contract/ui.contract.json",
         ]
         for path in protected:
             with self.subTest(path=path):
                 self.assertTrue(gates.is_protected_path(path), path)
+
+    def test_only_architecture_baseline_requires_interface_change(self):
+        baseline = "docs/framework/architecture/README.md"
+        for path in ("README.md", "README.en.md", "ARCHITECTURE.md", "ARCHITECTURE.en.md"):
+            with self.subTest(path=path):
+                self.assertEqual(gates.protected_changes([path, baseline]), [baseline])
+                self.assertEqual(self.last_owner_rule(path)[1:], ["@tangeai/xiaozhengtai"])
+        self.assertEqual(self.last_owner_rule(baseline)[1:], ["@tangeai-60"])
 
     def test_implementation_paths_are_not_protected(self):
         open_paths = [
@@ -457,7 +465,8 @@ class RepositoryGateTests(unittest.TestCase):
         self.assertNotRegex(text, r"(?m)^/docs/framework/\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^/skills/\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^/AGENTS\.md\s+@tangeai-60\s*$")
-        self.assertRegex(text, r"(?m)^/README\.3\.0\.md\s+@tangeai-60\s*$")
+        self.assertRegex(text, r"(?m)^/docs/framework/architecture/\s+@tangeai-60\s*$")
+        self.assertNotRegex(text, r"(?m)^/README[^/\s]*\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^/docs/collaboration\.md\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^/docs/adr/\s+@tangeai-60\s*$")
         self.assertRegex(text, r"(?m)^/\*\*/AGENTS\.md\s+@tangeai-60\s*$")
@@ -474,15 +483,46 @@ class RepositoryGateTests(unittest.TestCase):
             "已实板验证",
             "待实板验证",
             "需求来源",
-            "日常开发 PR 一律提到 `3.0`",
-            "提到 `2.1`",
-            "不要提到 `main`",
+            "3.0 缺陷修复、必要测试和文档修正提到 `3.0`",
+            "新功能、新板、新芯片和新驱动提到 `3.1`",
+            "`2.1` 紧急修复提到 `2.1`",
+            "禁止直接向 `main` 提 PR",
+            "从已验证的 `3.0` 同步到 `main`",
+            "发版 PR 必须带 `release` 标签",
+            "唯一版本标签",
+            "向 `3.0` 或 `3.1` 提交时填写",
+            "整片 BIN", "IrisFW", "Linux USB 首装包",
             "① 界面与交互",
             "⑦ 芯片 SDK 与统一芯片接口",
         ):
             self.assertIn(needle, text)
-        for forbidden in ("L1 ", "L2 ", "L3 ", "L4 ", "L5 ", "L6 ", "2.x"):
+        for forbidden in (
+            "L1 ", "L2 ", "L3 ", "L4 ", "L5 ", "L6 ", "2.x",
+            "日常开发 PR 一律提到", "日常开发从最新 `3.0`", "每板/变体一个版本号在前的 BIN",
+        ):
             self.assertNotIn(forbidden, text)
+
+    def test_release_notes_template_lists_formats_in_both_download_tables(self):
+        text = (REPO / ".github/release_notes_template.md").read_text(encoding="utf-8")
+        for heading, columns, formats, obsolete in (
+            ("版本概览", "格式与用途 | 下载链接 | 内嵌固件身份",
+             ("整片 BIN", "应用 BIN", "BK 原厂 BIN", "IrisFW", "Linux USB 首装包"), "一个 BIN"),
+            ("Overview", "Format and use | Download link | Embedded firmware identity",
+             ("Full-flash BIN", "application BIN", "BK vendor BIN", "IrisFW", "Linux USB installer ZIP"),
+             "One BIN per board/variant"),
+        ):
+            with self.subTest(heading=heading):
+                overview = text.split(f"### {heading}\n", 1)[1].split("\n### ", 1)[0]
+                self.assertIn(columns, overview)
+                table = next(block for block in overview.split("\n\n") if columns in block)
+                header, separator, row = (line.strip("|").split("|") for line in table.splitlines())
+                self.assertEqual(len(header), len(separator))
+                self.assertEqual(len(header), len(row))
+                format_column = columns.split(" | ")[0]
+                format_cell = dict(zip(map(str.strip, header), row))[format_column]
+                for name in formats:
+                    self.assertIn(name, format_cell)
+                self.assertNotIn(obsolete, text)
 
     def test_issue_templates_cover_chip_peripheral_and_feature(self):
         templates = {

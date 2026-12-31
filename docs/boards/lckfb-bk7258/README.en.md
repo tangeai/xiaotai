@@ -4,12 +4,15 @@
 
 [中文](README.md) · [English](README.en.md)
 
-Board ID: `lckfb-bk7258`. Touchscreen and buttons control browser-based (H5) live view and two-way audio, AI conversations, device calls, WeChat VoIP, and group intercom.
+`lckfb-bk7258` has a single touchscreen and buttons. Its wiring differs from the MGKFB dual-display board. Setup and diagnostics assume the default XiaoTai product. Hardware validation of rc.4 is pending.
 
 ## Flashing
 
-Find the current **LCKFB BK7258** firmware on the [downloads and release notes page](../../downloads.en.md#lckfb-bk7258).
-The [historical hardware validation records (Chinese)](VALIDATION.md) list the firmware, test scope, and outstanding checks from earlier releases.
+For 3.0, get `v3.0.0-rc.4_lckfb-bk7258_all-app.bin` from the [rc.4 release](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4). Match the board ID and compare SHA-256 against `v3.0.0-rc.4_SHA256SUMS.txt`. Stop on any mismatch.
+
+**Back up factory firmware and radio frequency (RF) calibration first.** Use BKFIL at `0x0`, keeping calibration and factory data. Avoid chip erase and esptool. Communication processor (CP) `0x11000` and application processor (AP) `0x165000` are offsets inside the image.
+
+After reboot, check the board ID and `3.0.0-rc.4` (build 4) in the serial log. If the handshake fails, check UART0 and the data cable, close other serial terminals and reset as prompted. The browser selection below covers the [2.x release](../../downloads.en.md#lckfb-bk7258).
 
 ### Flash with the browser
 
@@ -17,9 +20,8 @@ Use a USB data cable and follow the [LCKFB wiring guide](https://wiki.lckfb.com/
 
 Before the first flash, back up the factory firmware and RF calibration data. Avoid a full-chip erase.
 
-1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Under **芯片平台** (chip platform), select **博通集成 Beken（BK7258）**. Click **连接设备** (connect device) and select the board’s UART0 download port. If the automatic reset fails to connect, keep the port connected and press reset or cycle the board’s power.
-2. Under **小钛固件** (published firmware), choose **立创实战派开发板 · BK7258** under **开发板** (board), then choose the **固件版本** (version) entry labeled `xiaotai` that matches the release on the downloads page.
-   If you already have the BIN, choose **本地 BIN** (local BIN) and open the [release file](../../downloads.en.md#lckfb-bk7258) named `v<release-version>_lckfb-bk7258_all-app.bin`.
+1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Select **博通集成 Beken（BK7258）**. Click **连接设备** and select the UART0 download port. If reset fails, keep the port connected and press reset or cycle power.
+2. For 2.x, select **小钛固件**, **立创实战派开发板 · BK7258** and the matching `xiaotai` version. For a downloaded [release file](../../downloads.en.md#lckfb-bk7258), use **本地 BIN** and select `v<release-version>_lckfb-bk7258_all-app.bin`.
 3. Confirm the complete image starts at `0x0` and click **开始烧录** (start flashing). Keep the board connected until **烧录过程** (flash log) reports completion.
 4. After reboot, open **串口日志** (serial log) at 115200 baud. Look for board ID `lckfb-bk7258` and compare the reported firmware version with the embedded version in the release notes.
 
@@ -41,7 +43,7 @@ The [BKFIL v4 manual (Chinese)](https://docs.bekencorp.com/arminodoc/bk_app/bkfi
 
 ### BKFIL flashing steps
 
-1. Download the [complete BIN](../../downloads.en.md#lckfb-bk7258).
+1. Choose the candidate or stable full image above. Verify board ID and SHA-256.
 2. Connect as described in the LCKFB tutorial and close serial log terminals. Open BKFIL and use **Select Port** to select this board.
 3. Click **Select BIN**, choose **`v<release-version>_lckfb-bk7258_all-app.bin`**, set **Start Address** to **`0x00000000`**, and check the file row.
 4. Click **Download**, reset or power-cycle as prompted, and wait for writing and verification. Power-cycle afterward.
@@ -75,21 +77,17 @@ Confirm `all-app.bin` was fully flashed and the board rebooted normally before s
 
 ### 1. Configure Wi-Fi
 
-On first flashing, after `ap_cmd wifi-clear`, or if the saved network fails, the display prompts for setup and the board broadcasts an open `XiaoTai-XXXX` hotspot. Connect a phone or computer; “no internet” is expected.
-
-If the setup page does not open, visit `http://192.168.6.1`, select 2.4 GHz Wi-Fi, enter the router password, and submit. If the hotspot returns, check password and coverage. Setup behavior and wording follow [Product requirements 4.11 (Chinese)](../../product/PRODUCT_REQUIREMENTS.md#411-启动无网络与-ap-配网).
+When setup starts because no network is saved or a connection failed, join the `XiaoTai-XXXX` hotspot shown on the screen. “No internet” is expected. Open `http://192.168.6.1`, choose 2.4 GHz Wi-Fi and submit. If the hotspot returns, check the password and signal.
 
 ### 2. Bind the device
 
-When binding is required, the device displays and reads out a 6-digit code. Restore internet access on the phone/computer, sign in to the [XiaoTai device page](https://xiaotai.chat/devices), and enter the code under Add device. Use the refreshed code if it expires.
-
-The “Ready” display and serial `READY` indicate successful binding.
+Reconnect your phone to the internet. Open the [XiaoTai device page](https://xiaotai.chat/devices). Scan the QR code or add the device with all six digits, including leading zeros. Use the new code if it expires. Check that binding succeeds and the device comes online.
 
 ### 3. Try features and recover
 
-Try AI, then browser live view and two-way audio. With WeChat contacts available, try a WeChat call. The device should return to Ready after the session. Development acceptance is described under Testing.
+On the home screen, tap the phone. With no contacts and WeChat enabled, follow the authorization guide. One contact opens details and multiple contacts open the list. Choose a supported call type, then verify the device returns to idle after the call.
 
-To change networks or rebind, open Device settings → Reset device, confirm, and repeat setup and binding. Serial `ap_cmd wifi-clear` clears Wi-Fi; `ap_cmd tirtc-clear` clears local binding credentials. See [ESP32 and BK7258 serial commands](../../development/SERIAL_COMMANDS.en.md) for effects and reboot behavior.
+For connection problems, check [network status](#troubleshooting) and retry setup. Keep the binding intact when diagnosing a weak signal.
 
 ## Specifications
 
@@ -99,8 +97,8 @@ To change networks or rebind, open Device settings → Reset device, confirm, an
 | Chip and platform | BK7258 / BK-AVDK SMP 3.1.1.10 (pinned SDK configuration; validation scope below) |
 | Storage and memory | 8 MiB Flash, 16 MiB PSRAM, 640 KiB SRAM (current partition/memory configuration declarations) |
 | Display and touch | ST7789V2 SPI display, FT6336 touch |
-| Audio | On-chip ADC/DAC, microphone, speaker, amplifier; full-duplex AEC for AI, AGC for current 8 kHz calls |
-| Camera | GC0308 DVP, H.264 target 640×480@20 |
+| Audio | On-chip ADC/DAC, microphone, speaker and amplifier |
+| Camera | Parallel DVP camera. The manifest lists GC0308 and GC2145 |
 | Network | 2.4 GHz Wi-Fi |
 | Features | H5 live view/two-way audio, AI conversation, device calls, WeChat VoIP |
 
@@ -110,28 +108,9 @@ The AP probe cannot currently read Flash JEDEC ID, so 8 MiB Flash is not a runti
 
 ## Audio and video parameters
 
-All audio is mono; uplink packets are 20 ms.
+The 3.0 network default is mono G.711 A-law (PCMA, `alaw`) at 8 kHz. AI sessions use it in both directions by default. Requests specify `g711a` and responses may also say `alaw`. Local 16 kHz sampling does not determine the network rate.
 
-| Scenario | Direction | Codec and sample rate | Packet or video parameters |
-|---|---|---|---|
-| AI conversation | Uplink; downlink | Uplink A-law / 16 kHz; downlink Opus / 16 kHz | 320-byte uplink; downlink packet buffer maximum 512 bytes |
-| H5, device calls, WeChat calls | Bidirectional | A-law / 8 kHz | 160-byte uplink; downlink decoded at actual packet length |
-| H5 live video | Camera → browser | H.264 | Target 640×480 / 20 fps |
-| WeChat video uplink | Camera → phone, stream 1 | H.264 | Target 320×240 / 15 fps |
-
-The GC0308 scales its full 640×480 field of view to 320×240. In 3.0, `boards/lckfb/bk7258/board.json` declares the physical 90° clockwise sensor mounting (`rotation=1`), which HAL propagates uniformly to H5 live view, device calls, and WeChat VoIP; verify WeChat video orientation during on-board regression.
-
-WeChat video calls send the device camera feed after connecting and carry bidirectional audio.
-
-AI hardware sampling and AEC/NS/AGC processing stay at 16 kHz, followed directly by A-law uplink encoding.
-
-The device logs actual frame rate, bitrate, keyframes, and drops; target video settings alone do not establish link quality.
-
-AI acoustic echo cancellation (AEC) processes 20 ms / 320 samples using the actual PCM sent to the digital-to-analog converter (DAC) as playback reference, followed by noise suppression (NS) and automatic gain control (AGC).
-
-H5, device calls, WeChat, and group intercom at 8 kHz process 160 samples per block with AGC only. AEC/NS remain disabled there pending hardware validation.
-
-See the [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md) for stream IDs and AEC boundaries.
+For browser live view, device calls and WeChat, check the negotiated codec, counters and audible output separately. Check the installed GC0308 or GC2145 for the first H.264 frame, rate, drops and orientation. The source manifest declares `rotation=1`. Verify on hardware.
 
 ## Environment and dependencies
 
@@ -191,15 +170,15 @@ xiaotai/
 | Task | Start here | Boundary |
 | --- | --- | --- |
 | Model, build entry, capabilities | [`board.json`](../../../boards/lckfb/bk7258/board.json) | v2 declarative manifest targeting `firmware/beken/app/` |
-| GPIO, power, buttons, touch, display, camera, audio wiring | [`board.json`](../../../boards/lckfb/bk7258/board.json), [`BK7258_SCHEMATIC_REFERENCE.md`](BK7258_SCHEMATIC_REFERENCE.md) | Pins and peripherals are declared in `board.json` |
+| GPIO, power, buttons, touch, display, camera, audio wiring | [`board.json`](../../../boards/lckfb/bk7258/board.json), [Pin reference (Chinese)](BK7258_SCHEMATIC_REFERENCE.md) | Pins and peripherals are declared in `board.json` |
 | AP/CP startup and composition | [`main/main.c`](../../../firmware/beken/app/main/main.c), [`cp/cp_main.c`](../../../firmware/beken/app/cp/cp_main.c), [`ap/CMakeLists.txt`](../../../firmware/beken/app/ap/CMakeLists.txt) | CP starts the platform; AP boots via `xiaotai_app_start()` |
-| H5, AI, device/WeChat calls, and room priority | [`core/desk/`](../../../core/desk/), [`common/framework/`](../../../common/framework/) | 3.0 pure-C orchestration and resource-lease arbitration, chip-agnostic |
-| Contacts, calls, rooms, AI protocols | [`core/protocol/`](../../../core/protocol/), [`core/contacts/`](../../../core/contacts/), [`core/call/`](../../../core/call/), [`core/intercom/`](../../../core/intercom/), [`core/ai_chat/`](../../../core/ai_chat/) | Update shared 3.0 modules and host tests; do not duplicate protocols in chip layers |
+| Calls, rooms and AI | [`core/live/`](../../../core/live/), [`common/framework/`](../../../common/framework/) | Session state machines use framework leases |
+| Cloud assembly, sign-in and binding | [`core/cloud/`](../../../core/cloud/), [`net/api/`](../../../net/api/) | `core/desk` retains examples and supporting logic |
 | Hotspot and `192.168.6.1` page | [`net/beken/`](../../../net/beken/), [`net/web/setup.html`](../../../net/web/setup.html) | Router-client STA, SoftAP provisioning, and shared 3.0 setup page |
 | Binding, discovery, HTTP, MQTT | [`net/discovery/`](../../../net/discovery/), [`net/signaling/`](../../../net/signaling/), [`core/cloud/`](../../../core/cloud/) | Cloud service interfaces and messaging, without media ownership |
 | TiRTC, stream IDs, callbacks, recovery | [`net/rtc/tirtc/`](../../../net/rtc/tirtc/) | Sole repository location allowed to include TiRTC headers; transport only |
 | Microphone, speaker, codecs, AEC | [`hal/beken/`](../../../hal/beken/), [`core/media/`](../../../core/media/) | Shared 3.0 media pipeline; audio and amp pins declared in `board.json` |
-| Camera, H.264, video sending | [`hal/beken/`](../../../hal/beken/), [`CAMERA_HARDWARE_CHECKLIST.md`](CAMERA_HARDWARE_CHECKLIST.md) | DVP/H.264 adapted in the shared BK7258 project |
+| Camera, H.264, video sending | [`hal/beken/`](../../../hal/beken/), [Camera checklist (Chinese)](CAMERA_HARDWARE_CHECKLIST.md) | DVP/H.264 adapted in the shared BK7258 project |
 | Pages, touch areas, button intents | [`app/`](../../../app/), [`hal/drivers/`](../../../hal/drivers/) | Shared ST7789 and FT6336 drivers; business state stays in `core/` |
 | Persistence, console, metrics, probes | [`port/beken/`](../../../port/beken/), [`probe-report.hardware.json`](probe-report.hardware.json) | EasyFlash and bus adapters live in `port/beken/`; hardware evidence stays here |
 | Partitions, build environment, packaging | [`partitions/`](../../../firmware/beken/app/partitions/), [`tools/`](../../../firmware/beken/app/tools/) | Validate AP, CP, complete package, and Flash layout together |
@@ -224,12 +203,14 @@ See [`firmware/beken/app/README.md` (Chinese)](../../../firmware/beken/app/READM
 
 ## Building
 
+Prepare the toolchain, Python environment and SDK using the [shared project guide (Chinese)](../../../firmware/beken/app/README.md). From the repository root, check the target with `--dry-run` before building.
+
 ```bash
-bash platforms/beken/tools/setup_build_env.sh
+python3 tools/build.py --board lckfb-bk7258 --product products/companion/product.json --dry-run
 python3 tools/build.py --board lckfb-bk7258 --product products/companion/product.json
 ```
 
-The complete image is `firmware/beken/app/build/lckfb-bk7258/companion/default/out/all-app.bin`, along with `ap.bin`, `cp.bin`, `ap.elf`, `cp.elf`, and `app_pack.rbl` (`app_pack.rbl` is OTA-only).
+Use `firmware/beken/app/build/lckfb-bk7258/companion/default/out/all-app.bin` and keep `ap.elf` and `cp.elf`. The script copies `ap.bin`, `cp.bin` and `app_pack.rbl` only if generated. None replaces the full image.
 
 Board tables and headers are generated automatically from `board.json` and `product.json` via `tools/generate_3_0_config.py`.
 
@@ -242,24 +223,25 @@ bash tools/check.sh
 python3 tools/build.py --board lckfb-bk7258
 ```
 
-On hardware, cover display, touch, GC0308, 8 kHz A-law calls, AI 16 kHz A-law uplink and Opus downlink, AEC/NS/AGC, H5, AI, and WeChat VoIP. After sessions, confirm `READY`, correct audio counts, recovered task/memory levels, and no reboot.
+Check display, touch, camera, AI, browser intercom and WeChat calls on hardware. Verify 8 kHz mono audio and echo cancellation. After each session check idle state, task and memory recovery, and absence of reboots.
 
 ## Troubleshooting
 
-At 115200 baud in the CP shell:
+On a 3.0 build with the console enabled, send the first line at 115200 baud on the CP port. `ap_cmd` routes to the AP and `xt` forwards to XiaoTai. `ap_cmd xiaotai AT+HELP` is equivalent. Only use queries listed in the reply.
 
 ```text
-ap_cmd status
-ap_cmd call-status
-ap_cmd help
+ap_cmd xt AT+HELP
+ap_cmd xt AT+VERSION
+ap_cmd xt AT+NET
+ap_cmd xt AT+CALL
 ```
 
-`status` shows connectivity, binding, current session, and memory; `call-status` shows call state. See [ESP32 and BK7258 serial commands](../../development/SERIAL_COMMANDS.en.md) for complete commands, parameters, service addresses, and board applicability.
+If you only see CP help, check both prefixes. For missing commands, check the image and build options. The 3.0 aliases omit `ota-check` and `ota-status`. See the [serial guide](../../development/SERIAL_COMMANDS.en.md).
 
 - H5 downlink silence: check stream 14 reception, A-law-to-PCM decoding, DAC writes, and amplifier GPIO.
 - WeChat uplink silence: check platform acceptance for stream 0; persistent `rc=-40006` means uplink is not ready.
 - Video disconnects: record TiRTC buffer use, actual bitrate, keyframes, and drops, not just Wi-Fi RSSI.
-- AI problems or self-interruption: check 320-byte A-law uplink, Opus downlink, AEC reference, `ref-under`, and shutdown order.
+- For AI issues or self-interruption, check the negotiated 8 kHz audio, echo reference and previous session shutdown.
 
 ## Validation status and limitations
 
@@ -269,7 +251,9 @@ TODO: complete per-image acceptance, long-run duration, Flash JEDEC identificati
 
 Do not commit credential-bearing raw logs or dated stability investigations. Record current findings in HIL records tied to firmware SHA-256.
 
-## Serial time-server configuration
+### Serial time-server configuration
+
+The following time-server and OTA instructions apply only to **legacy 2.x builds**. Check their own help first.
 
 `ap_cmd ntp-show` displays the saved primary NTP override (fallback output states that the override may be missing, unreadable, or corrupt).
 Use `ap_cmd ntp-set time.example.com` or `ap_cmd ntp-set 192.168.1.10` to save it;
@@ -287,6 +271,6 @@ clears the override. Confirm synchronization after reboot before testing calls.
 
 Use decimal NTP IPv4 addresses without leading zeroes, such as `10.0.0.1`; `010.0.0.1` is rejected.
 
-## OTA for 2.0.0
+### OTA for 2.0.0
 
 Install the full 2.0.0 image once over USB to initialize the staging partition. Subsequent updates use the board-specific OTA file. Keep the full image for USB recovery if installation fails.

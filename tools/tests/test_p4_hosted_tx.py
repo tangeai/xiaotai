@@ -19,7 +19,7 @@ class HostedTx(unittest.TestCase):
         self.assertEqual(c6["transport"]["bus"], "sdio")
         self.assertEqual(c6["firmware"]["stack"], "esp-hosted")
         self.assertEqual(c6["firmware"]["protocol_version"], "3.0.7")
-        self.assertEqual(c6["firmware"]["app_project"], "eh_cp_wifi_sta")
+        self.assertEqual(c6["firmware"]["app_project"], "xiaotai_c6_cp")
         self.assertEqual(c6["firmware"]["provisioning"], "factory-updater")
         self.assertTrue((ROOT / "hal/drivers/hosted/include/xiaotai/drivers/coprocessor_hosted.h").is_file())
 

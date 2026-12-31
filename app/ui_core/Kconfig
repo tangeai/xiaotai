@@ -2,6 +2,24 @@
 config XIAOTAI_UI_LVGL
     bool
 
+config XIAOTAI_UI_TASK_PRIORITY
+    int "Priority of the UI rendering task"
+    range 1 15
+    default 3
+    help
+        FreeRTOS priority for the UI task (and async flush worker when enabled).
+        The pointer sampler task runs one level higher. Keep both below audio
+        capture and playout tasks.
+
+config XIAOTAI_UI_TASK_CORE
+    int "CPU core affinity for the UI task (-1 for any core)"
+    range -1 1
+    default -1
+    help
+        CPU core index for the UI and pointer sampler tasks, or -1 to allow
+        scheduling on any core. Dual-core targets may pin UI to core 0 to
+        isolate it from core 1 camera capture and software JPEG encoding.
+
 config XIAOTAI_UI_PRESENT_TASK
     bool "Overlap UI rendering with an async display presentation task"
     default n

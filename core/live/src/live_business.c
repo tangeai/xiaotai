@@ -459,6 +459,7 @@ static void owner_drain_queue(void *ctx)
         live_queued_req_t item;
         live_queue_profile_t profile = {0};
         bool has = false;
+        bool stale_start = false;
         live_lock_acquire();
         const bool held = live_ota_held_locked();
 #if XIAOTAI_FEATURE_AI_TALK && CORE_ANY_CALL
@@ -467,6 +468,13 @@ static void owner_drain_queue(void *ctx)
 #endif
         if (g_live.q_count > 0U) {
             item = g_live.queue[g_live.q_head];
+            /* An idle UI start must not outlive an intervening call, even
+             * if the invitation was already cancelled. Starts explicitly
+             * requested during ringing retain their normal arbitration. */
+            const xiaotai_ui_call_t *call = &live_snap_locked()->call;
+            stale_start = !item.external && item.req.action == XIAOTAI_UI_AI_START &&
+                          item.call_state == XIAOTAI_UI_CALL_IDLE &&
+                          (call->state != item.call_state || call->generation != item.call_gen);
             live_take_profile_locked(item.req.action, &profile);
             xiaotai_live_wipe(&g_live.queue[g_live.q_head], sizeof(g_live.queue[g_live.q_head]));
             g_live.q_head = (g_live.q_head + 1U) % LIVE_QUEUE_CAP;
@@ -479,7 +487,7 @@ static void owner_drain_queue(void *ctx)
 #endif
         live_lock_release();
         if (!has) break;
-        if (held) {
+        if (held || stale_start) {
             live_diag_count_stale();
 #if XIAOTAI_FEATURE_AI_TALK && CORE_ANY_CALL
         } else if (dial_ai_gen) {
@@ -558,6 +566,8 @@ static xiaotai_err_t post_impl(const xiaotai_ui_request_t *request, bool externa
             const size_t tail = (g_live.q_head + g_live.q_count) % LIVE_QUEUE_CAP;
             g_live.queue[tail].req = *request;
             g_live.queue[tail].external = external;
+            g_live.queue[tail].call_state = live_snap_locked()->call.state;
+            g_live.queue[tail].call_gen = live_snap_locked()->call.generation;
             live_store_profile_locked(profile);
             ++g_live.q_count;
             const xiaotai_err_t run_err = xiaotai_run(owner_drain_queue, NULL);

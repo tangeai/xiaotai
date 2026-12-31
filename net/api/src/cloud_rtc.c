@@ -301,7 +301,7 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
         e = XIAOTAI_ERR_TIMEOUT;
 #if XIAOTAI_FEATURE_WECHAT
     else if (q->op == REJECT_INVITE) {
-        e = submit_rejection(b, q->rejection, &r->reply);
+        e = r->reply ? XIAOTAI_ERR_BUSY : submit_rejection(b, q->rejection, &r->reply);
         if (e) complete(r, q, e);
         else (void)collect_rejection(r);
         return;
@@ -938,7 +938,7 @@ static void seal(Run *r)
 #if XIAOTAI_FEATURE_WECHAT
     /* A service callback can still be pending. Detach the waiter now,
      * keep only the mailbox until stop/uninit has drained the callback. */
-    if (r->reply) complete(r, &r->control, XIAOTAI_ERR_INVALID_STATE);
+    if (r->reply && !r->reply->detached) complete(r, &r->control, XIAOTAI_ERR_INVALID_STATE);
 #endif
     /* Wait for a worker copying, revoking or collecting a command. No
      * transport operation can still be executing here on this owner. */
