@@ -52,12 +52,21 @@ static void voip_incoming_locked(const xiaotai_cloud_service_voip_signal *sig)
         live_lock_release();
         return;
     }
-    if (sig->attempt || !memcmp(&sig->ref, &g_live.call.last_incoming, sizeof sig->ref) ||
-        !memcmp(&sig->ref, &g_live.call.voip_ref, sizeof sig->ref)) {
+    /* A delayed duplicate can arrive after another invitation has rung.
+     * Cover both cloud slots and one notification still draining locally. */
+    xiaotai_cloud_service_voip_ref *recent = g_live.call.last_incoming;
+    for (size_t i = 0; i < sizeof g_live.call.last_incoming / sizeof *recent; ++i) {
+        if (!memcmp(&sig->ref, &recent[i], sizeof sig->ref)) {
+            live_lock_release();
+            return;
+        }
+    }
+    if (sig->attempt || !memcmp(&sig->ref, &g_live.call.voip_ref, sizeof sig->ref)) {
         live_lock_release();
         return;
     }
-    g_live.call.last_incoming = sig->ref;
+    memmove(recent + 1, recent, sizeof g_live.call.last_incoming - sizeof *recent);
+    recent[0] = sig->ref;
     live_sess_voip_rejection_t invitation = {g_live.cloud_session, g_live.cloud_ops.voip_reject, sig->ref,
                                              XIAOTAI_CLOUD_SERVICE_VOIP_DECLINED};
     if (live_sess_system_busy_locked()) {

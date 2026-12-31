@@ -819,8 +819,56 @@ static void test_reset_ringing_with_ai_before_ready(void)
     assert(wx_reject_count == 1 && !valid_invite && xiaotai_lease_idle());
 }
 
+static void require_invitation(bool ok, const char *condition, int line)
+{
+    if (ok) return;
+    fprintf(stderr, "invitation check failed at %d: %s\n", line, condition);
+    abort();
+}
+#define ASSERT_INVITE(expr) require_invitation((expr), #expr, __LINE__)
+
+static void test_answer_after_decline(void)
+{
+    for (unsigned missed = 0; missed < 2; ++missed) {
+        boot_env(150, 15000);
+        if (missed) {
+            const xiaotai_ui_binding_t bound = {.state = XIAOTAI_UI_BOUND, .generation = 1U};
+            g_cloud.auto_rtc_connect = false;
+            ASSERT_INVITE(!xiaotai_live_set_binding(&bound));
+            settle();
+            ASSERT_INVITE(g_cloud.rtc_start_calls == 1);
+        }
+        install_extensions(&g_cloud);
+        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 31);
+        const uint64_t first = snap_now().call.generation;
+        if (!missed) view_post(XIAOTAI_UI_REJECT, first);
+        ASSERT_INVITE(wait_for_call_state(first, XIAOTAI_UI_CALL_IDLE, 1000).call.state == XIAOTAI_UI_CALL_IDLE);
+        ASSERT_INVITE(wx_reject_count == 1 && !valid_invite);
+        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 32);
+        const uint64_t second = snap_now().call.generation;
+        ASSERT_INVITE(second != first && snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+        /* Redelivery of A after B has replaced the last ringing ticket. */
+        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, 0, 31);
+        wx_event(XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED, 0, 31);
+        ASSERT_INVITE(wx_reject_count == 1 && valid_invite == 32);
+        const unsigned before = wx_accesses;
+        const unsigned starts = g_cloud.rtc_start_calls;
+        ASSERT_INVITE(!missed || (starts == 1 && !g_cloud.rtc_idle_calls));
+        g_cloud.auto_rtc_connect = true;
+        const int64_t start = xiaotai_time_us();
+        view_post(XIAOTAI_UI_ANSWER, second);
+        ASSERT_INVITE(wx_accesses == before + 1 && g_cloud.rtc_start_calls == starts + 1);
+        ASSERT_INVITE(!missed || g_cloud.rtc_idle_calls == 1);
+        feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
+        ASSERT_INVITE(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && xiaotai_time_us() - start < 1000000);
+        xiaotai_live_reset();
+        ASSERT_INVITE(wx_reject_count == 1);
+    }
+}
+
 static void test_offline_reject(void)
 {
+    test_answer_after_decline();
     for (unsigned timeout = 0; timeout < 2; ++timeout) {
         boot_env(150, 500);
         install_extensions(&g_cloud);
@@ -856,7 +904,7 @@ static void test_offline_reject(void)
     const unsigned before = notice_creates;
     const int64_t start = xiaotai_time_us();
     xiaotai_live_reset();
-    assert(notice_creates == before + 1U && xiaotai_time_us() - start >= 30000);
+    ASSERT_INVITE(notice_creates == before + 1U && xiaotai_time_us() - start >= 100000);
     live_lock_acquire();
     assert(!g_live.call.notice_running[LIVE_NOTICE_REJECT]);
     live_lock_release();

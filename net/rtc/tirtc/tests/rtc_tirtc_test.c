@@ -2168,7 +2168,23 @@ static void service_requests(void)
         CHECK(r.calls == 1 && r.detail == codes[i] && !strcmp(r.body, "answer"));
         CHECK(r.result == (codes[i] ? XIAOTAI_ERR_INVALID_RESPONSE : XIAOTAI_OK));
     }
-    fake_tirtc.inline_body = NULL;
+    /* The device notification can succeed without any SDK callback. No
+     * poll or clock advance should be needed, even beyond the slot count. */
+    fake_tirtc.request_result = 0;
+    for (unsigned i = 0; i < 13; ++i) {
+        fake_tirtc.inline_body = i == 1 ? "" : NULL;
+        fake_tirtc.inline_null = i == 2;
+        r = (Reply){0};
+        CHECK(!request(b.self, "/v1/wxvoip/reject", "{}", NULL, receive_reply, &r, &detail));
+        CHECK(fake_tirtc.device_auth && !fake_tirtc.get && !detail);
+        CHECK(r.calls == 1 && !r.result && !r.detail && !*r.body);
+        fake_tirtc.reply("late", fake_tirtc.reply_ctx);
+        CHECK(r.calls == 1);
+    }
+    fake_tirtc.request_result = TIRTC_E_HTTP_TIMEOUT;
+    r = (Reply){0};
+    CHECK(request(b.self, "/v1/wxvoip/reject", "{}", NULL, receive_reply, &r, &detail) == XIAOTAI_ERR_TIMEOUT);
+    CHECK(detail == TIRTC_E_HTTP_TIMEOUT && !r.calls);
     fake_tirtc.request_result = 0;
     r = (Reply){0};
     CHECK(!request(b.self, "/g", NULL, "client", receive_reply, &r, &detail));
@@ -2176,6 +2192,11 @@ static void service_requests(void)
     fake_tirtc.reply("", fake_tirtc.reply_ctx);
     fake_tirtc.reply("duplicate", fake_tirtc.reply_ctx);
     CHECK(r.calls == 1 && !r.result && !r.detail && !*r.body);
+
+    r = (Reply){0};
+    CHECK(!request(b.self, "/async", "{}", NULL, receive_reply, &r, &detail) && !r.calls);
+    fake_tirtc.reply("accepted", fake_tirtc.reply_ctx);
+    CHECK(r.calls == 1 && !r.result && !r.detail && !strcmp(r.body, "accepted"));
 
     r = (Reply){0};
     CHECK(!request(b.self, "/silent", NULL, NULL, receive_reply, &r, &detail));
