@@ -13,5 +13,8 @@
 | `host/` | POSIX 主机实现 |
 | `win32/` | Windows 最小差额 |
 | `esp-idf/` | ESP-IDF 实现 |
+| [beken/](beken/README.md) | BK7258 共享工程的 AP/CP 移植与主机模拟测试 |
+| [linux/](linux/README.md) | 嵌入式 Linux 系统实现，桌面模拟仍使用 `host/` |
+| [byle/](byle/README.md) | 百里 JL701N / BR28 工具链、头文件和补丁验证，尚未注册板卡 |
 | `contract.json` | 移植契约 |
 | `tests/` | 不依赖原厂 SDK 的端口测试 |

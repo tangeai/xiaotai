@@ -39,7 +39,9 @@ bash tools/check.sh
 3. 在 `tools/check.sh` 注册新增测试，运行完整检查。
 4. 涉及固件时执行目标板原生构建；涉及硬件或产品行为时完成相应实板验收。
 
-公共产品逻辑优先测试 `product/include/` 接口，在 `product/tests/` 保存用例。
+3.0 优先通过受影响模块的公开接口测试，用例放在对应模块的 `tests/`。[实时业务测试清单](../core/live/tests/CMakeLists.txt)中，`live_room_sm` 覆盖房间状态转换，`desk_local_inputs` 覆盖本地输入，后者仅在 Linux 非交叉编译时注册。运行 `python3 tools/run_3_0_host_tests.py` 执行整套主机测试。
+
+原产品工程的公共逻辑仍通过 `product/include/` 接口测试，用例保存在 `product/tests/`。
 平台内部测试可补足驱动、并发、回调与条件编译，但不能替代产品接口测试。
 文档整理或保持行为的机械重构无需新增只复述实现的测试，应说明现有测试如何覆盖改动。
 

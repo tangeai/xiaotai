@@ -61,7 +61,7 @@ int64_t __wrap_xiaotai_time_us(void)
 bool __real_xiaotai_signal_take(xiaotai_signal_t *, uint32_t);
 bool __wrap_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
 {
-    if (mic_time && ms == 1) {
+    if (mic_time && ms == 2) {
         atomic_fetch_add(&pauses, 1);
         if (atomic_exchange(&probe_wait, false)) {
             /* Stretch the timeout so only a controller wake can succeed. */
@@ -299,7 +299,7 @@ static void interrupt_backlog(xiaotai_media_config_t cfg, const char *mode)
     if (park) assert(!xiaotai_media_set_inputs(1, true, XIAOTAI_MEDIA_CAMERA_OFF));
     atomic_store(&probe_wait, true);
     assert(!xiaotai_media_start(1));
-    for (unsigned i = 0; i < 5; ++i) {
+    for (unsigned i = 0; i < 3; ++i) {
         assert(xiaotai_signal_take(&waiting, 1000));
         xiaotai_signal_give(&permit);
     }
@@ -322,8 +322,8 @@ static void exercise_filter(xiaotai_media_config_t cfg)
     open_error = XIAOTAI_OK;
     assert(!xiaotai_media_start(1));
     stream(1, 19);
-    /* Two paced reads, with runs of seven and ten immediate reads. */
-    assert(atomic_load(&pauses) == 3);
+    /* Two paced reads, with runs of seven and ten immediate reads (yield every 2). */
+    assert(atomic_load(&pauses) == 8);
     assert(!xiaotai_media_set_capture(1, false));
     assert(xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, check) == XIAOTAI_FRAME_INACTIVE);
     open_error = XIAOTAI_ERR_NO_MEM;
@@ -493,7 +493,7 @@ static void privacy_filter(xiaotai_media_config_t cfg)
 
 static xiaotai_frame_result_t save_packet(uint64_t g, const xiaotai_media_frame_t *f)
 {
-    assert(g == 1 && f->size == sizeof encoded);
+    assert((g == 1 || g == 2) && f->size == sizeof encoded);
     received_stamp = f->timestamp_ms;
     memcpy(encoded, f->data, sizeof encoded);
     return XIAOTAI_FRAME_OK;
@@ -540,6 +540,43 @@ static void capture_toggle(void)
         assert(n == sizeof encoded && !memcmp(reference, encoded, n));
     }
     assert(!xiaotai_media_stop(1, 0) && !speaker_open && opens == closes && !live);
+}
+
+static void ptt_toggle(void)
+{
+    const xiaotai_media_config_t cfg = {.capture = true, .playback = true, .decode_audio = true};
+    assert(!xiaotai_media_prepare_profile(2, &cfg, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE));
+    assert(!xiaotai_media_start(2) && xiaotai_signal_take(&waiting, 3000));
+    const unsigned changes = speaker_changes;
+    read_marker(-24000);
+    for (unsigned press = 0; press < 2; ++press) {
+        /* The first press crosses the second cold read. The next is warm.
+         * Leave a partial filter block and a queued packet across release. */
+        release_read = true;
+        assert(!xiaotai_media_set_capture(2, true));
+        assert(!release_read && xiaotai_signal_take(&waiting, 3000));
+        const unsigned settle = press ? 0 : 3;
+        for (unsigned i = 0; i < settle + 4; ++i) {
+            read_marker(i < settle ? -24000 : (int16_t)marker(press + 1));
+            if (i == settle + 3) break;
+            int result = xiaotai_media_take(2, XIAOTAI_FRAME_AUDIO, save_packet);
+            if (i < settle + 2) assert(result == XIAOTAI_FRAME_AGAIN);
+            else {
+                assert(!result);
+                for (unsigned j = 0; j < sizeof encoded; ++j)
+                    assert(encoded[j] == xiaotai_media_alaw_encode_sample(marker(press + 1)));
+            }
+        }
+        assert(speaker_open && speaker_changes == changes);
+        assert(!xiaotai_media_set_capture(2, false));
+        read_marker(-24000);
+        assert(xiaotai_media_take(2, XIAOTAI_FRAME_AUDIO, save_packet) == XIAOTAI_FRAME_INACTIVE);
+    }
+    release_read = fail_reader = true;
+    assert(xiaotai_media_set_capture(2, true) == XIAOTAI_MEDIA_NO_MEMORY);
+    assert(!live && opens == closes && speaker_open && speaker_changes == changes);
+    fail_reader = false;
+    assert(!xiaotai_media_stop(2, 0) && !speaker_open);
 }
 
 static void resume_case(const char *mode)
@@ -714,6 +751,7 @@ int main(int argc, char **argv)
         sweep();
     } else if (onset && !strcmp(argv[1], "capture")) {
         capture_toggle();
+        ptt_toggle();
     } else if (onset) {
         resume_case(argv[1]);
     } else if (argc == 2 && (!strcmp(argv[1], "park") || !strcmp(argv[1], "stop") || !strcmp(argv[1], "epoch"))) {

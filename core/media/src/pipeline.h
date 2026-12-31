@@ -16,6 +16,12 @@ enum { PACKET_CLOCK_WORDS = 0 };
 #endif
 
 enum { PLAY_DEPTH = 8, PRIME_BYTES = XIAOTAI_PCMA_RATE_HZ * 320 / 1000, PACKET_END = 256 };
+enum {
+    BURST_PRIME_BYTES = XIAOTAI_PCMA_RATE_HZ * 60 / 1000,     /* 480 B = 60 ms (3 x 20 ms) */
+    BURST_PRIME_TIMEOUT_US = 60000,                           /* 60 ms max startup wait */
+    BURST_FADE_SAMPLES = XIAOTAI_MEDIA_BOARD_RATE * 5 / 1000, /* 80 samples = 5 ms @ 16 kHz */
+    BURST_IDLE_GRACE_US = 20000,                              /* 20 ms grace past DMA tail before idle reset */
+};
 
 /* Burst playback queue, in PCMA bytes; each takes a 16-bit slot. Without
  * external RAM 20 s (320000 bytes in one block) can never be allocated.
@@ -90,6 +96,14 @@ typedef struct {
     size_t (*read)(const RecSpeechAudio *, size_t, int16_t *, size_t);
 } media_mix_t;
 
+/* One press, scoped to the session. Absolute media-clock timestamps in us.
+ * Zero means the stage was never reached before release. */
+typedef struct {
+    int64_t request, gate, sample, pcma;
+    uint64_t overrun_base, replaced, pinned;
+    unsigned attempt;
+} media_ptt_t;
+
 typedef struct {
     const media_decoder_ops_t *decoder;
     uint64_t generation;
@@ -109,6 +123,10 @@ typedef struct {
     struct media_aec *aec;
     unsigned slot, reference, epoch;
     uint8_t capture_limit;
+#if !defined(XIAOTAI_MEDIA_STREAM_IO) || !XIAOTAI_MEDIA_STREAM_IO
+    bool shared_ptt;
+    media_ptt_t ptt;
+#endif
     unsigned settle_remaining; /* successful reads left on this device clock */
     bool park_input, launching, resuming, capturing, sampling_overruns, park_output, writing;
     int16_t *input, *output;

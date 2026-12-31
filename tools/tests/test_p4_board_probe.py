@@ -62,6 +62,8 @@ int main(void) {
             code = (out / "xiaotai_board_gen.c").read_text(encoding="ascii")
             self.assertIn('.model = "waveshare-esp32p4-touch-lcd-43c-v10"', code)
             self.assertIn('.profile_chip = "ESP32-P4"', code)
+            self.assertRegex(code, r"xiaotai_camera_csi_config_t camera = \{[^}]*\.rotation = 1,")
+            self.assertRegex(code, r"xiaotai_display_st7701_config_t display = \{[^}]*\.rotation = 90,")
             self.assertIn("xiaotai_i2c_bus_probe(s_i2c, (uint8_t)a)", code)
 
 

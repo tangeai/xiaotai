@@ -24,6 +24,7 @@ typedef struct {
     char service[64];
     int request_result;
     const char *inline_body;
+    int inline_null; /* Distinguish cb(NULL) from no callback. */
     void (*reply)(const char *, void *);
     void *reply_ctx;
     int get, device_auth;

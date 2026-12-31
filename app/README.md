@@ -8,5 +8,10 @@
 
 | 路径 | 内容 |
 |---|---|
+| `ui_core/` | 共享界面渲染基础 |
+| `companion_ui/` | 小钛共享页面与终端适配。[联系人页](companion_ui/src/companion_contacts.c)通过[界面契约](../common/framework/include/xiaotai/ui_contract.h)读取快照、提交动作 |
+| `ui_themes/` | 主题、显示组件和字体等资源 |
+| `lua_ui/` | Lua 界面运行环境 |
+| `headless_key/` | 无屏设备的单键手势识别与动作映射 |
 | `desk_console/` | 桌面样例的文本前端与开机自测；`assembly/desk_app.c` 是 Linux 与 Windows 样例共用的命令行应用 |
 | `status_panel/` | 桌面样例实时状态的屏上文字条 |

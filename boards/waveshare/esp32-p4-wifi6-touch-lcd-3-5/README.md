@@ -16,7 +16,7 @@
 | 串口 | UART0 经板上 USB 转串口芯片（CH343）引出，115200 |
 | 级别 | T3：彩屏 + 音频 + H.264 摄像头 |
 
-分区：沿用板上已有布局（`nvs` 0x9000、`phy_init` 0xF000、唯一的 `factory` 应用槽 0x10000）。烧录只写应用槽，`nvs` 里的设置、Wi-Fi 和绑定不动（`tools/firmware/app_only_flash.py --protect-below 0x10000` 给出命令）。
+[rc.4 整片包](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4)从 `0x0` 写入，会覆盖 NVS（非易失存储）。先备份，写完重新配网和绑定。开发时若需保留配置，先读回分区表，确认 `nvs` 在 `0x9000`、`phy_init` 在 `0xf000`、唯一的 `factory` 在 `0x10000`，再按板卡指南仅写应用。
 
 通用入口（激活 ESP-IDF 6.1 环境后在仓库根目录执行；可用 `--tirtc-dir` 指定本地 SDK，优先于环境变量 `XIAOTAI_TIRTC_DIR`）：
 

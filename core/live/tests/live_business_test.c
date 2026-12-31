@@ -4087,7 +4087,10 @@ int main(int argc, char **argv)
     if (!strcmp(only, "ai_ring")) test_policy_ai_ring();
     if (!strcmp(only, "policy_calls")) test_policy_calls();
     if (!strcmp(only, "policy_video")) test_policy_video();
-    if (!strcmp(only, "policy_room")) test_policy_room(RESUME_READY);
+    if (!strcmp(only, "policy_room")) {
+        test_room_call_policy();
+        test_policy_room(RESUME_READY);
+    }
     if (!strcmp(only, "resume_abort")) {
         test_policy_room(RESUME_UNBOUND);
         test_policy_room(RESUME_NO_CONNECT);
@@ -4183,6 +4186,8 @@ int main(int argc, char **argv)
         test_fast_video_answer(AI_QUEUED, FAILED_DIAL);
         test_failed_handoff_signal(XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED);
         test_failed_handoff_signal(XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL);
+        test_idle_start_crosses_invitation(false);
+        test_idle_start_crosses_invitation(true);
         test_answer_first_stop();
         test_device_terminals();
         test_early_device_terminal();

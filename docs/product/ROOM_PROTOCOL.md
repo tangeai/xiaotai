@@ -171,7 +171,7 @@ user-server/static/js/rooms.js
 
 - 无房间：显示“新建房间”和“加入房间”。
 - 等待设备：显示房间号和“等待上线”。
-- 设备忙：显示“设备忙，请稍后打开房间页或通过物理按键入房”（官方参考产品「小钛」的物理按键入房手势见[小钛交互规约](../../products/companion/INTERACTION_SPEC.md#32-默认按键映射表)：待机 `main` 双击或独立 `ptt` 短按，触摸叠加物理按键时页外一致生效）。
+- 设备忙：显示“设备忙，请稍后打开房间页或通过产品配置的本地入房入口重新连接”（物理按键是否映射入房由各产品 `product.json` 决定，非协议默认手势，详见[交互规范](PRODUCT_INTERACTION_PROFILES.md#64-房间分配刷新)与[小钛交互规约](../../products/companion/INTERACTION_SPEC.md#32-默认按键映射表)）。
 - 正在连接：显示连接进度。
 - 已加入：显示房间号、密码状态、在线人数和“退出房间”。
 - 房间关闭：显示已解散并回到新建/加入入口。
@@ -326,7 +326,7 @@ Topic：`device/sn_{device_id}/notify`，QoS 1。
 }
 ```
 
-设备不通过启动、MQTT 重连、Token 刷新、音频焦点释放或周期定时器兜底查询 assignment。查询入口限于：收到 `room_assignment_changed`；`touch-full` 用户打开“多人对讲”页；任意具备已声明物理按键的设备（含叠加按键的触摸设备页外操作及 `display-key` / `headless-key` 形态）在未连接时通过待机 `main` 双击或独立 `ptt` 短按触发入房。离线期间错过通知由下一次用户显式入口恢复，不要求平台在订阅后重投状态。已连接房间后的 presence 租约心跳继续按 `heartbeat_seconds` 执行。
+设备不通过启动、MQTT 重连、Token 刷新、音频焦点释放或周期定时器兜底查询 assignment。查询入口仅限于三类显式事件：收到 `room_assignment_changed`；`touch-full` 用户打开「多人对讲」页；以及在产品 `product.json` 显式配置了物理入房按键映射且硬件声明对应按键时，未连接状态下触发该已映射入房按键（协议层不预设具体按键手势）。离线期间错过通知由下一次显式入口恢复，不要求平台在订阅后重投状态。已连接房间后的 presence 租约心跳继续按 `heartbeat_seconds` 执行。
 
 ## 9. Room 信令
 
@@ -360,11 +360,10 @@ IDLE
   → IDLE
 ```
 
-房间分配与媒体连接分别管理。其他业务结束不能触发 assignment 查询。
-`touch-full` 接听一对一来电后结束本地房间媒体，通话结束回首页，不在后台恢复；
-用户再次打开多人对讲页时才刷新并连接。任意具备已声明物理按键的设备（含叠加按键的
-触摸设备页外操作及 `display-key` / `headless-key` 形态）在未连接时，均按[交互规范](PRODUCT_INTERACTION_PROFILES.md#64-房间分配刷新)
-通过待机 `main` 双击或独立 `ptt` 短按触发一次显式分配刷新并入房（触摸叠加物理按键在页外一致生效）。Web 取消分配后不得恢复原房间。
+房间分配与媒体连接分别管理，其他业务结束不能触发 assignment 查询。
+`touch-full` 接听一对一来电后结束本地房间媒体，通话结束回首页，按产品策略 `resume_room_after_call`（框架默认 `false`）不在后台自动恢复；用户再次打开多人对讲页时才刷新并连接。
+
+若产品在 `product.json` 中显式配置了物理按键入房映射且硬件声明了对应按键，则在未连接时通过该已映射入口按[交互规范](PRODUCT_INTERACTION_PROFILES.md#64-房间分配刷新)触发一次分配刷新并入房。协议不硬编码默认物理手势，未映射物理入房键的产品（如小钛与无屏语音伴侣默认清单）通过触摸页、Web 端或协议对齐后的语音入房进入；Web 取消分配后不得恢复原房间。
 
 每次连接生成新的 `session_id` 和 `SessionArbiter generation`。SDK 回调、HTTP 结果、MQTT 和定时器事件都必须核对当前代次，避免旧连接关闭新房间。
 
@@ -451,7 +450,7 @@ Schema 改动同时进入有序迁移和 `thing-connect/scripts/schema.sql`。�
 - 在线设备收到通知、ACK 并同步期望状态。
 - 离线设备上线后自动执行新建/加入/退出结果。
 - 重复和乱序通知不产生双连接。
-- AI/CALL/VOIP 暂停房间后能够恢复。
+- AI/CALL/VOIP 中断房间媒体时保留平台分配；通话结束后是否自动恢复房间服从产品策略 `resume_room_after_call`（框架默认 `false`，不自动恢复）。
 - Web 已退出时业务结束后不会错误恢复旧房间。
 - 多设备同时 PTT 均可上行。
 - 旧 TiRTC 回调不能终止新 generation。

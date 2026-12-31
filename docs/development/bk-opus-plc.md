@@ -2,11 +2,15 @@
 
 [中文](bk-opus-plc.md) · [English](bk-opus-plc.en.md)
 
+本例适用于原 BK7258 工程，要求 AP 核播放线程编入 libopus，发送端下发 16 kHz 单声道 Opus，每包 20 ms。
+
+3.0 [AI 会话](../../core/live/src/ai_session.c)默认使用 8 kHz G.711 A-law。双向 16 kHz Opus 要求[同时启用](../../core/live/include/xiaotai/live_provider.h) `XIAOTAI_LIVE_PACKET_AUDIO=1` 和 `XIAOTAI_LIVE_LOCAL_UI=1`。当前仅 [Linux 共享固件工程](../../firmware/linux/app/CMakeLists.txt)启用这两个选项。还需单独核对目标工程的解码器与补偿能力。
+
 AI 回复播放时偶尔缺一小段声音。开发时先确认哪里丢了音频，再用同一段语音在电脑上比较，最后上板听测。本例针对 TiRTC 送到 BK7258 的 16 kHz 单声道 Opus 语音，每包 20 ms。以下命令从包含本实现的仓库根目录运行。
 
 ## 1. 找到缺口和解码器
 
-从 [TiRTC 传输适配](../../net/rtc/tirtc/src/rtc_tirtc.c)的音频接收回调跟到[音频管线](../../core/media/src/audio.c)的播放路径。对照同一流的媒体时间戳、到包时间和队列溢出计数。两个包隔了 60 ms 才到，但媒体时间戳只前进了 20 ms，说明这两个时间戳之间没有缺帧；此时补帧会拉长语音。
+原工程从接收回调跟到 AP 播放线程。对照 3.0 时查 [TiRTC 传输适配](../../net/rtc/tirtc/src/rtc_tirtc.c)和[媒体管线](../../core/media/src/pipeline.c)。对照同一流的媒体时间戳、到包时间和队列溢出计数。两个包隔了 60 ms 才到，但媒体时间戳只前进了 20 ms，说明这两个时间戳之间没有缺帧；此时补帧会拉长语音。
 
 播放线程在 AP 核上调用 SDK 的 libopus 软件解码器。丢包隐藏（PLC）可用同一解码器的公开接口实现。带内前向纠错（FEC）允许后一个包携带前一帧的冗余信息，能否利用它取决于发送端。核对这两种调用后再设计模块。[Opus 解码接口](https://opus-codec.org/docs/opus_api-1.3.1/group__opus__decoder.html) · [RFC 7587 §3.3](https://www.rfc-editor.org/rfc/rfc7587.html#section-3.3)
 
@@ -19,13 +23,15 @@ sudo apt-get install build-essential libopus-dev python3
 python3 tools/tests/test_media_queue_policy.py
 ```
 
-主机回放把同一组音频包分别送入无丢包参考、直接跳过丢包的基线和启用补偿的解码器。在媒体时间线上对齐三者，每 5 ms 比较均方根响度。输出中的 `dropped` 是丢包数，`filled` 是补回帧数，`MAE` 是响度包络的平均绝对误差，越低越接近参考。
+上述测试检查恢复策略和发送停顿。以下数据来自原工程单独的解码实验。
+
+该实验把同一组音频包分别送入无丢包参考、直接跳过丢包的基线和启用补偿的解码器。在媒体时间线上对齐三者，每 5 ms 比较均方根响度。输出中的 `dropped` 是丢包数，`filled` 是补回帧数，`MAE` 是响度包络的平均绝对误差，越低越接近参考。
 
 例如，女声随机丢 18/60 包，补回 10 帧，误差从 662.6 降到 471.3。验收时看男女声在随机、成簇两种 30% 丢包模型下的四组结果，并检查无丢包段逐样本一致、已补位置的迟到包不会重复播放。测试以 `OK` 结束。随 libopus 版本，具体误差可能变化。短提示音上的响度误差不能衡量整句可懂度。
 
 ## 3. 接入播放线程，限制每包开销
 
-1. 入队时随包保存流 ID、轮次、媒体时间戳、接收时间和样本数。在播放线程出队后、写扬声器前调用丢包补偿模块（可结合 [公共音频恢复头](../../platforms/common/include/xiaotai_audio_recovery.h) 与 `core/media/src/audio.c` 播放路径实现）。解码器和补偿状态由同一个播放线程持有。
+1. 入队时随包保存流 ID、轮次、媒体时间戳、接收时间和样本数。在播放线程出队后、写扬声器前调用丢包补偿模块（可结合 [公共音频恢复头](../../platforms/common/include/xiaotai_audio_recovery.h)设计恢复策略）。解码器和补偿状态由同一个播放线程持有。
 2. 同流同轮先观察到两个连续的 20 ms 时间戳间隔。此后时间戳跳 40 ms 表示中间可能缺一帧，跳 60 ms 表示可能缺两帧。接收间隔超过 120 ms、切流、换轮次或静音抑制短包会打断判定。空队列时等待下一包。
 3. 缺一帧时，用下一真包调用 `opus_decode`，令 `frame_size=320`、`decode_fec=1`。包中没有冗余时，库执行 PLC。缺两帧时，先用空包（数据指针为 NULL、长度为 0）补最早的 320 个样本，再处理最近的缺帧。最后以 `decode_fec=0` 正常解码同一真包。按时间顺序写出音频。
 4. 16 kHz 下每帧 320 个样本，两帧补偿加当前帧刚好占满已有的 960 样本缓冲。正常包只解一次。沿用现有的扬声器和回声消除参考路径，避免额外线程及逐包内存分配。
@@ -39,6 +45,8 @@ python3 tools/tests/test_media_queue_policy.py
 ```bash
 python3 tools/build.py --board mgkfb-bk7258
 ```
+
+该命令构建共享工程。以下计数与结果只适用于已启用补偿的原工程播放线程。
 
 用同一句 AI 回复分别跑无丢包和受控丢包。记录发送端丢弃的位置、设备播放阶段日志中的 `plc-ms`、队列溢出和解码耗时，录下扬声器输出。选定稳定语段，单独丢一帧或相邻两帧；下一包满足补偿条件且成功写出时，`plc-ms` 应分别增加 20 或 40。这个计数合并 FEC 和 PLC 时长。听句中是否断音、切轮时是否重复，同时测峰值 CPU 占用和播放线程栈余量。与相同条件下关闭补偿的基线比较。
 

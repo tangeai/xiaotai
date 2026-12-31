@@ -8,37 +8,16 @@ Tap the face to talk to the AI assistant. Use Contacts to call another device or
 
 <img src="../../../docs/images/boards/luckfox-pico-ultra-w.webp" alt="Luckfox Pico Ultra W connected to the MIS5001 camera, antenna and square touchscreen showing the home screen" width="300">
 
-The board ID is [`luckfox-pico-ultra-w`](../../../boards/luckfox/pico-ultra-w/board.json) and the product is [`companion`](../../../products/companion/product.json). The 3.0 port is under development. Review the [hardware checks](#verification-and-known-limitations) before deployment.
-
-## Build the USB kit
-
-[Prepare the Luckfox SDK](#prepare-the-luckfox-sdk) once on Linux. If you have a matching build at `~/luckfox-pico`, use it directly. For a different location, set `export SDK_ROOT=/path/to/sdk`. The first build needs internet access.
-
-Run the following command from the repository root. The lcd480 theme uses the [built-in LCD fonts](../../../app/ui_themes/lcd_kit/assets).
-
-```bash
-python3 tools/build_rv1106.py
-```
-
-Xiaotai uses the board’s system trust store. [Check the system CA file before installation](../../../boards/luckfox/pico-ultra-w/flash.en.md). The stock 250607 image may require separate provisioning.
-
-Transfer **`port/linux/rv1106/dist/xiaotai-ultra-w.zip`** to Windows. Check its SHA-256 against the build output and extract it.
-
-A successful build replaces the previous local ZIP. A failed build leaves the old file in place.
-
-The [builder](../../../tools/build_rv1106.py) checks the Luckfox SDK, fetches the [registered TiRTC package](../../../net/rtc/sources.json), compiles the dependencies and application, and verifies the local kit. Set `TIRTC` to reuse a matching extracted SDK. Downloaded sources are cached under `build/rv1106-deps/`.
-
-- The default includes Voice R2 wake detection and RGA scaling. Enable wake detection in Settings after binding.
-- To build the fall detection interface, set `RKNN_INCLUDE` to the authorized directory containing `rknn_api.h`. The device also needs the [matching runtime and model](#build).
-- Use `python3 tools/build_rv1106.py --basic` for touchscreen AI chat, calls and live view without voice wake, RGA or RKNN.
+The board ID is [`luckfox-pico-ultra-w`](../../../boards/luckfox/pico-ultra-w/board.json) with the [`companion`](../../../products/companion/product.json) product. Use Ultra W eMMC, stock Buildroot 250607, 720×720 touch and MIS5001. Back up first. Flashing a system image erases data.
 
 ## Install the application
 
-- **New board**. [Build the USB kit](#build-the-usb-kit), then [flash the 250607 system, enable touch and install Xiaotai](../../../boards/luckfox/pico-ultra-w/flash.en.md) on Windows. Skip the update commands below.
-- **Custom full image**. [Build the app](#build), then [create a full image](#create-the-full-image) to include Xiaotai in `update.img`. Flashing erases user data.
-- **Compatible Buildroot already installed**. [Build](#build) a complete `<label>.tar` with `--package`. This preserves the existing partitions, kernel, drivers and image settings. The `app.tar` inside the USB kit relies on libraries from a clean 250607 image and cannot be used as a standalone update.
+- **First installation**. Get `v3.0.0-rc.4_luckfox-pico-ultra-w_usb.zip` from [rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) or [build a local ZIP](#build-the-usb-kit). Verify the public ZIP against the release SHA-256 and stop on mismatch. This kit has no system image or flash offset.
+- **Windows**. See the [guide](../../../boards/luckfox/pico-ultra-w/flash.en.md). Extract the kit and run `.\install.cmd check` online. Wait for `Package verified.` Prepare the stock OS and touch, verify ADB and the system CA bundle, then run the installer. After `Success`, restart and verify the version.
+- **Custom full image**. [Build the app](#build), then [create a full image](#create-the-full-image) to include XiaoTai in `update.img`. Flashing erases user data.
+- **Updating XiaoTai**. From the target version’s source, [build](#build) a complete `<label>.tar` with `--package`. This preserves the existing partitions, kernel, drivers and image settings. The `app.tar` inside the USB kit relies on libraries from a clean 250607 image and cannot be used as a standalone update.
 
-Back up the previous application, init script, DHCP hook and private state with their original permissions. Verify the SHA-256 of the archive on the development host. Transfer the plain tar file to a protected board directory.
+Before upgrading, record `readlink /userdata/luckfox-tirtc/current` and save the application, startup script, DHCP hook and private state with permissions intact. Verify SHA-256 and transfer the uncompressed `.tar` to a protected board directory.
 
 In a root shell, using the actual package label, run the following commands.
 
@@ -59,6 +38,8 @@ sh "$work/$label/scripts/install-on-board.sh" "$work/$label"
 
 The installer preserves the previous link and checks the new application before switching. It restarts a running service and attempts rollback on local readiness failure. If previously stopped, start it explicitly with `/etc/init.d/S95luckfox-tirtc start`.
 
+For manual rollback, stop the service and verify `previous` refers to a known good local release. Restore the matching application link, init script and DHCP hook before starting again. Preserve identity and network state.
+
 ## First use
 
 Check `/etc/init.d/S95luckfox-tirtc status`, join Wi-Fi and wait for a valid clock. Existing devices reuse their saved identity.
@@ -73,14 +54,16 @@ On a trusted local console, use `tirtcctl binding` to read the pending code. Onc
 
 Both identity fields must match the durable readback before a receipt is submitted. If delivery is uncertain, the worker retries the receipt once.
 
-Tap the face to start a conversation. The green phone is a WeChat shortcut. Open contacts in the menu to choose a specific recipient.
+Tap the face to start AI and tap again to interrupt a reply. The green phone opens authorization guidance with no contacts and WeChat enabled, contact details with one entry, or the list with several. Select a contact and an available audio or video action.
 
 Group intercom uses a six-digit room code. Leave the password blank for an open room or enter all four digits for a protected room. Closing the page suspends the audio session and keeps the membership. Command admission is asynchronous. Query status again for the result.
 
-## Calls and monitoring
+Room assignment is requested when entering the room screen, refreshing it explicitly or receiving an assignment change over MQTT. Startup, reconnect and a failed query do not trigger background polling. Reopen the screen to retry. A connected room renews its presence independently.
+
+### Calls and monitoring
 
 - Swipe left on the face page for the clock and right to return. If the display works but touch does not respond, check for Goodix under /proc/bus/input/devices and compare the gt911 counters in /proc/interrupts while touching the panel. Disconnect power before reseating the ribbon.
-- The shortcut selects the first authorized WeChat entry in list order, preferring video when supported. Voice-initiated dialing requires a unique, currently authorized match. Enable camera upload explicitly during an AI session. Ending the session resets the switch.
+- This board has no physical shortcut. On boards with that key, the default favors an audio call to the first WeChat contact. AI dialing requires a unique authorized match. Enable the camera manually during an AI session. Ending it resets the switch.
 - A bound viewer can request the live stream. Web audio output and microphone permissions are separate. An incoming call overlays the stream until the user answers. A viewer request during a call is rejected.
 - Sound monitoring can submit sound events for cloud analysis. Enable it explicitly and return to the page to turn it off. Wake detection has a separate setting.
 - Video analysis runs locally. Flame screening is available in the base profile. Fall detection needs the matching person model. Leave automatic calling off for local tests. Enabling it for an authorized contact can start a real WeChat video call. Both missed events and false positives are possible.
@@ -97,12 +80,16 @@ On a trusted console, run `/userdata/luckfox-tirtc/current/bin/tirtcctl --help`.
 ## Hardware and media
 
 - ARMv7 Cortex-A7, Linux 5.10.160, uClibc 1.0.31 hard-float. The original probe detected about 7.28 GiB of eMMC. DDR capacity is unverified.
-- The microphone records mono PCM at 16 kHz. Speaker output is stereo at 16 kHz. Calls use 8 kHz PCMA and AI sessions use 16 kHz Opus. Uplink uses H.264 at 15 fps. The normal mode is 1280×720. WeChat uses 960×720 with a default encoder rotation of 270°.
-- After call confirmation, WeChat subscribes to audio stream 0 and, for video calls, video stream 1. Device-to-device calls use only audio stream 10 and leave the camera off. A browser receives streams 10 and 11 and returns audio on stream 14. See the [media contract](../../product/MEDIA_CONTRACT.md#产品功能与流编号).
+- The LF40-720720-ARK panel has 32-bit pixels and Goodix touch. The board uses Wi-Fi, MIS5001 and an onboard audio codec.
+
+## Audio and video parameters
+
+- Microphone input is mono at 16 kHz and speaker output stereo at 16 kHz. Device and WeChat calls use mono PCMA (`alaw`) at 8 kHz. Linux enables `XIAOTAI_LIVE_PACKET_AUDIO`, so AI uses 16 kHz Opus both ways in place of the shared G.711 A-law 8 kHz default.
+- H.264 uplink targets 15 fps at 1280×720, or 960×720 with 270° default encoder rotation for WeChat.
+- After call confirmation, WeChat subscribes to audio stream 0 and, for video calls, video stream 1. Device-to-device calls use only audio stream 10 and leave the camera off. A browser receives streams 10 and 11 and returns audio on stream 14.
 - After a lost H.264 picture, transmission resumes on an IDR key frame with SPS and PPS. A silent source can trigger one camera restart after 550 ms. Failure to publish within three seconds stops the stream.
 - Speaker volume in device settings applies to AI replies, calls, intercom and prompts. Zero mutes local playback. The microphone switch controls what the other person hears.
 - Downlink JPEG uses a 720×512 viewport. Local monitoring takes bounded 640×480 NV12 frames.
-- See the [board declaration](../../../boards/luckfox/pico-ultra-w/board.json) and [prior hardware probe](../../../boards/luckfox/pico-ultra-w/probe-report.hardware.json).
 
 ## Prepare the Luckfox SDK
 
@@ -110,7 +97,7 @@ Use Ubuntu 22.04 x86_64 and install the [vendor's SDK prerequisites](https://wik
 
 Select **RV1106_Luckfox_Pico_Ultra, eMMC, Buildroot** in `./build.sh lunch`. If `cmp` reports a difference, select the IPC configuration again. Run the build as a regular user.
 
-See the [official SDK and toolchain sources and verification commands](../../../port/linux/rv1106/README.md#sdk-与交叉工具链) before running the vendor build.
+See the [official SDK and toolchain sources and verification commands (Chinese)](../../../port/linux/rv1106/README.md#sdk-与交叉工具链) before running the vendor build.
 
 ```bash
 sudo apt update
@@ -128,9 +115,32 @@ git clone https://github.com/LuckfoxTECH/luckfox-pico.git "$HOME/luckfox-pico"
 
 Keep the sources, toolchain and full build output, including Buildroot curl 8.4.0, cJSON, OpenSSL, vendor media libraries and VQE configuration. Return to [Build the USB kit](#build-the-usb-kit). Review the [third-party notices](../../../THIRD_PARTY.en.md) before distribution.
 
+### Manual dependencies (optional)
+
+For the default SDK location, set `export SDK_ROOT="$HOME/luckfox-pico"`. Use an empty destination for the verified TiRTC package. If already extracted, export its directory and skip extraction.
+
+```bash
+set -e
+export TIRTC="$HOME/tirtc-rv1103-2.3.0"
+archive=$(python3 tools/tirtc_sources.py fetch rockchip-rv1103-linux --dest "$HOME/xt-sdk-cache")
+python3 tools/tirtc_sources.py verify rockchip-rv1103-linux "$archive"
+mkdir "$TIRTC"
+tar xzf "$archive" --strip-components=1 -C "$TIRTC"
+```
+
+## Schematics and hardware sources
+
+Check the [manifest](../../../boards/luckfox/pico-ultra-w/board.json), [earlier probe](../../../boards/luckfox/pico-ultra-w/probe-report.hardware.json) and [vendor baseline](../../../port/linux/rv1106/third_party/firmware-baseline.json).
+
+Confirm PCB revision, levels and cable orientation with the vendor drawing for your unit.
+
+## Development
+
+See [Linux startup (Chinese)](../../../firmware/linux/README.md), [product settings](../../../products/companion/product.json) and [architecture (Chinese)](architecture.md). Check wiring before regenerating the board table.
+
 ## Build
 
-For manual upgrades or custom system images, use the steps below. This board supports the `default` hardware variant. Linux applications have their own package format. Check the [third-party notices](../../../THIRD_PARTY.md) before distribution.
+For manual upgrades or custom system images, use the steps below. This board supports the `default` hardware variant. Linux applications have their own package format. Check the [third-party notices](../../../THIRD_PARTY.en.md) before distribution.
 
 Use Linux with Python 3, CMake, build tools, patchelf and the vendor build dependencies. Select the Ultra eMMC Buildroot IPC configuration in the pinned SDK and run `./build.sh`. Set `SDK_ROOT` to that built tree and `TIRTC` to the extracted official rockchip-rv1103 standard 2.3.0 package.
 
@@ -144,7 +154,7 @@ python3 tools/build_linux.py --board boards/luckfox/pico-ultra-w/board.json \
   --product products/companion/product.json --package xt3-local
 ```
 
-See [the shared startup project](../../../firmware/linux/README.md). Local packages go under `port/linux/rv1106/dist/`.
+See [the shared startup project (Chinese)](../../../firmware/linux/README.md). Local packages go under `port/linux/rv1106/dist/`.
 
 The application never installs or replaces system roots. Before installing, upgrading or creating a local eMMC image, check that `/etc/ssl/certs/ca-certificates.crt` is a nonempty PEM bundle of CA certificates owned by root and writable only by root. The image builder validates the existing file in the base system.
 
@@ -156,11 +166,39 @@ The build validates both files and selects the matching output quantization. On 
 
 `--rga` selects the hardware scaler. `--rknn-include` selects the SDK header. The device still needs an authorized runtime at `/oem/usr/lib/librknnmrt.so` and matching model at `/userdata/tirtc/vision/yolov5.rknn`. Neither is bundled.
 
-Room assignment is requested when entering the room screen, refreshing it explicitly or receiving an assignment change over MQTT. Startup, reconnect and a failed query do not trigger background polling. Reopen the screen to retry. A connected room renews its presence independently.
+Check `wakeword`, `wake_profile`, `vision_rknn` and `rga` in `provenance/features.json`. For the enhanced build use the following command. For wake detection only, omit `--rga --rknn-include "$RKNN_INCLUDE"` and unset `RKNN_INCLUDE`.
+
+```bash
+python3 tools/build_linux.py --board boards/luckfox/pico-ultra-w/board.json \
+  --product products/companion/product.json --package xt3-voice \
+  --kws-voice-r2 --rga --rknn-include "$RKNN_INCLUDE"
+```
+
+### Build the USB kit
+
+[Prepare the Luckfox SDK](#prepare-the-luckfox-sdk) once on Linux. If you have a matching build at `~/luckfox-pico`, use it directly. For a different location, set `export SDK_ROOT=/path/to/sdk`. The first build needs internet access.
+
+Run the following command from the repository root. The lcd480 theme uses the [built-in LCD fonts](../../../app/ui_themes/lcd_kit/assets).
+
+```bash
+python3 tools/build_rv1106.py
+```
+
+XiaoTai uses the board’s system trust store. [Check the system CA file before installation](../../../boards/luckfox/pico-ultra-w/flash.en.md). The stock 250607 image may require separate provisioning.
+
+Transfer **`port/linux/rv1106/dist/xiaotai-ultra-w.zip`** to Windows. Check its SHA-256 against the build output and extract it.
+
+A successful build replaces the previous local ZIP. A failed build leaves the old file in place.
+
+The [builder](../../../tools/build_rv1106.py) checks the Luckfox SDK, fetches the [registered TiRTC package](../../../net/rtc/sources.json), compiles the dependencies and application, and verifies the local kit. Set `TIRTC` to reuse a matching extracted SDK. Downloaded sources are cached under `build/rv1106-deps/`.
+
+- The default includes Voice R2 wake detection and RGA scaling. Enable wake detection in Settings after binding.
+- To build the fall detection interface, set `RKNN_INCLUDE` to the authorized directory containing `rknn_api.h`. The device also needs the [matching runtime and model](#build).
+- Use `python3 tools/build_rv1106.py --basic` for touchscreen AI chat, calls and live view without voice wake, RGA or RKNN.
 
 ### Package the application for a fresh factory image
 
-Use the full build output of the same SDK, including the libcurl 8.4.0 license file. The USB kit supports the base build and Voice R2. The installer checks the board, factory files and application hashes. [Package contents and checksums](../../../boards/luckfox/pico-ultra-w/download/README.md)
+Use the full build output of the same SDK, including the libcurl 8.4.0 license file. The USB kit supports the base build and Voice R2. The installer checks the board, factory files and application hashes. [Package contents and checksums](../../../boards/luckfox/pico-ultra-w/download/README.md#build-from-source)
 
 ```bash
 python3 port/linux/rv1106/scripts/pack_usb.py --sdk "$SDK_ROOT" \
@@ -202,13 +240,41 @@ bash tools/check.sh
 
 On the board, check the library manifest, time and trusted CA bundle first. Keep certificate checks enabled. Restore the previous app, hook and init script together if rollback is needed.
 
-After building the package, use `cmake --build build/luckfox-pico-ultra-w-companion --target xt_arm_tests` and run [the ARM harness](../../../tools/tests/terminal_arm.py) with `--build`, `--package` and `--sysroot`. The [Chinese guide](README.md#测试) gives the full commands.
+After packaging `xt3-local`, use a Linux host with `qemu-arm`, OpenSSL, readelf and loopback networking. The harness uses target libraries, simulated media, temporary identities and local test services. It checks startup, binding, calls, rooms, media and persistence.
 
-These tests use the target libraries, temporary HTTPS and MQTT fixtures, simulated media input and the packaged application. They also exercise control commands, stored preferences, duplicate startup and graceful termination.
+```bash
+out=build/luckfox-pico-ultra-w-companion
+sysroot="$SDK_ROOT/sysdrv/source/buildroot/buildroot-2023.02.6/output/host/arm-buildroot-linux-uclibcgnueabihf/sysroot"
+cmake --build "$out" --target xt_arm_tests --parallel 2
+python3 tools/tests/terminal_arm.py --build "$out" \
+  --package port/linux/rv1106/dist/xt3-local --sysroot "$sysroot"
+```
+
+For the optional numerical comparison, build the enhanced package above and keep the same `sysroot`. Install `numpy==2.2.6` and `ai-edge-litert==2.5.0` in an isolated host environment. The fixture contains only synthetic inputs.
+
+```bash
+out=build/luckfox-pico-ultra-w-companion-rknn-kws-voice-r2-rga
+app=$PWD/port/linux/rv1106/dist/xt3-voice
+cmake --build "$out" --target xt_arm_tests --parallel 2
+python3 tools/tests/terminal_arm.py --build "$out" --package "$app" --sysroot "$sysroot"
+fixture=$(mktemp)
+qemu-arm -cpu cortex-a7 -L "$sysroot" \
+  -E "LD_LIBRARY_PATH=$app/lib:$sysroot/lib:$sysroot/usr/lib" "$out/xt_test_wake" "$fixture"
+python3 tools/tests/terminal_wake_reference.py "$fixture"
+rm -f -- "$fixture"
+```
+
+Run `luckfox-tirtc --self-test` in an isolated directory. On hardware check networking, time, binding after restart, calls, AI, rooms, monitoring and rollback. Test simultaneous invitations, camera handover and restoration of vendor services.
+
+## Troubleshooting
+
+Check package hashes, `current`, library permissions and audio configuration on startup failures. For binding, check `wlan0`, time and system trust. For missing video, check camera ownership and subscriptions. For local controls, inspect service permissions and locks under `/run/luckfox-tirtc`.
 
 For each H.264 send or privacy revision, the media worker may reopen a silent camera once after 550 ms without a frame. The original three-second publishing timeout still applies. Check that a fresh key frame arrives when leaving privacy mode.
 
 ## Verification and known limitations
+
+[rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) was built and awaits hardware validation. The following earlier checks do not validate the public ZIP on hardware.
 
 The application was installed in an isolated ARM userspace using the official 250607 partitions. Configuration and offline checks also ran on a physical board under temporary paths. These checks do not cover a fresh eMMC boot, a live call or camera recovery.
 

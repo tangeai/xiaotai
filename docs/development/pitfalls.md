@@ -25,6 +25,12 @@ BK7258 独占监视器对原子状态所在内存段有要求，必要时应将�
 
 ## 异步房间操作必须能超时、识别旧回复并承受重复通知
 
+3.0 接听来电中断房间媒体时，[租约清理](../../core/live/src/session_lease.c)仅在以下条件同时满足时设置 `ROOM_KEEP_ASSIGNMENT` 并跳过 `room_leave()`。接听交接代次须非零且匹配当前通话，房间已获分配并处于 `ROOM_ACTIVE`，房间与当前在线代次一致，云端在线，设备未停机且授权未吊销。
+
+`ROOM_CONNECTING` 和 `ROOM_JOINING` 不满足保留条件，云端接口可用、房间 ID 有效且授权未吊销时仍调用 `room_leave()`。[房间清理](../../core/live/src/live_session_room.c)分别重试离场通知和取消分配。不能把离场通知当成取消分配。
+
+以下恢复规则和回归用例适用于原产品工程。
+
 `product/src/xiaotai_room.c` 在提交请求前保存独立请求编号、连接代次与截止时间，
 适配器回传原请求身份。分配或队列失败不能导致永久等待，迟到回复不能完成新请求。
 连接成功不等于加入成功；连接、加入和租约需分别处理超时。
@@ -162,7 +168,7 @@ Flash 擦写可能关闭缓存，PSRAM 任务栈不能直接执行这段操作�
 入口为 `starter_media_prepare_ai_preroll`、`call_ring_task` 和 `service_ai_media_admission`。
 
 回归：`tools/tests/test_wake_ack_overlap.py`、`tools/tests/test_wake_audio_boundary.py`，
-以及 S3 原生工程中的 `tools/test_voice_reliability.py`。
+以及原立创 S3 工程中的 [test_voice_reliability.py](../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/tools/test_voice_reliability.py)。
 实板验证快慢网络、最大音量与混响、回应后首字以及连续取消重试。
 
 ## 后续维护

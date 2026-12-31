@@ -1040,6 +1040,23 @@ class ViolationTest(unittest.TestCase):
         write(self.root, "docs/ROADMAP.draft.md", "| 3.0 | [待填写] |\n")
         self.assertRejected("DOCS", "规则", "docs/ROADMAP.draft.md:1")
 
+    def test_docs_reject_forbidden_content_in_public_entries_and_nested_framework(self):
+        for path in (
+            "README.md", "README.en.md", "ARCHITECTURE.md", "ARCHITECTURE.en.md",
+            "CONTRIBUTING.md", "CONTRIBUTING.en.md", "AGENTS.md",
+            "docs/README.md", "docs/README.en.md", "docs/collaboration.md",
+            "docs/licensing.md", "docs/licensing.en.md",
+            ".github/release_notes_template.md",
+            "docs/framework/architecture/README.md",
+            "docs/framework/architecture/reviews/archive/report.md",
+        ):
+            with self.subTest(path=path):
+                doc = write(self.root, path, "# Guide\n[待填写]\n")
+                try:
+                    self.assertRejected("DOCS", "规则", f"{path}:2")
+                finally:
+                    doc.unlink()
+
     def test_docs_reject_local_path_and_internal_link(self):
         write(self.root, "core/README.md", "# core\n见 C:\\Users\\dev\\core\n见 https://example.feishu.cn/docx/abc\n")
         out = self.assertRejected("DOCS", "规则", "core/README.md:2")

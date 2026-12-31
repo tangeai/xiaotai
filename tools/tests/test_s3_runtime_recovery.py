@@ -1,8 +1,173 @@
 """Exercise dual-core enumeration and simultaneous TiRTC worker exits."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 from test_s3_product_regressions import ROOT, function, run_c
 
+JOIN_OPTIONS = {
+    "-Wl,-u,__wrap_SA_platInit",
+    "-Wl,--wrap=SA_platInit",
+    "-Wl,--wrap=SA_ThreadCloseHandle",
+}
+
+
 class Recovery(unittest.TestCase):
+    def test_join_package_matrix(self):
+        entries = json.loads((ROOT / "net/rtc/sources.json").read_text())["components"]
+        packages = {entry["id"]: entry for entry in entries}
+        for chip in ("esp32s3", "esp32p4", "esp32s31", "esp32c3", "esp32c6"):
+            package = chip + "-idf6.1"
+            for version in ("2.6.3", "2.6.4"):
+                with self.subTest(package=package, version=version):
+                    enabled = chip in ("esp32s3", "esp32p4") and version == "2.6.3"
+                    self.check_join_config(dict(packages[package], version=version), enabled)
+        self.check_join_config(None, False)
+
+    def check_join_config(self, entry, enabled):
+        # Exercise the real app selector and component, without downloading IDF or the SDK.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "firmware/esp-idf/app"
+            rtc = root / "net/rtc/tirtc"
+            (app / "generated").mkdir(parents=True)
+            (rtc / "esp").mkdir(parents=True)
+            for path in (app / "CMakeLists.txt", app.parent / "xiaotai_components.cmake",
+                         rtc / "CMakeLists.txt", rtc / "esp/thread_join.c"):
+                shutil.copy(ROOT / path.relative_to(root), path)
+            (app / "generated/xiaotai_3_0.cmake").touch()
+            (app / "empty.c").touch()
+            (root / "tools/cmake").mkdir(parents=True)
+            (root / "tools/cmake/project.cmake").write_text(r'''
+set(ESP_PLATFORM ON)
+set(COMPONENT_LIB probe)
+add_library(probe STATIC empty.c)
+function(idf_component_register)
+endfunction()
+function(add_prebuilt_library)
+endfunction()
+foreach(dir IN LISTS XIAOTAI_COMPONENT_DIRS)
+    include("${dir}/CMakeLists.txt")
+endforeach()
+get_target_property(src probe SOURCES)
+get_target_property(opts probe INTERFACE_LINK_OPTIONS)
+file(WRITE "${CMAKE_BINARY_DIR}/result" "${src}\n${opts}")
+''')
+            args = ["cmake", "-S", app, "-B", root / "build", f"-DXIAOTAI_ROOT={root}"]
+            if entry:
+                (root / "payload").touch()
+                entry["files"] = {"payload": {"sha256": hashlib.sha256(b"").hexdigest()}}
+                (rtc.parent / "sources.json").write_text(json.dumps({"components": [entry]}))
+                args.extend([f"-DXIAOTAI_TIRTC_DIR={root}", f"-DXIAOTAI_BOARD_TARGET={entry['chip']}",
+                             f"-DIDF_TARGET={entry['chip']}", "-DIDF_VERSION_MAJOR=6",
+                             "-DIDF_VERSION_MINOR=1", "-DIDF_VERSION_PATCH=1",
+                             f"-DCONFIG_FREERTOS_HZ={entry['abi']['freertos_hz']}",
+                             f"-DCONFIG_LIBC_{entry['libc'].upper()}=ON"])
+            subprocess.run(args, check=True, stdout=subprocess.DEVNULL,
+                           env=dict(os.environ, IDF_PATH=tmp, XIAOTAI_TIRTC_DIR=""))
+            src, opts = (root / "build/result").read_text().splitlines()
+            self.assertEqual("esp/thread_join.c" in src, enabled)
+            self.assertEqual(JOIN_OPTIONS.intersection(opts.split(";")), JOIN_OPTIONS if enabled else set())
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"),
+                         "GNU ld --wrap and sem_init integration test requires Linux and cc")
+    def test_join_across_linked_objects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            headers = root / "freertos"
+            headers.mkdir()
+            (headers / "queue.h").touch()
+            (headers / "task.h").touch()
+            (headers / "FreeRTOS.h").write_text(r'''
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+#define pdTRUE 1
+#define portMAX_DELAY 0xffffffff
+#define configASSERT assert
+typedef int StaticTask_t, StaticQueue_t;
+typedef unsigned char StackType_t;
+typedef void *QueueHandle_t, *TaskHandle_t;
+void *xQueueCreateStatic(int, int, uint8_t *, StaticQueue_t *);
+void *xTaskCreateStatic(void (*)(void *), const char *, int, void *, int, StackType_t *, StaticTask_t *);
+int xQueueSend(void *, void *, unsigned);
+int xQueueReceive(void *, void *, unsigned);
+''')
+            (root / "platform.c").write_text(r'''
+#include "freertos/FreeRTOS.h"
+#include <pthread.h>
+#include <semaphore.h>
+int initialized, freed[2];
+sem_t waiting, exited[2];
+static void *pending[2];
+static int sent, received;
+static void (*worker)(void *);
+void SA_platInit(void) { initialized++; }
+void SA_ThreadCloseHandle(void *h) { assert(0); }
+void SA_ThreadWaitUntilTerminate(void *h) {
+    int id = *(int *)h;
+    assert(id == received - 1 && !freed[id]);
+    if (id == 0) sem_post(&waiting);
+    assert(sem_wait(&exited[id]) == 0);
+    freed[id]++;
+}
+void *xQueueCreateStatic(int n, int bytes, uint8_t *data, StaticQueue_t *q) { return q; }
+void *xTaskCreateStatic(void (*fn)(void *), const char *name, int len, void *arg,
+                        int prio, StackType_t *stack, StaticTask_t *task) {
+    assert(!worker);
+    worker = fn;
+    return task;
+}
+int xQueueSend(void *q, void *h, unsigned wait) {
+    assert(q && sent < 2);
+    pending[sent++] = *(void **)h;
+    return pdTRUE;
+}
+int xQueueReceive(void *q, void *h, unsigned wait) {
+    if (received == 2) pthread_exit(NULL);
+    assert(received < sent);
+    *(void **)h = pending[received++];
+    return pdTRUE;
+}
+void *run_worker(void *arg) { worker(arg); return NULL; }
+''')
+            (root / "caller.c").write_text(r'''
+#include <assert.h>
+#include <pthread.h>
+#include <semaphore.h>
+extern void SA_platInit(void), SA_ThreadCloseHandle(void *);
+extern void *run_worker(void *);
+extern int initialized, freed[2];
+extern sem_t waiting, exited[2];
+int main(void) {
+    int a = 0, b = 1;
+    pthread_t thread;
+    assert(sem_init(&waiting, 0, 0) == 0);
+    assert(sem_init(&exited[a], 0, 0) == 0);
+    assert(sem_init(&exited[b], 0, 0) == 0);
+    SA_platInit();
+    SA_ThreadCloseHandle(&a);
+    SA_ThreadCloseHandle(&b);
+    assert(pthread_create(&thread, NULL, run_worker, NULL) == 0);
+    assert(sem_wait(&waiting) == 0);
+    SA_platInit();
+    sem_post(&exited[b]);
+    assert(initialized == 1 && !freed[a] && !freed[b]);
+    sem_post(&exited[a]);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(freed[a] == 1 && freed[b] == 1);
+}
+''')
+            subprocess.run(["cc", "-pthread", "-I.", "caller.c", "platform.c",
+                            ROOT / "net/rtc/tirtc/esp/thread_join.c", *sorted(JOIN_OPTIONS),
+                            "-o", "join"], cwd=root, check=True)
+            subprocess.run([root / "join"], timeout=5, check=True)
+
     def test_task_walk_excludes_peer_and_bounds_invalid_cursor(self):
         source = (ROOT / "port/esp-idf/diag.c").read_text()
         run_c(r'''

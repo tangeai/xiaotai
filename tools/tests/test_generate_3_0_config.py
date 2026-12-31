@@ -3572,6 +3572,10 @@ xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task
 void xiaotai_task_notify(xiaotai_task_t *task) {{ (void)task; }}
 void xiaotai_task_exit(void) {{ abort(); }}
 bool xiaotai_task_wait_notify(uint32_t ms) {{ (void)ms; return false; }}
+xiaotai_err_t xiaotai_mutex_init(xiaotai_mutex_t *mutex) {{ (void)mutex; return XIAOTAI_OK; }}
+bool xiaotai_mutex_lock(xiaotai_mutex_t *mutex, uint32_t timeout_ms) {{ (void)mutex; (void)timeout_ms; return true; }}
+void xiaotai_mutex_unlock(xiaotai_mutex_t *mutex) {{ (void)mutex; }}
+void xiaotai_mutex_deinit(xiaotai_mutex_t *mutex) {{ (void)mutex; }}
 
 int main(void) {{
     uint32_t needs = 0U;
@@ -4095,7 +4099,7 @@ int main(void) {{
             ("XIAOTAI_COPROCESSOR_BUS", '"sdio"'),
             ("XIAOTAI_COPROCESSOR_STACK", '"esp-hosted"'),
             ("XIAOTAI_COPROCESSOR_PROTOCOL_VERSION", '"3.0.7"'),
-            ("XIAOTAI_COPROCESSOR_APP_PROJECT", '"eh_cp_wifi_sta"'),
+            ("XIAOTAI_COPROCESSOR_APP_PROJECT", '"xiaotai_c6_cp"'),
             ("XIAOTAI_COPROCESSOR_PROVISIONING", '"factory-updater"'),
         ):
             self.assertRegex(header, rf"(?m)^#define\s+{macro}\s+{re.escape(val)}$")
@@ -4109,7 +4113,7 @@ int main(void) {{
             'set(XIAOTAI_COPROCESSOR_BUS "sdio")',
             'set(XIAOTAI_COPROCESSOR_STACK "esp-hosted")',
             'set(XIAOTAI_COPROCESSOR_PROTOCOL_VERSION "3.0.7")',
-            'set(XIAOTAI_COPROCESSOR_APP_PROJECT "eh_cp_wifi_sta")',
+            'set(XIAOTAI_COPROCESSOR_APP_PROJECT "xiaotai_c6_cp")',
             'set(XIAOTAI_COPROCESSOR_PROVISIONING "factory-updater")',
         ):
             self.assertIn(cmake_line, cmake)

@@ -43,7 +43,10 @@ To add sign-off to existing commits on a branch you may rewrite:
 git rebase --signoff origin/3.0
 ```
 
-The `dco` CI job checks pull requests targeting `3.0` or `2.1`.
+[License checks](../.github/workflows/license-checks.yml) run `dco` and `third-party` on PRs targeting `3.0`, `3.1`, or `2.1`.
+PRs targeting the default release branch `main` trigger a [separate check](../.github/workflows/reject-main-pr.yml) for the `release` label instead.
+
+Sign-off and provenance requirements apply to all branches.
 Merge commits with two or more parents are not checked.
 
 GitHub-generated merge commits whose author is GitHub and whose subject starts

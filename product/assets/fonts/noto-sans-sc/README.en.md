@@ -11,6 +11,7 @@ Generated LVGL fonts are committed; normal firmware builds require no font downl
 Download the official OTF from `source.json` to `.local/fonts/NotoSansCJKsc-Regular.otf`.
 Also download `NotoSansMath-Regular.ttf` from `symbols.url` to the same directory, solely for `≒`.
 Both inputs are hash-checked; preserve both copyright notices and the OFL.
+
 Install `lv_font_conv@1.5.3` in a local tool directory, then run:
 
 ```bash
@@ -21,6 +22,7 @@ python3 tools/generate_product_font.py --size 14 --font .local/fonts/NotoSansCJK
 
 The script checks the source hash and converter version. Failure preserves the existing file.
 Output uses stable basenames without host paths. Active ESP32 layouts select one shared 16px or 24px font.
+
 Generated 16px/24px fonts have line heights of 22px/34px; fixed text areas must accommodate them.
 The retained P4 14px font is outside the current product build; its PowerShell entry calls the same generator.
 
@@ -36,6 +38,7 @@ The old mixed-source emoji glyphs in the retained 14px file are no longer includ
 
 Run `bash tools/check.sh` to check product copy, temperature symbols and layout font selection, then build LCKFB S3, M5 and P4.
 On hardware, check onboarding, binding, contacts, menus and long AI captions for missing glyphs, wrapping, clipping and readability.
+
 Host tests and builds do not establish display acceptance.
 
 Retain `OFL.txt` and `NOTICE.txt` with source and firmware distributions and provide pinned license links in release notes.

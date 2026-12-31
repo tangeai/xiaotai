@@ -24,6 +24,16 @@ Regressions: `test_bk_event_reentry.py` and `test_bk_heartbeat_sram.py`, both in
 
 ## Asynchronous room operations need timeouts and stale-reply isolation
 
+When answering a call in 3.0, [lease cleanup](../../core/live/src/session_lease.c) sets `ROOM_KEEP_ASSIGNMENT` and skips `room_leave()` only if the nonzero handover generation matches the current call and all the following conditions hold.
+
+The room must be assigned and `ROOM_ACTIVE`, with the current online generation. The cloud must be online, shutdown must not be in progress, and access must not have been revoked.
+
+During `ROOM_CONNECTING` or `ROOM_JOINING`, cleanup still calls `room_leave()` if the cloud operation is available, the room ID is valid and access has not been revoked.
+
+[Room cleanup](../../core/live/src/live_session_room.c) retries presence updates and assignment release independently. A departure notification does not cancel the assignment.
+
+The following recovery rules and tests cover the legacy product runtime.
+
 Before submitting a request, `product/src/xiaotai_room.c` saves an independent request ID, connection generation, and deadline; the adapter returns that original identity. Allocation or queue failure must not cause an indefinite wait, and late replies must not complete newer requests.
 
 Connection success is not join success; connection, join, and lease timeouts need separate handling.
@@ -142,7 +152,9 @@ Admission belongs to the current token, or session-request identity. Cancellatio
 
 Entry points are `starter_media_prepare_ai_preroll`, `call_ring_task`, and `service_ai_media_admission`.
 
-Regressions: `tools/tests/test_wake_ack_overlap.py`, `tools/tests/test_wake_audio_boundary.py`, and `tools/test_voice_reliability.py` in the native S3 project. On hardware, test fast and slow networks, maximum volume and reverberation, the first word after acknowledgment, and repeated cancellation/retry.
+Regressions: `tools/tests/test_wake_ack_overlap.py`, `tools/tests/test_wake_audio_boundary.py`, and [test_voice_reliability.py](../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/tools/test_voice_reliability.py) in the legacy LCKFB S3 project.
+
+On hardware, test fast and slow networks, maximum volume and reverberation, the first word after acknowledgment, and repeated cancellation/retry.
 
 ## Maintenance
 

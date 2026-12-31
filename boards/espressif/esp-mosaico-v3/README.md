@@ -12,7 +12,9 @@
 | 网络 | Wi-Fi |
 | 级别 | T2：彩屏 + 音频，没有摄像头 |
 
-分区：出厂系统占前 2 MB，小钛只装进 `main_app`（`ota_0`）；烧录只写应用槽（`tools/firmware/app_only_flash.py` 给出命令），用 `--after watchdog-reset`。
+**禁止整片擦除或从 `0x0` 写入。** 保留出厂系统和 `0x200000` 的共享 NVS（非易失存储）。只写应用时用 rc.4 的 `_app.bin`，核对板上分区表后仅写 `main_app`（`0x210000`）。源码构建用 `tools/firmware/app_only_flash.py` 检查计划，复位用 `--after watchdog-reset`。
+
+未签名的 `.irisfw` 仅供兼容的 Vibe Mode 恢复系统（≥ 0.2.0）安装，会同时更新 `0x8000` 分区表扇区。仅允许改应用时不要选它。
 
 板表由 [board.json](board.json) 生成，电源时序由 [board_hooks.c](board_hooks.c) 执行。使用以下可复用驱动：
 

@@ -4,9 +4,13 @@
 #include "camera_query.h"
 #include "xiaotai/port/camera.h"
 #include "xiaotai/port/i2c.h"
+#include "xiaotai/port/os.h"
 #include <stdio.h>
 
 #define SCCB_TIMEOUT_MS 20
+#define SCCB_OPEN_ATTEMPTS 10
+#define SCCB_RETRY_MS 10
+#define SCCB_RETRY_WINDOW_US 100000
 
 typedef struct {
     xiaotai_camera_t part;
@@ -58,6 +62,23 @@ static int read_reg(csi_t *c, uint16_t reg, uint8_t *value)
     return c->bus->transfer(c->sensor, c->config.sensor_address, tx, sizeof(tx), value, 1, SCCB_TIMEOUT_MS);
 }
 
+static int open_sensor(csi_t *c, uint32_t port, uint32_t hz)
+{
+    const int64_t start = xiaotai_time_us();
+    for (unsigned attempt = 1; attempt <= SCCB_OPEN_ATTEMPTS; ++attempt) {
+        xiaotai_i2c_t *sensor = NULL;
+        int err = c->bus->open(port, hz, &sensor);
+        if (!err) c->sensor = sensor;
+        if (err != XIAOTAI_ERR_BUSY || attempt == SCCB_OPEN_ATTEMPTS) return err;
+
+        /* A shared-bus poll may win the lock after CSI initialization. */
+        if (xiaotai_time_us() - start >= SCCB_RETRY_WINDOW_US - SCCB_RETRY_MS * 1000) break;
+        xiaotai_delay_ms(SCCB_RETRY_MS);
+        if (xiaotai_time_us() - start >= SCCB_RETRY_WINDOW_US) break;
+    }
+    return XIAOTAI_ERR_BUSY;
+}
+
 static int prepare(csi_t *c)
 {
     int err = discover(c);
@@ -70,7 +91,7 @@ static int prepare(csi_t *c)
     /* The board owns the physical controller for this endpoint's lifetime.
      * Keep one logical client across streams, including power cycles. */
     if (!c->sensor) {
-        err = c->bus->open((uint32_t)port, hz, &c->sensor);
+        err = open_sensor(c, (uint32_t)port, hz);
         if (err) return err;
     }
     if (!c->config.sensor_id_reg) return XIAOTAI_OK;
