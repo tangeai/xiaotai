@@ -62,7 +62,7 @@ typedef struct {
 
 static inline key_action_policy_t key_actions(const xiaotai_key_binding_rule_t *rule)
 {
-    if (!rule || !rule->action) return (key_action_policy_t){0};
+    if (!rule || !rule->action) return (key_action_policy_t){.first_audio = false};
     return (key_action_policy_t){
         .first_audio = !strcmp(rule->action, "call_first_audio"),
         .interrupt = !strcmp(rule->action, "ai_interrupt"),
@@ -118,7 +118,7 @@ static inline void dispatch_binding(const char *action, xiaotai_key_gesture_kind
     if (!action) return;
     const bool release = kind == XIAOTAI_KEY_GESTURE_HOLD_END;
     if (!strncmp(action, "custom:", 7)) {
-        xiaotai_args_t args = {0};
+        xiaotai_args_t args = {.value = 0};
         const size_t n = strlen(action + 7);
         if (!release && n && n < sizeof args.text) {
             memcpy(args.text, action + 7, n + 1);
