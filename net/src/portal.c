@@ -28,6 +28,7 @@ static const xiaotai_product_policy_t g_xiaotai_product_policy = {0};
 #define JSON_TYPE "application/json"
 #define HTML_TYPE "text/html; charset=utf-8"
 #define TEXT_TYPE "text/plain; charset=utf-8"
+#define PORTAL_ROOT XIAOTAI_NET_AP_URL "/"
 
 static _Atomic(uint32_t) s_token;
 static uint32_t s_next; /* Network worker only. */
@@ -81,10 +82,10 @@ static void redirect(net_exchange_t *x)
     static const char *const headers[] = {
         "Cache-Control: no-store",
         "X-Content-Type-Options: nosniff",
-        ("Location: " XIAOTAI_NET_AP_URL),
+        ("Location: " PORTAL_ROOT),
     };
     static const char body[] = "<!doctype html><meta http-equiv=\"refresh\" content=\"0; url="
-                               XIAOTAI_NET_AP_URL "\"><a href=\"" XIAOTAI_NET_AP_URL "\">Wi-Fi setup</a>";
+                               PORTAL_ROOT "\"><a href=\"" PORTAL_ROOT "\">Wi-Fi setup</a>";
     if (net_platform_reply_begin(x, 303, HTML_TYPE, headers, sizeof(headers) / sizeof(headers[0])) == XIAOTAI_OK &&
         net_platform_reply_chunk(x, body, sizeof(body) - 1U) == XIAOTAI_OK)
         (void)net_platform_reply_end(x);
@@ -306,6 +307,12 @@ static void submit(net_exchange_t *x, uint32_t token, size_t length)
     else reply(x, 200, JSON_TYPE, response, (size_t)size);
 }
 
+static bool portal_host_matches(const char *host)
+{
+    /* HTTP/1.0 clients can omit Host. A present value must match in full. */
+    return !host || !strcmp(host, XIAOTAI_NET_AP_IPV4) || !strcmp(host, XIAOTAI_NET_AP_IPV4 ":80");
+}
+
 static void handle(const net_request_t *r, net_exchange_t *x, void *context)
 {
     (void)context;
@@ -315,12 +322,18 @@ static void handle(const net_request_t *r, net_exchange_t *x, void *context)
         error_reply(x, 403, "provisioning closed");
         return;
     }
+    const bool get = !strcmp(r->method, "GET");
+    if (!portal_host_matches(r->host)) {
+        if (get) redirect(x);
+        else error_reply(x, 403, "invalid host");
+        return;
+    }
     if (!strcmp(r->path, "/api/branding")) {
-        if (!strcmp(r->method, "GET")) branding_reply(x);
+        if (get) branding_reply(x);
         else error_reply(x, 405, "method not allowed");
         return;
     }
-    if (!strcmp(r->method, "GET")) {
+    if (get) {
         if (!strcmp(r->path, "/")) {
             size_t size = 0;
             const char *page = net_platform_page(&size);

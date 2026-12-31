@@ -164,6 +164,11 @@ static bool parse_headers(char *p, net_request_t *r)
             *--end = 0;
         if (!strcasecmp(p, "Transfer-Encoding"))
             return false;
+        if (!strcasecmp(p, "Host")) {
+            if (r->host || !*value || (size_t)(end - value) >= NET_PORTAL_HOST_BYTES)
+                return false;
+            r->host = value;
+        }
         if (!strcasecmp(p, "Origin")) {
             if (r->origin || !*value)
                 return false;
@@ -195,21 +200,26 @@ static void serve(int fd)
         getsockname(fd, (struct sockaddr *)&local, &len))
         return;
     net_request_t r = {.local_is_ap = local.sin_addr.s_addr == server.ip};
+    net_exchange_t x = {.fd = fd};
     const int64_t start = xiaotai_time_us();
     char *p = server.headers;
     /* Stop at the exact delimiter so the portable handler owns all body bytes. */
     for (size_t n = 1; n < sizeof server.headers && !atomic_load(&server.stop); ++n) {
-        if (xiaotai_time_us() - start >= 5000000 || recv(fd, p + n - 1, 1, 0) != 1 || !p[n - 1])
+        if (xiaotai_time_us() - start >= 5000000 || recv(fd, p + n - 1, 1, 0) != 1)
             return;
+        if (!p[n - 1])
+            break;
         if (n < 4 || memcmp(p + n - 4, "\r\n\r\n", 4))
             continue;
         p[n] = 0;
         if (!parse_headers(p, &r))
-            return;
-        net_exchange_t x = {.fd = fd, .remaining = r.content_length};
+            break;
+        x.remaining = r.content_length;
         server.handle(&r, &x, server.ctx);
         return;
     }
+    static const char bad_request[] = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+    (void)write_all(&x, bad_request, sizeof bad_request - 1);
 }
 
 static void run(void *arg)
