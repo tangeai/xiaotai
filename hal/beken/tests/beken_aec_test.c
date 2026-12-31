@@ -113,8 +113,8 @@ int main(void)
     assert(s_mock.inits == 1 && s_mock.last_rate == 16000);
     assert(s_mock.ctrl_seen[AEC_CTRL_CMD_SET_FLAGS] && s_mock.ctrl_val[AEC_CTRL_CMD_SET_FLAGS] == 0x1fU);
     assert(s_mock.ctrl_seen[AEC_CTRL_CMD_SET_MIC_DELAY] && s_mock.ctrl_val[AEC_CTRL_CMD_SET_MIC_DELAY] == 211U);
-    assert(s_mock.ctrl_seen[AEC_CTRL_CMD_SET_EC_DEPTH] && s_mock.ctrl_val[AEC_CTRL_CMD_SET_EC_DEPTH] == 50U);
-    assert(s_mock.ctrl_seen[AEC_CTRL_CMD_SET_TxRxThr] && s_mock.ctrl_val[AEC_CTRL_CMD_SET_TxRxThr] == 30U);
+    assert(s_mock.ctrl_seen[AEC_CTRL_CMD_SET_EC_DEPTH] && s_mock.ctrl_val[AEC_CTRL_CMD_SET_EC_DEPTH] == 40U);
+    assert(s_mock.ctrl_seen[AEC_CTRL_CMD_SET_TxRxThr] && s_mock.ctrl_val[AEC_CTRL_CMD_SET_TxRxThr] == 20U);
     assert(s_mock.ctrl_seen[AEC_CTRL_CMD_SET_TxRxFlr] && s_mock.ctrl_val[AEC_CTRL_CMD_SET_TxRxFlr] == 6U);
     assert(s_mock.ctrl_seen[AEC_CTRL_CMD_SET_REF_SCALE] && s_mock.ctrl_val[AEC_CTRL_CMD_SET_REF_SCALE] == 0U);
     assert(s_mock.ctrl_seen[AEC_CTRL_CMD_SET_VOL] && s_mock.ctrl_val[AEC_CTRL_CMD_SET_VOL] == 14U);

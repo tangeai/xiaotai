@@ -14,10 +14,14 @@
 #define BK_AEC_MAX_CHUNK_SAMPLES 320U
 #define BK_AEC_REF_ACTIVE_PEAK 16U
 
+/* BK-AVDK 398cab28, legacy aec.h (not aec_v3.h). Keep the SDK module
+ * mask and output gain. With software reference jitter, leave headroom
+ * for near speech between aec_demo.c (5/13) and the aec_algorithm.h
+ * defaults (50/30). Delay is in samples and needs a paired PCM trace. */
 #define BK_AEC_FLAGS 0x1fU
 #define BK_AEC_MIC_DELAY_POINTS 211U
-#define BK_AEC_EC_DEPTH 50U
-#define BK_AEC_TX_RX_THR 30U
+#define BK_AEC_EC_DEPTH 40U
+#define BK_AEC_TX_RX_THR 20U
 #define BK_AEC_TX_RX_FLR 6U
 #define BK_AEC_REF_SCALE 0U
 #define BK_AEC_VOL 14U
@@ -110,7 +114,7 @@ static xiaotai_err_t codec_open(const xiaotai_stream_config_t *cfg, xiaotai_stre
         s->out_buf = s->fallback_buf + BK_AEC_MAX_CHUNK_SAMPLES * 2U;
     }
 
-    /* Apply the full 10-parameter Armino AEC tuning profile aligned with 2.1. */
+    /* Apply the software playback reference profile once per stream. */
     aec_ctrl(s->aec, AEC_CTRL_CMD_SET_FLAGS, BK_AEC_FLAGS);
     aec_ctrl(s->aec, AEC_CTRL_CMD_SET_MIC_DELAY, BK_AEC_MIC_DELAY_POINTS);
     aec_ctrl(s->aec, AEC_CTRL_CMD_SET_EC_DEPTH, BK_AEC_EC_DEPTH);

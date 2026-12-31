@@ -128,13 +128,16 @@ static xiaotai_err_t ensure_shared_rail(int pin)
 #define BK_AUDIO_BLOCK_FRAMES 320U
 #define BK_AUDIO_READ_TIMEOUT_MS 200U
 #define BK_AUDIO_STASH_BYTES 2048U
-#define BK_AUDIO_AEC_REF_FRAMES 16U
+/* Bound playback lead after a capture stall. Budget two playback blocks,
+ * one for DAC DMA and three capture slots (port/beken/pcm.c). This is a
+ * backlog limit, not a delay: the first complete block is readable at once. */
+#define BK_AUDIO_AEC_REF_FRAMES 6U
 
 /* Software loopback reference ring for Armino AEC:
  * - Lock and ring indices stay strictly in static internal RAM (zero PSRAM
  *   RTOS sync primitives or atomic locks).
- * - Sample storage (16 frames + partial write + partial read staging =
- *   18 * 320 * 2 = 11,520 B) lives in XIAOTAI_MEM_BULK (PSRAM). */
+ * - Sample storage (six frames + partial write + partial read staging =
+ *   8 * 320 * 2 = 5,120 B) lives in XIAOTAI_MEM_BULK (PSRAM). */
 static struct {
     xiaotai_mutex_t lock;
     bool lock_ready;
@@ -230,6 +233,9 @@ static void aec_ref_push(const int16_t *pcm, size_t samples)
         samples -= copy;
         if (s_aec_ref.partial_count == BK_AUDIO_BLOCK_FRAMES) {
             if (s_aec_ref.count == BK_AUDIO_AEC_REF_FRAMES) {
+                /* The staged tail predates even the block being evicted. */
+                s_aec_ref.read_pos = 0U;
+                s_aec_ref.read_len = 0U;
                 s_aec_ref.head = (s_aec_ref.head + 1U) % BK_AUDIO_AEC_REF_FRAMES;
                 --s_aec_ref.count;
                 ++s_aec_ref.overruns;
