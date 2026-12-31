@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #define _GNU_SOURCE
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "xiaotai/port/console.h"
 #include <assert.h>
 #include <fcntl.h>
@@ -11,17 +14,38 @@
 #include <unistd.h>
 
 #ifdef XIAOTAI_TEST_POLL_HANGUP
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 16))
+#define XIAOTAI_TEST_HAS_GLIBC_POLL_CHK 1
+#if !defined(__USE_FORTIFY_LEVEL) || __USE_FORTIFY_LEVEL == 0
+extern int __poll_chk(struct pollfd *, nfds_t, int, size_t);
+#endif
+#endif
 static bool with_hangup;
+static unsigned poll_hangup_injects;
+static void inject_hangup(struct pollfd *fds, nfds_t count, int rc)
+{
+    if (with_hangup && rc > 0 && count == 1 && (fds->revents & POLLIN)) {
+        fds->revents |= POLLHUP;
+        with_hangup = false;
+        ++poll_hangup_injects;
+    }
+}
 int __real_poll(struct pollfd *, nfds_t, int);
 int __wrap_poll(struct pollfd *fds, nfds_t count, int ms)
 {
     int rc = __real_poll(fds, count, ms);
-    if (with_hangup && rc > 0 && count == 1 && (fds->revents & POLLIN)) {
-        fds->revents |= POLLHUP;
-        with_hangup = false;
-    }
+    inject_hangup(fds, count, rc);
     return rc;
 }
+#ifdef XIAOTAI_TEST_HAS_GLIBC_POLL_CHK
+int __real___poll_chk(struct pollfd *, nfds_t, int, size_t);
+int __wrap___poll_chk(struct pollfd *fds, nfds_t count, int ms, size_t fdslen)
+{
+    int rc = __real___poll_chk(fds, count, ms, fdslen);
+    inject_hangup(fds, count, rc);
+    return rc;
+}
+#endif
 #endif
 
 int main(void)
@@ -69,6 +93,18 @@ int main(void)
     assert(write(master, "Z", 1) == 1);
     with_hangup = true;
     assert(xiaotai_console_read(data, 1, 300) == 1 && data[0] == 'Z' && !with_hangup);
+    assert(poll_hangup_injects == 1U);
+#ifdef XIAOTAI_TEST_HAS_GLIBC_POLL_CHK
+    /* Exercise glibc __poll_chk interception directly so -O0 builds also
+     * verify that _FORTIFY_SOURCE poll() lowering cannot bypass POLLHUP injection. */
+    assert(xiaotai_console_write("Q", 1) == XIAOTAI_OK);
+    stream = (struct pollfd){.fd = master, .events = POLLIN};
+    with_hangup = true;
+    assert(__poll_chk(&stream, 1, 300, sizeof(stream)) == 1 &&
+           (stream.revents & (POLLIN | POLLHUP)) == (POLLIN | POLLHUP) &&
+           !with_hangup && poll_hangup_injects == 2U);
+    assert(read(master, data, 1) == 1 && data[0] == 'Q');
+#endif
 #endif
 
     /* A stalled consumer must not block the writer indefinitely. */

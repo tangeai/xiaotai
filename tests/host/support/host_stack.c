@@ -50,6 +50,22 @@ __asm__(".text\n_host_on_stack:\n"
 #else
 #error "unsupported architecture"
 #endif
+#else
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static bool run_on_stack(unsigned char *stack, measurement_t *measurement)
+{
+    ucontext_t caller, alternate;
+    if (getcontext(&alternate) != 0) return false;
+    alternate.uc_stack = (stack_t){.ss_sp = stack, .ss_size = STACK_BYTES};
+    alternate.uc_link = &caller;
+    makecontext(&alternate, measure_entry, 0);
+    current = measurement;
+    const bool swapped = swapcontext(&caller, &alternate) == 0;
+    current = NULL;
+    return swapped && measurement->returned;
+}
 #endif
 
 bool xiaotai_host_stack_measure(void (*run)(void *), void *ctx, size_t *used)
@@ -62,30 +78,18 @@ bool xiaotai_host_stack_measure(void (*run)(void *), void *ctx, size_t *used)
     unsigned char *mapping = mmap(NULL, length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (mapping == MAP_FAILED) return false;
     unsigned char *stack = mapping + page;
-#ifndef __APPLE__
-    ucontext_t caller, alternate;
-#endif
     measurement_t measurement = {.run = run, .ctx = ctx};
     bool ok = false;
     if (mprotect(stack, STACK_BYTES, PROT_READ | PROT_WRITE) == 0) {
-#ifdef __APPLE__
         memset(stack, FILL_BYTE, STACK_BYTES);
+#ifdef __APPLE__
         current = &measurement;
         host_on_stack(stack + STACK_BYTES, measure_entry);
+        current = NULL;
         ok = measurement.returned;
 #else
-        if (getcontext(&alternate) != 0) {
-            munmap(mapping, length);
-            return false;
-        }
-        memset(stack, FILL_BYTE, STACK_BYTES);
-        alternate.uc_stack = (stack_t){.ss_sp = stack, .ss_size = STACK_BYTES};
-        alternate.uc_link = &caller;
-        makecontext(&alternate, measure_entry, 0);
-        current = &measurement;
-        ok = swapcontext(&caller, &alternate) == 0 && measurement.returned;
+        ok = run_on_stack(stack, &measurement);
 #endif
-        current = NULL;
         if (ok) {
             /* Supported POSIX hosts use a downward-growing stack. */
             size_t low = 0;
