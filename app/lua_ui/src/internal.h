@@ -111,6 +111,7 @@ struct lua_ui {
     bool split;            /* co is running now */
     bool cells;            /* holds the decoder of ui.sprite */
     bool torn;             /* it changed what is on the screen: show nothing until it is over */
+    bool deferred;         /* true while host.defer_refresh(ctx, holder, true) is held */
     bool laid;             /* line breaking is half done, by the layout of its first turn */
     bool quiet;            /* styles of a new node are being set, LVGL refreshes them at the end */
     bool parting;          /* last words before closing: nothing may wait any more */

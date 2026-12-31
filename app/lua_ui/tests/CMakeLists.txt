@@ -35,4 +35,7 @@ set_tests_properties(lua_ui_defer_refresh_contract_c11 lua_ui_defer_refresh_cont
 xiaotai_host_test(lua_ui_defer_refresh_contract SOURCES defer_refresh_contract_test.c
                   INCLUDE_ONLY xiaotai_lua_ui)
 target_compile_definitions(lua_ui_defer_refresh_contract PRIVATE LV_CONF_SKIP)
+xiaotai_host_test(lua_ui_defer_refresh_ui_core SOURCES defer_refresh_ui_core_test.c
+                  LINK xiaotai_lua_ui xiaotai_ui_core xiaotai_framework xiaotai_port lvgl::lvgl m
+                  TIMEOUT 30)
 xiaotai_host_test(lua_ui_hw_control SOURCES hw_control_test.c kit.c LINK xiaotai_lua_ui)
