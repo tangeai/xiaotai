@@ -1,0 +1,145 @@
+{
+  "schema_version": 2,
+  "id": "lckfb-szpi-esp32s31",
+  "vendor": "LCKFB",
+  "model": "SZPI ESP32-S31",
+  "profile_model": "SZPI-S31",
+  "revision": "1.3",
+  "platform": "esp-idf",
+  "target": "esp32s31",
+  "sdk": {
+    "name": "ESP-IDF",
+    "version": "6.1"
+  },
+  "project_dir": "firmware/esp-idf/app",
+  "capabilities": [
+    "audio",
+    "buttons",
+    "display",
+    "touch",
+    "wifi"
+  ],
+  "resources": {
+    "flash_bytes": 16777216,
+    "psram_bytes": 16777216,
+    "reserved_bytes": {
+      "flash_bytes": 983040
+    }
+  },
+  "tier": "T2",
+  "status": "bring-up",
+  "peripherals": {
+    "display": {
+      "presence": "required",
+      "kind": "color-lcd",
+      "part": "ST7789",
+      "width": 320,
+      "height": 240,
+      "color_bits": 16,
+      "full_ui_capable": true
+    },
+    "touch": {
+      "presence": "required",
+      "part": "FT5x06"
+    },
+    "microphone": {
+      "presence": "required",
+      "part": "ES8389",
+      "sample_rate_hz": 16000,
+      "channels": 2
+    },
+    "speaker": {
+      "presence": "required",
+      "part": "ES8389",
+      "sample_rate_hz": 16000,
+      "channels": 2
+    },
+    "buttons": {
+      "presence": "required",
+      "count": 1
+    }
+  },
+  "keys": [
+    {
+      "name": "main",
+      "role": "user",
+      "software_readable": true
+    }
+  ],
+  "wiring": {
+    "hooks": [
+      "init",
+      "amp_power"
+    ],
+    "buses": {
+      "i2c": {
+        "port": 0,
+        "sda_pin": 47,
+        "scl_pin": 46,
+        "hz": 100000,
+        "pullup": true
+      },
+      "i2s": {
+        "i2s_port": 0,
+        "mclk_pin": 50,
+        "bclk_pin": 51,
+        "ws_pin": 53,
+        "din_pin": 54,
+        "dout_pin": 52,
+        "mclk_multiple": 256
+      },
+      "spi": {
+        "spi_host": 2,
+        "sclk_pin": 38,
+        "mosi_pin": 34,
+        "hz": 80000000
+      }
+    },
+    "devices": {
+      "audio": {
+        "driver": "es8389",
+        "address": 16,
+        "amp_pin": 49,
+        "mic_gain_db": 24
+      },
+      "buttons": {
+        "driver": "button_gpio",
+        "pin": 61,
+        "active_low": true,
+        "pullup": true,
+        "debounce_ms": 30
+      },
+      "display": {
+        "driver": "st7789",
+        "cs_pin": 35,
+        "dc_pin": 33,
+        "reset_pin": 37,
+        "backlight_pin": 39,
+        "backlight_active_low": true,
+        "backlight_hz": 5000,
+        "backlight_timer": 1,
+        "backlight_channel": 0,
+        "transfer_pixels": 7680,
+        "swap_xy": true,
+        "mirror_x": true,
+        "invert": true,
+        "touch_address": 56,
+        "touch_reset_pin": 55,
+        "touch_mirror_x": true,
+        "touch_swap_xy": true
+      },
+      "network": {
+        "driver": "wifi"
+      }
+    }
+  },
+  "variants": [
+    {
+      "name": "default",
+      "default": true
+    }
+  ],
+  "migration": {
+    "stage": "board-adapter"
+  }
+}

@@ -194,6 +194,10 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
     except ValueError as exc:
         raise gen.ConfigError(str(exc)) from exc
     isolated = gen.standalone(board, board_path, product, gen.ROOT)
+    # A registered board can opt into the same factory layout as the CLI.
+    single_profile = board_path.with_name("sdkconfig.single-slot.defaults")
+    board_slot = target == "esp32s31" and not isolated and single_profile.is_file()
+    s31_single_slot = s31_single_slot or board_slot
     if s31_single_slot:
         gen.check_s31_single_slot(board, isolated)
     if out and out.exists() and (not out.is_dir() or any(out.iterdir())):
@@ -238,6 +242,11 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
             product_build.configure(project, board)
         else:
             if s31_single_slot:
+                if board_slot:
+                    shutil.copyfile(single_profile, project / "sdkconfig.defaults")
+                    # Do not inherit CDC, CO5300 or the AEC stack from the chip profile.
+                    shutil.copyfile(board_path.with_name("idf_component.yml"), main / "idf_component.yml")
+                    (project / "dependencies.lock").unlink(missing_ok=True)
                 product_build.configure_memory(project, board)
             elif target == "esp32s3" and board["resources"].get("octal_memory") is False:
                 defaults = project / "sdkconfig.defaults"
