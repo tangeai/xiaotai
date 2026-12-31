@@ -53,6 +53,8 @@ if(ESP_PLATFORM)
         add_library(xiaotai_live_start STATIC ${live_sources})
         xiaotai_live_clock_config(xiaotai_live_start)
         idf_build_get_property(policy_project PROJECT_DIR)
+        include("${CMAKE_CURRENT_LIST_DIR}/assembly/local_guide.cmake")
+        xiaotai_target_local_guide(xiaotai_live_start "${policy_project}/generated")
         if(EXISTS "${policy_project}/generated/xiaotai_product_policy_gen.h")
             configure_file("${policy_project}/generated/xiaotai_product_policy_gen.h"
                 "${CMAKE_CURRENT_BINARY_DIR}/policy/xiaotai_selected_policy.h" COPYONLY)

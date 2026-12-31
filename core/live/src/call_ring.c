@@ -60,6 +60,7 @@ void live_ring_start_owner(void)
         media->prompt_start;
     live_lock_release();
 
+    live_guide_cancel_owner();
     ring.prompt = live_next_prompt_generation();
     xiaotai_media_status_t rc;
     if (session) {

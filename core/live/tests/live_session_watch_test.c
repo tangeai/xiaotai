@@ -7,9 +7,14 @@
 #include "live_watch.h"
 #include "local.h"
 #include "xiaotai/port/mem.h"
+#include <stdlib.h>
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+
+static live_sess_rt_t session;
+live_sess_rt_t *live_sess_rt(void) { return &session; }
 
 static live_state_t state;
 live_variant_t g_live_variant;
@@ -49,10 +54,26 @@ uint64_t live_alloc_rtc_gen_locked(uint64_t floor)
     return ++state.next_rtc_gen;
 }
 static unsigned ticks;
+#define CHECK_GUIDE(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); abort(); } } while (0)
+static bool full;
+static xiaotai_timer_fn_t retry_fn;
+xiaotai_err_t xiaotai_timer_start(uint32_t ms, xiaotai_timer_fn_t fn, void *ctx, uint32_t *id)
+{
+    CHECK_GUIDE(!locked && ms && fn && !ctx && !retry_fn);
+    retry_fn = fn;
+    *id = 99;
+    return XIAOTAI_OK;
+}
+void xiaotai_timer_cancel(uint32_t id)
+{
+    CHECK_GUIDE(!locked && id == 99 && retry_fn);
+    retry_fn = NULL;
+}
 void live_local_tick(void)
 {
     assert(!locked);
     ++ticks;
+    g_live_variant.local_tick_pending = !full;
 }
 #ifdef TEST_CALL_RING
 static xiaotai_ui_snapshot_t snap;
@@ -123,11 +144,28 @@ static void complete(void)
 }
 static void tick(void)
 {
+    g_live_variant.local_tick_pending = false;
     live_watch_tick_owner(&config, &status);
 }
+static bool speech_ready;
+static unsigned retirements, fences;
+static xiaotai_media_status_t fence_prompt(uint64_t id)
+{
+    CHECK_GUIDE(!locked && !current.id && !queued && id == 23 && retirements);
+    /* A cancelled ticket still owns its slot until the media fence succeeds. */
+    return ++fences == 1 ? XIAOTAI_MEDIA_BUSY : XIAOTAI_MEDIA_OK;
+}
+static xiaotai_err_t retire_prompt(uint8_t action, uint64_t id, void *ctx)
+{
+    CHECK_GUIDE(!locked && !current.id && !queued && ctx == &state);
+    CHECK_GUIDE(action == XIAOTAI_LIVE_GUIDE_CANCEL && id == 23);
+    ++retirements;
+    return XIAOTAI_OK;
+}
+
 bool live_sound_playback_owner(void)
 {
-    return false;
+    return speech_ready;
 }
 bool live_sound_take_owner(uint8_t **wav, size_t *size)
 {
@@ -239,6 +277,38 @@ int main(void)
     state.view.role = VIEW_STANDBY;
     state.fg_rtc_gen = 1000;
     g_live_variant.local_media_next = 1;
+    g_live_variant.system_hooks.on_local_guide = retire_prompt;
+    g_live_variant.system_hooks.ctx = &state;
+    g_live_variant.media_ops.prompt_cancel = fence_prompt;
+    speech_ready = true;
+    state.registered = full = true;
+    state.guide_request = 23;
+    tick();
+    CHECK_GUIDE(retirements == 1 && !queued && !current.id);
+    /* Simulate another dispatch before a queued retirement can run. */
+    full = false;
+    tick();
+    CHECK_GUIDE(fences == 2 && !state.guide_request && !queued && !current.id && ticks && !retry_fn);
+    /* Neither an intervening external tick nor a successful first post
+     * is required while the shared slot is busy. */
+    full = true;
+    fences = 0;
+    state.guide_request = 23;
+    tick();
+    CHECK_GUIDE(retry_fn && !queued && !current.id && state.guide_request);
+    xiaotai_timer_fn_t fire = retry_fn;
+    retry_fn = NULL;
+    fire(NULL);
+    CHECK_GUIDE(retry_fn && !g_live_variant.local_tick_pending && !queued);
+    full = false;
+    fire = retry_fn;
+    retry_fn = NULL;
+    fire(NULL);
+    CHECK_GUIDE(g_live_variant.local_tick_pending && !queued);
+    tick();
+    CHECK_GUIDE(!state.guide_request && !retry_fn && !queued && fences == 2);
+    g_live_variant.media_ops.prompt_cancel = NULL;
+    speech_ready = false;
     deny = true;
     tick();
     assert(!queued && !current.id);

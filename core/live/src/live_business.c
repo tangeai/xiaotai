@@ -1252,13 +1252,66 @@ xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, 
     return set_book(items, count, stats, 0U, NULL, 0U);
 }
 
+/* Keep readiness independent of the admitted ticket. Completion, failed
+ * admission and preemption must never re-arm the current AP round. */
+static bool guide_transition_locked(void)
+{
+    const xiaotai_ui_snapshot_t *s = live_snap_locked();
+    const bool ready = s->provisioning == XIAOTAI_UI_SETUP_WAITING && s->setup_name[0] && s->setup_address[0];
+    if (ready == (g_live.ap_guide != AP_GUIDE_OFF)) return false;
+    g_live.ap_guide = ready ? AP_GUIDE_PENDING : AP_GUIDE_OFF;
+    return g_live_variant.system_hooks.on_local_guide || g_live.guide_request;
+}
+
+static void guide_update_owner(void *ctx)
+{
+    (void)ctx;
+    live_lock_acquire();
+    if (g_live.ai.io_stopping || g_live.ap_guide == AP_GUIDE_ISSUED) {
+        live_lock_release();
+        return;
+    }
+    ++g_sess.view_depth;
+    const bool start = g_live.ap_guide == AP_GUIDE_PENDING;
+    const xiaotai_live_system_hooks_t hooks = g_live_variant.system_hooks;
+    if (start) g_live.ap_guide = AP_GUIDE_ISSUED;
+    live_lock_release();
+
+    if (live_guide_cancel_owner() != GUIDE_PENDING && start && hooks.on_local_guide) {
+        const uint64_t id = live_next_prompt_generation();
+        const xiaotai_err_t err = hooks.on_local_guide(XIAOTAI_LIVE_GUIDE_AP_PROVISIONING, id, hooks.ctx);
+        if (err) {
+            XIAOTAI_LOGW(LIVE_BIZ_TAG, "AP guide unavailable (%d)", (int)err);
+        } else {
+            /* Reset can seal the session while admission runs unlocked.
+             * Fence the queued step before yielding the owner or the view. */
+            live_lock_acquire();
+            const bool retire = g_live.ai.io_stopping || g_live.ap_guide != AP_GUIDE_ISSUED;
+            if (retire) g_sess.guide_retiring = id;
+            else g_live.guide_request = id;
+            live_lock_release();
+            if (retire) live_guide_cancel_owner();
+        }
+    }
+    live_sess_leave_operation();
+}
+
+static void guide_update(bool changed)
+{
+    if (!changed) return;
+    if (xiaotai_on_owner()) guide_update_owner(NULL);
+    else if (xiaotai_run(guide_update_owner, NULL)) XIAOTAI_LOGW(LIVE_BIZ_TAG, "AP guide dispatch failed");
+}
+
 xiaotai_err_t xiaotai_live_set_setup(uint8_t state, const char *ap_name, const char *address)
 {
     if (state > XIAOTAI_UI_SETUP_DONE) return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
     live_view_setup_locked(state, ap_name, address, XIAOTAI_LIVE_NET_FAULT_NONE);
+    const bool transition = guide_transition_locked();
     live_publish_locked();
     live_lock_release();
+    guide_update(transition);
     return XIAOTAI_OK;
 }
 
@@ -1314,8 +1367,10 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
         /* Local Wi-Fi/IPv4 connectivity NEVER masquerades as cloud MQTT online. */
         live_view_set_online_locked((link_ready && g_live.cloud_online) ? 1U : 0U);
         const uint8_t cloud_now = live_snap_locked()->online;
+        const bool transition = guide_transition_locked();
         live_publish_locked();
         live_lock_release();
+        guide_update(transition);
         if (link_changed) {
             XIAOTAI_LOGI(LIVE_BIZ_TAG, "local net link=%u cloud_online=%u", link_ready ? 1U : 0U, (unsigned)cloud_now);
             live_sess_schedule_passive_view_reconcile();
@@ -1341,8 +1396,10 @@ xiaotai_err_t xiaotai_live_refresh_net_snapshot(void)
     note_link_back_locked();
     live_view_set_online_locked((net.online && g_live.cloud_online) ? 1U : 0U);
     live_view_setup_locked(net.setup_state, net.setup_name, net.setup_address, XIAOTAI_LIVE_NET_FAULT_NONE);
+    const bool transition = guide_transition_locked();
     live_publish_locked();
     live_lock_release();
+    guide_update(transition);
     live_sess_schedule_passive_view_reconcile();
     if (link_lost) live_session_on_link_lost();
     return XIAOTAI_OK;

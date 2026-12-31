@@ -12,6 +12,7 @@
  *      downstream app init failure with zero leaks under LSan. */
 #undef NDEBUG
 #include <assert.h>
+#include <stdlib.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -182,6 +183,7 @@ static xiaotai_err_t boot_store_error;
 static atomic_uint fallback_source;
 static atomic_uint g_http_contacts;
 static atomic_bool g_link_down;
+static atomic_bool ap_ready;
 static atomic_uchar g_net_fault, g_provisioning;
 static atomic_bool g_snapshot_busy, g_no_ipv4;
 static atomic_uint g_busy_reads, g_snapshot_reads;
@@ -592,6 +594,9 @@ void __wrap_xiaotai_live_wipe(void *data, size_t size)
 }
 
 #ifdef LIVE_BIND_VOICE_TEST
+#ifdef TEST_PRODUCT_POLICY
+#include "ap_guide_fixture.h"
+#endif
 static atomic_uint voice_fetches, voice_starts, voice_erases, voice_frees;
 static atomic_bool voice_block, voice_fail;
 static atomic_uintptr_t voice_buffer;
@@ -624,6 +629,9 @@ void __real_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
 void __wrap_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
 {
     if (ops) {
+#ifdef TEST_PRODUCT_POLICY
+        if (ap_test) ap_ops = *ops;
+#endif
         const xiaotai_live_media_ops_t production = xiaotai_live_media_ops_production();
         assert(ops->set_inputs == production.set_inputs && ops->set_capture == production.set_capture);
         assert(ops->set_capture(0, false) == XIAOTAI_MEDIA_STATE);
@@ -651,6 +659,9 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_bind_fetch_tts(xiaotai_cloud_service_
 
 xiaotai_media_status_t __wrap_xiaotai_media_load_prompt(uint32_t id, const uint8_t *wav, size_t bytes)
 {
+#ifdef TEST_PRODUCT_POLICY
+    if (ap_test) return ap_load(id, wav, bytes);
+#endif
     xiaotai_ui_binding_t binding;
     assert(!xiaotai_live_binding_state(&binding)); /* callbacks may read the snapshot */
     assert(!voice_active);
@@ -671,6 +682,9 @@ xiaotai_media_status_t __wrap_xiaotai_media_load_prompt(uint32_t id, const uint8
 xiaotai_media_status_t __wrap_xiaotai_media_prompt_start(uint64_t gen, uint32_t id,
                                                         const xiaotai_media_prompt_options_t *opts)
 {
+#ifdef TEST_PRODUCT_POLICY
+    if (ap_test) return ap_start(gen, id, opts);
+#endif
     assert(xiaotai_on_owner() && gen > voice_last && !voice_active);
     if (id == XIAOTAI_MEDIA_PROMPT_RINGTONE || id == XIAOTAI_MEDIA_PROMPT_RINGBACK) {
         assert(opts && !opts->repeat_count && !opts->min_volume_pct);
@@ -692,6 +706,9 @@ xiaotai_media_status_t __wrap_xiaotai_media_prompt_start(uint64_t gen, uint32_t 
 
 xiaotai_media_status_t __wrap_xiaotai_media_prompt_cancel(uint64_t gen)
 {
+#ifdef TEST_PRODUCT_POLICY
+    if (ap_test) return __real_xiaotai_media_prompt_cancel(gen);
+#endif
     assert(xiaotai_on_owner() || !xiaotai_framework_active());
     assert(gen && gen == voice_active);
     voice_active = 0;
@@ -1247,6 +1264,9 @@ static const xiaotai_display_t *test_board_display(void *self, size_t index)
 const xiaotai_board_ops_t *xiaotai_board_selected(void)
 {
     static const xiaotai_board_ops_t board = {
+#ifdef TEST_PRODUCT_POLICY
+        .audio_output = ap_output,
+#endif
         .camera = test_board_camera,
         .display = test_board_display,
     };
@@ -1496,6 +1516,10 @@ xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
         .provisioning = g_provisioning,
         .net_fault = g_net_fault,
     };
+    if (ap_ready) {
+        strcpy(out->setup_name, "AP");
+        strcpy(out->setup_address, "url");
+    }
     return XIAOTAI_OK;
 }
 
@@ -5650,6 +5674,99 @@ static void test_bind_voice(void)
 }
 #endif
 
+#ifdef LIVE_BIND_VOICE_TEST
+#ifdef TEST_PRODUCT_POLICY
+static void ap_exercise(bool headless)
+{
+    const unsigned pct = headless ? 0 : 62;
+    const unsigned minimum = headless ? 90 : 35;
+    ap_wait(&ap_audible, 1);
+    AP_CHECK(ap_gain == minimum && ap_loads == 1 && ap_slot == 779);
+    emit_net_state(0, XIAOTAI_UI_SETUP_WAITING);
+    AP_CHECK(ap_loads == 1);
+    emit_net_state(0, XIAOTAI_UI_SETUP_SAVING);
+    AP_CHECK(!ap_slot);
+    ap_settings(pct, !headless);
+    /* Exercise both muted and zero output on each form factor. */
+    const unsigned alternate = headless ? 62 : 0;
+    AP_CHECK(!xiaotai_media_set_output(alternate, headless));
+    ap_audible = 0;
+    emit_net_state(0, XIAOTAI_UI_SETUP_WAITING);
+    ap_wait(&ap_audible, 1);
+    AP_CHECK(ap_gain == minimum && ap_slot == 779);
+    emit_net_state(0, XIAOTAI_UI_SETUP_OFF);
+    AP_CHECK(!ap_slot);
+    ap_settings(alternate, headless);
+    AP_CHECK(!xiaotai_media_set_output(pct, !headless));
+    for (int action = FINISH; action <= RESET; ++action) {
+        ap_action = action;
+        ap_audible = 0;
+        emit_net_state(0, XIAOTAI_UI_SETUP_WAITING);
+        ap_wait(&ap_loads, action + 3);
+        if (action != LOAD_FAIL && action != START_FAIL) {
+            ap_wait(&ap_audible, 1);
+            AP_CHECK(ap_gain == minimum);
+        }
+        if (action == RESET) {
+            xiaotai_live_start_reset();
+        } else if (action >= BIND) {
+            AP_CHECK(!xiaotai_run(ap_takeover, NULL));
+            wait_owner_settled();
+        } else {
+            const int64_t deadline = xiaotai_time_us() + 5000000;
+            while (ap_slot && xiaotai_time_us() < deadline) xiaotai_delay_ms(5);
+            emit_net_state(0, XIAOTAI_UI_SETUP_WAITING);
+            AP_CHECK(ap_loads == (unsigned)action + 3);
+        }
+        AP_CHECK(!ap_slot);
+        ap_settings(pct, !headless);
+        if (action != RESET) emit_net_state(0, XIAOTAI_UI_SETUP_OFF);
+    }
+    ap_loads = ap_audible = 0;
+    ap_action = FINISH;
+}
+#endif
+
+static void test_ap_guide(void)
+{
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        reset_harness();
+        g_delegate_fw_start = true;
+        g_link_down = true;
+        if (mode) g_prepare_needs |= XIAOTAI_NEED_AUDIO_OUT;
+        if (mode == 2) g_prepare_needs &= ~XIAOTAI_NEED_DISPLAY;
+#ifdef TEST_PRODUCT_POLICY
+        AP_CHECK(!xiaotai_hal_init());
+        ap_test = true;
+        cloud_profile = mode == 2 ? &doorbell : &care;
+#endif
+        g_provisioning = XIAOTAI_UI_SETUP_WAITING;
+        ap_ready = false;
+        xiaotai_app_start("http://ep.example.test/services", fake_boot);
+        if (xiaotai_live_start_last_error() || !xiaotai_framework_active()) abort();
+        wait_owner_settled();
+#ifdef TEST_PRODUCT_POLICY
+        AP_CHECK(!ap_loads);
+        AP_CHECK(!xiaotai_live_start_bind_fingerprint((const uint8_t[]){2, 3, 4, 5, 6, 7}));
+#endif
+        if (voice_asset || voice_active) abort();
+        if (xiaotai_media_set_output(mode == 2 ? 0 : 62, mode != 2)) abort();
+        ap_ready = true;
+        emit_net_state(0, XIAOTAI_UI_SETUP_WAITING);
+#ifdef TEST_PRODUCT_POLICY
+        if (mode) {
+            ap_exercise(mode == 2);
+            continue;
+        }
+        AP_CHECK(!ap_loads);
+#endif
+        emit_net_state(0, XIAOTAI_UI_SETUP_OFF);
+        if (voice_asset || voice_active || voice_starts) abort();
+    }
+    reset_harness();
+}
+#endif
+
 int main(int argc, char **argv)
 {
 #ifdef TEST_PRODUCT_POLICY
@@ -5686,6 +5803,7 @@ int main(int argc, char **argv)
 #endif
 #ifdef LIVE_BIND_VOICE_TEST
     if (argc == 2 && !strncmp(argv[1], "unbind_", 7)) { test_remote_unbind(argv[1] + 7); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "ap_guide")) { test_ap_guide(); return 0; }
     if (argc == 2 && !strcmp(argv[1], "bind_voice")) { test_bind_voice(); return 0; }
 #endif
 #ifdef LIVE_CONTACT_TEST

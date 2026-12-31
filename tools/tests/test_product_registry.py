@@ -53,6 +53,19 @@ PRODUCT = {
 
 
 class ProductRegistryTest(unittest.TestCase):
+    def test_ap_guide_prompt(self):
+        name = "ap_provisioning_guide_8k.wav"
+        data = json.loads((REPO / "products/companion/product.json").read_text(encoding="utf-8"))
+        self.assertEqual(validate_product(dict(data, ap_guide_prompt=name), "companion", REGISTRY), [])
+        for invalid in (None, 0, [], "../" + name, "/" + name, "sub/" + name,
+                        "sub\\" + name, "missing.wav", "bad.h", name + "\n"):
+            with self.subTest(invalid=invalid):
+                errors = validate_product(dict(data, ap_guide_prompt=invalid), "companion", REGISTRY)
+                self.assertIn("ap_guide_prompt", " ".join(errors))
+        data.pop("ap_guide_prompt", None)
+        self.assertEqual(resolve_product(data, SCREEN_BOARD, REGISTRY)["ap_guide_prompt"], "")
+        self.assertEqual(validate_product(dict(data, ap_guide_prompt=""), "companion", REGISTRY), [])
+
     def test_versionless_probe_only_uses_v2_during_resolution(self):
         probe = dict(required_features=[], optional_features=[], plugins=[],
                      interaction={"profile": "touch-full", "layout": "large", "voice_control": True})
