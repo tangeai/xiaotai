@@ -193,6 +193,8 @@ typedef struct {
 
 typedef struct {
     xiaotai_ui_request_t req;
+    uint64_t call_gen;
+    uint8_t call_state;
     bool external;
 } live_queued_req_t;
 
