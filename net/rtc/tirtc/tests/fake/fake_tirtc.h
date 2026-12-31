@@ -2,6 +2,7 @@
 #pragma once
 /* Controls of the host fake TiRTC (fake_tirtc.c). */
 #include <stdint.h>
+#include <stdarg.h>
 
 #include "tirtc/tiRTC.h"
 
@@ -45,7 +46,10 @@ typedef struct {
     unsigned max_send_buffer_calls;
     int send_buffer_option_result;
     TIRTCLOGCALLBACK log_cb;
-    int log_level;
+    int log_level, transport_level;
+    void (*transport_cb)(const char *, va_list);
+    unsigned dials, defer_stop;
+    void (*on_stop)(void);
     unsigned log_cb_calls;
     unsigned log_level_calls;
 } fake_tirtc_t;

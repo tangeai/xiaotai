@@ -4237,6 +4237,38 @@ int main(void) {{
             stage(manifest, P4_PRODUCT, self.work / "rtc", self.work)
         self.assertFalse((self.work / "rtc").exists())
 
+    def test_backlight_shutdown_registration_emitted_only_for_gpio_pwm_boards(self):
+        """仅带 GPIO/PWM 背光引脚的 ESP-IDF 板卡注册软重启关背光钩子，极性与 board.json 严格一致。"""
+        cases = (
+            ("boards/waveshare/esp32p4-touch-lcd-43c/board.json",
+             "bus_register_backlight_shutdown(26, true)", "xiaotai_display_st7701_create"),
+            ("boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json",
+             "bus_register_backlight_shutdown(28, false)", "xiaotai_display_st7796_create"),
+            ("boards/lckfb/szpi-esp32s3/board.json",
+             "bus_register_backlight_shutdown(42, true)", "xiaotai_display_st7789_create"),
+        )
+        for rel, expected_call, factory in cases:
+            with self.subTest(board=rel):
+                files = gen.render(REPO, REPO / rel, P4_PRODUCT)
+                code = files["xiaotai_board_gen.c"].decode("ascii")
+                self.assertIn(expected_call, code)
+                self.assertLess(code.index(expected_call), code.index(factory))
+                src = self.work / (Path(rel).parent.name + "_board_gen.c")
+                src.write_text(code, encoding="ascii")
+                board_smoke.compile_board(REPO, src, self.work)
+
+        no_bl_boards = (
+            "boards/m5stack/cores3-lite/board.json",
+            "boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json",
+            "boards/xmini/c3-v3/board.json",
+            "boards/espressif/esp-mosaico-v3/board.json",
+        )
+        for rel in no_bl_boards:
+            with self.subTest(no_bl_board=rel):
+                files = gen.render(REPO, REPO / rel, P4_PRODUCT)
+                code = files["xiaotai_board_gen.c"].decode("ascii")
+                self.assertNotIn("bus_register_backlight_shutdown", code)
+
 
 if __name__ == "__main__":
     unittest.main()

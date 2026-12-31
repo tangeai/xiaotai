@@ -309,11 +309,14 @@ int main(void)
     check(budget - 1, 53248, "fallback_reason=low_before");
     check(budget, 16383, "fallback_reason=fragmented");
     check(budget, 53248, "fallback_reason=ok");
-    /* Real CoreS3-Lite H5 live-view measurements (CS3-RC4-P0-02): before_free
-     * of 156,311 B and 159,683 B both fit 97.5 KiB internal AEC with >56 KiB
-     * reserve left, and must not be prematurely rejected by low_before. */
+    /* Real CoreS3-Lite H5 live-view measurements (CS3-RC4-P0-02) and SZPI-S3
+     * Octal PSRAM camera-open budget (SZPI-RC5-P0-03): before_free around
+     * 156-160 KiB fits 95.2-97.5 KiB internal AEC with >56 KiB reserve left,
+     * and must not be prematurely rejected by low_before. */
     check(156311, 53248, "fallback_reason=ok");
+    check(156693, 53248, "fallback_reason=ok");
     check(159683, 53248, "fallback_reason=ok");
+    check(160065, 53248, "fallback_reason=ok");
     pcm_fail = true;
     check(budget, 53248, "fallback_reason=pcm_fail");
     pcm_fail = false;

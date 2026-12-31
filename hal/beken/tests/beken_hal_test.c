@@ -751,7 +751,7 @@ static void test_sdk_ops_common_audio_and_camera(void)
     xiaotai_mem_host_ledger_start();
     assert(ain->open(ain->self) == XIAOTAI_OK);
     {
-        /* Verify 16-frame software reference ring (18*320*2 = 11520 B) and capture stash (2048 B)
+        /* Verify six reference blocks plus two staging blocks (5120 B) and capture stash (2048 B)
          * both reside in XIAOTAI_MEM_BULK (PSRAM), keeping internal SRAM free. */
         xiaotai_mem_host_ledger_entry_t entries[128];
         size_t entry_count = 0U;
@@ -760,7 +760,7 @@ static void test_sdk_ops_common_audio_and_camera(void)
         bool saw_stash_bulk = false;
         for (size_t i = 0U; i < entry_count; ++i) {
             if (!entries[i].task && entries[i].kind == XIAOTAI_MEM_BULK) {
-                if (entries[i].bytes == 18U * 320U * sizeof(int16_t)) saw_ref_bulk = true;
+                if (entries[i].bytes == 8U * 320U * sizeof(int16_t)) saw_ref_bulk = true;
                 if (entries[i].bytes == 2048U) saw_stash_bulk = true;
             }
         }
@@ -791,7 +791,7 @@ static void test_sdk_ops_common_audio_and_camera(void)
     assert(ain->read(ain->self, rx640, sizeof(rx640), &got) == XIAOTAI_OK && got == sizeof(rx640));
     assert(rx640[0] == 4444 && rx640[1] == 0 && rx640[318] == 4444 && rx640[319] == 0);
 
-    /* 4) Playback software reference ring (16 frames in BULK/PSRAM):
+    /* 4) Playback software reference ring (six frames in BULK/PSRAM):
      *    volume-scaled PCM pushed by audio_out_write() is interleaved into channel 1. */
     assert(aout->open(aout->self) == XIAOTAI_OK);
     assert(aout->set_enabled(aout->self, true) == XIAOTAI_OK);
@@ -816,15 +816,22 @@ static void test_sdk_ops_common_audio_and_camera(void)
     assert(aout->set_muted(aout->self, false) == XIAOTAI_OK);
     assert(aout->set_volume(aout->self, 100U) == XIAOTAI_OK);
 
-    /* 5) 16-frame ring overflow: push 18 distinct frames (1..18); oldest 2 (1, 2) evicted,
-     *    next 16 reads return frames 3..18, then 17th read zero-fills reference. */
+    /* 5) Half a reference block is staged outside the ring. Once the ring
+     *    overruns, this older tail must not precede the surviving blocks. */
+    for (size_t i = 0U; i < 320U; ++i) tx[i] = 9999;
+    assert(aout->write(aout->self, tx, sizeof(tx)) == XIAOTAI_OK);
+    push_pcm_chunk(123, 320U);
+    assert(ain->read(ain->self, rx640, sizeof(rx640), &got) == XIAOTAI_OK && got == sizeof(rx640));
+    assert(rx640[0] == 123 && rx640[1] == 9999 && rx640[319] == 9999);
     for (int16_t tag = 1; tag <= 18; ++tag) {
         for (size_t i = 0U; i < 320U; ++i) tx[i] = (int16_t)(tag * 100);
         assert(aout->write(aout->self, tx, sizeof(tx)) == XIAOTAI_OK);
     }
-    for (int16_t expect_tag = 3; expect_tag <= 18; ++expect_tag) {
+    /* Retain the last six complete blocks (120 ms), then zero-fill. */
+    for (int16_t expect_tag = 13; expect_tag <= 18; ++expect_tag) {
         push_pcm_chunk(expect_tag, 640U);
         assert(ain->read(ain->self, rx1280, sizeof(rx1280), &got) == XIAOTAI_OK && got == sizeof(rx1280));
+        assert(rx1280[1] != 9999);
         assert(rx1280[0] == expect_tag && rx1280[1] == (int16_t)(expect_tag * 100));
         assert(rx1280[638] == expect_tag && rx1280[639] == (int16_t)(expect_tag * 100));
     }

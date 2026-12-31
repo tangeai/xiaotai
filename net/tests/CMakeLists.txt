@@ -200,3 +200,12 @@ xiaotai_host_test(net_beken_wifi SOURCES beken_wifi_test.c ../beken/wifi_driver.
                   ../src/wifi_policy.c ../src/dns_fallback.c
                   LINK xiaotai_port INCLUDE_ONLY xiaotai_net xiaotai_framework xiaotai_hal INCLUDE ../src .)
 target_compile_definitions(net_beken_wifi PRIVATE NET_WIFI_TEST=1)
+target_link_options(net_beken_wifi PRIVATE "LINKER:--wrap=xiaotai_time_us")
+if(TEST net_beken_wifi)
+    add_test(NAME net_beken_wifi_ipc COMMAND net_beken_wifi ipc)
+    set_tests_properties(net_beken_wifi_ipc PROPERTIES LABELS xiaotai_net TIMEOUT 15)
+    foreach(case retry boot scan_start scan_stop scan_result)
+        add_test(NAME net_beken_wifi_ipc_${case} COMMAND net_beken_wifi ${case})
+        set_tests_properties(net_beken_wifi_ipc_${case} PROPERTIES LABELS xiaotai_net TIMEOUT 15)
+    endforeach()
+endif()

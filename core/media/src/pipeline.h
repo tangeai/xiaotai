@@ -130,12 +130,6 @@ typedef struct {
     unsigned settle_remaining; /* successful reads left on this device clock */
     bool park_input, launching, resuming, capturing, sampling_overruns, park_output, writing;
     int16_t *input, *output;
-    /* Head stays pinned until the synchronous sink returns. Initially duplex voice and
-     * one-way MJPEG can absorb two additional 20 ms capture blocks. */
-    struct {
-        uint8_t bytes[XIAOTAI_PCMA_UP_BYTES];
-        uint32_t stamp;
-    } capture_frames[3];
     unsigned capture_head, capture_count;
     /* One end marker per sample preserves arbitrary packet boundaries. */
 #if XIAOTAI_DEVICE_PLAYOUT
@@ -163,6 +157,13 @@ typedef struct {
     bool key, video_starting, submitting;
     bool video_off, camera_worker, inputs_changing, capture_changing, inputs_io, silence;
     xiaotai_media_status_t video_status;
+    /* One allocation with the session. The head stays pinned until its
+     * synchronous sink returns. Only initially listening duplex audio
+     * reserves the extra five PCMA slots (5 x 164 bytes). */
+    struct {
+        uint8_t bytes[XIAOTAI_PCMA_UP_BYTES];
+        uint32_t stamp;
+    } capture_frames[];
 } media_session_t;
 
 /* With the media lock held, revoke all queued blocks but keep an admitted
@@ -178,7 +179,7 @@ static inline unsigned media_clear_capture_locked(media_session_t *s)
 
 static inline void media_pop_capture_locked(media_session_t *s)
 {
-    s->capture_head = (s->capture_head + 1U) % (sizeof s->capture_frames / sizeof s->capture_frames[0]);
+    s->capture_head = (s->capture_head + 1U) % s->capture_limit;
     --s->capture_count;
 }
 

@@ -107,6 +107,15 @@ target_include_directories(cloud_rx_fixture PRIVATE ../../rtc/tirtc/include ../.
 target_link_libraries(cloud_rx_fixture PRIVATE xiaotai_api xiaotai_rtc)
 target_compile_definitions(cloud_rx_fixture PRIVATE XIAOTAI_CLOUD_TIRTC=1 FAKE_TIRTC_LISTEN_ONLY)
 
+xiaotai_host_test(net_cloud_whip SOURCES cloud_whip_test.c ../../rtc/tirtc/tests/whip_replay.c
+    LINK cloud_rx_fixture xiaotai_api INCLUDE ../src ../../rtc/tirtc/tests/fake)
+target_link_options(net_cloud_whip PRIVATE LINKER:--wrap=xiaotai_time_us
+    LINKER:--wrap=xiaotai_signal_take LINKER:--wrap=xiaotai_event_emit)
+if(XIAOTAI_HOST_SANITIZE)
+    add_test(NAME net_cloud_whip_retry COMMAND net_cloud_whip retry)
+    set_tests_properties(net_cloud_whip_retry PROPERTIES LABELS xiaotai_api TIMEOUT 15)
+endif()
+
 xiaotai_host_test(cloud_service SOURCES cloud_service_test.c cloud_extension_test.c
     cloud_control_contract.c cloud_media_bridge_contract.c
     ../src/cloud_binding.c ../src/cloud_requests.c ${rtc_sources} LINK xiaotai_api)

@@ -1169,6 +1169,7 @@ bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
     }
     if (g_live.view.close == VIEW_OPEN && view_is_standby(g_live.view.role)) {
         if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_READY) {
+            g_live.view.passive_retry_count = 0U;
             live_lock_release();
             XIAOTAI_LOGI(LIVE_TAG, "passive view listen ready: rtc_gen=%llu", (unsigned long long)ev->generation);
         } else if (ev->state == XIAOTAI_CLOUD_SERVICE_RTC_CONNECTED) {

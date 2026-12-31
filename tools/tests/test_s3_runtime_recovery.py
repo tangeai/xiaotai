@@ -25,7 +25,7 @@ class Recovery(unittest.TestCase):
             package = chip + "-idf6.1"
             for version in ("2.6.3", "2.6.4"):
                 with self.subTest(package=package, version=version):
-                    enabled = chip in ("esp32s3", "esp32p4") and version == "2.6.3"
+                    enabled = chip in ("esp32s3", "esp32p4", "esp32s31") and version == "2.6.3"
                     self.check_join_config(dict(packages[package], version=version), enabled)
         self.check_join_config(None, False)
 

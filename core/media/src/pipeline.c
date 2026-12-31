@@ -284,7 +284,17 @@ xiaotai_media_status_t xiaotai_media_prepare_audio_profile(uint64_t g, const xia
     if (profile >= XIAOTAI_H264_HD_WIDE) return leave(XIAOTAI_MEDIA_UNSUPPORTED);
 #endif
     media_unlock();
-    media_session_t *s = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *s);
+    /* Freeze the uplink budget before any gate change. Eight 20 ms
+     * packets bound PTT backlog to 160 ms, including a borrowed head. */
+    enum { DUPLEX_SLOTS = 3, PTT_SLOTS = 8 };
+    const bool duplex = policy == XIAOTAI_PLAYBACK_CONTINUOUS && cfg->capture && cfg->playback &&
+                        !cfg->video && !cfg->down_video;
+#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
+    const unsigned slots = DUPLEX_SLOTS; /* Stream I/O owns its own queue. */
+#else
+    const unsigned slots = duplex && !cfg->transmit ? PTT_SLOTS : DUPLEX_SLOTS;
+#endif
+    media_session_t *s = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof *s + slots * sizeof s->capture_frames[0]);
     if (!s) return XIAOTAI_MEDIA_NO_MEMORY;
     s->generation = g;
     s->cfg = *cfg;
@@ -323,12 +333,8 @@ xiaotai_media_status_t xiaotai_media_prepare_audio_profile(uint64_t g, const xia
         dispose(s);
         return result;
     }
-    /* Freeze capacity before PTT can change transmit. Rooms start listening
-     * and must keep the newest block only, including after a re-open. */
     const bool preview = cfg->video == XIAOTAI_VIDEO_MJPEG && !s->cfg.down_video && cfg->decode_audio;
-    const bool voice = policy == XIAOTAI_PLAYBACK_CONTINUOUS && cfg->transmit && cfg->playback &&
-                       !cfg->video && !cfg->down_video;
-    s->capture_limit = preview || voice ? sizeof s->capture_frames / sizeof s->capture_frames[0] : 1U;
+    s->capture_limit = preview || duplex ? slots : 1U;
     media_lock();
     active = s;
     return leave(XIAOTAI_MEDIA_OK);

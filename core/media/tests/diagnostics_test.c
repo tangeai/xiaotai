@@ -8,8 +8,11 @@
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdatomic.h>
 #include <string.h>
+
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); abort(); } } while (0)
 
 /* Generation 8 fills the 20 s burst queue of a board with external RAM. */
 bool __wrap_xiaotai_mem_has_external(void) { return true; }
@@ -388,31 +391,49 @@ static void check_capture_cadence(uint64_t g, bool preview, bool duplex, bool ro
         assert(!xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, pinned_head));
         assert(!xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, capture_block) && captured_ms == 180);
         assert(snapshot(g).audio_drops == 1);
-    } else if (duplex && !room) {
-        assert(!snapshot(g).audio_drops);
+    } else if (duplex) {
+        CHECK(!snapshot(g).audio_drops);
         for (unsigned i = 8; i <= 9; ++i) {
-            assert(!xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, capture_block));
-            assert(captured_ms == 20U * i && data[100] == xiaotai_media_alaw_encode_sample(i * 1024));
+            CHECK(!xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, capture_block));
+            CHECK(captured_ms == 20U * i && data[100] == xiaotai_media_alaw_encode_sample(i * 1024));
         }
     } else {
-        /* Default capture and room PTT still keep only the newest block. */
-        assert(snapshot(g).audio_drops == 2);
+        /* Default capture still keeps only the newest block. */
+        CHECK(snapshot(g).audio_drops == 2);
     }
-    assert(!xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, capture_block) && captured_ms == 200);
-    assert(data[100] == xiaotai_media_alaw_encode_sample(10240));
-    assert(xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, capture_block) == XIAOTAI_FRAME_AGAIN);
+    CHECK(!xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, capture_block) && captured_ms == 200);
+    CHECK(data[100] == xiaotai_media_alaw_encode_sample(10240));
+    CHECK(xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, capture_block) == XIAOTAI_FRAME_AGAIN);
     next_block();
     assert(!xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, capture_block));
     assert(captured_ms == (preview ? 240U : 220U));
+    if (room) {
+        /* Ten eight-frame bursts exercise wrap-around, including 70 packets
+         * that a newest-only slot would replace before the pump catches up. */
+        for (unsigned burst = 0; burst < 10; ++burst) {
+            const uint32_t before = captured_ms;
+            for (unsigned i = 0; i < 7; ++i) next_block();
+            hold_encoder = true;
+            next_block(); /* Seven waiting, one in flight at the release edge. */
+            CHECK(!snapshot(g).audio_drops);
+            next_block(); /* Commit the in-flight packet while TALK remains open. */
+            for (unsigned i = 0; i < 8; ++i) {
+                CHECK(!xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, capture_block));
+                CHECK(captured_ms == before + (i + 1) * 20U);
+            }
+        }
+        CHECK(!snapshot(g).audio_drops);
+    }
+    const uint32_t muted_ms = captured_ms + 20U;
     const xiaotai_media_camera_gate_t camera = preview ? XIAOTAI_MEDIA_CAMERA_LIVE : XIAOTAI_MEDIA_CAMERA_OFF;
     assert(!xiaotai_media_set_inputs(g, true, camera));
     next_block(); /* Preserve only the clock of the read crossing mute. */
     check_silent_tick(g);
-    assert(captured_ms == (preview ? 260U : 240U));
+    CHECK(captured_ms == muted_ms);
     for (unsigned i = 0; i < 2; ++i) {
         next_block();
         assert(!xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, capture_block));
-        assert(captured_ms == (preview ? 280U : 260U) + 20U * i);
+        CHECK(captured_ms == muted_ms + 20U * (i + 1));
         for (size_t j = 0; j < sizeof data; ++j) assert(data[j] == 0xd5);
     }
     if (duplex && !room) {
@@ -559,18 +580,18 @@ static void encoding_boundary(void)
 
 static xiaotai_frame_result_t hold_ptt(uint64_t g, const xiaotai_media_frame_t *f)
 {
-    assert(g == 22 && f->size == sizeof data);
+    CHECK(g == 22 && f->size == sizeof data);
     memcpy(data, f->data, sizeof data);
     xiaotai_signal_give(&borrowed);
-    assert(xiaotai_signal_take(&return_slot, 3000));
-    assert(!memcmp(data, f->data, sizeof data));
+    CHECK(xiaotai_signal_take(&return_slot, 3000));
+    CHECK(!memcmp(data, f->data, sizeof data));
     return XIAOTAI_FRAME_OK;
 }
 
 static void *borrow_ptt(void *arg)
 {
     (void)arg;
-    assert(!xiaotai_media_take(22, XIAOTAI_FRAME_AUDIO, hold_ptt));
+    CHECK(!xiaotai_media_take(22, XIAOTAI_FRAME_AUDIO, hold_ptt));
     return NULL;
 }
 
@@ -579,35 +600,39 @@ static void ptt_diagnostics(void)
     const uint64_t g = 22;
     const xiaotai_media_config_t cfg = {.capture = true, .decode_audio = true, .playback = true};
     const xiaotai_media_frame_t packet = {XIAOTAI_FRAME_PCMA, data, sizeof data, 0, false};
-    assert(!xiaotai_signal_init(&speaker_entered) && !xiaotai_signal_init(&speaker_resume));
-    assert(!xiaotai_signal_init(&borrowed) && !xiaotai_signal_init(&return_slot));
+    CHECK(!xiaotai_signal_init(&speaker_entered) && !xiaotai_signal_init(&speaker_resume));
+    CHECK(!xiaotai_signal_init(&borrowed) && !xiaotai_signal_init(&return_slot));
     ptt = true;
     reads = writes = 0;
     atomic_store(&scripted, true);
-    assert(!xiaotai_media_prepare_profile(g, &cfg, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE));
-    assert(!xiaotai_media_start(g) && xiaotai_signal_take(&entered, 3000));
-    for (unsigned i = 0; i < 16; ++i) assert(!xiaotai_media_submit(g, &packet));
-    assert(xiaotai_signal_take(&speaker_entered, 3000));
+    CHECK(!xiaotai_media_prepare_profile(g, &cfg, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE));
+    CHECK(!xiaotai_media_start(g) && xiaotai_signal_take(&entered, 3000));
+    for (unsigned i = 0; i < 16; ++i) CHECK(!xiaotai_media_submit(g, &packet));
+    CHECK(xiaotai_signal_take(&speaker_entered, 3000));
     release_write = release_read = true;
-    assert(!xiaotai_media_set_capture(g, true));
-    assert(!release_write && !release_read && xiaotai_signal_take(&entered, 3000));
+    CHECK(!xiaotai_media_set_capture(g, true));
+    CHECK(!release_write && !release_read && xiaotai_signal_take(&entered, 3000));
     next_block();
-    assert(snapshot(g).input_samples == 320 && snapshot(g).capture_overruns == 1);
-    next_block(); /* Replace the unclaimed first packet. */
+    CHECK(snapshot(g).input_samples == 320 && snapshot(g).capture_overruns == 1);
+    next_block(); /* Leave the first two packets queued. */
     pthread_t sink;
-    assert(!pthread_create(&sink, NULL, borrow_ptt, NULL));
-    assert(xiaotai_signal_take(&borrowed, 3000));
-    next_block(); /* Drop the new packet while the single slot is pinned. */
+    CHECK(!pthread_create(&sink, NULL, borrow_ptt, NULL));
+    CHECK(xiaotai_signal_take(&borrowed, 3000));
+    /* A borrowed head must leave room for the rest of a 160 ms burst. */
+    for (unsigned i = 2; i < 8; ++i) next_block();
+    CHECK(!snapshot(g).audio_drops);
+    next_block(); /* Bounded overflow must still protect the borrowed slot. */
+    CHECK(snapshot(g).audio_drops == 1);
     release_borrow = true;
-    assert(!xiaotai_media_set_capture(g, false));
-    assert(!release_borrow && !pthread_join(sink, NULL));
+    CHECK(!xiaotai_media_set_capture(g, false));
+    CHECK(!release_borrow && !pthread_join(sink, NULL));
     next_block(); /* A read straddling release cannot publish or charge overruns. */
-    assert(xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, copy) == XIAOTAI_FRAME_INACTIVE);
+    CHECK(xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, copy) == XIAOTAI_FRAME_INACTIVE);
     xiaotai_media_diagnostics_t d = snapshot(g);
-    assert(d.audio_drops == 2 && d.capture_overruns == 3 && d.input_samples == 960);
+    CHECK(d.audio_drops == 1 && d.capture_overruns == 9 && d.input_samples == 9 * 320);
     atomic_store(&scripted, false);
     xiaotai_signal_give(&resume);
-    assert(!xiaotai_media_stop(g, 0));
+    CHECK(!xiaotai_media_stop(g, 0));
     xiaotai_signal_deinit(&borrowed);
     xiaotai_signal_deinit(&return_slot);
     xiaotai_signal_deinit(&speaker_entered);
