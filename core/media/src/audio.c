@@ -243,6 +243,11 @@ xiaotai_media_status_t media_audio_prepare(media_session_t *s)
             xiaotai_mem_alloc(XIAOTAI_MEM_BULK, XIAOTAI_MEDIA_BOARD_FRAME * p->desc.channels * sizeof(int16_t));
         if (!s->output) return XIAOTAI_MEDIA_NO_MEMORY;
     }
+    /* Freeze before any gate change. A call that later stops transmitting
+     * must retain its original reopen policy, even with the same devices. */
+    s->shared_ptt = s->policy == XIAOTAI_PLAYBACK_CONTINUOUS && s->cfg.capture && s->cfg.playback &&
+                    !s->cfg.transmit && !s->cfg.video && !s->cfg.down_video &&
+                    s->mic->info.group && s->mic->info.group == s->speaker->info.group;
     if (s->cfg.decode_audio) {
         const unsigned burst = xiaotai_mem_has_external() ? BURST_BYTES_EXTERNAL : BURST_BYTES_INTERNAL;
         s->capacity = s->policy == XIAOTAI_PLAYBACK_BURST        ? burst
@@ -317,6 +322,7 @@ static bool publish_capture_locked(media_session_t *s, const uint8_t *data, uint
     const unsigned capacity = sizeof s->capture_frames / sizeof s->capture_frames[0];
     if (s->capture_count == s->capture_limit) {
         media_add(&s->diag.audio_drops, 1);
+        if (s->shared_ptt) media_add(lane->busy ? &s->ptt.pinned : &s->ptt.replaced, 1);
         /* Keep the newest audio unless the oldest slot is still on loan. */
         if (lane->busy) return false;
         media_pop_capture_locked(s);
@@ -345,6 +351,7 @@ static bool commit_capture(media_session_t *s, unsigned epoch, const uint8_t *da
             measure(&s->input_energy, &s->diag.input_samples, &s->diag.input_rms,
                     s->input + XIAOTAI_MEDIA_BOARD_FRAME - valid, valid);
             delivered = publish_capture_locked(s, data, stamp);
+            if (delivered && s->shared_ptt && !s->ptt.pcma) s->ptt.pcma = xiaotai_time_us();
         } else if (data || priming) {
             publish_capture_locked(s, NULL, stamp);
         }
@@ -407,24 +414,23 @@ static void capture(void *arg)
         immediate_reads = immediate ? immediate_reads + 1U : 0U;
         bool settling = settle != 0;
         uint32_t delta = 0;
-        if (transmit) {
-            if (settle) {
-                if (!bad) {
-                    --settle;
-                    if (!settle) last = overruns(m);
-                }
-            } else {
-                /* Admit the sample before the gate closes. Reads that finish
-                 * after closure cannot charge the closed interval. */
-                media_lock();
-                bool sample = epoch == s->epoch;
-                s->sampling_overruns = sample;
-                media_unlock();
-                if (sample) {
-                    uint32_t now = overruns(m);
-                    delta = now - last;
-                    last = now;
-                }
+        if (settling) {
+            /* Complete listening reads also warm the shared converter. */
+            if (!bad && (transmit || s->shared_ptt)) {
+                --settle;
+                if (!settle && transmit) last = overruns(m);
+            }
+        } else if (transmit) {
+            /* Admit the sample before the gate closes. Reads that finish
+             * after closure cannot charge the closed interval. */
+            media_lock();
+            bool sample = epoch == s->epoch;
+            s->sampling_overruns = sample;
+            media_unlock();
+            if (sample) {
+                uint32_t now = overruns(m);
+                delta = now - last;
+                last = now;
             }
         }
         media_lock();
@@ -433,6 +439,7 @@ static void capture(void *arg)
         s->sampling_overruns = false;
         if (epoch != s->epoch) media_wake(MEDIA_CONTROL);
         bool admit = transmit && !settling && epoch == s->epoch && s->phase == RUNNING;
+        if (admit && !bad && !silence && s->shared_ptt && !s->ptt.sample) s->ptt.sample = xiaotai_time_us();
         media_unlock();
         if (bad) {
             ++consec_read_err;
@@ -805,15 +812,21 @@ static void playback(void *arg)
     media_finished(s);
 }
 
+#if MEDIA_HAS_DEVICES
+static xiaotai_media_status_t open_filter(media_session_t *s)
+{
+    if (!s->aec || s->aec->handle) return XIAOTAI_MEDIA_OK;
+    *s->aec = (media_aec_t){.block = s->aec->block};
+    return media_error(xiaotai_hal_audio_aec_open(&format, &s->aec->handle));
+}
+#endif
+
 static xiaotai_media_status_t open_input(media_session_t *s)
 {
     if (input_terminal) return XIAOTAI_MEDIA_IO;
 #if MEDIA_HAS_DEVICES
-    if (s->aec) {
-        *s->aec = (media_aec_t){.block = s->aec->block};
-        xiaotai_err_t err = xiaotai_hal_audio_aec_open(&format, &s->aec->handle);
-        if (err) return media_error(err);
-    }
+    xiaotai_media_status_t result = open_filter(s);
+    if (result) return result;
 #endif
     xiaotai_err_t err = s->mic->open(s->mic->self);
     if (err == XIAOTAI_ERR_INVALID_STATE) input_terminal = true;
@@ -894,24 +907,39 @@ static xiaotai_media_status_t start_reader(media_session_t *s)
 }
 
 /* The epoch alone cannot date samples queued below read(). Park the reader,
- * then use the HAL close/drop guarantee. For an in-call unmute only
- * cycle the input. PTT keeps its existing full group restart. */
+ * then use the HAL close/drop guarantee. Keep the shared output clock
+ * running for listen-first PTT and preserve the existing call paths. */
 xiaotai_media_status_t media_refresh_capture_locked(media_session_t *s)
 {
     s->resuming = s->cfg.transmit;
     bool shared = !s->resuming && s->speaker && s->mic->info.group && s->mic->info.group == s->speaker->info.group;
     if (input_terminal || (shared && xt_output_terminal())) return XIAOTAI_MEDIA_IO;
+    const bool keep_output = shared && s->shared_ptt;
+    const bool cycle_output = shared && !keep_output;
+    if (keep_output)
+        s->ptt = (media_ptt_t){.attempt = s->ptt.attempt + 1, .request = xiaotai_time_us(),
+                               .overrun_base = s->diag.capture_overruns};
     s->park_input = true;
-    s->park_output = shared;
+    s->park_output = cycle_output;
     media_wake(MEDIA_INPUT);
-    if (shared) media_wake(MEDIA_OUTPUT);
-    while (s->capturing || (shared && s->writing)) media_pause_locked();
+    if (cycle_output) media_wake(MEDIA_OUTPUT);
+    while (s->capturing || (cycle_output && s->writing)) media_pause_locked();
     media_unlock();
     xiaotai_media_status_t result = XIAOTAI_MEDIA_OK;
 #if MEDIA_HAS_DEVICES
     if (!close_filter(s)) result = XIAOTAI_MEDIA_IO;
+    if (!result && keep_output) result = open_filter(s);
 #endif
-    if (shared && !close_output(s, false)) {
+    if (keep_output) {
+        /* Reader join and AEC allocation need no write fence. Wait only
+         * here, at the last block before HAL input close/reopen. */
+        media_lock();
+        s->park_output = true;
+        media_wake(MEDIA_OUTPUT);
+        while (s->writing) media_pause_locked();
+        media_unlock();
+    }
+    if (cycle_output && !close_output(s, false)) {
         if (!result) result = XIAOTAI_MEDIA_IO;
     }
     if (s->mic_open) {
@@ -925,7 +953,7 @@ xiaotai_media_status_t media_refresh_capture_locked(media_session_t *s)
     }
     bool reopening = !result;
     if (reopening) result = open_input(s);
-    if (shared && !s->speaker_open) {
+    if (cycle_output && !s->speaker_open) {
         xiaotai_media_status_t output = open_output(s);
         if (output) {
             (void)close_output(s, true);
@@ -937,16 +965,19 @@ xiaotai_media_status_t media_refresh_capture_locked(media_session_t *s)
      * The old reader has already released all access to its filter. */
     s->launching = true;
     if (!result) result = start_reader(s);
-    if (result && reopening) {
+    if (result && (reopening || keep_output)) {
 #if MEDIA_HAS_DEVICES
         (void)close_filter(s);
 #endif
-        if (s->mic_open) {
+        if (reopening && s->mic_open) {
             xiaotai_err_t mic_err = s->mic->close(s->mic->self);
             if (mic_err) record_cleanup_error(s, CLEANUP_INPUT_CLOSE, mic_err);
             else s->mic_open = false;
         }
     }
+    if (result && keep_output)
+        XIAOTAI_LOGW("media", "gen=%llu ptt attempt=%u capture restart failed status=%d",
+                     (unsigned long long)s->generation, s->ptt.attempt, (int)result);
     media_lock();
     s->launching = false;
     s->park_input = s->park_output = false;

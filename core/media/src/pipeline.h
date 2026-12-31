@@ -90,6 +90,14 @@ typedef struct {
     size_t (*read)(const RecSpeechAudio *, size_t, int16_t *, size_t);
 } media_mix_t;
 
+/* One press, scoped to the session. Absolute media-clock timestamps in us.
+ * Zero means the stage was never reached before release. */
+typedef struct {
+    int64_t request, gate, sample, pcma;
+    uint64_t overrun_base, replaced, pinned;
+    unsigned attempt;
+} media_ptt_t;
+
 typedef struct {
     const media_decoder_ops_t *decoder;
     uint64_t generation;
@@ -109,6 +117,10 @@ typedef struct {
     struct media_aec *aec;
     unsigned slot, reference, epoch;
     uint8_t capture_limit;
+#if !defined(XIAOTAI_MEDIA_STREAM_IO) || !XIAOTAI_MEDIA_STREAM_IO
+    bool shared_ptt;
+    media_ptt_t ptt;
+#endif
     unsigned settle_remaining; /* successful reads left on this device clock */
     bool park_input, launching, resuming, capturing, sampling_overruns, park_output, writing;
     int16_t *input, *output;

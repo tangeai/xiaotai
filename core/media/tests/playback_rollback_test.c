@@ -16,6 +16,7 @@ static unsigned mic_opens, mic_closes, mic_close_calls;
 static unsigned speaker_opens, speaker_closes, speaker_writes, speaker_close_calls;
 static unsigned enable_true_calls, enable_false_calls;
 static bool speaker_is_open, amp_is_on;
+static xiaotai_err_t mic_open_err;
 static xiaotai_err_t enable_true_err, enable_false_err, speaker_close_err, mic_close_err, volume_err;
 static xiaotai_err_t arm_disable_err, arm_speaker_close_err, arm_mic_close_err;
 
@@ -86,6 +87,7 @@ static void reset_faults(void)
 static xiaotai_err_t part_open(void *p)
 {
     if (p == &mic_tag) {
+        if (mic_open_err) return mic_open_err;
         ++mic_opens;
         return XIAOTAI_OK;
     }
@@ -631,6 +633,28 @@ static void test_busy_close(uint64_t *gen)
     flush_events();
 }
 
+static void test_ptt_rx_retry(uint64_t g)
+{
+    const xiaotai_media_config_t cfg = {.capture = true, .decode_audio = true, .playback = true};
+    assert(!xiaotai_media_prepare_profile(g, &cfg, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE));
+    assert(!xiaotai_media_start(g));
+    const unsigned opens = speaker_opens, closes = speaker_close_calls;
+    const unsigned enables = enable_true_calls, disables = enable_false_calls;
+    mic_open_err = XIAOTAI_ERR_TIMEOUT;
+    assert(xiaotai_media_set_capture(g, true) == XIAOTAI_MEDIA_TIMEOUT);
+    assert(xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, sink_ok) == XIAOTAI_FRAME_INACTIVE);
+    assert(mic_opens == mic_closes && speaker_is_open && amp_is_on);
+    assert(speaker_opens == opens && speaker_close_calls == closes);
+    mic_open_err = XIAOTAI_OK;
+    assert(!xiaotai_media_set_capture(g, true));
+    assert(mic_opens == mic_closes + 1 && speaker_is_open && amp_is_on);
+    assert(enable_true_calls == enables && enable_false_calls == disables);
+    assert(!xiaotai_media_stop(g, 0));
+    assert(!speaker_is_open && !amp_is_on && mic_opens == mic_closes);
+    assert(speaker_opens == opens && speaker_close_calls == closes + 1);
+    assert_idle_after_stop(g);
+}
+
 int main(void)
 {
     assert(xiaotai_hal_init() == XIAOTAI_OK);
@@ -655,6 +679,7 @@ int main(void)
     test_stop_cleanup_and_stats(&gen, &disable_err_total, &close_err_total);
     test_stress_rounds(&gen, &disable_err_total, &close_err_total);
     test_busy_close(&gen);
+    test_ptt_rx_retry(++gen);
 
     xiaotai_framework_reset();
     xiaotai_signal_deinit(&sync_done);
