@@ -28,6 +28,17 @@ The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and t
 
 The locally referenced Voicute source is commit `61e76c5a12ac33da0def7bceba2e07228ad03e63`.
 
+## WeChat call authorization prompt
+
+`product/assets/audio/prompts/wechat_auth_guide_8k.wav` · “请先在小程序授权微信通话”
+
+SHA-256 `d85a32270ac9a813f43f5be92b24887f7ddc63ccea21f3f4b9597ad16c9f4195`
+
+Only the generated WAV is distributed. The model, voice weights and tools are external.
+
+- [Kokoro](https://github.com/hexgrad/kokoro) (`Apache-2.0`), [Kokoro-82M-v1.1-zh](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh/tree/01e7505bd6a7a2ac4975463114c3a7650a9f7218) · [ONNX 6cc0f0d](https://huggingface.co/onnx-community/Kokoro-82M-v1.1-zh-ONNX/tree/6cc0f0d2ebe369a68b0df87c2b65c1af8c0ac3e3). The original weights and the ONNX export including `voices/zf_001.bin` are licensed under `Apache-2.0`.
+- [ONNX Runtime 1.32.0](https://github.com/microsoft/onnxruntime/tree/v1.32.0) (`MIT`, CPU). Offline synthesis at speed 1.35. Resample 24 kHz to 8 kHz with SciPy 1.18.1 `resample_poly(1, 3)`, apply a zero-phase fourth-order 65 Hz Butterworth high-pass filter, keep samples `[1686:18387]`, fade both ends linearly over 160 samples and normalize RMS to 3594 before rounding to mono PCM16 LE.
+
 ## Optional local wake word detection
 
 The [Voicute audio front end and classifier](https://github.com/voicute/onnx-wakeword/tree/8002ba9a14d80c0f71447920d3f1c8ee986b1432/esp32/idf/voicute) use the [MIT license](core/media/sense/third_party/voicute-kws/LICENSE). The original `mel_filterbank.h` at `8002ba9a14d80c0f71447920d3f1c8ee986b1432` has SHA-256 `6c4c0fb990de06dfa61c99c3050e0a11b30ce077e2619789c1d465abe6137c15`. The [source records](core/media/sense/third_party/voicute-kws/provenance.json) identify the existing copy with identical coefficients. This entry covers only the referenced files and leaves the ESP32 subset above unchanged.

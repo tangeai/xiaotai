@@ -29,6 +29,17 @@
 
 Voicute 本地参考源码提交：`61e76c5a12ac33da0def7bceba2e07228ad03e63`。
 
+## 微信通话授权引导音
+
+`product/assets/audio/prompts/wechat_auth_guide_8k.wav` · “请先在小程序授权微信通话”
+
+SHA-256 `d85a32270ac9a813f43f5be92b24887f7ddc63ccea21f3f4b9597ad16c9f4195`
+
+仓库仅分发合成的 WAV，不包含模型、音色权重或合成工具。
+
+- [Kokoro](https://github.com/hexgrad/kokoro) (`Apache-2.0`), [Kokoro-82M-v1.1-zh](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh/tree/01e7505bd6a7a2ac4975463114c3a7650a9f7218) · [ONNX 6cc0f0d](https://huggingface.co/onnx-community/Kokoro-82M-v1.1-zh-ONNX/tree/6cc0f0d2ebe369a68b0df87c2b65c1af8c0ac3e3). 原始权重和 ONNX 导出权重（含中文女声音色 `voices/zf_001.bin`）均采用 `Apache-2.0`。
+- [ONNX Runtime 1.32.0](https://github.com/microsoft/onnxruntime/tree/v1.32.0) (`MIT`, CPU). 离线合成速度 1.35。用 SciPy 1.18.1 `resample_poly(1, 3)` 从 24 kHz 降至 8 kHz，经四阶 65 Hz 巴特沃斯零相位高通滤波后保留样本 `[1686:18387]`，两端各做 160 点线性淡入淡出，RMS 调至 3594 后四舍五入为单声道 PCM16 LE。
+
 ## 可选的本地唤醒词处理
 
 [Voicute 前后处理](https://github.com/voicute/onnx-wakeword/tree/8002ba9a14d80c0f71447920d3f1c8ee986b1432/esp32/idf/voicute)使用 [MIT](core/media/sense/third_party/voicute-kws/LICENSE) 许可。参考提交 `8002ba9a14d80c0f71447920d3f1c8ee986b1432` 中 `mel_filterbank.h` 的原件 SHA-256 为 `6c4c0fb990de06dfa61c99c3050e0a11b30ce077e2619789c1d465abe6137c15`。复用仓内数值相同的滤波系数，见[逐文件来源和校验值](core/media/sense/third_party/voicute-kws/provenance.json)。此记录仅覆盖唤醒词处理用到的文件，保留上方 ESP32 子集的原有登记。
