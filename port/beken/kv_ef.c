@@ -16,8 +16,10 @@
  *     back the index if the payload write fails) so erase_all never misses a
  *     written key; partial erase_all failures retain un-erased keys in index. */
 #include "kv_backend.h"
+#include "bk_internal.h"
 
 #include <easyflash.h>
+#include <stdatomic.h>
 #include <string.h>
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
@@ -43,7 +45,7 @@ enum {
 };
 
 typedef struct {
-    bool open;
+    bool open, write;
     char space[XIAOTAI_KV_NAME_MAX + 1U];
 } bk_kv_slot_t;
 
@@ -53,6 +55,30 @@ typedef struct {
 } bk_kv_index_t;
 
 static bk_kv_slot_t s_slots[BK_KV_SPACES_MAX];
+
+/* kv_worker owns all handles and serializes open(write) through close,
+ * including index rollback, erases and commit. Publish its identity at init.
+ * A single atomic word orders write admission against terminal stop. */
+enum { KV_READY = 1U, KV_WRITING = 2U, KV_STOPPING = 4U };
+static atomic_uint s_state XIAOTAI_BK_SPINLOCK_ATTR;
+static xiaotai_task_t s_worker;
+
+void xiaotai_bk_kv_quiesce(uint32_t timeout_ms)
+{
+    const unsigned state = atomic_fetch_or(&s_state, KV_STOPPING);
+    if (!(state & KV_WRITING) || xiaotai_task_is_current(&s_worker)) return;
+
+    const int64_t start = xiaotai_time_us();
+    /* Bound the number of sleeps even if the platform clock stops advancing. */
+    for (uint32_t left = timeout_ms; left && (atomic_load(&s_state) & KV_WRITING);) {
+        const int64_t elapsed = (xiaotai_time_us() - start) / 1000;
+        if (elapsed >= timeout_ms) break;
+        if (elapsed > 0 && timeout_ms - (uint32_t)elapsed < left) left = timeout_ms - (uint32_t)elapsed;
+        const uint32_t delay = left < 10U ? left : 10U;
+        xiaotai_delay_ms(delay);
+        left -= delay;
+    }
+}
 
 static bool format_ef_key(const char *space, const char *key, char out[BK_KV_EF_KEY_MAX])
 {
@@ -181,12 +207,18 @@ xiaotai_err_t xiaotai_kv_backend_init(void)
 {
     const xiaotai_err_t stack = xiaotai_require_internal_stack("easyflash_init");
     if (stack != XIAOTAI_OK) return stack;
-    return easyflash_init() == EF_NO_ERR ? XIAOTAI_OK : XIAOTAI_FAIL;
+    if (atomic_load(&s_state) != 0U) return XIAOTAI_ERR_INVALID_STATE;
+    if (easyflash_init() != EF_NO_ERR) return XIAOTAI_FAIL;
+    const xiaotai_err_t borrowed = xiaotai_task_borrow_current(&s_worker);
+    if (borrowed != XIAOTAI_OK) return borrowed;
+    unsigned cold = 0;
+    return atomic_compare_exchange_strong(&s_state, &cold, KV_READY) ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
 }
 
 xiaotai_err_t xiaotai_kv_backend_open(const char *space, bool write, xiaotai_kv_handle_t *handle)
 {
     if (!space || !*space || !handle) return XIAOTAI_ERR_INVALID_ARG;
+    if (write && atomic_load(&s_state) != KV_READY) return XIAOTAI_ERR_INVALID_STATE;
     char ikey[BK_KV_EF_KEY_MAX];
     if (!format_idx_key(space, ikey)) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t stack = xiaotai_require_internal_stack(write ? "ef_open_write" : "ef_open_read");
@@ -210,6 +242,10 @@ xiaotai_err_t xiaotai_kv_backend_open(const char *space, bool write, xiaotai_kv_
     }
     if (free_idx == BK_KV_SPACES_MAX) return XIAOTAI_ERR_NO_MEM;
 
+    unsigned ready = KV_READY;
+    if (write && !atomic_compare_exchange_strong(&s_state, &ready, KV_READY | KV_WRITING))
+        return XIAOTAI_ERR_INVALID_STATE;
+    s_slots[free_idx].write = write;
     s_slots[free_idx].open = true;
     strncpy(s_slots[free_idx].space, space, XIAOTAI_KV_NAME_MAX);
     s_slots[free_idx].space[XIAOTAI_KV_NAME_MAX] = '\0';
@@ -220,7 +256,9 @@ xiaotai_err_t xiaotai_kv_backend_open(const char *space, bool write, xiaotai_kv_
 void xiaotai_kv_backend_close(xiaotai_kv_handle_t handle)
 {
     bk_kv_slot_t *slot = slot_from_handle(handle);
-    if (slot) slot->open = false;
+    if (!slot) return;
+    slot->open = false;
+    if (slot->write) atomic_fetch_and(&s_state, ~KV_WRITING);
 }
 
 static xiaotai_err_t read_tagged(xiaotai_kv_handle_t handle, const char *key, uint8_t want_tag,
@@ -306,6 +344,7 @@ static xiaotai_err_t write_tagged(xiaotai_kv_handle_t handle, const char *key, u
 {
     bk_kv_slot_t *slot = slot_from_handle(handle);
     if (!slot || !key || (!data && size > 0U)) return XIAOTAI_ERR_INVALID_ARG;
+    if (!slot->write) return XIAOTAI_ERR_INVALID_STATE;
     char ef_key[BK_KV_EF_KEY_MAX];
     if (!format_ef_key(slot->space, key, ef_key)) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t stack = xiaotai_require_internal_stack("ef_set");
@@ -375,6 +414,7 @@ xiaotai_err_t xiaotai_kv_backend_erase(xiaotai_kv_handle_t handle, const char *k
 {
     bk_kv_slot_t *slot = slot_from_handle(handle);
     if (!slot || !key) return XIAOTAI_ERR_INVALID_ARG;
+    if (!slot->write) return XIAOTAI_ERR_INVALID_STATE;
     char ef_key[BK_KV_EF_KEY_MAX];
     if (!format_ef_key(slot->space, key, ef_key)) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t stack = xiaotai_require_internal_stack("ef_del");
@@ -390,6 +430,7 @@ xiaotai_err_t xiaotai_kv_backend_erase_all(xiaotai_kv_handle_t handle)
 {
     bk_kv_slot_t *slot = slot_from_handle(handle);
     if (!slot) return XIAOTAI_ERR_INVALID_ARG;
+    if (!slot->write) return XIAOTAI_ERR_INVALID_STATE;
     const xiaotai_err_t stack = xiaotai_require_internal_stack("ef_del_all");
     if (stack != XIAOTAI_OK) return stack;
 
@@ -424,7 +465,9 @@ xiaotai_err_t xiaotai_kv_backend_erase_all(xiaotai_kv_handle_t handle)
 
 xiaotai_err_t xiaotai_kv_backend_commit(xiaotai_kv_handle_t handle)
 {
-    if (!slot_from_handle(handle)) return XIAOTAI_ERR_INVALID_ARG;
+    bk_kv_slot_t *slot = slot_from_handle(handle);
+    if (!slot) return XIAOTAI_ERR_INVALID_ARG;
+    if (!slot->write) return XIAOTAI_ERR_INVALID_STATE;
     const xiaotai_err_t stack = xiaotai_require_internal_stack("ef_commit");
     if (stack != XIAOTAI_OK) return stack;
     /* No-op returning EF_NO_ERR in EasyFlash 4.x NG mode; commits in legacy mode. */

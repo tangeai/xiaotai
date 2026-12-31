@@ -3,6 +3,8 @@
  * alignment, honest largest_block==0), sys.c, log.c, scratch.c, console.c,
  * and wifi.c (uint8_t channel + scan/status). */
 #include "wifi_bk.h"
+#include "kv_backend.h"
+#include "xiaotai/port/os.h"
 #include "xiaotai/port/console.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
@@ -16,11 +18,17 @@
 #include <components/system.h>
 #include <driver/flash_partition.h>
 #include <driver/trng.h>
+#include <easyflash.h>
 #include <modules/wifi.h>
 #include <os/mem.h>
 #include <os/os.h>
 
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
+#include <pthread.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,7 +77,108 @@ size_t rtos_get_psram_free_heap_size(void) { return 10U * 1024U * 1024U; }
 size_t rtos_get_psram_minimum_free_heap_size(void) { return 8U * 1024U * 1024U; }
 
 uint32_t bk_rand(void) { return 0x12345678U; }
-void bk_reboot(void) {}
+static jmp_buf restart_target;
+static xiaotai_signal_t writing, resume;
+static pthread_t writer;
+static bool drain, blocked, init_failed, restarting;
+static unsigned waited_ms, writes;
+void ef_port_env_lock(void) { assert(0 && "restart must never take the unbounded ENV lock"); }
+void bk_reboot(void)
+{
+    assert(!s_printf_enable);
+    if (drain) assert(writes == 2 && waited_ms > 0 && waited_ms < 250);
+    else if (blocked) assert(writes == 1 && waited_ms == 250);
+    else assert(!waited_ms);
+    longjmp(restart_target, 1);
+}
+
+EfErrCode easyflash_init(void) { return init_failed ? EF_ENV_INIT_FAILED : EF_NO_ERR; }
+EfErrCode ef_save_env(void) { return EF_NO_ERR; }
+EfErrCode ef_del_env(const char *key) { (void)key; return EF_NO_ERR; }
+size_t ef_get_env_blob(const char *key, void *buf, size_t size, size_t *saved)
+{
+    (void)key; (void)buf; (void)size;
+    *saved = 0;
+    return 0;
+}
+EfErrCode ef_set_env_blob(const char *key, const void *buf, size_t size)
+{
+    (void)key; (void)buf; (void)size;
+    if (++writes == 1) {
+        xiaotai_signal_give(&writing);
+        assert(xiaotai_signal_take(&resume, 5000));
+    }
+    return EF_NO_ERR;
+}
+
+static void *write_job(void *unused)
+{
+    (void)unused;
+    xiaotai_kv_handle_t handle;
+    assert(xiaotai_kv_backend_init() == XIAOTAI_OK);
+    assert(xiaotai_kv_backend_open("test", true, &handle) == XIAOTAI_OK);
+    assert(xiaotai_kv_backend_set(handle, "key", true, "a", 2) == XIAOTAI_OK);
+    assert(xiaotai_kv_backend_commit(handle) == XIAOTAI_OK);
+    xiaotai_kv_backend_close(handle);
+    return NULL;
+}
+
+static void finish_write(void)
+{
+    xiaotai_signal_give(&resume);
+    assert(pthread_join(writer, NULL) == 0);
+    assert(writes == 2); /* Namespace index and payload both completed. */
+}
+
+int64_t __real_xiaotai_time_us(void);
+void __real_xiaotai_delay_ms(uint32_t ms);
+int64_t __wrap_xiaotai_time_us(void)
+{
+    return drain || blocked ? (int64_t)waited_ms * 1000 : __real_xiaotai_time_us();
+}
+void __wrap_xiaotai_delay_ms(uint32_t ms)
+{
+    if (!restarting) {
+        __real_xiaotai_delay_ms(ms);
+        return;
+    }
+    assert(drain || blocked);
+    assert(s_printf_enable && ms && waited_ms + ms <= 250);
+    xiaotai_kv_handle_t other;
+    assert(xiaotai_kv_backend_open("other", true, &other) == XIAOTAI_ERR_INVALID_STATE);
+    waited_ms += ms;
+    if (drain) finish_write();
+}
+
+static void restart_case(const char *name)
+{
+    assert(xiaotai_log_set_system_level(XIAOTAI_LOG_LEVEL_WARN) == XIAOTAI_OK);
+    s_printf_enable = 1U;
+    drain = !strcmp(name, "drain");
+    blocked = !strcmp(name, "blocked");
+    init_failed = !strcmp(name, "failed");
+    xiaotai_kv_handle_t handle;
+    if (drain || blocked) {
+        assert(xiaotai_signal_init(&writing) == XIAOTAI_OK);
+        assert(xiaotai_signal_init(&resume) == XIAOTAI_OK);
+        assert(pthread_create(&writer, NULL, write_job, NULL) == 0);
+        assert(xiaotai_signal_take(&writing, 5000));
+    } else if (init_failed) {
+        assert(xiaotai_kv_backend_init() == XIAOTAI_FAIL);
+    } else if (!strcmp(name, "reentrant")) {
+        assert(xiaotai_kv_backend_init() == XIAOTAI_OK);
+        assert(xiaotai_kv_backend_open("test", true, &handle) == XIAOTAI_OK);
+    }
+    restarting = true;
+    if (!setjmp(restart_target)) xiaotai_restart();
+    restarting = false;
+    if (blocked) finish_write();
+    if (drain || blocked) {
+        xiaotai_signal_deinit(&writing);
+        xiaotai_signal_deinit(&resume);
+    }
+    assert(xiaotai_kv_backend_open("late", true, &handle) == XIAOTAI_ERR_INVALID_STATE);
+}
 void bk_set_printf_enable(uint8_t enable) { s_printf_enable = enable; }
 void bk_set_printf_sync(uint8_t enable) { s_printf_sync = enable; }
 bk_err_t bk_get_mac(uint8_t *mac, mac_type_t type)
@@ -149,8 +258,12 @@ int shell_log_raw_data(const uint8_t *data, uint16_t data_len)
     return 1;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2) {
+        restart_case(argv[1]);
+        return 0;
+    }
     /* 1. Memory routing + honest largest_block == 0 (never masquerade total free). */
     assert(xiaotai_mem_has_external());
     void *bulk = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, 256U);
@@ -246,6 +359,7 @@ int main(void)
     assert(wst.connected && wst.ap_active && strcmp(wst.ip, "192.168.4.2") == 0 && wst.mac[5] == 0x01U);
     assert(xiaotai_bk_wifi_ap_stop() == XIAOTAI_OK);
 
+    restart_case("cold");
     puts("port_beken_runtime: ok");
     return 0;
 }
