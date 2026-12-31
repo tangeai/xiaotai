@@ -4,223 +4,162 @@
 
 [中文](ARCHITECTURE.md) · [English](ARCHITECTURE.en.md)
 
-This document explains how XiaoTai deploys shared product capabilities across chips and boards. It introduces the codebase for engineers and provides context for AI development tools before making changes.
-
-XiaoTai 3.0 architecture follows the [architecture PRD v2.1 (Chinese)](docs/framework/architecture/prd-framework-architecture.md), with seven modules and a dependency matrix. Collaboration is described in [docs/collaboration.md](docs/collaboration.md) (Chinese), and development rules are in [AGENTS.md](AGENTS.md). The layering below describes the current 2.x firmware directories.
-
-The ESP32-S3 and ESP32-P4 projects use **ESP-IDF v6.1.1**, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Before building, run `. tools/activate_esp_idf.sh` from the repository root and verify with `idf.py --version`. The application components pin the same SDK version.
-
-Historical compiler versions for third-party SDKs are recorded in their manifests.
-
-The LCKFB and M5 ESP32-S3 projects share the SDK in
-`platforms/esp-idf/third_party/tirtc/esp32s3/`. The shared
-`platforms/esp-idf/components/tirtc_sdk/` validates the ABI and links it.
-Update the library, matching headers, build contract, and checksums together,
-and build both boards. P4 uses the sibling `esp32p4/` SDK directory and retains
-its dedicated integration component.
+To extend the ring timeout in XiaoTai 3.0, start with the product manifest. To replace an audio chip, start with the board manifest. To diagnose one-way audio, follow a frame through the session, transport and media pipeline.
 
 ## Product capabilities
 
-XiaoTai supports browser-based live view and two-way audio (H5), AI voice conversations, device-to-device calls, and WeChat VoIP calls.
+XiaoTai is the default reference product. It requires AI conversation and device calls. WeChat calls, group intercom, H5 (browser) live view and talkback, and video calls are optional. Check the selected product, board capabilities and build settings together.
 
-The product layer also manages Wi-Fi setup, binding, contacts, rooms, buttons, touch UI, and session state. Each board variant explicitly selects its display, camera, and interaction capabilities; code must not infer them from the chip name.
+| Question | Where to look | Example |
+|---|---|---|
+| What does the product allow? | [XiaoTai manifest](products/companion/product.json) | Manual answer, a 30-second timeout and audio fallback on a video mismatch |
+| What is fitted? | [CoreS3-Lite manifest](boards/m5stack/cores3-lite/board.json) | Display, touch, audio devices and buses |
+| How does input become an action? | [Contact UI](app/companion_ui/src/companion_contacts.c) | The home phone icon opens authorization, details or a list based on contact count. The physical shortcut prefers the first WeChat contact. |
+
+[Doorbell](products/doorbell/product.json), [elderly care](products/elderly-care/product.json) and [voice-only](products/voice-companion/product.json) use the same contracts. In the last example, `voice-companion` is the product, `headless-key` the interaction profile and `headless_key` the application.
 
 ## Layers
 
-The arrows show how shared product logic is composed into a specific firmware project.
+The design aims to select policy in `product.json`, swap supported peripherals in `board.json`, isolate chip ports and deliver UI updates separately as `ui.bin`. New devices still need drivers. Check the target build for UI package loading and validation support.
+
+Solid arrows mark key calls. Dotted arrows show events or data. Layer ③ arbitrates resources. Layers ④a and ④b work independently. See sections 1.4, 5 and 6 of the [architecture requirements v2.1 (Chinese)](docs/framework/architecture/prd-framework-architecture.md) for the full dependency matrix.
 
 ```mermaid
 flowchart TB
-    P["Product layer product/<br/>State, protocols, session rules, interaction model"]
-    C["Common interfaces platforms/common/<br/>Stable C interfaces and cross-platform capabilities"]
-    S["Platform layer platforms/&lt;sdk&gt;/ + drivers/<br/>ESP-IDF, Beken, and reusable drivers"]
-    B["Board layer boards/&lt;vendor&gt;/&lt;board&gt;/<br/>Pins, buses, devices, and power sequencing"]
-    F["Firmware project firmware/&lt;sdk&gt;/&lt;target&gt;/&lt;project&gt;/<br/>Native SDK project and composition root"]
-
-    P --> C --> S --> B --> F
+    UI["① Interaction"] -->|Registered actions| B["② Business state machines"]
+    B -.->|Events and snapshots| UI
+    B -->|Acquire and return| R["③ Resource arbitration"]
+    B -->|Service API| N["④a Cloud and transport"]
+    B -->|Media control| M["④b Media pipeline"]
+    N -.->|Downlink frames| M
+    M -.->|Uplink frames| N
+    M --> H["⑤ Peripheral abstraction"]
+    H --> D["⑥ Device drivers"]
+    H -->|Integrated devices| P["⑦ Chip interfaces and native projects"]
+    D -->|Buses| P
+    N -->|Network| P
 ```
 
-`product/` determines the current product state and allowed transitions. It does not directly control GPIO, direct memory access (DMA), or specific audio devices.
+### Directory guide
 
-`platforms/` maps stable C interfaces to each chip's software development kit (SDK). It defines the boundaries for networking, threads, memory, and media transport. Board-specific pins remain in board code.
+| Module | Current entry points | Responsibilities and limits |
+|---|---|---|
+| ① Interaction | [app/](app/) · [UI contract](common/framework/include/xiaotai/ui_contract.h) | `ui_core`, `companion_ui`, themes, `status_panel`, `headless_key`, `lua_ui` and `desk_console` use actions and snapshots. UI code and Lua have no direct network, file or device access. |
+| ② Business logic | [core/live/](core/live/) · [cloud/](core/cloud/) · [identity/](core/identity/) | Portable C state machines own sessions, binding and identity. Wire fields belong in ④a. [desk](core/desk/CMakeLists.txt) still includes live logic and desktop samples. |
+| ③ Sessions and resources | [common/framework/](common/framework/) · [Lease consumer](core/live/src/session_lease.c) | Microphone, speaker, camera, display and link have independent leases. Business logic decides when to answer. |
+| ④a Cloud and transport | [net/api/](net/api/) · [net/rtc/](net/rtc/) · [net/src/](net/src/) | Cloud protocols, signaling and transport. Only the [TiRTC adapter](net/rtc/tirtc/) can call the TiRTC software development kit (SDK). |
+| ④b Media | [core/media/](core/media/) · [Analysis plugins](core/media_plugins/) | Currently under `core/` with ④b rules. Codecs, echo cancellation, jitter buffers, synchronization, local recording and prompts. |
+| ⑤ Peripheral abstraction | [boards/](boards/) · [hal/include/](hal/include/) · [hal/src/](hal/src/) | Logical devices and capabilities. Public headers hide vendor types. |
+| ⑥ Portable drivers | [hal/drivers/](hal/drivers/) | Control drivers register by model and use only common bus, system, delay and logging interfaces. |
+| ⑦ Chip interfaces and projects | [port/](port/) · [firmware/](firmware/) | Implement optional interfaces by capability. Native projects handle minimal startup, generated board tables and project configuration. |
 
-`boards/` describes specific hardware. Two boards using the same chip still need separate registrations because their displays, touch controllers, audio, power sequencing, and flash layouts may differ.
+[Common services](common/) provide events, logging and storage. The [composition root](assembly/live_start.c) wires modules together. ESP-IDF, Beken and Linux keep separate projects in `firmware/esp-idf/app/`, `firmware/beken/app/` and `firmware/linux/app/`. Product policy stays outside them.
 
-`firmware/` contains the composition roots. ESP-IDF and Beken remain separate SDK projects. The root `tools/build.py` selects one board and one variant, then dispatches to the native build command.
-
-Beken BK7258 boards build through the shared `firmware/beken/app/` project with `port/beken/` and `hal/beken/`, generating board configuration from each `boards/<vendor>/bk7258/board.json` manifest. `platforms/beken/third_party/tirtc` holds the pinned TiRTC library for AVDK SMP, and `platforms/beken/tools` holds shared SDK patches and diagnostic utilities.
-
-New boards and platforms must follow these directory and manifest boundaries and provide the materials, tests, and hardware evidence required by [Contributing](CONTRIBUTING.en.md).
-
-## Directory guide
-
-The root contains cross-platform entry points and public documentation. Native SDK projects remain independent; shared product logic uses stable C interfaces instead of merging vendor projects solely for reuse.
-
-| Directory or file | Purpose |
-|---|---|
-| `README.md` | Firmware downloads, board selection, flashing, and quick start |
-| `ARCHITECTURE.md` | Product architecture, directory boundaries, and development entry points |
-| `product/` | Shared session arbitration, contacts, rooms, and interaction state |
-| `platforms/` | ESP-IDF, Beken, and other platform adapters and common C interfaces |
-| `drivers/` | Reusable device drivers that do not own product state |
-| `boards/` | Board manifests, hardware configuration, and build selection |
-| `firmware/` | Independent native firmware projects and composition roots |
-| `tools/` | Build, packaging, validation, and automated test entry points |
-| `tests/` | Host tests, contract tests, and test utilities |
-| `docs/` | User and developer guides, internal product specifications, and technical records |
-
-Three directories are local only: `.tools/` for compilers, vendor SDKs, and Python environments; `.references/` for schematics, datasheets, vendor examples, and reference SDKs; and `output/` for explicitly exported artifact copies.
-
-Native builds and default packages remain in each project's `build/` and established configuration directories. See [Firmware versions and releases](CONTRIBUTING.en.md#firmware-versions-and-releases). These local directories are ignored by `.gitignore` and must not become implicit source dependencies.
-
-Repository documentation records public download locations, versions, and SHA-256 checksums. Hardware links must use official board-provider or component-vendor sources. If no URL is known, leave the link empty and mark the material as unavailable; do not guess URLs or use local paths.
-
-Downloaded schematics, manuals, and vendor examples belong in `.references/`, not in `evidence/` or other tracked directories. Project hardware findings and on-board validation records remain in board documentation and Hardware IR, with references to third-party sources.
+For 2.x, see the [runtime](product/README.md), [platform interfaces](platforms/common/README.md) and [S3 project](firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/ARCHITECTURE.md) in Chinese. Check build references before moving [shared assets](product/assets/) or platform dependencies still used by 3.0.
 
 ## Session and media lifecycle
 
-Only one media owner may exist at a time. H5, AI, device calls, and WeChat calls must use the product runtime rather than independently taking over the microphone, speaker, or TiRTC connection.
-
-The diagram covers a session from request to release. Media readiness is a separate step and must not be skipped after a successful connection callback.
+Check admission, resource grants and readiness for each media direction. This example covers a network session. Local recording and prompts can run offline.
 
 ```mermaid
-flowchart TB
-    A["H5, AI, device call, or WeChat request"] --> B{"Is the media owner idle?"}
-    B -- "No" --> C["Reject, queue, or preempt under product rules"]
-    B -- "Yes" --> D["Assign media owner and session generation"]
-    D --> E["Establish TiRTC connection"]
-    E --> F["Connection succeeds"]
-    F --> G{"Subscriptions, directions, and platform acceptance ready?"}
-    G -- "No" --> H["Wait for events; do not send media yet"]
-    H --> G
-    G -- "Yes" --> I["Enable this session's media transport"]
-    I --> J["Send and play media frames"]
-    J --> K{"Stop, hang up, or connection error?"}
-    K -- "No" --> J
-    K -- "Yes" --> L["Stop uplink; handle playback tail under exit policy"]
-    L --> M["Disconnect"]
-    M --> N["Release this session's resources"]
-    N --> O["Release media ownership"]
+sequenceDiagram
+    participant B as ② Business logic
+    participant R as ③ Arbiter
+    participant N as ④a Transport
+    participant M as ④b Media
+    B->>R: Request session resources
+    opt Conflict and preemption allowed
+        R->>R: Notify holder and wait for return
+    end
+    R-->>B: Grant leases
+    B->>N: Connect
+    N-->>B: Connected
+    B->>M: Prepare local media
+    N-->>B: Confirm acceptance and subscriptions as required
+    B->>M: Enable ready directions
+    M-->>N: Uplink frames
+    N-->>M: Downlink frames
+    B->>M: Stop sending and handle queued audio by exit reason
+    B->>N: Disconnect and wait for cleanup
+    B->>R: Return session leases
 ```
 
-This describes session media admission. Hardware capture for wake detection or pre-recording may already be running. On normal AI completion or remote closure, drain received audio according to the exit policy; user cancellation and timeout exits have separate handling.
-
-A successful connection does not mean uplink may start. Code must distinguish transport connection, platform acceptance, subscriptions, and the actual first frame. Every callback must check the session generation so that an old connection cannot release a new session's resources.
-
-Incorrect stream IDs, unreported capabilities, or premature transmission can cause one-way silence. Incorrect release order can cause abnormal task termination or access to freed buffers.
+If a lease is unavailable, wait or reject according to policy. After connection, check subscriptions and the first frame in each direction. On failure or cancellation, release acquired resources. Check generations on callbacks and returns so an old connection cannot release a new session’s resources.
 
 ## Service entry and session priority
 
-Priority is not a single ordered list: receiving a call and taking media ownership after the user answers are separate phases. The product runtime enforces the following rules; UI and platform adapters must not bypass them.
-
-| Scenario | When requested | After confirmation or admission |
-|---|---|---|
-| H5 live view | Accept only when media is idle and group intercom is inactive | Acquire ownership; reject during AI, group intercom, or a one-to-one call |
-| AI conversation | Start from an explicit button, touch, or wake intent | End replaceable lower-priority activity, then acquire ownership |
-| Group intercom | Enter on user action or restore under product rules | Reject H5 while owning media; restore the desired room state after higher-priority activity |
-| Device or WeChat call | Register one pending call and show a prompt; do not stop current activity | On answer, stop current media, release resources, then enter the one-to-one call |
-
-Device and WeChat calls share one first-come, first-served pending slot. Later calls receive busy while a call is pending or a one-to-one call is active. An incoming-call prompt does not own the microphone, speaker, or TiRTC connection. Only answering triggers media handover.
+XiaoTai separates an incoming call alert from media ownership. A device or WeChat call occupies the pending slot and alerts the user. AI, H5 or group intercom continues until the user answers.
 
 ```mermaid
 flowchart TB
-    A["Incoming device or WeChat call"] --> B{"Pending or active one-to-one call?"}
-    B -- "Yes" --> C["Return busy"]
-    B -- "No" --> D["Register pending call and show prompt<br/>Current AI, group intercom, or H5 continues"]
-    D --> E{"User action"}
-    E -- "Reject or timeout" --> F["Clear pending call<br/>Keep current activity"]
-    E -- "Answer" --> G["Stop current media and await release"]
-    G --> H["Promote pending call to media owner"]
-    H --> I["Establish one-to-one call"]
+    A["Incoming call"] --> Q{"Call pending or active?"}
+    Q -->|Yes| Busy["Return busy"]
+    Q -->|No| Ring["Record pending call and keep current session"]
+    Ring --> Act{"User action"}
+    Act -->|Reject or timeout| Clear["Clear alert and keep session"]
+    Act -->|Answer| Stop["Stop conflicting media and wait for release"]
+    Stop --> Room{"In a group room?"}
+    Room -->|Yes| Keep["Retain room assignment"]
+    Room -->|No| Call["Acquire resources and enter call"]
+    Keep --> Call
+    Call --> EndCall["No automatic return to room by default"]
 ```
 
-The full contract is in [Product requirements: state priority (Chinese)](docs/product/PRODUCT_REQUIREMENTS.md#5-状态优先级). The shared runtime represents the two phases with a pending slot and a media owner. Product tests cover these rules.
+A room assignment records membership. Its media connection carries live audio. Answering disconnects room media and signals absence while retaining the assignment. See `resume_room_after_call`, [priorities (Chinese)](docs/product/PRODUCT_REQUIREMENTS.md#5-状态优先级) and [room logic](core/live/src/live_session_room.c).
 
 ## Audio and video contract
 
-The product uses fixed logical stream IDs, which platform adapters map to TiRTC:
+Uplink leaves the device. Downlink reaches it. Identify the service and stream direction before checking negotiated codecs.
 
-| Feature | Device uplink | Device downlink |
+| Service | Uplink | Downlink |
 |---|---|---|
-| H5 live view and two-way audio | Audio 10, video 11 | Audio 14, video 15 |
-| Device call | Audio 10, video 11 | Audio 10, video 11 |
-| WeChat VoIP | Audio 0, video 1 | Audio 0, video 1 |
-| AI conversation | Audio 1 | Audio 1 |
+| H5 live view and talkback | Audio 10, video 11 | Audio 14 |
+| Device calls | Audio 10, video 11 | Audio 10, video 11 |
+| WeChat calls | Audio 0, video 1 | Audio 0, video 1 |
+| AI and group intercom | Audio 1 in each session | Audio 1 in each session |
 
-Media parameters depend on both board capabilities and session type. For example, BK7258 H5 audio uses mono A-law at 8 kHz, with 20 ms and 160 bytes per packet. AI hardware processing stays at 16 kHz; uplink uses A-law at 16 kHz and downlink uses Opus at 16 kHz, both mono with 20 ms frames.
+If the browser hears the device but the device is silent, check local playback readiness and the device subscription to stream 14. The browser subscription to stream 10 opens only the uplink.
 
-Video settings also vary. BK7258 H5 uses H.264 at 640×480 with a target of 20 fps; Waveshare ESP32-P4 H5 uses H.264 at 1280×960, targeting 20 fps and 3 Mbit/s. Encoded dimensions differ from display dimensions after receiver-side rotation. Other boards may use MJPEG, a stream of independently encoded JPEG frames.
+Shared 3.0 microcontroller builds default to mono G.711 A-law at 8 kHz. A 20 ms payload is 160 bytes. Linux with `XIAOTAI_LIVE_PACKET_AUDIO` uses Opus at 16 kHz both ways for AI. Room audio uses A-law at 8 kHz up and Opus at 16 kHz down.
 
-Exact codecs, packet sizes, resolutions, frame rates, and bitrates are maintained in the [Media contract (Chinese)](docs/product/MEDIA_CONTRACT.md). Media changes must update implementation, capability reporting, and that contract together.
-
-After coming online and completing service discovery, the device reports capabilities per scenario: `stream` for H5 live view and two-way audio, `call` for device calls, and `voip` for WeChat calls. Each reports uplink and downlink formats, sample rates, channels, orientation, and video support separately.
-
-One scenario's settings cannot substitute for another's.
-
-Successful capability reporting does not mean media is ready. The runtime still waits for connection, platform acceptance, and subscriptions. Every frame must match the reported and negotiated format.
-
-Integration follows the [Thing Connect API](https://github.com/tangeai/tirtc-server-example/blob/main/thing-connect/api-reference.md), [TiRTC documentation](https://docs.tange.ai/products/tirtc/), and [WeChat VoIP device integration guide](https://docs.tange.ai/products/wxvoip/guides/device-integration.html).
+Compare build flags, advertised capabilities and actual frames with the [media contract (Chinese)](docs/product/MEDIA_CONTRACT.md).
 
 ## Acoustic echo cancellation
 
-Acoustic echo cancellation (AEC) operates on decoded pulse-code modulation (PCM) samples, independently of whether network audio uses A-law or Opus. Actual speaker PCM supplies the reference signal; microphone PCM supplies the near-end signal. The result then enters the encoder.
+Acoustic echo cancellation (AEC) uses the pulse-code modulation (PCM) samples actually played by the speaker as its reference. It removes echo from microphone audio before encoding. A 16 kHz capture path can feed an 8 kHz network stream.
 
-Reference and microphone frames must have matching sample rates, channel counts, and lengths, with compensation for speaker, DMA, and queue delays. Keep statistics for missing reference data, reference backlog, and processed frames to distinguish algorithm issues from media timing issues.
-
-AEC capabilities are documented for ESP32-P4, LCKFB ESP32-S3, M5Stack CoreS3-Lite, and BK7258 paths. Board manifests are build metadata; hardware materials and on-board reports remain the evidence for hardware conclusions.
+If remote users hear themselves, compare sample rates, channels and frame lengths. Then inspect playback delay, reference underruns and backlog. Test single and simultaneous speech on the same board and firmware to check that local speech remains clear.
 
 ## Boards, variants, and evidence
 
-Register each board in `boards/<vendor>/<board>/board.json`. A build selects exactly one board ID and one explicit variant. Variants describe interaction layouts or feature combinations; they must not mix pin assignments from different hardware.
+Each build selects one board ID and one variant. Select the product separately. The LCKFB ESP32-S3 has two project IDs. Use [lckfb-szpi-esp32s3 (Chinese)](docs/boards/lckfb-szpi-esp32s3/README.md) for 3.0 or [lckfb-esp32s3](docs/boards/lckfb-esp32s3/README.en.md) for 2.x. Check partitions before choosing a package.
 
-The project distinguishes three kinds of facts:
-
-- Manifest facts: build entry points, SDK names, variants, and capability tags.
-- Hardware facts: GPIO, devices, buses, power, and schematic sources.
-- Validation facts: tests completed on hardware with a specific source revision and firmware.
-
-`board.json` establishes build selection, not correct wiring. Hardware findings must reference Hardware IR or probe reports. On-board conclusions must identify the source commit, firmware SHA-256, and tested scope.
-
-A board variant can declare display, touch, camera, microphone, and speaker specifications under
-`peripherals`. Use `required` for expected hardware, `optional` for optional hardware, and `absent`
-for hardware the variant lacks. Older manifests may omit `peripherals`.
-
-Display dimensions use the product orientation and describe one panel when the board has multiple
-identical panels. Camera `codec` describes the H5 uplink. Hardware and transport audio rates follow
-their respective contracts. Omit unknown specifications. Host checks compare declarations with
-driver configuration.
+- `board.json` describes build inputs. For `peripherals`, `required`, `optional` and `absent` describe expected assembly. Omission leaves the device unspecified.
+- [Hardware IR](boards/m5stack/cores3-lite/hardware-ir.json) or a probe report records devices, wiring, sources and evidence grades.
+- Hardware results identify board revision, variant, commit, firmware version, SHA-256 checksum, steps and outcomes. Test other images and variants separately.
 
 ## Development paths
 
-### Change product behavior
-
-Start with states and interfaces in `product/` and determine whether behavior is shared across platforms. Platforms implement capabilities; they do not duplicate contact ordering, session arbitration, or page business rules.
-
-Before changing UI, buttons, voice controls, or user flows, read [Interaction profiles (Chinese)](docs/product/PRODUCT_INTERACTION_PROFILES.md). Interaction adapters emit intents and render a view model; the product runtime owns business state.
-
-### Add a board for an existing chip
-
-Follow [Adding a board](CONTRIBUTING.en.md#adding-a-board). Prepare the model, PCB revision, schematics, component list, pins, power sequencing, and physical board. Reuse existing platform adapters and add only board facts and required drivers.
-
-### Add a chip platform
-
-Follow [Adding a chip platform](CONTRIBUTING.en.md#adding-a-chip-platform). Create an independent SDK project first, then implement the stable platform interfaces. Do not embed the new SDK inside an existing ESP-IDF or Beken project.
-
-Manual and AI-assisted development follow the same evidence, testing, and board boundaries in [Contributing](CONTRIBUTING.en.md).
+| Task | First step | Verify |
+|---|---|---|
+| Change ring duration | Trace `ring_timeout_s` from `products/<id>/product.json` to its [consumer](core/live/src/live_business.c) | Timeout clears the pending call and preserves other products’ policies |
+| Add a page | Read the UI contract and [Lua API (Chinese)](app/lua_ui/API.md) | Registered actions are reachable and missing hardware has a fallback |
+| Change audio hardware | Check an [existing driver (Chinese)](hal/drivers/es7210/README.md) and [board procedure](CONTRIBUTING.en.md#adding-a-board) | Buses, power, capture and playback |
+| Port a chip | Follow the [platform procedure](CONTRIBUTING.en.md#adding-a-chip-platform) | Minimal startup, optional capabilities, first board build and hardware tests |
 
 ## Validation
 
-Validation has three layers:
+Run manifest and boundary checks, then host tests from the repository root. The dry run shows the build selection. If it warns that the TiRTC SDK is missing, follow the board guide to install dependencies. Verify the target and remove `--dry-run` to compile.
 
-1. Static checks and host unit tests for manifests, interfaces, documentation, and pure business logic.
-2. Full native SDK builds for dependencies, linking, and firmware artifacts.
-3. Hardware-in-the-loop (HIL) tests for display, touch, audio, camera, networking, and complete product flows.
+```bash
+python3 tools/build.py --validate
+python3 tools/check_3_0_boundaries.py
+python3 tools/run_3_0_host_tests.py
+python3 tools/build.py --board lckfb-szpi-esp32s3 --dry-run
+```
 
-A successful build does not replace hardware validation, and a valid manifest does not replace schematic evidence. See [Testing](tests/README.en.md) for entry points and reporting conventions.
+Record host checks, target builds and hardware-in-the-loop (HIL) tests separately. Follow the [test guide](tests/README.en.md) to verify startup, peripherals and affected services. Keep failure logs and recovery steps.
 
 ## Further reading
 
-- [Contributing](CONTRIBUTING.en.md)
-- [Board directory](docs/boards/README.en.md)
-- [Testing and hardware validation](tests/README.en.md)
-- [Glossary](docs/glossary.en.md)
+[Contributing](CONTRIBUTING.en.md) · [Board catalog](docs/boards/README.en.md) · [Architecture decisions (Chinese)](docs/adr/README.md) · [Skill guide (Chinese)](docs/skills/Skill清单与推荐指南总览.md) · [Glossary](docs/glossary.en.md)

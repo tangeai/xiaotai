@@ -1,43 +1,133 @@
-# Unified distribution versions and BIN release rules
+# XiaoTai firmware release policy
 
 [中文](release-policy.md) · [English](release-policy.en.md)
 
-Starting with this migration, one distribution version has one GitHub Release and one complete BIN per flashable board/variant. Do not upload firmware ZIPs. Put the version first in filenames, and publish checksums and flashing instructions in the release body.
-
-GitHub-generated Source code archives are not firmware and are outside this asset rule.
-
-The Release title must exactly match its tag, for example `v1.2.0-beta.1`. Put board counts, models, and bilingual descriptions in the body.
+For stable firmware, use the [per-board index](../downloads.en.md). To test 3.0, choose assets from the matching [GitHub Release](https://github.com/tangeai/xiaotai/releases) and check what they overwrite. **Never flash a full image to Mosaico. Use the Luckfox USB ZIP only for first installation.**
 
 ## Timeline and versions
 
-These unified milestones follow source history without rewriting board version history. The table records the unified version tags from that period.
+| Branch | Purpose | Release boundary |
+|---|---|---|
+| `main` | Default stable release line synchronized from `3.0` by maintainers | Only release PRs labeled `release`. Run stable index tools here. |
+| `3.0` | Fixes, necessary tests and documentation corrections | Verify the exact commit synchronized with `main` before building candidates |
+| `3.1` | Features, new boards, chips and drivers | Validate separately from 3.0 candidates |
+| `2.1` | Urgent legacy fixes | Confirm availability, target the matching branch and port fixes separately as needed |
 
-Use the per-board index for current downloads. Older per-board Releases have been removed from GitHub, and their asset URLs no longer work.
+Developers branch from the target line. See [Contributing](../../CONTRIBUTING.en.md#branch-pr-and-release-workflow) for the single version label. Publishers use a clean checkout, record the integrated commit and rerun checks. Check branch, GitHub Latest and each board’s stable version separately.
 
-Create annotated tags that state when and why a historical milestone was recorded; never backdate their creation to imply an original release date.
+Each distribution has one annotated Git tag and one identically titled Release. Use `vX.Y.Z` for stable releases and `vX.Y.Z-rc.N` or `vX.Y.Z-beta.N` for candidates. Increment patch for fixes, minor for compatible features and major for breaking changes.
 
-| Tag | Source date | Commit | Meaning |
-|---|---|---|---|
-| `v1.0.0` | 2026-11-06 | `01841cb8d0dee54e1d302e3b8ee92e66905a7903` | Five-board features and sound-recognition integration; retrospective source milestone |
-| `v1.1.0` | 2026-11-11 | `0540ad0fe9c6166625220147ba8d0d822c5c1b77` | Unified five-board media buffering and four-viewer talkback; retrospective source milestone |
-| `v1.2.0-beta.1` | 2026-11-21 | `1e9f0811f251c8d9fdab7b910ba2c74bc7596ec1` | PLC/FEC, SDK, serial recovery and lifecycle fixes |
-| `v1.2.0-beta.2` | 2026-11-23 | `4dc2f93d278d0fcb39be9bc7f7bbfe651f000a55` | Five boards rebuilt with TiRTC 2.6.3, hardware acceptance pending |
-| `v1.2.0-beta.3` | 2026-11-23 | `6b6a9d607f1f2bb181298ac32f068e011261bff6` | AI short-packet and concurrent admission fixes, shared maintenance console, hardware acceptance pending |
-| `v1.2.0` | 2026-11-23 | `3db47969be8bd17bce5068a10fc4bbd65d51505f` | Stable distribution: AI talkback pause restoration and playback buffering changes, same source for five boards |
+Never move, replace or delete published tags or assets. Use a new version or candidate number for corrections.
 
-`v1.0.0` and `v1.1.0` are retrospective source tags with archives of actual historical complete BINs. Each board retains its original embedded version, build source, and hash; not all images were compiled from the unified tag.
-
-M5 archives contain only ILI9342C; v1.1.0 reuses its older build.48. LCKFB S3 build.68 still has a known issue, so v1.1.0 should stay a pre-release. Older per-board Releases have been removed. The download page replaces those entries with the unified archives.
-
-Reproduce historical source using the commit SHA in those notes.
-
-Keep version tags immutable. A one-time cleanup of old per-board Releases does not authorize routine tag deletion.
-
-Use `1.2.1` for compatible fixes, `1.3.0` for compatible features, and `2.0.0` for breaking changes; build counts do not determine minor versions.
+Maintainers verify remote rules for `refs/tags/v*` and legacy `refs/tags/*-v*` that prevent updates and deletion. Documentation alone cannot change repository settings.
 
 ## Distribution and firmware identities
 
-For the historical beta.1 release, `1.2.0-beta.1` was the unified distribution version, not a newly compiled embedded firmware version. Reused builds retain their actual identities; do not claim that devices report `1.2.0`.
+Record board ID, variant, product, original build commit, integration commit, toolchain, software development kit (SDK), runtime version, build number, byte count and SHA-256. Keep source-equivalence evidence when build and tag commits differ. Document isolated version overrides.
+
+For [v3.0.0-rc.5](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.5), `main` and `3.0` shared commit `e6ace9b23bd40b34720b815712c87080f1d06f10`. Only `VERSION` changed to `3.0.0-rc.5` in isolation. All ten boards used build 5. Built and host or CI verified. Hardware verification pending.
+
+## Downloads
+
+**Package all 10 boards for a full 3.0 candidate.** Run `python3 tools/build.py --list-boards` at the repository root. Of 11 IDs, `lckfb-esp32s3` is the standalone 2.x project. The same hardware uses `lckfb-szpi-esp32s3` in 3.0. Exclude sample manifests. Reconcile registry changes explicitly.
+
+Append each suffix to `v<version>_<board-id>`. For multiple variants insert `_<variant>` after the board ID. The sole default variant may omit it. Expect **11 deliverables plus `v<version>_SHA256SUMS.txt`**. Count GitHub-generated source archives separately.
+
+| Board ID | Suffix | Tool and write scope |
+|---|---|---|
+| `lckfb-szpi-esp32s3` | `_merged.bin` | esptool, full image at `0x0` |
+| `m5stack-cores3-lite` | `_merged.bin` | esptool, full image at `0x0` |
+| `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | `_merged.bin` | esptool, full image at `0x0` |
+| `waveshare-esp32p4-touch-lcd-43c-v10` | `_merged.bin` | esptool, full image at `0x0`. Keep power on during the first coprocessor update. |
+| `waveshare-esp32-c6-touch-amoled-1-8-v2` | `_merged.bin` | esptool, full image at `0x0` |
+| `xmini-c3-v3` | `_merged.bin` | esptool, full image at `0x0` |
+| `espressif-esp-mosaico-v3` | `_app.bin` and `.irisfw` | Choose the first for app-only writes or the second for compatible Vibe Mode updates |
+| `lckfb-bk7258` | `_all-app.bin` | Vendor BKFIL at `0x0`, preserve radio calibration and factory data |
+| `mgkfb-bk7258` | `_all-app.bin` | Vendor BKFIL at `0x0`, preserve radio calibration and factory data |
+| `luckfox-pico-ultra-w` | `_usb.zip` | Windows USB first installation, no offset |
+
+**The six ESP full images overwrite nonvolatile storage (NVS) in gaps.** Back up first and prepare to reconnect Wi-Fi and bind again. Internal app addresses describe the layout. For app-only development updates, read back the partition table and identify the running slot first.
+
+**Never erase [Mosaico V3 (Chinese)](../boards/espressif-esp-mosaico-v3/README.md) or write from `0x0`.** Write the raw app only to `main_app 0x210000`, preserving the first 2 MiB and shared NVS at `0x200000`.
+
+Unsigned IrisFW requires compatible Vibe Mode recovery ≥ 0.2.0 and updates both the partition-table sector at `0x8000` and the app. Choose one method.
+
+**BK7258** requires the matching vendor image and tool. Never use esptool. `CP 0x11000` and `AP 0x165000` are internal offsets. Back up first and check the [board guide](../boards/README.en.md) for configuration and calibration retention.
+
+**[Luckfox RV1106](../../boards/luckfox/pico-ultra-w/flash.en.md)** requires Ultra W eMMC, stock Buildroot 250607, 720×720 touch, MIS5001, ADB connectivity and system root certificates. Back up, extract on Windows and run `.\install.cmd check` online. Install only after it passes.
+
+For existing XiaoTai installations use a complete update `.tar` from the same version. Avoid the first-install ZIP and its inner `app.tar`.
+
+## Local firmware artifacts
+
+Place acceptance files in `output/validation/<version>-candidate/<board-id>/` and logs in `.local/`. Keep native outputs, partition tables, receipts, manifests, symbols and verification records together. Restrict ELF, MAP and unstripped symbols to internal archives.
+
+Remove credentials, device identifiers and machine paths from assets and logs. The [traditional packager](../../tools/package_validation_firmware.py) groups by product version and archives the previous directory in `.local/firmware-history/`.
+
+With `--output`, specify a board subdirectory under the candidate directory and manage history yourself. See [building and packaging](../../CONTRIBUTING.en.md#building-and-packaging) for full-image support and shared ESP receipt limits.
+
+Copy verified bytes to `public/` under the candidate directory, changing only public names. Retain originals and compare hashes. Keep internal validation ZIPs, separate over-the-air (OTA) packages and debug symbols out of public assets.
+
+## Release gates and workflow
+
+### Plan A package verification
+
+Build each target in an authorized clean environment. Publishers reconcile the entire set. A single successful CI job cannot establish completeness.
+
+Keep evidence for every step. A missing board, failed build, missing dependency, mismatched identity or verification failure blocks publication. Fix and rerun without substituting old artifacts.
+
+1. **Identity.** Verify runtime versions and build numbers from artifacts. Scan every deliverable, extracted file, generated header, ELF, MAP and evidence file for zero occurrences of `3.0.0-dev`. Check signature status and target compatibility. Identify unsigned packages explicitly.
+2. **Seven ESP apps.** Verify descriptors, chip, version and ELF digest. For six merged images compare offsets, original bytes, total length, `0xFF` padding, partition MD5 and applicable OTA initialization and checksums against this build’s `flasher_args.json`. Check the 4.3C updater at `0x10000` for this build’s C6 firmware.
+3. **Mosaico pair.** Check the app write plan with `tools/firmware/app_only_flash.py`. Run `python3 tools/firmware/irisfw_package.py --read <file.irisfw>`. Verify table sector, app offset, size limits, component hashes and equality with the standalone application.
+4. **Both BK boards.** Inspect disassembly for runtime identity. Verify each CRC16 block and compare payloads byte for byte with the same CP and AP builds. Check partitions and the 2,621,440-byte AP ceiling. Match the published hash to the vendor `all-app.bin`.
+5. **RV1106.** Unpack the USB ZIP and inner archives. Check the installation manifest, file hashes, ARMv7 EABI5 hard-float architecture, runtime version, first-install scripts and dependencies.
+6. **Complete set.** Check names and byte counts against the table. Reject missing, duplicate or extra assets. Generate the SHA-256 list and verify all 11 files from `public/`. With the rc.5 filenames, expect `OK` for each file.
+
+```bash
+shasum -a 256 -c v3.0.0-rc.5_SHA256SUMS.txt
+```
+
+### Publication and readback
+
+Use the [bilingual template](../../.github/release_notes_template.md) and [release notes rules](../../CONTRIBUTING.en.md#release-notes-template). Include photos, bilingual model names, variants, exact links, write instructions, risks and validation scope. Compare against the same board and variant.
+
+For supported internal packages use `python3 tools/release_firmware.py --package <ZIP> --notes-file <notes>`. Add `--merged <BIN>` for complete ESP packages. `notes_validated: true` confirms structure only. Discard legacy board-specific tags and titles. Publishers verify all ten boards and both languages.
+
+- With host and build checks complete but hardware-in-the-loop (HIL) tests pending, keep `BUILD_VERIFIED_HIL_PENDING`. Use a draft or Pre-release. Preserve Latest and the stable index.
+- Record hardware results per board, variant and exact hash. Stable assets need hardware acceptance and a matching stable identity. Rebuilding or changing embedded versions requires retesting. Renaming a candidate cannot qualify it.
+- Read back the tag commit, matching title, channel, publication date, bilingual notes and asset set. Compare `uploaded` state, byte counts and `sha256:<value>` in `digest`. Retry pending digests and stop on mismatches. Download and rehash publicly before switching stable links.
+
+## Stable publication and index sync
+
+The [stable validator](../../tools/firmware/download_index.py) accepts only registered stable `vX.Y.Z` full BIN assets (`merged` or `all-app`). It compares numeric versions per board and variant and preserves newer links and history. Keep the legacy M5 `_ili9342c` suffix.
+
+The ten-board candidate and checksum list fall outside this workflow.
+
+1. From current `main` verify that the annotated tag commit is reachable from `origin/main`. Use authorized Git, `gh` and `curl`. Both languages in the draft must give each URL, `X.Y.Z+build.N` identity, size and SHA-256.
+2. The [publication workflow](../../.github/workflows/release-download-index.yml) checks out `main` and verifies stable status. For qualifying releases it prepares `docs/download-index-vX.Y.Z`. Open the index PR from the summary. Ensure PRs targeting `main` carry `release`.
+3. Only when authorized to publish a stable draft, run `python3 tools/release_firmware.py --publish-draft vX.Y.Z`. After publication use `--sync-download-index vX.Y.Z` to sync or `--check-download-index vX.Y.Z` to inspect. The event alone cannot establish stable status.
+4. Review both indexes, public files and board records. Recheck links and hashes after merge. Verify format compatibility before adding new asset types. Preserve existing stable links meanwhile.
+
+## Platform OTA files
+
+Use an ESP application BIN or a BK7258 vendor dual-core archive for the OTA platform. Where applicable use `<board-id>-<version>+build.<N>-ota.bin` with size and SHA-256 from the validation manifest. Check [OTA protocol and scope](../../CONTRIBUTING.en.md#ota-check-response) first.
+
+## Historical archive
+
+Dates below refer to source history. Document when and why retrospective tags were added without backdating them. Old board-specific Release links have expired. Reproduce using original build commits and hashes.
+
+| Tag | Source date | Commit | Meaning |
+|---|---|---|---|
+| `v1.0.0` | 2026-11-06 | `01841cb8d0dee54e1d302e3b8ee92e66905a7903` | Five-board features and sound-recognition integration. Retrospective source milestone |
+| `v1.1.0` | 2026-11-11 | `0540ad0fe9c6166625220147ba8d0d822c5c1b77` | Unified five-board media buffering and four-viewer talkback. Retrospective source milestone |
+| `v1.2.0-beta.1` | 2026-11-21 | `1e9f0811f251c8d9fdab7b910ba2c74bc7596ec1` | PLC/FEC, SDK, serial recovery and lifecycle fixes |
+| `v1.2.0-beta.2` | 2026-11-23 | `4dc2f93d278d0fcb39be9bc7f7bbfe651f000a55` | Five boards rebuilt with TiRTC 2.6.3, hardware acceptance pending |
+| `v1.2.0-beta.3` | 2026-11-23 | `6b6a9d607f1f2bb181298ac32f068e011261bff6` | AI short-packet and concurrent admission fixes, shared maintenance console, hardware acceptance pending |
+| `v1.2.0` | 2026-11-23 | `3db47969be8bd17bce5068a10fc4bbd65d51505f` | Stable distribution with AI talkback pause restoration and playback buffering changes, same source for five boards |
+
+The first two releases retain original image identities. Only ILI9342C was archived for M5. `v1.1.0` reused build.48 and remains a pre-release due to a known LCKFB S3 build.68 issue. The three `v1.2.0-beta.N` tags preserve source history.
+
+The table records reused beta.1 identities. From beta.2 the five boards shared base version `1.2.0` with independent legacy build counters.
 
 | Board / variant | Reused embedded firmware identity |
 |---|---|
@@ -46,133 +136,3 @@ For the historical beta.1 release, `1.2.0-beta.1` was the unified distribution v
 | LCKFB ESP32-S3 | `1.1.0+build.82` |
 | Waveshare ESP32-P4 | `1.1.0+build.48` |
 | M5 ILI9342C | `1.1.0+build.91` |
-
-Record distribution version, channel, board ID, variant, embedded version, build number, original build commit, integrated commit, and download BIN SHA-256 in release notes. When build and release commits differ, retain source-equivalence evidence and distinguish the identities.
-
-Starting with beta.2, all five boards use firmware base version `1.2.0`. Board build counters remain independent and monotonic, including failures and retries.
-
-## Downloads
-
-Use `v<distribution-version>_<board-id>[_<variant>]_<image-type>.bin`, optionally omitting the suffix for a sole default variant. The release overview and download page must map each BIN link to the board’s Chinese and English names and the matching homepage photograph, without a separate display column.
-
-The image type must be included: `merged` for ESP or `all-app` for BK.
-
-The current five boards have five complete images. Retain both version and hardware identity to prevent confusion after download.
-
-```text
-v1.2.0-beta.1_lckfb-bk7258_all-app.bin
-v1.2.0-beta.1_mgkfb-bk7258_all-app.bin
-v1.2.0-beta.1_lckfb-esp32s3_merged.bin
-v1.2.0-beta.1_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin
-v1.2.0-beta.1_m5stack-cores3-lite_ili9342c_merged.bin
-```
-
-## Local firmware artifacts
-
-Native tools generate images and intermediate files in each board project's
-`build/` directory. Store temporary build logs under the repository's `.local/`.
-
-Deliver hardware-test artifacts under `output/validation/<release-version>-candidate/`,
-with one directory per `<board-id>`. The packager defaults to the firmware
-product version, for example `output/validation/2.0.0-candidate/`.
-
-For a different release version, pass its candidate board directory to `--output`.
-Record the source commit and build number in the delivery manifest.
-
-For default destinations, the packager verifies the new packages before archiving
-the previous candidate under `.local/firmware-history/`. It carries forward
-packages for boards that were not repackaged. The previous multi-board manifest,
-complete-image copies, and bundle travel with the archive.
-
-With explicit `--output`, the caller manages older files. Generate new aggregate
-delivery files from the current board packages and remove temporary build worktrees
-after package validation.
-
-Keep the internal validation ZIP, OTA BIN, and original complete BIN in the
-board directory. Copy verified complete images to the candidate's `public/`
-directory under the public filenames and record the hashes in
-`public/SHA256SUMS.txt`.
-
-ESP downloads are complete raw BINs merged using actual native `flasher_args.json` addresses, with base `0x0`. Verify every segment, address, total length, and `0xFF` padding. Include P4 OTA initialization data.
-
-Full flashing overwrites NVS in gaps and requires Wi-Fi and binding setup again; configuration retention and OTA are not promised.
-
-BK downloads are byte-identical copies of official `all-app.bin`, with only external filenames changed and SHA-256 checked. Use the board guide's BK serial tool and parameters, not esptool. A shared extension does not imply a shared format.
-
-Prepare to reconfigure after full flashing; actual configuration effects depend on native partitions and flashing operations.
-
-Maintainers retain split images, ELF files, manifests, checksums, and evidence without uploading them as default firmware assets. Continue internal validation with `tools/release_firmware.py --package <ZIP> --notes-file <notes>`; add `--merged <original-name-complete-BIN>` for ESP.
-
-Then copy to public names and compare bytes without increasing build counters. Current tool tag/title output uses the legacy format; generate public names under this policy instead.
-
-## Release gates and workflow
-
-Branch from current `main`, use PR review, CI and Squash merge, and verify the integrated commit before release. Do not use `develop` or a permanent release integration branch. Protect both `refs/tags/v*` and historical `refs/tags/*-v*` against updates and deletion.
-
-For one-time migration deletion, temporarily exclude only the exact old refs, then restore and verify protection. Verify actual GitHub settings; documentation alone does not enable protection.
-
-Use the [bilingual template](../../.github/release_notes_template.md) and verify board-specific changes against an explicit baseline. Each section may list boards separately. Chinese and English versions must agree on identities, hashes, known issues, and validation scope.
-
-Host checks and native builds with pending hardware testing permit only pre-release, never Latest; retain `BUILD_VERIFIED_HIL_PENDING`. Never substitute stale firmware for a failed variant; explain omissions.
-
-After publication, read back the tag target, Release title, publication status, and asset metadata from GitHub.
-Compare the complete asset set, filenames, upload state (`uploaded`), byte counts, and GitHub-provided
-`digest` values (`sha256:<value>`) with the local release manifest.
-
-Compute the BIN's SHA-256 locally. Matching digests and byte counts verify the upload. Before switching the stable index, also download the public BINs and verify their digests and sizes.
-
-If GitHub has yet to generate the digest, query the metadata again later. Record missing digests as pending verification and investigate any digest or size mismatch.
-
-`v1.0.0` is a historical stable archive, and `v1.1.0` stays a pre-release because of a known issue. The tags `v1.2.0-beta.1`, `v1.2.0-beta.2`, and `v1.2.0-beta.3` currently offer source only.
-
-See [firmware downloads](../downloads.en.md) for per-board stable firmware and release history. Do not overwrite historical releases or assets.
-
-Hardware acceptance applies to exact BIN bytes. An accepted BIN may be promoted to stable by external renaming without changing its hash. Changing embedded versions or recompiling requires new validation. Include only accepted boards/variants in stable releases; never borrow another variant's results.
-
-Publish fixes as `beta.2` or later without overwriting `beta.1`.
-
-## Stable publication and index sync
-
-From an up-to-date `main` checkout containing the tool, use the publisher's authenticated `gh` account with release and PR access, Git credentials that can push ordinary branches to the same repository, and `curl` access to public assets.
-
-Complete the existing build and hardware gates. Push the annotated tag for the verified main commit, then create a stable draft on GitHub and upload the verified public BINs.
-
-Both overview sections must pair each canonical BIN link with the embedded build identity from the actual artifact, such as `2.1.5+build.308`.
-
-Include one SHA-256 record per asset in each language. See the [release notes template](../../.github/release_notes_template.md) for the table format. The draft can use the expected public URL for each BIN.
-
-After uploading, publish through the GitHub UI or `gh release`. For tags containing the workflow,
-`release.published` starts Prepare firmware download index. It verifies the stable release, tag,
-bilingual build identities, and the size, SHA-256, and embedded identity of the public BINs.
-
-The workflow reads current `main` and pushes both pages to `docs/download-index-vX.Y.Z`.
-The publisher opens the PR from the run summary. The PR goes through `Host tests`, review, and Squash merge.
-
-Repository settings restrict PR creation by the Actions token. The job requests branch write
-and PR read access. A publisher can also publish a draft and open the PR in the same command:
-
-```bash
-python3 tools/release_firmware.py --publish-draft vX.Y.Z
-```
-
-The command checks the tag, stable status, bilingual build identities, and assets, publishes the draft,
-then reads back the release and reuses the same BIN verification and index generation.
-
-Versions are compared numerically per board and variant. An older release can add a history entry while
-newer board links stay current. The index goes live when the PR merges.
-
-If main advances or a PR is already open, use `--sync-download-index vX.Y.Z` to refresh it as the publisher.
-If assets are still propagating when the event runs, retry the run or use the same command when they
-are available. `--check-download-index vX.Y.Z` validates published metadata, public BINs, and local indexes.
-
-Tags predating the workflow can be synced with the publisher command. Opening PRs automatically from
-a UI publication would additionally require a PR-writing identity accessible to automation, such as a
-GitHub App installation with the required access. The current flow uses the publisher and retains main's protection.
-
-GitHub's `release.published` also fires for pre-releases published from drafts. GitHub does not trigger this workflow for publications made with the Actions `GITHUB_TOKEN`. The command checks the release flags and `published_at` and compares versions per board instead of reading repository-wide `releases/latest`.
-
-[GitHub release events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release) · [GitHub Actions token trigger rules](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs)
-
-## Platform OTA files
-
-ESP uses the application BIN. BK7258 uses the SDK RBL containing the compressed CP and AP images. Upload `<board-id>-<version>+build.<N>-ota.bin` to the OTA platform. Use the size and SHA-256 in the validation manifest. GitHub Release assets follow the public names above.
