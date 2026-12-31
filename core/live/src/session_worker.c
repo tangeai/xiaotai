@@ -220,7 +220,11 @@ static void close_view_for_reset(void *ctx)
     const uint64_t call = g_live.ai.io_stopping && live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE
                               ? live_snap_locked()->call.generation : 0;
     ++g_sess.view_depth;
+    /* A stopped framework no longer has an owner. The assembly retires
+     * abandoned media after teardown without invoking an owner hook. */
+    if (!xiaotai_on_owner()) g_live.guide_request = 0;
     live_lock_release();
+    live_guide_cancel_owner();
     live_ring_stop_owner();
     live_sess_cancel_pending_fg_owner(false);
     live_sess_cancel_pending_dial_owner(false);
@@ -243,7 +247,7 @@ static bool drain_view_for_reset(void)
     do {
         live_lock_acquire();
         const bool busy = g_sess.view_depth != 0U;
-        const bool open = live_sess_session_open_locked();
+        const bool open = g_live.guide_request || live_sess_session_open_locked();
         live_lock_release();
         if (!busy && !open) return true;
         if (!busy && (xiaotai_on_owner() || !xiaotai_framework_active())) {
@@ -253,7 +257,7 @@ static bool drain_view_for_reset(void)
         }
     } while (live_sess_wait_progress(deadline, 50U));
     live_lock_acquire();
-    const bool closed = !g_sess.view_depth && !live_sess_session_open_locked();
+    const bool closed = !g_sess.view_depth && !g_live.guide_request && !live_sess_session_open_locked();
     live_lock_release();
     return closed;
 }

@@ -3390,6 +3390,7 @@ static void test_listen_restarts_once_after_answered_call(void)
 
 #include "call_controls_fixture.h"
 #include "ai_audio_dial.inc"
+#include "local_guide.inc"
 
 #include "call_video_fixture.h"
 
@@ -4104,6 +4105,10 @@ int main(int argc, char **argv)
         test_ai_audio_rejections();
         test_ai_audio_conflicts();
     }
+    if (only && !strcmp(only, "local_guide")) test_local_guide();
+    if (only && !strcmp(only, "guide_revoke")) test_guide_exit(0);
+    if (only && !strcmp(only, "guide_reconfigure")) test_guide_exit(XIAOTAI_UI_REPROVISION);
+    if (only && !strcmp(only, "guide_factory")) test_guide_exit(XIAOTAI_UI_FACTORY_RESET);
     if (only && !strcmp(only, "ai_audio_queue")) test_ai_audio_queue();
     if (only && !strcmp(only, "remote_unbind")) test_remote_unbind();
     if (only && !strcmp(only, "unbind_device")) test_unbind_during_dial(false);

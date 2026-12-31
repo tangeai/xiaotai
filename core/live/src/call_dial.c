@@ -2,6 +2,7 @@
 /* Outgoing calls and in-call actions. */
 #include "live_policy.h"
 #include "call_internal.h"
+#include "live_local_runtime.h"
 
 #include <string.h>
 #include "xiaotai/port/log.h"
@@ -32,16 +33,50 @@ void live_sess_publish_dial_failure(uint64_t gen)
 }
 
 #if CORE_ANY_CALL
-static void guide_if_empty_locked(uint8_t action, bool busy)
+static void request_guide_owner(uint64_t book)
+{
+    if (live_guide_cancel_owner() == GUIDE_PENDING) return;
+#if LIVE_LOCAL_WORKERS
+    if (live_sound_playback_owner()) return;
+#endif
+    live_lock_acquire();
+    const xiaotai_live_system_hooks_t hooks = g_live_variant.system_hooks;
+    const xiaotai_ui_snapshot_t *s = live_snap_locked();
+    const bool ready = hooks.on_local_guide && s->binding.state == XIAOTAI_UI_BOUND && s->online &&
+        s->contacts_generation == book && !g_live.contacts_refresh && !g_live.ai.io_stopping &&
+        !live_sess_session_open_locked() && !live_sess_system_busy_locked() && !live_watch_owned_locked() &&
+        !g_live.draining_rtc_gen && !g_live.media_gen && !g_live.call.lease.active &&
+        g_live.ai.target == AI_EMPTY &&
+        g_live_variant.account != ACCOUNT_REVOKED && g_live.contact_identity.book == LIVE_BOOK_COMPLETE;
+    live_lock_release();
+    if (!ready) return;
+    const uint64_t id = live_next_prompt_generation();
+    const xiaotai_err_t rc = hooks.on_local_guide(XIAOTAI_LIVE_GUIDE_WECHAT_AUTHORIZATION, id, hooks.ctx);
+    if (rc != XIAOTAI_OK) {
+        XIAOTAI_LOGW(LIVE_TAG, "local guide not admitted (%d)", (int)rc);
+        return;
+    }
+    live_lock_acquire();
+    const bool stale = g_live.ai.io_stopping || !live_snap_locked()->online || g_live.contacts_refresh ||
+        g_live.contact_identity.book != LIVE_BOOK_COMPLETE ||
+        live_snap_locked()->contacts_generation != book || live_snap_locked()->binding.state != XIAOTAI_UI_BOUND;
+    if (!stale) g_live.guide_request = id;
+    live_lock_release();
+    if (stale) (void)hooks.on_local_guide(XIAOTAI_LIVE_GUIDE_CANCEL, id, hooks.ctx);
+}
+
+static bool guide_if_empty_locked(uint8_t action, bool busy)
 {
     /* A pending refresh can leave a previously empty snapshot visible.
      * Neither that snapshot nor an incomplete result proves absence. */
     if (action == XIAOTAI_UI_WECHAT_AUDIO_DIAL && !g_live.caps.screen_width &&
         (busy || !live_snap_locked()->online || g_live.contacts_refresh ||
-         g_live.contact_identity.book != LIVE_BOOK_COMPLETE)) return;
+         g_live.contact_identity.book != LIVE_BOOK_COMPLETE)) return false;
     g_live.guide = g_live.caps.screen_width ? XIAOTAI_UI_WECHAT_SHOW_MINI_PROGRAM
                                             : XIAOTAI_UI_WECHAT_PROMPT_SCAN_DEVICE;
     live_publish_locked();
+    return action == XIAOTAI_UI_WECHAT_AUDIO_DIAL && !g_live.caps.screen_width &&
+           g_live_variant.system_hooks.on_local_guide != NULL;
 }
 
 /* Both UI and voice dials reserve the same completion slot before publishing DIALING. */
@@ -226,8 +261,9 @@ void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t actio
     if (wechat) {
         const bool any_wechat = live_snap_locked()->wechat_count > 0U || g_live.has_wechat || g_live.wechat_entry_count > 0U;
         if (!any_wechat && index == 0U) {
-            guide_if_empty_locked(action, cancel_busy);
+            const bool guide = guide_if_empty_locked(action, cancel_busy);
             live_lock_release();
+            if (guide) request_guide_owner(book_gen);
             return;
         }
         const bool valid_idx = (index < g_live.wechat_entry_count) || (index == 0U && g_live.has_wechat);
