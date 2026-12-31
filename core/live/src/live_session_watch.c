@@ -22,6 +22,7 @@ typedef struct {
 static struct {
     live_lease_t lease;
     uint64_t view;
+    uint32_t guide_timer;
     bool requested, inbound, busy, returning;
     int64_t retry;
     xiaotai_err_t error;
@@ -175,6 +176,24 @@ uint32_t live_watch_passive_mask_owner(void)
     return path.lease.active && !path.job.playing && holding() ? path.lease.mask : 0;
 }
 
+static void disarm_guide_retry(void)
+{
+    if (path.guide_timer) xiaotai_timer_cancel(path.guide_timer);
+    path.guide_timer = 0;
+}
+
+static void retry_guide(void *ctx)
+{
+    (void)ctx;
+    path.guide_timer = 0;
+    live_local_tick();
+    /* The owner queue may itself be full. No periodic tick is required. */
+    live_lock_acquire();
+    const bool retry = g_live.registered && !g_live_variant.local_stopping && !g_live_variant.local_tick_pending;
+    live_lock_release();
+    if (retry) (void)xiaotai_timer_start(10, retry_guide, NULL, &path.guide_timer);
+}
+
 static bool acquire(const live_watch_config_t *cfg, bool playing)
 {
     uint32_t resources = playing ? XIAOTAI_RESOURCE_AUDIO_OUT : 0;
@@ -193,6 +212,18 @@ static bool acquire(const live_watch_config_t *cfg, bool playing)
     }
     live_lock_release();
     if (!gen) return false;
+    /* Do not schedule open_path or borrow asset 1 until the owner has
+     * erased the retired guide. Re-evaluate demand after the handoff. */
+    const live_guide_stop_t stop = live_guide_cancel_owner();
+    if (stop == GUIDE_PENDING) {
+        if (!path.guide_timer) (void)xiaotai_timer_start(10, retry_guide, NULL, &path.guide_timer);
+        return false;
+    }
+    disarm_guide_retry();
+    if (stop == GUIDE_RETIRED) {
+        retry_guide(NULL);
+        return false;
+    }
     const xiaotai_lease_request_t request = {.name = "observe",
                                              .generation = gen,
                                              .resources = resources,
@@ -312,6 +343,7 @@ void live_watch_tick_owner(const live_watch_config_t *cfg, live_watch_status_t *
  * waits for existing workers. A queued job may be discarded on reset. */
 void live_watch_reset_owner(void)
 {
+    disarm_guide_retry();
     path.inbound = path.requested = false;
     live_watch_relinquish_owner();
     if (!path.busy && path.job.prepared) (void)queue_io(true);
@@ -319,6 +351,7 @@ void live_watch_reset_owner(void)
 
 void live_watch_quiesced(void)
 {
+    path.guide_timer = 0;
     close_path(&path.job);
     wipe_clip(&path.job);
     path.job = (watch_job_t){0};

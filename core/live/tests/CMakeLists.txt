@@ -3,6 +3,16 @@ add_library(live_start_fixture STATIC live_start_fixture.c)
 target_include_directories(live_start_fixture PUBLIC . PRIVATE ../src)
 target_link_libraries(live_start_fixture PUBLIC xiaotai_desk)
 
+xiaotai_host_test(live_ap_guide SOURCES ap_guide_test.c INCLUDE ../src LINK xiaotai_desk xiaotai_hal)
+if(TEST live_ap_guide)
+    add_test(NAME live_ap_guide_reset_race COMMAND live_ap_guide race)
+    add_test(NAME live_ap_guide_reset_busy COMMAND live_ap_guide busy)
+    add_test(NAME live_ap_guide_reset_race_busy COMMAND live_ap_guide race_busy)
+    set_tests_properties(live_ap_guide_reset_race live_ap_guide_reset_busy live_ap_guide_reset_race_busy
+        PROPERTIES LABELS live TIMEOUT 8)
+    set_tests_properties(live_ap_guide PROPERTIES LABELS live TIMEOUT 15)
+endif()
+
 xiaotai_host_test(live_ai_start_error SOURCES ai_start_error_test.c
     INCLUDE ../src LINK xiaotai_desk xiaotai_hal TIMEOUT 30)
 if(TEST live_ai_start_error)

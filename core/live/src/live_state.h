@@ -456,6 +456,8 @@ typedef struct {
     xiaotai_media_video_capabilities_t caps;
     xiaotai_cloud_service_voip_contact first_wechat;
     bool has_wechat;
+    uint64_t guide_request;
+    enum { AP_GUIDE_OFF, AP_GUIDE_PENDING, AP_GUIDE_ISSUED } ap_guide;
     uint8_t guide;
     live_lease_t fg_lease;
     uint64_t fg_lease_draining_rtc_gen;
