@@ -2,13 +2,21 @@
 
 [返回开发板目录](../README.md)
 
-板卡 ID：`waveshare-esp32-p4-wifi6-touch-lcd-3-5`。这是 3.0 基础版的硬件样例，已有 `v3.0.0-rc.2` 预发布整片包。屏、触摸、音频（ES8311）、摄像头（OV5647）、主按键和网络（板上 ESP32-C6 协处理器的 Wi-Fi）都已接入 3.0（`hal/drivers`）。开机直接进入产品界面，没有自测：没存过 Wi-Fi 就打开配网，连上网后没绑定就显示绑定码，绑定过就登录并保持在线。
+`waveshare-esp32-p4-wifi6-touch-lcd-3-5` 适用于 P4 rev3.1～3.99、16 MB Flash、480×320 屏。板载 ESP32-C6 提供 Wi-Fi，需要 ESP-Hosted 3.0.7。严禁混用 4.3C 的整片包或升级器。
 
 ## 烧录
 
-全新板装上 3.0 后一直没有配网热点，先看[协处理器固件](#协处理器固件)。下面的开发烧录只更新 P4 应用，不能升级板载 C6。
+### 候选版整片安装
 
-板上 UART 口接 USB 转串口芯片（CH343），它的 DTR/RTS 接着芯片的 BOOT 和 EN，esptool 自己能进下载模式、烧完复位，不用按键。开发烧录只写唯一的应用槽 `factory`（0x10000）；下面的 `nvs`（0x9000，设置、Wi-Fi 和绑定）、引导程序和分区表烧录时都不动。开机后网络引擎只读 2.x 的 `wifi_cfg`，自己记的“连上过的网络”写在独立命名空间 `xiaotai_net`，2.x 的键不改。烧录命令由工具核对后给出：
+从 [rc.4 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 下载 `v3.0.0-rc.4_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin`，对照同页 `v3.0.0-rc.4_SHA256SUMS.txt` 核验 SHA-256。板型或校验值不符就停止。
+
+**整片包会覆盖 NVS（非易失存储）中的 Wi-Fi 和绑定。** 先备份，确认可重新配网、绑定后，用 USB 数据线接 UART 口（CH343），不要接 USB OTG，关闭串口监视器。用 esptool 将整片包从 `0x0` 写入，不能用应用槽地址。写入校验成功后重启，核对版本 `3.0.0-rc.4`（build 4）。
+
+本板的 P4 镜像不会更新 C6。若全新板没有配网热点，先查[协处理器固件](#协处理器固件)。
+
+### 本地构建后只写应用
+
+备份后从同一串口读回分区表。核对 `nvs` 在 `0x9000`，唯一应用槽 `factory` 在 `0x10000`。工具只打印命令，布局不符就停止。
 
 ```sh
 python3 -m esptool --chip esp32p4 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
@@ -17,19 +25,13 @@ python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <�
 # 打印：python -m esptool --chip esp32p4 -p <串口> --before default-reset --after hard-reset write-flash 0x10000 <构建输出目录>/build/xiaotai_app.bin
 ```
 
-不要整片擦除，也不要用 `idf.py flash` 或 `write-flash @flash_args`：前者清掉 `nvs`，后两者还会写入这次编出的引导程序和分区表。
+仅在计划只写 `0x10000` 的本地应用时执行。不要整片擦除或刷入全工程文件。
 
 ### 首次全量烧录与保留 `nvs` 的开发烧录
 
-| | 首次全量烧录 | 开发烧录（只写应用槽，保留 `nvs`） |
-|---|---|---|
-| 什么时候用 | 新板第一次装小钛（本实验台的板子已装好，只做开发烧录）、要换分区表或引导程序、板上数据要从头来 | 日常改了代码再试 |
-| 怎么烧 | 整片擦除后写引导程序、分区表和应用（`idf.py flash`、`write-flash @flash_args`） | `app_only_flash.py` 核对后只写应用槽 |
-| `nvs`（设置、Wi-Fi、绑定） | 清空 | 一个字节不动 |
-| 设备指纹 | 不变：3.0 指纹只由芯片的站点 MAC 和产品配置的大小写得出（`xiaotai_identity_mac_fingerprint()`），不读存储，同一颗芯片擦除前后一样，平台仍认得这台设备 | 不变 |
-| 烧完要做什么 | 绑定（设备号、密钥）随 `nvs` 一起没了：重新配网，用新的验证码重新绑定 | 什么都不用做，不用新验证码 |
+整片包会覆盖引导程序、分区表与配置。需要保留旧绑定时，只按上面的开发步骤写应用。老设备可能依赖 `nvs` 中的旧客户端号，整片写入后可能需要重新识别设备。
 
-例外只有一种：早期固件按 12 位大写紧凑 MAC（不带冒号）绑定的设备，它的指纹靠 `nvs` 里存的同样文本的客户端号维持。全量擦除后存储里没了这串字，指纹变回 3.0 的冒号形式，平台不再按旧文本认它，只能重新绑定。这类设备开发时只用开发烧录。
+仅写应用会保留存储区，但启动后仍可能写网络历史。网络引擎只读 2.x 的 `wifi_cfg`，新记录写入 `xiaotai_net`。升级后检查能否自动上线。
 
 ## 首次使用
 
@@ -99,6 +101,8 @@ Wi-Fi 走板上 ESP32-C6 协处理器：ESP-Hosted 3.0.7 经 SDIO（4 线，40 M
 
 启动入口是各板共用的 `xiaotai_esp_app_start()`，这块板没有自己的板级钩子。日志和串口命令都走 UART0（板上 USB 转串口，115200）。日志出现 `interactive console started (active=1)` 之后，发 `AT+HELP` 能列出这版固件的命令。
 
+当前小钛界面在 `app/companion_ui`。通话、房间和 AI 会话在 `core/live`，登录与绑定装配见 `core/cloud`。早期状态面板样例的自检日志不适用于这套应用。
+
 改了 `board.json` 不用手工重新生成：每次构建都从清单生成板表和引脚，放在构建输出目录的 `project/generated/`。
 
 ## 编译
@@ -138,7 +142,7 @@ python3 tools/run_win_sample.py
 
 > [!CAUTION]
 > **严禁把微雪 P4 4.3C 的 `c6-factory-updater` 或整片包刷入本板。**
-> 4.3C 的 `v3.0.0-rc.2` 镜像适用 P4 rev1.0～1.99，按 32 MB Flash 布局，升级器要从两个 OTA 槽中的 `ota_0` 启动产品应用。本板镜像适用 P4 rev3.1～3.99，16 MB Flash 只有一个 `factory` 应用槽，没有 `ota_0`。
+> 4.3C 的双槽镜像适用 P4 rev1.0～1.99，按 32 MB Flash 布局，升级器要从两个 OTA 槽中的 `ota_0` 启动产品应用。本板镜像适用 P4 rev3.1～3.99，16 MB Flash 只有一个 `factory` 应用槽，没有 `ota_0`。
 
 #### 全新板卡过渡升级：从出厂协议到 ESP-Hosted 3.0.7
 
@@ -148,21 +152,20 @@ python3 tools/run_win_sample.py
 
 - 过渡包：[v0.5.5_waveshare-esp32p4-3.5_merged.bin](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.5/v0.5.5_waveshare-esp32p4-3.5_merged.bin)（[校验清单](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.5/SHA256SUMS.txt)）
   - SHA-256：`3a8cf0e6ccc7e80b0fbb0b2dc5749ae3b7827d7ee2a4c8de31d41e1365415378`
-- 回刷包：[v3.0.0-rc.2_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0-rc.2/v3.0.0-rc.2_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin)（[校验清单](https://github.com/tangeai/xiaotai/releases/download/v3.0.0-rc.2/v3.0.0-rc.2_SHA256SUMS.txt)）
-  - SHA-256：`6e9dce5120de5a63798ad396cfeac74f9496aa918ad73b41fb007ba619a2c42b`
+- 回刷包用[本板 rc.4 整片包](#候选版整片安装)，SHA-256 为 `d79e27499efe748f3135d81b66791f253e8aa06449996454c2225f6ff6cd54a9`。
 
 1. **刷入过渡包。** 接标有 UART / USB TO UART 的 Type-C 口，不接 USB OTG 口。关闭串口监视器，用 esptool 的 `flash-id` 确认目标为 ESP32-P4 rev3.1～3.99、Flash 为 16 MB。确认无误后，从 `0x0` 写入 `v0.5.5` 整片包，不是从应用槽地址 `0x10000` 写入。无需单独下载或烧录 C6 固件。
 2. **等自动升级并核对版本。** 保持供电，通过串口（115200）观察启动日志。过渡包识别出支持的旧协议后，会通过 SDIO 更新板载 C6 并自动重启。期间不要按键、断电或再次烧录，也不用配网或绑定。重启后查找 `firmware 3.0.7-xiaotai.5 verified after activation; no update`，或发 `AT+COMPANION`，确认返回 `project=eh_cp_wifi_sta`、`version=3.0.7-xiaotai.5`、`protocol=3.0.7` 和 `OK`。只看到升级进度或热点不算成功。
 
    **无法确认版本就停在这一步。** 如果提示 `no update path`、`write result uncertain`、`an earlier update is unconfirmed` 或反复重启，保留脱敏后的完整启动日志，请维护者排查。不要反复刷整片包清除升级记录。
 
-3. **确认 C6 版本后再刷回 3.0。** 关闭串口监视器，从同一个 P4 口、同一地址 `0x0` 写入 `v3.0.0-rc.2` 整片包。重启后确认 P4 运行的是该版本，ESP-Hosted 两端协议均为 `3.0.7`。按[首次使用](#首次使用)用手机连接热点、打开配网页并提交 Wi-Fi 信息。设备重启后发 `AT+NET`，确认 `connected=1`，再断电重启复查。若 C6 版本正确但仍无热点，单独排查配网，不要重刷 C6。
+3. **确认 C6 版本后再刷回 3.0。** 关闭串口监视器，从同一个 P4 口、同一地址 `0x0` 写入 `v3.0.0-rc.4` 整片包。重启后确认 P4 运行的是该版本，ESP-Hosted 两端协议均为 `3.0.7`。按[首次使用](#首次使用)用手机连接热点、打开配网页并提交 Wi-Fi 信息。设备重启后发 `AT+NET`，确认 `connected=1`，再断电重启复查。若 C6 版本正确但仍无热点，单独排查配网，不要重刷 C6。
 
-**待实板验证**：已核对两个 Release 制品与校验清单，确认过渡包内嵌目标 C6 固件。新出厂 P4 rev3.2、C6 报 `0.0.0` 的板卡仍需现场验证完整流程。这是临时救援办法，不替代后续的单槽升级工具，也不解决 [#1009](https://github.com/tangeai/xiaotai/issues/1009) 跟踪的启动联网受阻时界面缺少故障提示的问题。
+**待实板验证**。上述过渡步骤适用于出厂协议不兼容的情况。出现升级结果不明、界面停在启动页等现象时，先保存脱敏日志。
 
 ## 验证状态与已知限制
 
-- 板卡清单 `status` 仍为 `bring-up`，预发布整片包不代表已完成实板验收。
+- rc.4 已编译，待实板验证。快速接挂有复位风险。前置提交 `49eda131` 的两项专项测试通过，只覆盖该提交。
 - TiRTC：构建时的选库规则见[编译](#编译)，第十四版的记录仅对应当时的构建。
 
 ### 已实板验证
@@ -238,7 +241,7 @@ python3 tools/run_win_sample.py
   - 联网检查改为最多试 2 次：这一版第一次上板时，3 次开机里有 1 次第一次关联就报“找不到接入点”（原因 201），后 2 次正常；加一次重试后 3/3 第一次就成功，重试没有被用到。
   - 没做的：没有人工看画面内容、颜色和方向（只用字节统计确认不是空帧），没有 H.264 编码、长时间取流和帧率测试；按键只核对了空闲状态，没有实际按下测试。
 - 网络引擎（2026-12-17，第六版固件）：
-  - 结构：联网从固件工程的一次性检查（原 `main/wifi_check.c`，已删）换成 3.0 网络引擎 `net/`，以框架模块运行。引擎自己经网络零件 `prepare()` 握手 C6、联网，失败按退避重试；状态经框架事件总线（`common/`）发出，桌面样例（L2 `core/desk`）按事件名订阅 `net.up`、`net.down`，经控制台（L1）打印。
+  - 历史样例由 `core/desk` 订阅网络事件并输出日志。
   - 存储：新配置项 `import_space` 让引擎只读另一套固件的凭据命名空间，从不写、擦或提交它；引擎自己写的只进 `space`（这里是 `xiaotai_net`）。不带配网，所以配网页、串口配网和协处理器升级命令都关了；升级命令改成编译选项，因为它要用端口的 HTTP 客户端，ESP-IDF 端口还没有。
   - 固件：0 告警，1114336 字节，SHA-256 `c588240f758e36aca7e8a0169ee6dec5ea1217643b4bd8126638af5c4d9f5ce6`，0 个 TiRTC 符号。
   - 改 `nvs` 之前，先把整个 `nvs` 分区（0x9000，16 KB，按板上分区表核实）只读备份，两次读出一致，可原样写回。
@@ -255,7 +258,7 @@ python3 tools/run_win_sample.py
   - 内存（断网后）：内部 RAM 空闲 328703 字节、最低 144172 字节；PSRAM 空闲 27974924 字节。
   - 没做的：没有在板上实际跑协处理器升级和任何 HTTP 请求（只验证编译链接和主机测试）；没有测断线重连的实板场景（主机测试已覆盖）。
 - 实时状态屏（2026-12-17，第八版固件）：
-  - 结构：业务层 `core/desk` 把网络、按键、触摸和各零件就绪情况收成一份状态快照（纯 C，事件驱动）；应用层 `app/status_panel` 用自带点阵字体把快照画成文字条，交给固件胶水 `main/status_screen.c` 送屏。Windows 样例跑同一份快照逻辑，13/13 步通过。
+  - 历史样例用 `app/status_panel` 显示状态条。当前界面入口见[开发](#开发)。
   - 固件：0 告警，1481968 字节，SHA-256 `8ee6986963f1183042d72d3db6d9988909bfc589aa9f63dcf41090c8c4a13bb4`，0 个 TiRTC 符号。
   - 复位 3 次，3/3 正常启动；每次都是：整屏首绘 60 ms，之后每次只重画 2～3 条、9～17 ms，0 次超过 200 ms，0 次送屏错误；联网和断网各让 Wi-Fi 行重画 1 次；按键约 470 次轮询、触摸约 156 次轮询，0 错误；注入的按键和触摸都上了屏；屏驱动 25～26 次传输 0 超时。
   - 其余：自测 10/10；身份 `valid`；屏、音频、摄像头、按键、网络、状态屏检查都是 0 失败；串口 0 个 IP 地址；0 条错误日志、异常 0 次；`nvs` MD5 不变。
@@ -298,7 +301,8 @@ python3 tools/run_win_sample.py
 - TiRTC 后端、ESP-IDF 6.1 实链与 HTTP 连发基准（2026-12-17，第十四版固件）：
   - 默认构建（不含 TiRTC）：0 告警，1524640 字节（多 512 字节，是基准代码），SHA-256 `3453a95f5920ec644e4c459e872f56200c55af7d70d3aa3cc0905038839b7240`，0 个 TiRTC 符号。
   - HTTP 连发基准（SDIO 收发队列各 10）：网络就绪后对官方发现地址连发 5 次只读 GET，间隔 100 ms。复位 3 次，每次都是 5/5 状态码 200、391 字节，耗时（最小/中位/最大）69/83/96、68/79/95、71/75/93 ms；链路没掉，0 失败；HTTP 阶段内部 RAM 最低 292539 字节，和单次 GET 时（292555）基本一样，10 个队列在这种连发下没有压出新低点。
-  - 可选的 TiRTC 构建：官方组件仓固定提交的 ESP-IDF 6.1 库（2.6.3，SHA-256 与官方契约一致），配置阶段逐个核对文件哈希、芯片、ESP-IDF 版本、1000 Hz 节拍和 newlib，编译期核对 FreeRTOS 结构尺寸。基础版原来用 picolibc、100 Hz，`StaticTask_t` 是 100 字节，官方库按 newlib 的 340 字节编，第一次编译就被尺寸核对拦下；TiRTC 构建因此叠加 `sdkconfig.tirtc` 换成 newlib 和 1000 Hz。结果 0 告警，1906688 字节（多 382048），SHA-256 `a3f4bc3e80d2eb41606604f5e6979afcdfe81058c8662d588f92ffff5edba716`，DIRAM 静态占用多 8832 字节（主要是回调环）。
+  - 可选的 TiRTC 构建：官方组件仓固定提交的 ESP-IDF 6.1 库（2.6.3，SHA-256 与官方契约一致），配置阶段逐个核对文件哈希、芯片、ESP-IDF 版本、1000 Hz 节拍和 newlib，编译期核对 FreeRTOS 结构尺寸。基础版原来用 picolibc、100 Hz，`StaticTask_t` 是 100 字节，官方库按 newlib 的 340 字节编，第一次编译就被尺寸核对拦下；TiRTC 构建因此叠加 `sdkconfig.tirtc` 换成 newlib 和 1000 Hz。
+  - 当时的构建结果为 0 告警，1906688 字节（多 382048），SHA-256 `a3f4bc3e80d2eb41606604f5e6979afcdfe81058c8662d588f92ffff5edba716`，DIRAM 静态占用多 8832 字节（主要是回调环）。
   - TiRTC 构建上板一次：复位 3/3，自测 12/12，`tirtc check` 都是版本 v2.6.3、初始化 0、JitterBuffer 显示包里没有，只初始化再释放，不启动、不连服务器、不呼叫；其余检查 0 失败；HTTP 基准 3 次都是 5/5；0 条错误日志、异常 0 次；内部 RAM 最低 277951（比默认构建少 14588），最大空闲块 139264；`nvs` MD5 不变。随后烧回默认构建。
   - 没做的：官方 2.6.3 没有 `TiRtcEnableAudioJitterBuffer`，后端按弱引用调用，链接后为空，JitterBuffer 实际没开；没有启动 TiRTC、没有登录、没有呼叫，PCMA 收发只在主机假包上验证。
 - 通话媒体 PCMA 8k 与真麦克风回环（2026-12-17，第十五版固件）：
@@ -319,15 +323,18 @@ python3 tools/run_win_sample.py
 - JSON 协议帧驱动 AI 字幕与来电仲裁、指纹跨擦除稳定（2026-12-17，第十七版固件）：
   - 结构：新增 `core/protocol`（通话信令、AI 分句字幕带平台十个情绪词与整句标记、设备档案的 JSON 解析与生成）；桌面样例改由真实 JSON 帧驱动 `core/ai_chat` 和 `core/call`，本机接听、拒接、挂断后写出回执帧。开机自测从 15 步变成 20 步（字幕帧 3 步含一条句中帧；来电、拒接、接听、挂断都改发信令帧；多畸形帧、未知情绪词、设备档案帧 3 步）。新增 `protocol check`：用本板的芯片、板卡 ID、硬件版本写一条设备档案帧再解析回来比较，再确认未知情绪词的字幕帧被拒；联网后多一行 `fingerprint:`，只报指纹是哪种形式，不打印指纹。
   - 固件：0 告警，1545264 字节（多 10208），SHA-256 `de63aeef19b2a8773bb9bd7d0af10b5e67aa382bd9fb333636e761705f7678b6`，0 个 TiRTC 符号；依赖锁不变。
-  - 复位 3 次，3/3 都是：自测 20/20；`call check`（来电 3、转提醒 2、回忙音 1、接通 1、结束 3）、`ai chat check`（对话 1、轮次 1、字幕 2 句、情绪 1 次 happy、被抢占 1、通话中被拒 1、状态屏 `AI LISTENING  HAPPY` / `SAYS HOW CAN I HELP?`）、`protocol check`（186 字节的设备档案帧写出、解析回来一致）、媒体检查（50/50 帧，0 丢、0 溢出）都是 0 失败；`fingerprint: 3.0 form from the station MAC alone, 17 characters, stable across a full erase`。
+  - 复位 3 次，3/3 都是：自测 20/20；`call check`（来电 3、转提醒 2、回忙音 1、接通 1、结束 3）、`ai chat check`（对话 1、轮次 1、字幕 2 句、情绪 1 次 happy、被抢占 1、通话中被拒 1、状态屏 `AI LISTENING  HAPPY` / `SAYS HOW CAN I HELP?`）均通过。
+  - `protocol check`（186 字节的设备档案帧写出、解析回来一致）、媒体检查（50/50 帧，0 丢、0 溢出）都是 0 失败；`fingerprint: 3.0 form from the station MAC alone, 17 characters, stable across a full erase`。
   - 其余：屏、音频、摄像头、按键、网络、信令、状态屏检查都是 0 失败；HTTP 基准 3 次都是 5/5 状态码 200；0 条错误日志（3 条警告都是协处理器复位提示）、异常 0 次；串口 0 个 IP 地址；`nvs` MD5 不变。
   - 内存：最低点仍在媒体检查阶段，278779 字节（与上一版差 48）。
   - 没做的：帧由自测脚本给出，没有连真实信令服务和 AI 服务；固件版本文本不是 x.y.z，设备档案按开发版（0.0.0、构建号 0）发；没有做整片擦除来实测指纹（这块板只做开发烧录），擦除前后不变由主机测试 `identity_fingerprint_stable` 锁定。
 - 真实版本号、信令桥双向串联与联系人（2026-12-17，第十八版固件）：
-  - 结构：固件版本只有一个来源，仓库根的 `VERSION`（现为 `3.0.0-dev`），生成器把它写进生成的头和 CMake 片段，工程设成 `PROJECT_VER`；设备档案由 `xiaotai_protocol_profile_fill()` 按真实版本发（`3.0.0`、构建号 0，`-rc.N` 发 N、正式版 1000），不再有 0.0.0 占位。新增 `core/contacts`（设备与微信联系人簿，从 2.x 联系人模块迁入列表解析和名字匹配，加拨号号码）和 `core/bridge`（信令桥：在线连接的帧交给桌面样例，回执帧和每次上线的设备档案交回发送函数）；`net/signaling` 的 presence 多一个帧主题（整条收齐交给 L2）和回执主题发布。板上的发送函数是控制台打印，不连真实信令服务。
+  - 结构：固件版本只有一个来源，仓库根的 `VERSION`（当时为 `3.0.0-dev`），生成器把它写进生成的头和 CMake 片段，工程设成 `PROJECT_VER`；设备档案由 `xiaotai_protocol_profile_fill()` 按真实版本发（`3.0.0`、构建号 0，`-rc.N` 发 N、正式版 1000），不再有 0.0.0 占位。
+  - 当时新增 `core/contacts`（设备与微信联系人簿，从 2.x 联系人模块迁入列表解析和名字匹配，加拨号号码）和 `core/bridge`（信令桥：在线连接的帧交给桌面样例，回执帧和每次上线的设备档案交回发送函数）；`net/signaling` 的 presence 多一个帧主题（整条收齐交给 L2）和回执主题发布。板上的发送函数是控制台打印，不连真实信令服务。
   - 新增 `bridge configure`（固件版本与生成的版本一致）和 `bridge check`：在 20 步自测之后再跑 11 步信令自测（联系人、上线发档案、设备联系人按号码来电被认出并由服务端接听、挂断，微信联系人来电被拒，AI 整句带情绪，被拒帧只计数），并核对状态屏跟着重画到最新快照、最后一行是这句字幕；`protocol check` 改为核对 `PROJECT_VER` 与生成版本一致、档案与信令桥发出的完全相同。
   - 固件：0 告警，1553312 字节（多 8048），SHA-256 `99a77cc48696caa7668845ab46d4883a680ee7dadac931cc8f2c52a93f1743e4`，应用描述里的版本是 `3.0.0-dev`，0 个 TiRTC 符号；依赖锁不变。
-  - 复位 3 次，3/3 都是：自测 20/20；信令自测 11/11，`bridge check` 0 失败（状态快照修订 26 → 37，屏重画 9 次到最新，屏上 `CALL IDLE  ENDED 6` / `SAYS NICE TO MEET YOU.`；信令桥收 6、拒 1、发 9（其中档案 1、回执 8），发送失败 0）；`protocol check`（`firmware 3.0.0-dev (expected 3.0.0-dev)`，186 字节设备档案 `"firmware_version":"3.0.0","build_number":0`，`hw_rev` 为 `rev3`，与信令桥发出的相同）、`call check`、`ai chat check`、媒体检查都是 0 失败。
+  - 复位 3 次，3/3 都是：自测 20/20；信令自测 11/11，`bridge check` 0 失败（状态快照修订 26 → 37，屏重画 9 次到最新，屏上 `CALL IDLE  ENDED 6` / `SAYS NICE TO MEET YOU.`；信令桥收 6、拒 1、发 9（其中档案 1、回执 8），发送失败 0）。
+  - `protocol check`（`firmware 3.0.0-dev (expected 3.0.0-dev)`，186 字节设备档案 `"firmware_version":"3.0.0","build_number":0`，`hw_rev` 为 `rev3`，与信令桥发出的相同）、`call check`、`ai chat check`、媒体检查都是 0 失败。
   - 其余：屏、音频、摄像头、按键、网络、信令、状态屏检查都是 0 失败；HTTP 基准 3 次都是 5/5 状态码 200；0 条错误日志（3 条警告都是协处理器复位提示）、异常 0 次；串口 0 个 IP 地址；`nvs` MD5 不变。
   - 内存：最低点仍在媒体检查阶段，275499 字节（比上一版少 3280：信令桥的档案缓冲、控制台的输出缓冲和 4 个样例联系人都是静态内存）。
   - 没做的：信令帧由自测脚本按在线连接的事件交给信令桥，没有连真实 MQTT 代理和信令服务（真代理上的双向收发由主机测试 `core_bridge` 用进程内代理验证）；联系人是 4 个编造的样例，没有拉取真实联系人列表，也没有碰任何微信账号。

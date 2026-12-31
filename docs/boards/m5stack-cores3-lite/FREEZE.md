@@ -1,12 +1,12 @@
 # CoreS3-Lite 发布记录
 
-仅支持 CoreS3-Lite K128-Lite / ILI9342C。当前测试发行见[固件下载](../../downloads.md#m5stack-cores3-lite)。
+本页只记录 CoreS3-Lite K128-Lite / ILI9342C 的历史镜像。选用正式版请查[固件下载](../../downloads.md#m5stack-cores3-lite)，测试 3.0 请按[板卡指南](README.md#烧录)操作。
 
 ## 历史 ILI9342C
 
 `1.0.1+build.48` 的完整镜像 SHA-256：
 `f59c6f2e45253b921f1b1c9bc7b41dbe573e48db66633e320723e1e54d0d92df`。
-这是历史发布。按板卡命名的旧 Release 已从 GitHub 删除。源码与身份记录保留在 Git 历史。当前下载见固件下载页的 v1.2.0。
+这是历史发布。按板卡命名的旧 Release 已从 GitHub 删除。源码与身份记录保留在 Git 历史。
 
 ## v1.2.0-beta.1
 

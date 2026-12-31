@@ -4,13 +4,15 @@
 
 [中文](README.md) · [English](README.en.md)
 
-板卡 ID：`lckfb-bk7258`。本板通过触摸屏和按键操作，支持 H5（网页端）实时查看与
-双向对讲、AI（人工智能）对讲、设备互呼、微信 VoIP（网络语音通话）和多人对讲。
+`lckfb-bk7258` 使用单块触摸屏和按键。3.0 共享工程与觅感双屏板的接线不同。本文的首次使用与诊断以小钛默认产品为例，rc.4 待实板验证。
 
 ## 烧录
 
-适用于 **立创·实战派 BK7258** 的当前固件见[固件下载与发布说明](../../downloads.md#lckfb-bk7258)。
-[历史实板验证记录](VALIDATION.md)列出当时的固件、测试范围和待验证项目。
+测试 3.0 时，从 [rc.4 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 下载 `v3.0.0-rc.4_lckfb-bk7258_all-app.bin`。对照同页 `v3.0.0-rc.4_SHA256SUMS.txt` 校验 SHA-256。只选本板文件，校验不符就停止。
+
+**先备份原厂固件及射频（RF）校准数据。** 按下文 BKFIL 步骤从 `0x0` 写入整包，保留校准和工厂数据。不要全片擦除或使用 esptool。通信核（CP）`0x11000` 与应用核（AP）`0x165000` 是包内偏移，不能作为整包起点。
+
+重启后从串口核对板卡 ID 和 `3.0.0-rc.4`（build 4）。若握手失败，检查 UART0、数据线和占用端口的程序，再按提示复位。下方网页选项用于 [2.x 正式版](../../downloads.md#lckfb-bk7258)。
 
 ### 网页烧录
 
@@ -43,7 +45,7 @@
 
 ### BKFIL 烧录步骤
 
-1. 下载 [完整镜像（BIN）](../../downloads.md#lckfb-bk7258)。
+1. 选择上面的候选整包或正式版整包，核对板卡 ID 和 SHA-256。
 2. 按立创官方烧录教程连接电脑，关闭占用串口的日志终端。打开 BKFIL，点击 **Select Port**，选择本板串口。
 3. 点击 **Select BIN**，选择 **`v<发行版本>_lckfb-bk7258_all-app.bin`**，确认 **Start Address** 为 **`0x00000000`**，勾选该文件。
 4. 点击 **Download**，按工具提示复位或重新上电。等待写入和工具校验完成，再重新上电。
@@ -79,26 +81,20 @@
 
 ### 1. 配置 Wi-Fi
 
-首次烧录、执行过 `ap_cmd wifi-clear` 或已保存网络连接失败时，屏幕显示配网提示，并广播
+没有保存的网络或连接失败且进入配网模式时，按屏幕提示查找
 无密码的 `XiaoTai-XXXX` 热点。用手机或电脑连接该热点；提示“无互联网”属于正常现象。
 配网页没有自动打开时，访问 `http://192.168.6.1`，选择 2.4 GHz Wi-Fi，输入路由器密码
 并提交。热点重新出现表示联网失败，需要检查密码和信号覆盖。
-配网页面及文案统一以[产品需求 4.11](../../product/PRODUCT_REQUIREMENTS.md#411-启动无网络与-ap-配网)为准。
 
 ### 2. 绑定设备
 
-需要绑定时，屏幕显示 6 位验证码，扬声器也会播报。让手机或电脑恢复互联网连接，登录
-[小钛设备页](https://xiaotai.chat/devices)，在添加设备处输入屏幕上的验证码。验证码
-过期时使用屏幕刷新后的号码。屏幕显示“准备就绪”且串口进入 `READY`，表示绑定成功。
+手机恢复互联网连接，打开[小钛设备页](https://xiaotai.chat/devices)。按提示扫码或在添加设备时输入完整六位绑定码，保留前导零。过期请用新码。核对平台显示绑定成功且设备上线。
 
 ### 3. 验证与恢复
 
-先尝试 AI 对话，再从网页打开实时查看和双向对讲。有微信联系人后可体验微信通话。
-结束会话后设备应恢复“准备就绪”；开发验收项目见“测试”一节。
+先检查设备能否回到首页。点击电话时，无联系人且启用微信则进入授权指引，只有一人时打开详情，多人时打开通讯录。选择可用的通话方式并在结束后确认恢复空闲。
 
-需要更换网络或重新绑定时，进入“设备设置 → 重置设备”，确认后重新配网并绑定。
-串口也可使用 `ap_cmd wifi-clear` 清除 Wi-Fi，或用 `ap_cmd tirtc-clear` 清除本机绑定凭证。
-命令效果和重启说明见[ESP32 与 BK7258 串口命令](../../development/SERIAL_COMMANDS.md)。
+联网失败时先按[排查](#排查)查询状态，再按配网页提示重试。不要用清除绑定来排查无线信号。
 
 ## 规格
 
@@ -108,8 +104,8 @@
 | 芯片与平台 | BK7258 / BK-AVDK SMP 3.1.1.10（固定 SDK 配置；实测范围见文末） |
 | 存储与内存 | 8 MiB Flash、16 MiB PSRAM、640 KiB SRAM（均为当前分区/内存配置声明） |
 | 显示与触摸 | ST7789V2 SPI 屏、FT6336 触摸 |
-| 音频 | 板载 ADC/DAC、麦克风、扬声器和功放；AI 支持全双工 AEC，8 kHz 通话当前使用 AGC |
-| 摄像头 | GC0308 DVP，H.264 640×480@20 目标档位 |
+| 音频 | 板载模数与数模转换器、麦克风、扬声器和功放 |
+| 摄像头 | DVP 并行摄像头，清单列出 GC0308、GC2145 |
 | 网络 | 2.4 GHz Wi-Fi |
 | 产品能力 | H5 实时查看/双向对讲、AI 对讲、设备呼叫、微信 VoIP |
 
@@ -121,29 +117,9 @@
 
 ## 音视频参数
 
-音频参数如下。音频均为单声道，上行每包 20 毫秒。
+3.0 默认网络音频是 G.711 A 律（PCMA，`alaw`），8 kHz 单声道。AI 对话默认双向使用这一格式，请求写 `g711a`，也接受响应中的 `alaw`。本地 16 kHz 采样不能直接当作网络采样率。
 
-| 场景 | 方向 | 编码与采样率 | 包大小或画面参数 |
-|---|---|---|---|
-| AI 对讲 | 上行；下行 | 上行 A-law / 16 kHz；下行 Opus / 16 kHz | 上行 320 字节；下行单包缓冲上限 512 字节 |
-| H5 对讲、设备呼叫、微信通话 | 双向 | A-law / 8 kHz | 上行 160 字节；下行按实际包长解码 |
-| H5 视频上行 | 设备摄像头 → 网页 | H.264 | 目标 640×480 / 20 fps |
-| 微信视频上行 | 设备摄像头 → 手机，流 1 | H.264 | 目标 320×240 / 15 fps |
-
-微信视频通话仅发送本机画面，声音双向传输。摄像头在视频通话接通后启动。
-GC0308 将完整 640×480 画幅按 2:1 缩小到 320×240。3.0 架构由 `boards/lckfb/bk7258/board.json`
-统一声明物理摄像头顺时针旋转 90°（`rotation=1`），经 HAL 透传至 H5 实时查看、设备呼叫与
-微信 VoIP（不再按场景割裂硬编码）；微信画面方向需在实板回归中重点核验。
-
-AI 的硬件采样和 AEC/NS/AGC 处理保持 16 kHz，处理后直接编码上行 A-law。
-
-设备会记录实际帧率、码率、关键帧和丢帧数，不能只用视频目标值判断链路质量。
-
-AI 的 AEC（声学回声消除）按 20 毫秒、320 个采样处理，播放参考来自实际送入 DAC
-（数模转换器）的 PCM 音频，随后依次执行 NS 和 AGC。8 kHz H5、设备呼叫、微信 VoIP
-及多人对讲每个处理块为 160 个采样，当前只启用 AGC；AEC/NS 在完成实板验证前保持关闭。
-
-完整流编号和 AEC 边界见[音视频参数与媒体处理](../../product/MEDIA_CONTRACT.md)。
+核对网页实时查看、设备呼叫和微信通话时，分别记录协商的编解码器、收发计数和实听结果。按实装 GC0308 或 GC2145 检查 H.264 首帧、帧率、丢帧和方向。当前源码清单声明 `rotation=1`，以实物回归为准。
 
 ## 环境与依赖
 
@@ -207,8 +183,8 @@ xiaotai/
 | 开发板型号、构建入口和能力声明 | [`boards/lckfb/bk7258/board.json`](../../../boards/lckfb/bk7258/board.json) | v2 声明式板清单，对接 `firmware/beken/app/` |
 | GPIO、电源、按键、触摸、显示、摄像头和音频接线 | [`boards/lckfb/bk7258/board.json`](../../../boards/lckfb/bk7258/board.json)、[`BK7258_SCHEMATIC_REFERENCE.md`](BK7258_SCHEMATIC_REFERENCE.md) | 引脚与外设参数由 `board.json` 声明并生成板表 |
 | AP/CP 启动顺序或组件装配 | [`main/main.c`](../../../firmware/beken/app/main/main.c)、[`cp/cp_main.c`](../../../firmware/beken/app/cp/cp_main.c)、[`ap/CMakeLists.txt`](../../../firmware/beken/app/ap/CMakeLists.txt) | CP 负责平台启动，AP 经 `xiaotai_app_start()` 启动 |
-| H5、AI、设备呼叫、微信 VoIP 和多人对讲的优先级与仲裁 | [`core/desk/`](../../../core/desk/)、[`common/framework/`](../../../common/framework/) | 3.0 纯 C 业务编排与资源租约仲裁，不绑定芯片实现 |
-| 联系人、呼叫协议、多人房间和 AI 协议 | [`core/protocol/`](../../../core/protocol/)、[`core/contacts/`](../../../core/contacts/)、[`core/call/`](../../../core/call/)、[`core/intercom/`](../../../core/intercom/)、[`core/ai_chat/`](../../../core/ai_chat/) | 先改 3.0 公共业务模块及对应主机单测，不要在板级或芯片层复制协议 |
+| 通话、房间和 AI 会话 | [`core/live/`](../../../core/live/)、[`common/framework/`](../../../common/framework/) | 会话状态机使用框架资源租约 |
+| 云端装配、登录和绑定 | [`core/cloud/`](../../../core/cloud/)、[`net/api/`](../../../net/api/) | `core/desk` 仍提供样例和辅助逻辑 |
 | 配网热点和 `192.168.6.1` 页面 | [`net/beken/`](../../../net/beken/)、[`net/web/setup.html`](../../../net/web/setup.html) | 管理 STA、SoftAP 配网热点与 3.0 共享配网页面 |
 | 设备绑定、服务发现、HTTP 和 MQTT | [`net/discovery/`](../../../net/discovery/)、[`net/signaling/`](../../../net/signaling/)、[`core/cloud/`](../../../core/cloud/) | 负责云服务接口与消息通道，不持有媒体设备资源 |
 | TiRTC 连接、流编号、回调和异常恢复 | [`net/rtc/tirtc/`](../../../net/rtc/tirtc/) | 全仓仅本目录允许包含 TiRTC 头文件，只负责传输、不做媒体处理 |
@@ -247,14 +223,16 @@ xiaotai/
 
 ## 编译
 
+先按[共享工程说明](../../../firmware/beken/app/README.md)准备工具链、Python 环境和原厂 SDK。从仓库根目录运行下面的命令，先用 `--dry-run` 核对目标。
+
 ```bash
-bash platforms/beken/tools/setup_build_env.sh
+python3 tools/build.py --board lckfb-bk7258 --product products/companion/product.json --dry-run
 python3 tools/build.py --board lckfb-bk7258 --product products/companion/product.json
 ```
 
 整包产物位于
 `firmware/beken/app/build/lckfb-bk7258/companion/default/out/all-app.bin`，
-同步输出 `ap.bin`、`cp.bin`、`ap.elf`、`cp.elf` 与 `app_pack.rbl`（`app_pack.rbl` 仅用于 OTA）。
+同时保留 `ap.elf` 和 `cp.elf`。`ap.bin`、`cp.bin` 与 `app_pack.rbl` 仅在原厂工程生成时复制，不能代替整包。
 构建前由 `tools/generate_3_0_config.py` 按 `board.json` 与 `product.json` 自动生成板表与配置。
 
 3.0 版本号来自仓库根 `VERSION`，2.x 回归对照基线保留为 `2.1.6 / 127`（见 ADR 0003）。
@@ -267,29 +245,25 @@ bash tools/check.sh
 python3 tools/build.py --board lckfb-bk7258
 ```
 
-实板验证要覆盖显示、触摸、GC0308 摄像头、8 kHz A-law 通话、AI 上行 16 kHz A-law 与下行 16 kHz Opus、AEC/NS/AGC、H5、AI
-和微信 VoIP。结束会话后确认状态回到 `READY`，音频上下行计数正确，任务数和内存水位
-恢复且设备没有重启。
+上板后检查显示、触摸、摄像头、AI、网页对讲及微信通话。核对 8 kHz 单声道音频和回声消除效果。结束后确认设备恢复空闲，任务与内存回收且没有重启。
 
 ## 排查
 
-使用 115200 波特率串口，在 CP 命令行输入：
+3.0 控制台启用时，在 115200 波特率的 CP 串口先发第一行。`ap_cmd` 把输入交给 AP，`xt` 转发给小钛，也可写 `ap_cmd xiaotai AT+HELP`。只有帮助中列出的查询才能继续。
 
 ```text
-ap_cmd status
-ap_cmd call-status
-ap_cmd help
+ap_cmd xt AT+HELP
+ap_cmd xt AT+VERSION
+ap_cmd xt AT+NET
+ap_cmd xt AT+CALL
 ```
 
-`status` 查看联网、绑定、当前会话和内存，`call-status` 查看通话状态。
-完整命令、参数、平台地址设置及两块 BK7258 的适用范围见
-[ESP32 与 BK7258 串口命令](../../development/SERIAL_COMMANDS.md)。
-
+若只看到 CP 帮助，检查两层前缀。缺少命令时核对镜像和构建选项。3.0 没有 `ota-check`、`ota-status` 别名。详见[串口手册](../../development/SERIAL_COMMANDS.md)。
 
 - H5 下行无声：检查流 14 是否收到数据、A-law 解码是否产出 PCM、DAC 写入和功放 GPIO。
 - 微信上行无声：检查流 0 的平台接受状态；持续 `rc=-40006` 表示上行尚未就绪。
 - 视频连接中断：记录 TiRTC 缓冲占用、实际码率、关键帧和丢帧，不只看 Wi-Fi RSSI。
-- AI 异常或自打断：核对 AI 上行 A-law 的 320 字节包、下行 Opus 格式、AEC 播放参考、`ref-under` 统计和会话结束顺序。
+- AI 异常或自打断时，检查协商的 8 kHz 音频、回声消除参考和上次会话的退出顺序。
 
 ## 验证状态与已知限制
 
@@ -302,7 +276,9 @@ OTA、弱网恢复、双讲 AEC 与多人对讲长测仍需专项验证。
 含凭证的原始日志和按日期记录的稳定性调查不进入源码仓库；当前验证结论应写入与
 固件 SHA-256 绑定的 HIL 记录。
 
-## 串口配置时间服务器
+### 串口配置时间服务器
+
+以下时间服务器和在线升级说明仅供 **2.x 旧工程** 查阅，先在旧固件帮助中确认可用。
 
 `ap_cmd ntp-show` 查看已保存的主 NTP 服务器覆盖项（无有效覆盖项时显示默认值，并提示可能未保存、读取失败或损坏）。
 使用 `ap_cmd ntp-set time.example.com` 或 `ap_cmd ntp-set 192.168.1.10` 保存；
@@ -315,6 +291,6 @@ NTP 使用 UDP/123。原有备用服务器保留，因此这是主服务器优�
 
 NTP IPv4 地址使用不带前导零的十进制格式，例如 `10.0.0.1`；`010.0.0.1` 会被拒绝。
 
-## 2.0.0 在线升级
+### 2.0.0 在线升级
 
 首次通过 USB 烧录 2.0.0 整包以启用暂存分区。此后在线升级使用本板专用 OTA 文件。安装失败且无法启动时，通过 USB 重刷整包恢复。

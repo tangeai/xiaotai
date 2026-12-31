@@ -1,12 +1,12 @@
 # M5Stack CoreS3-Lite
 
-[3.0 AT commands and USB backup](AT.md) · [ESP32 and BK7258 serial commands](../../development/SERIAL_COMMANDS.en.md)
+[3.0 AT commands and USB backup (Chinese)](AT.md) · [ESP32 and BK7258 serial commands](../../development/SERIAL_COMMANDS.en.md)
 
 [Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#m5stack-cores3-lite)
 
 [中文](README.md) · [English](README.en.md)
 
-Board ID: `m5stack-cores3-lite`. For the 3.0 candidate see [v3.0.0-rc.3](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.3). The stable download is separate.
+Board ID: `m5stack-cores3-lite`. For the 3.0 candidate see [v3.0.0-rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4). The stable download is separate.
 
 Short-phrase recognition, AI interruption and double-talk still need regression testing. See [Validation status and limitations](#validation-status-and-limitations).
 
@@ -18,18 +18,18 @@ This project supports **CoreS3-Lite K128-Lite / ILI9342C** only. The download pa
 
 USB `0x303a:0x1001` is not a unique board ID. Match the label and unplug/reconnect to identify the port.
 Check Quad PSRAM and AW9523, not the LCKFB S3 with Octal PSRAM and PCA9557.
-FT6336U uses the FT5x06 driver family in the board manifest. [Back up NVS before flashing](AT.md#usb).
+FT6336U uses the FT5x06 driver family in the board manifest. [Back up NVS before flashing (Chinese)](AT.md#usb).
 
 ### Flash with the browser
 
 Connect the Type-C port with a USB data cable. Hold the bottom reset button for about 3 seconds and release it when the green LED lights up. The board enters download mode when the LED goes out. Close any serial monitor using this port.
 
-The full image overwrites saved Wi-Fi credentials, device binding and service-discovery settings in NVS. After flashing, configure Wi-Fi and bind the device again.
+Back up first. Compare SHA-256 with `v3.0.0-rc.4_SHA256SUMS.txt` on the [release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4). Stop on a mismatch. Flash the merged BIN at `0x0` with esptool or the browser's local BIN mode below. It overwrites nonvolatile storage (NVS). Set up Wi-Fi and bind again.
 
 1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Under **芯片平台** (chip platform), select **乐鑫 Espressif（ESP32 系列）**. Click **连接设备** (connect device) and select the board’s serial port in the browser prompt. Check that the tool detects ESP32-S3.
-2. For 3.0 choose **本地 BIN** (local BIN) and open `v3.0.0-rc.3_m5stack-cores3-lite_merged.bin` from the candidate release, not the 2.x file with a panel suffix.
+2. For 3.0 choose **本地 BIN** (local BIN) and open `v3.0.0-rc.4_m5stack-cores3-lite_merged.bin` from the candidate release, not the 2.x file `v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin`.
 3. Confirm the complete image starts at `0x0` and click **开始烧录** (start flashing). Keep the board connected until **烧录过程** (flash log) reports completion.
-4. At 115200 baud check `xiaotai_app`, then use `AT+VERSION` to verify board ID and embedded version. The project name alone is shared.
+4. At 115200 baud check `xiaotai_app`, then check `AT+HELP` and use `AT+VERSION` if listed to verify board ID and embedded version. The project name alone is shared.
 
 ![XiaoTai Web Flasher with m5stack-cores3-lite selected](../../images/flashing/xiaotai-m5stack-cores3-lite.png)
 
@@ -41,29 +41,11 @@ Compare its SHA-256 with the release notes. Use `Get-FileHash -Algorithm SHA256 
 
 Confirm the complete `_merged.bin` was flashed at `0x0` and the device rebooted, then configure Wi-Fi and bind.
 
-1. **Wi-Fi:** without saved credentials, the screen prompts for setup. Connect a phone/computer to the open hotspot beginning `XiaoTai-`; “no internet” is normal. Select 2.4 GHz Wi-Fi in the setup page, enter the password, and submit. If no page opens, visit `http://192.168.6.1`. A reappearing hotspot indicates failure; check password and signal.
-2. **Binding:** when binding is required, the display shows a six-digit code. Restore the phone/computer's internet connection, open the [XiaoTai device page](https://xiaotai.chat/devices), sign up or sign in, and enter the code under Add device. Use a refreshed code if expired. The home screen and an entry in the device list indicate success.
+1. **Wi-Fi**. When prompted, join the open `XiaoTai-` hotspot on a phone or computer. Ignore the offline warning. On the setup page, select a 2.4 GHz network and submit its password. If needed, open `http://192.168.6.1`. If the hotspot reappears, check the password and signal.
+2. **Binding**. When the six-digit code appears, reconnect to the internet and sign in or register on the [XiaoTai device page](https://xiaotai.chat/devices). Enter the current code under Add device. Check that the board shows its home screen and appears in your device list.
 3. **Try features and recover:** use the touch menu for AI, contacts, group intercom, and settings. To change network or rebind, confirm Reset device in settings, then set up and bind again. Do not erase the entire Flash.
 
 Wi-Fi and binding credentials are stored in NVS; source code contains no account or password.
-
-## Other flashing methods
-
-### Build and flash from source
-
-3.0 uses the [board manifest](../../../boards/m5stack/cores3-lite/board.json), board hooks and the shared `firmware/esp-idf/app` project.
-
-From the repository root, fetch the official TiRTC component and build in a new or empty output directory:
-
-```bash
-. tools/activate_esp_idf.sh
-python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
-python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
-```
-
-The only 3.0 variant is `default`, with a fixed ILI9342C panel and the LVGL companion UI. The application and symbols are `output/cores3/build/xiaotai_app.bin` and `xiaotai_app.elf`.
-
-The `legacy-dual-ota` layout places `ota_0` at `0x20000` and `ota_1` at `0x720000`. Before flashing, check the actual partition table, active slot and `output/cores3/build/flasher_args.json` rather than reusing old flash addresses.
 
 ## Specifications
 
@@ -79,25 +61,11 @@ The `legacy-dual-ota` layout places `ota_0` at `0x20000` and `ota_1` at `0x72000
 
 ## Audio and video parameters
 
-These parameters describe the legacy project, not a guarantee of 3.0 behavior. See [Downloads](../../downloads.en.md#m5stack-cores3-lite) for available firmware and its feature scope. All audio is mono, with 20 ms packets.
+The 3.0 network default is mono G.711 A-law (PCMA, `alaw`) at 8 kHz. AI uses this format both ways by default. Requests specify `g711a`. Responses also accept `alaw`. Check the hardware and network rates separately.
 
-| Scenario | Direction and stream ID | Codec and sample rate | Packet or video parameters |
-|---|---|---|---|
-| AI conversation | Uplink/downlink: 1 | Uplink A-law / 16 kHz; downlink Opus / 16 kHz | 320-byte uplink; variable Opus size |
-| H5 two-way audio | Uplink 10; downlink 14 | A-law / 8 kHz both ways | 160 bytes |
-| Device calls | Bidirectional audio 10 | A-law / 8 kHz both ways | 160 bytes |
-| WeChat calls | Bidirectional audio 0 | A-law / 8 kHz both ways | 160 bytes |
-| WeChat video | Uplink 1 | MJPEG | 320×240, target maximum 8 fps |
-| H5 live video | Uplink 11 | MJPEG | 320×240, target maximum 8 fps; actual frame rate requires measurement |
+rc.4 uses 24 dB ES7210 microphone gain and keeps acoustic echo cancellation (AEC) state in internal SRAM. Test speech alone, playback alone and double-talk. Listen for clipped word beginnings. Check GC0308 orientation and frame rate at the receiver.
 
-Device calls use audio only. The WeChat profile reports `up_video_mt=mjpeg` and `down_video_mt=none` for compatibility with older mini-programs.
-When a video call connects, the device sends its camera feed to the phone and drops incoming video frames.
-
-Home quick-call defaults to video, and WeChat contacts offer voice and video. Room PTT uses the shared room runtime.
-
-H5 and device-call metadata report `camera_rotation=180`.
-
-The WeChat VoIP profile reports `camera_rotation=90`, `aspect_ratio=1.3333333333` (4:3), and `object_fit=contain` so the phone can rotate the image clockwise and scale the full frame proportionally. The device resubmits its capabilities after upgrading and reconnecting.
+The phone icon opens authorization guidance, details or the contact list for zero, one or multiple contacts. Choose available voice or video actions from details. GPIO0 is an audio clock and cannot serve as a shortcut.
 
 Hardware capture and playback stay at 16 kHz. I2S0 four-slot TDM RX and two-slot standard I2S TX are created together, sharing 64fs BCLK and 256fs MCLK; AW88298 BCLK configuration is read back after writing.
 
@@ -111,17 +79,11 @@ On 2.x firmware, if continuous conversation requires repetition or is hard to in
 
 These commands read statistics without changing audio settings.
 
-Shared ESP internal configuration `CONFIG_STARTER_AI_UPLINK_G711A_16K=y` fixes the AI uplink format. AI start_session uses the official protocol name `alaw` and accepts response alias `g711a`.
-
-This jointly controls input declaration/validation, pre-recorded/live PCM, encoder selection, and TiRTC A-law / 16 kHz frame flags. Output declaration and decoding remain Opus / 16 kHz.
-
-AEC stays at 16 kHz; AI directly encodes processed 16 kHz PCM, while H5 and calls retain 8 kHz paths. Server rejection of this input/output combination causes negotiation failure and termination, not a successful acoustic test.
-
-LCKFB S3, Waveshare P4, and BK7258 use the same AI network formats while retaining their board DSP pipelines.
+Check AI defaults in `core/live/src/live_session_internal.h` and negotiation fields in `net/api/src/cloud_ai_wire.c`.
 
 ## Environment and dependencies
 
-The application toolchain is **ESP-IDF v6.1.1**, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Run `. tools/activate_esp_idf.sh` from the root and verify `idf.py --version`. Install missing tools with `bash tools/setup_esp_idf.sh esp32s3`. Application components pin the same version.
+The application toolchain is **ESP-IDF v6.1.1**, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63`. Run `. tools/activate_esp_idf.sh` from the root and verify `idf.py -C firmware/esp-idf/app --version`. Install missing tools with `bash tools/setup_esp_idf.sh esp32s3`. Application components pin the same version.
 
 The legacy project's TiRTC SDK 2.6.3 comes from shared `platforms/esp-idf/third_party/tirtc/esp32s3` and follows its ABI build contract.
 
@@ -158,6 +120,26 @@ For 3.0, use the [shared project commands](#build-and-flash-from-source). The ve
 
 The standalone project was removed in 3.0. ILI9342C is the panel model, not a build variant.
 
+### Other flashing methods
+
+#### Build and flash from source
+
+3.0 uses the [board manifest](../../../boards/m5stack/cores3-lite/board.json), board hooks and the shared `firmware/esp-idf/app` project.
+
+From the repository root, fetch the official TiRTC component and build in a new or empty output directory:
+
+```bash
+. tools/activate_esp_idf.sh
+python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
+python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
+```
+
+The only 3.0 variant is `default`, with a fixed ILI9342C panel and the LVGL companion UI. The application and symbols are `output/cores3/build/xiaotai_app.bin` and `xiaotai_app.elf`.
+
+To retain settings, read the partition table and `otadata` and check `output/cores3/build/flasher_args.json`. The `legacy-dual-ota` slots start at `0x20000` and `0x720000`.
+
+Use `tools/firmware/app_only_flash.py` to check the inactive slot. Verify the app write before updating boot data. Stop if the active slot is unclear.
+
 ## Testing
 
 ```bash
@@ -181,9 +163,9 @@ Shared S3 regressions cover existing sessions, audio, playback tails, and UI. Co
 
 Keep PSRAM initialization and memory testing enabled rather than ignoring errors.
 
-For a dark screen, check the C/E panel variant, PMIC backlight and LCD reset, then check the SPI bus. Do not use the Lichuang board's `GPIO42` backlight setting.
+For a dark screen, check the ILI9342C panel, PMIC backlight and LCD reset, then check the SPI bus. Do not use the Lichuang board's `GPIO42` backlight setting.
 
-For partial output check `AT+UI` (320×240) and `AT+UI PERF` (refresh and errors), then inspect the physical display and test touch input.
+For partial output, follow the UI queries in the [AT guide (Chinese)](AT.md). Check the page, 320×240 resolution, refreshes and errors. Then inspect the display and test touch input.
 
 For touch, check I²C0 SDA12/SCL11 and address 0x38; native landscape coordinates are not swapped. For camera initialization, check GC0308 PID, external clock, and AW9523/AXP power; do not silently substitute another model.
 
@@ -191,33 +173,24 @@ For silence, check RX14/TX13, codec addresses, and AW88298 register 0x06 64fs re
 
 ## Validation status and limitations
 
-The 1.1.0 test firmware adds AI audio analysis: triggered raw MIC1 16 kHz PCM retains up to 5 seconds of pre-recording and records 10 more seconds for upload. The home AI icon toggles recognition; its background shows 60-second cooldown, status shows recording/upload, and results scroll twice with spoken output.
+rc.4 was built and awaits hardware validation. Results of 15/15 and 3/3 on `49eda131` apply only to that earlier commit. Repeat touch, short-phrase, double-talk and cold-boot tests on the exact image.
 
-Recognition pauses during calls, live view, AI conversations, and room activity. MIC3 playback reference is excluded; thresholds and acoustics still require M5 hardware validation.
-
-This board has hardware-use records. The current version is on [Downloads](../../downloads.en.md#m5stack-cores3-lite).
-
-See [Release records (Chinese)](FREEZE.md) for features/fixes and [Validation (Chinese)](../../../boards/m5stack/cores3-lite/VALIDATION.md) for build identity, scope, and historical logs.
+See [release records (Chinese)](FREEZE.md) and [hardware records (Chinese)](../../../boards/m5stack/cores3-lite/VALIDATION.md) for earlier builds.
 
 - Capture, AI interruption, and double-talk need ongoing testing. Unstable recognition of the short Chinese phrase “好的” and possible loss of initial speech remain unresolved.
 - This version does not offer experimental recording export to TF cards. For serial diagnostics on 3.0, use `AT+STATUS`. Both `voice-diag` and `face-animation` are available only on 2.x firmware. Version 3.0 does not register the underlying wake-monitor handler required by `voice-diag`.
 - AEC and UI processing headroom during playback remains tight. Weak networks, repeated switching, and long runs need continued regression. See [Audio performance review (Chinese)](AUDIO_PERFORMANCE_REVIEW.md).
 - SD card, IMU, magnetometer, proximity sensor, and RTC are not integrated into XiaoTai features.
 
-## 3.0 OTA
+### 3.0 OTA
 
-First install the full USB image at `0x0`. OTA writes an application to the inactive slot and boots it on restart.
-With rollback enabled, a pending image needs successful startup and a known binding and network selection.
+See [Flashing](#flashing) for the full image. Over-the-air (OTA) updates default to off. This board is outside the cloud OTA list in `tools/build_3_0.py`. Dual slots allow compatible development writes and trial boots. Slot switching, power loss and rollback await hardware testing.
 
-Bound devices with a saved, launcher or imported network wait for profile acceptance.
-Unbound devices or those with no boot network wait until at least 10 seconds of uptime.
-Startup failure requests rollback. Slot switching and power loss still need hardware tests.
+### 2.x reference only
 
-## 2.x reference only
+For 3.0 use [AT commands (Chinese)](AT.md) instead of the legacy procedures below.
 
-For 3.0 use [AT commands](AT.md) instead of the legacy procedures below.
-
-## Serial time-server configuration
+#### Serial time-server configuration
 
 `ntp-show` displays the saved primary NTP override (`default` means no override).
 Use `ntp-set time.example.com` or `ntp-set 192.168.1.10` to save it;
@@ -233,13 +206,13 @@ this is a primary-server preference, not an exclusive time source.
 Factory reset
 clears the override. Confirm synchronization after reboot before testing calls.
 
-## Serial recovery during startup failures
+#### Serial recovery during startup failures
 
 Recovery configuration commands open before media, UI, and networking initialization. They do not depend on
 Wi-Fi connectivity, binding, time synchronization, authentication, or platform availability.
 
 Use `wifi-set`, `wifi-clear`, `tirtc-clear`, `ntp-show/set/reset`, `ep-show/set/reset`, and `restart`
-with the arguments documented for your board. Prefix BK commands with `ap_cmd`; enter ESP32 commands directly.
+directly in the 2.x terminal on this board. Check `help` for names and arguments first.
 
 Until the local runtime is ready, `status` reports recovery mode; calls, media, and voice diagnostics return
 `Local runtime not ready`. Follow the command's restart message after a successful configuration change.
@@ -280,6 +253,6 @@ Factory reset blocks background configuration writes. Retry later if storage is 
 If asynchronous TiRTC startup exceeds 30 seconds, recovery commands remain available while business commands are disabled.
 Inspect or update configuration, then run `restart`. The firmware does not repeatedly initialize an SDK whose lifecycle state is unknown.
 
-## Updating to 2.0.0
+#### Updating to 2.0.0
 
 Install the full 2.0.0 package over USB once. Subsequent online updates use the application BIN. The initial layout is otadata 0x10000, ota_0 0x20000, ota_1 0x720000 (0x700000 each). A new OTA image is confirmed after the platform accepts the device profile. Hardware rollback testing is pending.

@@ -1,9 +1,13 @@
 # BK7258 串口命令
 
-请查阅 [ESP32 与 BK7258 共用串口命令手册](SERIAL_COMMANDS.md)。
+[中文](BK7258_SERIAL_COMMANDS.md) · [English](BK7258_SERIAL_COMMANDS.en.md)
+
+立创与觅感 BK7258 的 3.0 共享工程启用控制台后，用 115200 8N1 连接通信核（CP）串口。先输入 `ap_cmd xt AT+HELP`，等 `+HELP:` 和 `OK`。`ap_cmd` 转到应用核（AP），`xt` 与 `xiaotai` 是等价入口。
+
+也可发 `ap_cmd xiaotai AT+HELP`。确认列出后再用 `ap_cmd xt AT+VERSION` 查板卡和版本，`ap_cmd xt AT+NET` 查联网。若只看到 CP 帮助，检查两层前缀和当前固件。详见[串口手册](SERIAL_COMMANDS.md)。
 
 ## OTA
 
-设备绑定并联网后，在 CP 串口运行 `ap_cmd ota-check` 立即检查升级。用 `ap_cmd ota-status` 查看运行版本、构建号、分区和本次开机以来的升级状态。
+3.0 没有 `ota-check` 或 `ota-status` 兼容别名。仅当 2.x 旧固件帮助明确列出时，才可用 `ap_cmd ota-status` 查询。`ap_cmd ota-check` 可能触发在线升级和重启，需先确认允许升级、设备空闲、联网且已绑定。
 
-重启会清空上次结果。设备自动重启后，运行 `ap_cmd version`，核对固件版本和构建号是否与平台下发的升级包一致。
+旧版重启会清空本次升级结果。保持供电，待重启后用旧版 `ap_cmd version` 核对运行版本和构建号。

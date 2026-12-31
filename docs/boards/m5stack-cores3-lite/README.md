@@ -6,7 +6,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-板卡 ID：`m5stack-cores3-lite`。3.0 候选版见 [v3.0.0-rc.3](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.3)，与下载页的 2.1 正式版分开。
+板卡 ID：`m5stack-cores3-lite`。3.0 候选版见 [v3.0.0-rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4)，与下载页的 2.1 正式版分开。
 短句识别、AI 打断和双讲效果仍需回归；详情见[验证状态与已知限制](#验证状态与已知限制)。
 
 ## 烧录
@@ -24,18 +24,18 @@ USB `0x303a:0x1001` 不是唯一板号。核对丝印并插拔确认端口；本
 
 用 USB 数据线连接开发板的 Type-C 接口。长按底部复位键约 3 秒，绿灯亮起后松手，灯灭时即进入下载模式。关闭占用该串口的日志终端。
 
-完整镜像会覆盖 NVS 中的 Wi-Fi 凭证、设备绑定和服务发现地址。烧录后需要重新配网、绑定。
+先备份，按 [rc.4 校验清单](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 中 `v3.0.0-rc.4_SHA256SUMS.txt` 的 SHA-256 核验文件。校验不符就停止。整片包用 esptool 或下方网页工具的本地 BIN 模式从 `0x0` 写入，会覆盖 NVS（非易失存储）。写完需要重新配网和绑定。
 
 1. 用电脑上的 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备**，在浏览器弹窗中选择本板串口。确认识别到 ESP32-S3。
-2. 刷 3.0 时选择 **本地 BIN**，打开候选版的 `v3.0.0-rc.3_m5stack-cores3-lite_merged.bin`，不要选带屏幕型号后缀的 2.x 文件。
+2. 刷 3.0 时选择 **本地 BIN**，打开候选版的 `v3.0.0-rc.4_m5stack-cores3-lite_merged.bin`，不要选 2.x 的 `v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin`。
 3. 确认完整镜像起始地址为 `0x0`，点击 **开始烧录**。写入期间保持 USB 连接，在 **烧录过程** 中查看结果。
-4. 重启后打开 115200 串口日志，核对项目名 `xiaotai_app`，再用 `AT+VERSION` 核对板卡 ID 和内嵌版本。共用项目名不能单独验板。
+4. 重启后打开 115200 串口日志，核对项目名 `xiaotai_app`，先发 `AT+HELP`，可用时以 `AT+VERSION` 核对板卡 ID 和内嵌版本。共用项目名不能单独验板。
 
 ![小钛网页烧录工具中已选中M5Stack开发板 · ESP32-S3(CoreS3-Lite)](../../images/flashing/xiaotai-m5stack-cores3-lite.png)
 
 接口与下载模式详见[板卡官方说明](https://docs.m5stack.com/en/core/CoreS3-Lite)。
 
-如需校验，使用发布说明中的 BIN SHA-256；Windows 用 `Get-FileHash -Algorithm SHA256 "实际BIN路径"`，
+烧录前校验，使用发布说明中的 BIN SHA-256；Windows 用 `Get-FileHash -Algorithm SHA256 "实际BIN路径"`，
 Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路径"`。
 
 ## 首次使用
@@ -54,24 +54,6 @@ Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路
 
 Wi-Fi 和绑定凭证保存在 NVS，源码不带账号或密码。
 
-## 其他烧录方式
-
-### 从源码编译后烧录
-
-3.0 通过[板表](../../../boards/m5stack/cores3-lite/board.json)和板级钩子使用共享工程 `firmware/esp-idf/app`。
-在仓库根目录激活工具链，取官方 TiRTC 库后构建。输出目录须为空或不存在：
-
-```bash
-. tools/activate_esp_idf.sh
-python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
-python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
-```
-
-3.0 的唯一变体是 `default`，面板固定为 ILI9342C，默认使用 LVGL 伴侣界面。应用与符号文件为
-`output/cores3/build/xiaotai_app.bin` 和 `xiaotai_app.elf`。本板使用 `legacy-dual-ota`，
-`ota_0` 和 `ota_1` 分别位于 `0x20000` 和 `0x720000`。烧录前核对本板分区表、运行槽和
-`output/cores3/build/flasher_args.json`，不要沿用旧工程的烧录地址。
-
 ## 规格
 
 | 项目 | 配置 |
@@ -86,26 +68,11 @@ python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
 
 ## 音视频参数
 
-以下为旧工程的媒体参数，不代表 3.0 已实现相同行为。可下载的固件及其功能范围见
-[固件下载](../../downloads.md#m5stack-cores3-lite)。音频均为单声道，每包 20 毫秒。
+3.0 默认网络音频为 G.711 A 律（PCMA，`alaw`），8 kHz 单声道。AI 对话双向默认使用此格式。请求中的编码名是 `g711a`，响应也接受 `alaw`。硬件采样率与网络采样率分别核对。
 
-| 场景 | 方向与流编号 | 编码与采样率 | 包大小或画面参数 |
-|---|---|---|---|
-| AI 对讲 | 上行、下行：流 1 | 上行 A-law / 16 kHz；下行 Opus / 16 kHz | 上行 320 字节；Opus 包长可变 |
-| H5 实时对讲 | 上行：流 10；下行：流 14 | 双向 A-law / 8 kHz | 每包 160 字节 |
-| 设备呼叫 | 双向：音频流 10 | 双向 A-law / 8 kHz | 每包 160 字节 |
-| 微信通话 | 双向：音频流 0 | 双向 A-law / 8 kHz | 每包 160 字节 |
-| 微信视频 | 上行：流 1 | MJPEG（逐帧 JPEG） | 320×240，目标上限 8 fps |
-| H5 实时画面 | 上行：流 11 | MJPEG（逐帧 JPEG） | 320×240，目标上限 8 fps；实际帧率需测量 |
+rc.4 的 ES7210 麦克风增益为 24 dB，声学回声消除（AEC）状态放在内部 SRAM。测试时分别观察只说话、只播放和双方同时说话的情况，检查是否截掉句首。GC0308 的画面方向和实际帧率须在接收端检查。
 
-设备间呼叫为纯音频。微信能力上报 `up_video_mt=mjpeg` 和 `down_video_mt=none`，兼容旧小程序的视频建连。
-视频通话接通后，设备向手机发送摄像头画面，
-并直接丢弃手机下发的视频帧。首页微信快捷呼叫默认视频，微信联系人详情可选语音或视频。
-房间 PTT 沿用公共房间运行时。
-
-H5 与设备呼叫上报 `camera_rotation=180`。微信 VoIP 上报 `camera_rotation=90`，
-并上报 `aspect_ratio=1.3333333333`（4:3）和 `object_fit=contain`，让手机端顺时针旋转并等比显示完整画面。
-升级联网后会重新提交能力。
+首页电话按联系人总数打开授权引导、单人详情或通讯录，再从详情选择可用的语音或视频操作。GPIO0 是音频时钟，不能当快捷键。
 
 硬件采集和播放固定 16 kHz。I2S0 的四槽 TDM RX 与双槽标准 I2S TX 成对创建，
 共享 64fs BCLK、256fs MCLK；AW88298 的 BCLK 配置写后读回。
@@ -122,21 +89,13 @@ ES7210 前两线槽是 MIC1 人声和 MIC3 扬声器电气回采，板级整理�
 [采音诊断](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md#cores3-持续对话采音观测)。
 诊断命令只读取统计数据，不修改音频参数。
 
-AI 上行格式由 ESP 共享内部配置 `CONFIG_STARTER_AI_UPLINK_G711A_16K=y` 固定。
-AI start_session 请求使用官方协议名 `alaw`，响应兼容 `g711a` 别名。
-它同步控制 start_session 输入声明/响应校验、预录音/实时 PCM、编码器选择和
-TiRTC 的 A-law / 16 kHz 帧标志；输出声明及解码仍为 Opus / 16 kHz。
-
-AEC 继续在 16 kHz 域运行，AI 上行直接编码处理后的 16 kHz PCM；
-H5 和通话仍使用原有 8 kHz 路径。
-服务端若拒绝该输入/输出组合，会报协商错误并停止，不能视为声学测试通过。
-立创 S3、微雪 P4 和 BK7258 现在采用相同 AI 网络格式，各板保留原有 DSP 处理。
+开发时可在 `core/live/src/live_session_internal.h` 核对 AI 默认值，在 `net/api/src/cloud_ai_wire.c` 核对协商字段。
 
 ## 环境与依赖
 
 当前应用工具链固定 **ESP-IDF v6.1.1**，提交
 `051e4c4eb20346e043cdd47bc388fde75ff8af63`。从仓库根目录执行
-`. tools/activate_esp_idf.sh` 后用 `idf.py --version` 核对；缺少工具时使用
+`. tools/activate_esp_idf.sh` 后用 `idf.py -C firmware/esp-idf/app --version` 核对；缺少工具时使用
 `bash tools/setup_esp_idf.sh esp32s3` 安装仓库指定版本。
 应用组件锁定相同版本。
 
@@ -178,6 +137,24 @@ GPIO0 用作音频 MCLK，不作为业务按键。电源键/RST 保留硬件功�
 
 3.0 已移除 2.x 的独立工程。ILI9342C 是面板型号，不是构建变体。
 
+### 其他烧录方式
+
+#### 从源码编译后烧录
+
+3.0 通过[板表](../../../boards/m5stack/cores3-lite/board.json)和板级钩子使用共享工程 `firmware/esp-idf/app`。
+在仓库根目录激活工具链，取官方 TiRTC 库后构建。输出目录须为空或不存在：
+
+```bash
+. tools/activate_esp_idf.sh
+python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
+python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
+```
+
+3.0 的唯一变体是 `default`，面板固定为 ILI9342C，默认使用 LVGL 伴侣界面。应用与符号文件为
+`output/cores3/build/xiaotai_app.bin` 和 `xiaotai_app.elf`。
+
+开发时如需保留配置，先读回分区表与 `otadata`（启动记录），核对 `output/cores3/build/flasher_args.json`。`legacy-dual-ota` 两槽在 `0x20000` 与 `0x720000`。用 `tools/firmware/app_only_flash.py` 检查本机非活动槽与试启动计划，先写应用并验证，再更新启动记录。布局或当前槽不明就停止。
+
 ## 测试
 
 ```bash
@@ -203,7 +180,7 @@ bash tools/check.sh
 仅按 RST 或恢复网络设置不能修正已烧录固件的总线模式；需重新编译并烧录。
 保持 PSRAM 初始化与内存测试开启，不用忽略 PSRAM 错误的选项绕过启动检查。
 
-屏幕不亮先确认 C/E 变体、PMIC 背光和 LCD 复位，再检查 SPI；不要套用立创背光 GPIO42。
+屏幕不亮先确认面板是 ILI9342C，再查 PMIC 背光和 LCD 复位，再检查 SPI；不要套用立创背光 GPIO42。
 文字错行或画面不全时，参照 [AT 速查](AT.md) 中的 UI 状态与性能查询命令，核对当前页面、320×240 分辨率、刷新和错误计数，再肉眼核对显示与触摸。
 
 触摸异常检查 I²C0 SDA12/SCL11 和 0x38，屏幕原生横向坐标不交换。
@@ -213,33 +190,24 @@ bash tools/check.sh
 
 ## 验证状态与已知限制
 
-1.1.0 测试固件新增 AI 音频分析：原始 MIC1 的 16 kHz PCM 触发后保留最多 5 秒预录，
-再录 10 秒上传。首页 AI 图标支持开关，底色表示 60 秒冷却，状态显示录制和上传阶段，
-结果滚动两次并语音播报。通话、实时查看、AI 对话和房间业务占用期间暂停识别。
-MIC3 回放参考不进入识别录音，阈值与实际声学表现仍待 M5 实板验证。
+rc.4 已编译，待实板验证。前置提交 `49eda131` 的两组专项通过 15/15 与 3/3，仅覆盖该提交。请用本次镜像复测触摸、短句、双讲和断电冷启动。
 
-本板已有实板使用记录。当前版本见[固件下载](../../downloads.md#m5stack-cores3-lite)。
-功能与修复列表见[发布记录](FREEZE.md)，具体构建身份、验证范围和历史日志见
-[验证记录](../../../boards/m5stack/cores3-lite/VALIDATION.md)。
+较早固件的身份与范围见[发布记录](FREEZE.md)和[实板记录](../../../boards/m5stack/cores3-lite/VALIDATION.md)。
 
 - 收音、AI 打断和双讲效果仍需持续测试；短句“好的”识别不稳定、可能丢失句首的问题尚未修复。
 - 本版不提供录音导出到 TF 卡的实验功能。3.0 串口诊断请用 `AT+STATUS`。`voice-diag` 和 `face-animation` 仅适用于 2.x 固件；3.0 尚未注册 `voice-diag` 所需的底层唤醒监测处理器。
 - 播放期间的 AEC 与 UI 实时处理余量仍偏紧；弱网、反复切换和长时间运行需持续回归。分析见[音频性能排查](AUDIO_PERFORMANCE_REVIEW.md)。
 - SD 卡、IMU、磁力计、接近传感器和 RTC 尚未接入小钛产品功能。
 
-## 3.0 首刷与 OTA
+### 3.0 首刷与 OTA
 
-首刷用完整包从 `0x0` 写入，OTA 只向非运行槽写应用，重启后试运行新槽。
-启用回滚时，待确认镜像须启动成功、绑定状态和启动网络选择已明确。
-已绑定且使用已保存、启动器或导入网络时，等平台接受设备档案才确认；
-未绑定或明确无启动网络时，开机满 10 秒后才确认。启动失败请求回滚。
-切槽、断电和回滚待实板验证。
+整片首装见[烧录](#烧录)。3.0 共享工程默认关闭在线升级（OTA），`tools/build_3_0.py` 的云升级名单不含本板。双槽布局供兼容的开发写入和试启动使用，不能据此推断可在线升级。切槽、断电与回退待实板验证。
 
-## 以下仅供 2.x 查阅
+### 以下仅供 2.x 查阅
 
 3.0 请用 [AT 速查](AT.md)，不要照搬下列旧版恢复步骤。
 
-## 串口配置时间服务器
+#### 串口配置时间服务器
 
 `ntp-show` 查看已保存的主 NTP 服务器覆盖项（`default` 表示没有覆盖项）。
 使用 `ntp-set time.example.com` 或 `ntp-set 192.168.1.10` 保存；
@@ -250,11 +218,11 @@ MIC3 回放参考不进入识别录音，阈值与实际声学表现仍待 M5 �
 NTP 使用 UDP/123。原有备用服务器保留，因此这是主服务器优先配置，不是唯一时间源。
 恢复出厂设置会清除覆盖项。重启后先确认校时成功，再测试通话。
 
-## 启动异常时使用串口
+#### 启动异常时使用串口
 
 恢复配置命令在媒体、界面和联网之前开放，不依赖 Wi-Fi 连接、设备绑定、校时、鉴权或平台上线成功。
 可使用 `wifi-set`、`wifi-clear`、`tirtc-clear`、`ntp-show/set/reset`、`ep-show/set/reset` 和 `restart`；
-具体参数仍按本板命令说明输入。BK 命令须加 `ap_cmd` 前缀，ESP32 直接输入命令。
+在本板的 2.x 终端直接输入，先用 `help` 确认命令和参数。
 
 本地业务未就绪时，`status` 只提示恢复模式，通话、媒体、语音诊断等业务命令返回 `Local runtime not ready`。
 修改配置成功后按命令提示重启；写入失败不会报告保存成功或重启。
@@ -281,6 +249,6 @@ Wi-Fi 名称和密码也以整条记录保存，兼容读取旧格式；保存�
 TiRTC 异步启动等待超过 30 秒时，设备保留串口恢复入口并关闭业务指令入口。
 可以检查或修改配置，再执行 `restart`；不会在旧 SDK 状态不明时反复初始化。
 
-## 升级到 2.0.0
+#### 升级到 2.0.0
 
 首次通过 USB 烧录 2.0.0 完整包，后续在线升级使用应用 BIN。首刷布局为 otadata 0x10000, ota_0 0x20000, ota_1 0x720000 (0x700000 字节/槽)。设备联网且平台接受能力上报后确认新镜像。断电与回滚仍待实板验证。

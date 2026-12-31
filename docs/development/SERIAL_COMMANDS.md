@@ -1,213 +1,105 @@
 # ESP32 与 BK7258 串口命令
 
-CoreS3-Lite 3.0 先发 `AT+HELP`，无需等待旧版提示符。见 [3.0 AT 速查](../boards/m5stack-cores3-lite/AT.md)。
-
 [中文](SERIAL_COMMANDS.md) · [English](SERIAL_COMMANDS.en.md)
 
-从 v1.2.0-beta.3 起，两款 ESP32-S3、微雪 ESP32-P4 与两款 BK7258 使用下表的通用维护命令。旧固件请以本机帮助为准。
+先按[板卡指南](../boards/README.md)核对硬件和已装版本。本文以启用控制台的 3.0 共享工程为主。2.x 独立工程只用文中标明的旧版命令。
 
 ## 连接与输入
 
-按对应开发板指南连接，关闭烧录工具后再打开串口终端。UART 使用 115200 波特率、8 位数据、无校验、1 位停止位。每行输入一条，按回车发送。
+关闭烧录工具，用数据线连接本板的控制台口。串口按 115200 波特、8 位数据、无校验、1 位停止位（8N1）设置。设备启动后每次输入一行，按回车发送。先查帮助，再查版本。
 
-| 终端 | 查看命令 | 查状态示例 |
+| 3.0 入口 | 查询帮助 | 核对镜像 |
 |---|---|---|
-| ESP32 应用终端，提示符 `starter>` | `help` | `status` |
-| BK7258 常用 CP 串口，转发到 AP | `ap_cmd help` | `ap_cmd status` |
+| ESP32 应用控制台 | `AT+HELP` | `AT+VERSION` |
+| BK7258 通信核（CP）串口 | `ap_cmd xt AT+HELP` | `ap_cmd xt AT+VERSION` |
+| BK7258 同一入口的别名 | `ap_cmd xiaotai AT+HELP` | `ap_cmd xiaotai AT+VERSION` |
 
-下文统一写应用命令。**BK 每一行前加 `ap_cmd `，ESP32 直接输入。** BK 直接输入 `help` 会列出 CP 命令。尖括号表示替换值，方括号表示可选，名称含空格时用英文双引号。返回 requested 表示已提交，完成状态看随后日志和状态查询。
+BK 的 `ap_cmd` 把一行送到应用核（AP），`xt` 或 `xiaotai` 再交给小钛。直接输入 `help` 会列出 CP 命令。下文 3.0 示例写应用命令，在 BK 的 CP 串口每一行都要加 `ap_cmd xt `。
+
+帮助应返回 `+HELP:` 条目和 `OK`。核对版本回显中的 `board` 和 `version`，以运行中固件列出的子命令为准。启动早期、控制台受限或构建裁剪时，清单可能较短。无需等旧版 `starter>` 提示符。
+
+**2.x 旧工程**　在提供旧终端的 ESP 上用 `help`、`version`。旧 BK 固件若支持直接转发，用 `ap_cmd help`、`ap_cmd version`。不要把这种前缀套到 3.0。
 
 ## 查看状态与日志
 
-| 命令 | 用途 |
-|---|---|
-| `version` | 查看固件身份和链接的 TiRTC SDK 版本。 |
-| `status` | 查看联网、TiRTC 和当前会话；字段按平台有所不同 |
-| `call-status` | 查看通话类型、状态和代次；BK 另报超时时刻 |
-| `log-level` | 查看当前应用及 TiRTC 日志级别 |
-| `log-level app <0..4>` | 调整应用日志级别：0 关闭、1 错误、2 警告、3 信息、4 调试 |
-| `log-level tirtc <0..17>` | 调整 TiRTC SDK 日志级别，取值由 SDK 定义，不沿用应用日志的 0..4 含义 |
+| 想确认什么 | 3.0 查询 | 如何判断 |
+|---|---|---|
+| 已连 Wi-Fi | `AT+NET` | `connected=1` 表示网络已连接，绑定另查 |
+| 应用是否就绪 | `AT+STATE`、`AT+STATUS` | 对照前台应用、运行时间与任务状态 |
+| 可用内存 | `AT+MEM` | 比较会话前后的剩余量和最低水位 |
+| 正在做什么 | `AT+BIND`、`AT+AI`、`AT+CALL`、`AT+ROOM`、`AT+VIEW` | 分别查绑定、AI、通话、房间、查看 |
+| 日志级别 | `AT+LOGLEVEL` | 先记录应用原值 |
 
-BK 的 `status` 中，`owner` 表示当前业务，`pending` 表示待处理来电，`state` 是运行时状态编号。
-`internal_free` / `internal_min` 是内部 SRAM 当前剩余量 / 启动以来最低剩余量，
-`psram_free` / `psram_min` 是外部 PSRAM 的对应数值，单位均为字节。
-`bound=1` 表示本机已保存设备凭证，还需结合平台状态确认服务正常。
-
-通常保留信息级别：
-
-```text
-log-level app 3
-```
-
-BK 采集周期性的 `METRICS` 和视频帧率统计前，先运行 `log-level app 4`。
-
-排查时可临时使用 `log-level app 4`。日志级别不保存，重启后恢复固件默认值；
-编译时关闭的 SDK 日志不能靠此命令恢复。分享日志前删除密码、令牌等敏感内容。
+例如在立创或觅感 BK7258 上查网络，完整输入为 `ap_cmd xt AT+NET`。如需短时调试，先查原值，再用 `AT+LOGLEVEL APP 4`。复现后恢复原值，例如原来为 3 时用 `AT+LOGLEVEL APP 3`。详细日志有额外开销，分享前删除网络名、设备标识、验证码和联系人信息。
 
 ## 配网、绑定与重启
 
-| 命令 | 用途与结果 |
-|---|---|
-| `wifi-change` | 断开当前 Wi-Fi，打开配网热点，保留已保存的 Wi-Fi 信息 |
-| `wifi-set <SSID> <密码>` | 保存 Wi-Fi 并重启；开放网络的密码填 `""` |
-| `wifi-clear` | 清除已保存的 Wi-Fi 并重启，重新进入配网 |
-| `tirtc-set <device_id> <device_secret> [client_id]` | 联调时预置凭证并重启。凭证可能留在终端记录中。 |
-| `tirtc-clear` | 清除本机绑定凭证并重启，重新进入绑定；不清除 Wi-Fi |
-| `restart` | 重启设备，保留已保存的设置 |
+先结束通话、对讲和查看，按板卡指南使用手机配网。串口配网必须启用 `XIAOTAI_NET_PROVISION_SERIAL`，并在帮助中看到 `AT+NET WIFI`。格式为 `AT+NET WIFI <网络名十六进制> <密码十六进制或->`，开放网络第二项用 `-`。尖括号内是占位符，十六进制内容仍能还原，切勿公开。
 
-更换网络前，先结束 AI、查看或通话，再执行 `wifi-change`。手机连接设备热点后，
-打开 `http://192.168.6.1` 填写 Wi-Fi 信息。也可直接通过串口保存：
+`+NET-WIFI: accepted=1` 只表示请求受理。收到 `provision=rejected` 时检查网络和信号，收到 `provision=done` 后再查连接。用 `AT+BIND` 查看绑定状态，按设备提示完成授权。六位绑定码须保留前导零，微信联系人授权另行操作。
 
-```text
-wifi-set "Home WiFi" "your-password"
-```
-
-请替换成实际名称和密码；串口终端可能保留输入记录。
-`wificlear` 是 `wifi-clear` 的兼容别名，完整输入为 `wificlear`。
+只在帮助列出且能接受服务中断时使用 `AT+RESTART`。若设备拒绝操作，先查会话状态。2.x 的 `wifi-clear`、`tirtc-clear` 会删除本机网络或绑定信息，不用于试探连接。
 
 ## AI 与通话
 
-开始 AI 或发起呼叫前，设备需已联网并完成绑定。呼叫联系人还需完成联系人同步；
-接听与挂断命令作用于当前来电或通话。
+下面的动作可能采集音视频或发起真实呼叫。先征得在场者与对方同意，逐条执行并复查状态。返回 `OK` 只能说明命令处理成功，不能证明已接通或有声音。
 
-| 命令 | 用途 | 支持的开发板 |
-|---|---|---|
-| `ai-start` | 开始 AI 对讲 | 五板 |
-| `ai-stop` | 结束 AI 对讲 | 五板 |
-| `wechat-call ["联系人名称"]` | 呼叫指定微信联系人；省略名称时，选择平台顺序中的首个微信联系人 | 五板 |
-| `call-answer` | 接听当前来电 | 五板；觅感仅支持微信来电 |
-| `wechat-answer` | 只接听微信来电 | 五板 |
-| `call-hangup` | 结束当前通话或取消呼叫 | 五板 |
-| `device-call "联系人名称"` | 呼叫指定设备联系人 | ESP32 三板、立创 BK |
-| `device-answer` | 只接听设备来电 | ESP32 三板、立创 BK |
+- 用 `AT+AI` 查看状态。空闲时用 `AT+AI START`，结束用 `AT+AI STOP`。rc.4 的 C6 主控板与 Xmini C3 跳过语音测试。
+- 用 `AT+CALL` 核对来电。接听用 `AT+CALL ANSWER`，拒接用 `AT+CALL REJECT`，在通挂断用 `AT+CALL HANGUP`。每次操作前确认仍是目标通话。
+- 对端同意后才用 `AT+CALL WECHAT AUDIO` 试呼。找不到目标、权限不足或状态已变时，先在设备通讯录确认。
 
-例如，呼叫通讯录中的微信联系人“哥哥”：
+<a id="多人对讲esp32-三板及立创-bk"></a>
 
-```text
-wechat-call "哥哥"
-call-status
-```
+## 多人对讲
 
-## 多人对讲（ESP32 三板及立创 BK）
-
-ESP 触摸板在房间页前台连接房间媒体。串口可提交加入请求，发言前请在设备打开房间页，确认已加入，再用发言命令。
-
-觅感不支持多人对讲，即使命令出现在帮助列表中，也不能用它开启该功能。
-
-| 命令 | 用途 |
-|---|---|
-| `room-status` | 查看分配、连接、加入、发言状态及成员数 |
-| `room-sync` | 请求刷新平台房间分配 |
-| `room-join <6位房间号> [4位密码]` | 请求加入指定房间 |
-| `room-talk-start` | 开始发言 |
-| `room-talk-stop` | 停止发言，恢复收听 |
-| `room-leave` | 退出房间 |
-
-以上为串口维护入口，不增加产品界面的自动刷新触发条件。
-`room-talk-start` 与 `room-talk-stop` 应配对使用；开始发言后需要主动发送停止命令。
+构建需启用房间功能。用 `AT+ROOM` 查状态，`AT+ROOM REFRESH` 请求刷新分配。在设备上加入目标房间后，再发 `AT+ROOM TALK` 发言，结束立即用 `AT+ROOM LISTEN` 恢复收听。`AT+ROOM LEAVE` 会退出房间，不能代替松开讲话键。
 
 ## 修改平台服务发现地址
 
-普通配网不需要修改这一项。连接自部署平台或指定测试环境时再使用：
-
-| 命令 | 用途与结果 |
-|---|---|
-| `ep-show` | 查看已保存的服务发现基址；显示 `default` 表示使用固件默认地址 |
-| `ep-set <地址>` | 保存新的服务发现基址并重启 |
-| `ep-reset` | 删除覆盖项，恢复固件默认服务发现地址并重启 |
-
-例如，使用带 `/pre` 路径的服务发现基址：
-
-```text
-ep-show
-ep-set http://ep-open.tangeopen.com/pre
-```
-
-重启后设备请求 `http://ep-open.tangeopen.com/pre/services`。
-地址必须以 `http://` 或 `https://` 开头，可带端口和路径，不接受查询参数（`?`）或片段（`#`）。
-TiRTC 连接地址取自服务发现响应的 `tirtc-srv` 字段，`ep-set` 设置的是服务发现入口。
-恢复默认地址时执行 `ep-reset`。
+仅针对提供旧命令的 2.x 工程。`ep-show` 查询，`ep-set <地址>` 修改，`ep-reset` 恢复默认值。修改会改变后续连接目标并可能重启。先记录原值，只使用获准地址。3.0 兼容表中有名称映射也须检查实际处理器是否注册。
 
 ## 时间同步服务器
 
-| 命令 | 作用 |
-| --- | --- |
-| `ntp-show` | 查看主服务器覆盖项；无有效覆盖项时提示可能未保存、读取失败或损坏 |
-| `ntp-set time.example.com` | 保存主服务器域名或 IPv4 地址并重启 |
-| `ntp-reset` | 清除覆盖项并重启 |
-
-输入最长 253 字符，不带协议前缀、端口、路径或空格，不支持 IPv6。保留固件原有
-备用服务器，NTP 使用 UDP/123。成功修改会中断当前会话；保存失败不重启。
-恢复出厂设置也会清除该项。重启后须确认校时成功。
-
-默认主服务器为 `pool.ntp.org`，备用为 `ntp.aliyun.com`。`ntp-show` 只查询保存的
-配置，不表示校时已经成功。请将 `time.example.com` 替换为可达服务器。局域网示例：
-
-```text
-ntp-set 192.168.1.10
-# 等待重启后查询
-ntp-show
-# 恢复默认并重启
-ntp-reset
-```
+2.x 的 `ntp-show` 查看时间服务器配置，不能证明已校时。仅在设备空闲且帮助列出时用 `ntp-set <服务器>` 或 `ntp-reset`，保存成功后检查重启与校时结果。3.0 没有对应条目时按本板网络与时间设置排查。
 
 ## 板级诊断
 
-| 命令 | 适用范围与用途 |
-|---|---|
-| `task-diag` | ESP 采样指定任务 5 秒；BK 返回最近一次任务数、CPU 和栈余量采样。 |
-| `voice-config <50..990>`、`voice-diag [5..30]`、`voice-test self-test` | ESP 的唤醒阈值、音频电平观察、文字注入自检。 |
-| `face-animation [on/off]` | ESP 临时人脸动画开关，实际输入 on 或 off。 |
-| `media-diag`、`video-submit` | ESP 开发诊断。前者接 on/off/show/reset；后者接 pause/resume/show，控制视频提交需要微雪 P4 设备通话和诊断构建。 |
-| `audio-trace`、`audio-capture` | S3 开启逐包抓取的调试构建。均接 arm/stop/status/dump/clear，空闲时 arm，采集内容可能含私人语音。 |
-| `call-wideband [on/off]` | S3 本地 CALL 宽带试验镜像。空闲时可切换，重启默认关闭。两端订阅试验流时发送 16 kHz A-law，否则保持 8 kHz。当前发送选择可用无参数命令查询。 |
-| `camera-snapshot`、`video-capture`、`downlink-capture` | 微雪 P4 的相机和视频开发抓取，按本机注册情况使用。 |
-
-ESP32-S3 的轻量或无屏前端可用 `audio-control volume-up|volume-down|mic-off|mic-on`。
-命令向产品任务排队，沿用音量、麦克风状态和持久化设置。配网继续用 `wifi-change`。
-
-
-ESP 的 app 日志级别调整 ESP-IDF 默认过滤器，编译上限会限制可输出的调试信息；TiRTC 有独立级别。BK 的 METRICS 等计数按平台解释。一次 AI 验收可依次执行 `version`、`status`、`ai-start`，连续对话几轮后执行 `ai-stop`、`status`，保留会话结束摘要。
-
-启用鱼缸的固件提供 `aquarium-open`、`aquarium-status` 和 `aquarium-return`，分别打开鱼缸、查看状态和结束到访。启用脚本运行时的 CoreS3-Lite 候选另提供 `script-app`，用于 USB 安装和采集对照指标。见 [XAP1 候选验收](../product/aquarium/13-script-app-candidate.md)。
+支持界面诊断时，用 `AT+UI` 查页面，`AT+UI PERF` 读刷新与错误计数。P4 可按[4.3C 速查](../boards/waveshare-esp32p4-touch-lcd-43c-v10/AT.md)比较 `AT+COMPANION` 的缓存与 `AT+COMPANION LIVE` 的实时信息。`AT+HAL` 来自桌面诊断样例，不能据此要求板端支持。
 
 ## 实现与验证入口
 
-命令注册、参数检查和返回文本见
-[`desk_console.c`](../../app/desk_console/src/desk_console.c)；
-实时业务编排见 [`live_session.c`](../../core/live/src/live_session.c)。
-两块 BK 板通过共享工程 [`firmware/beken/app/`](../../firmware/beken/app/README.md) 链接同一套命令与业务实现，GPIO、串口接线及支持的产品功能以各板指南为准。
+按顺序核对[BK 转发](../../port/beken/console.c)、[帮助与权限](../../common/at/src/at_console.c)、[兼容别名](../../common/at/src/at_plain.c)、[网络](../../net/src/serial.c)、[界面](../../app/ui_core/src/ui_commands.c)和[业务动作](../../app/desk_console/src/live_commands.c)。
+
+实时会话在 [`core/live`](../../core/live/)，云服务装配和绑定在 [`core/cloud`](../../core/cloud/)。源码注册与主机测试只证明相应路径存在。实板验证请记录版本、端口、脱敏输入、返回码和最终状态。
 
 ## 启动异常时使用串口
 
-恢复配置命令在媒体、界面和联网之前开放，不依赖 Wi-Fi 连接、设备绑定、校时、鉴权或平台上线成功。
-可使用 `wifi-set`、`wifi-clear`、`tirtc-clear`、`ntp-show/set/reset`、`ep-show/set/reset` 和 `restart`；
-具体参数仍按本板命令说明输入。BK 命令须加 `ap_cmd` 前缀，ESP32 直接输入命令。
-
-本地业务未就绪时，`status` 只提示恢复模式，通话、媒体、语音诊断等业务命令返回 `Local runtime not ready`。
-修改配置成功后按命令提示重启；写入失败不会报告保存成功或重启。
-此入口不能修复串口驱动不可用、系统死机或 Flash 损坏；存储初始化失败时可以查看提示并重启，但保存配置可能失败。
-
-验收应覆盖未配网、未绑定、NTP 不可达、鉴权失败、媒体初始化失败和断网重连；
-每种情况下执行查询、修改、重启，并确认配置保留。主机故障注入不能替代当前镜像的实板串口验证。
-
-IPv4 使用不带前导零的十进制格式：接受 `10.0.0.1`，拒绝 `010.0.0.1`。
-NTP 响应须来自请求的服务器、匹配本次请求且报告已同步；无效响应继续尝试备用服务器。
-
-`tirtc-clear` 成功后，后台迟到的绑定结果不能在重启前重新写入凭证。
-身份存储忙时请重试；重启调度失败时可执行 `restart`，也允许再次手动清除。
-
-`wifi-set` / `wifi-clear` 成功后，重启前的后台配网不能覆盖串口恢复结果。
-此时网页保存会提示暂时无法保存，请先重启；存储失败也会提示重试，不会误报为密码格式错误。
-
-ESP 命令注册和参数校验见 [starter_console.c](../../platforms/esp-idf/components/starter_console/src/starter_console.c)。
+无回显时先检查端口、波特率、数据线和端口占用，确认没有停在下载模式。3.0 只出现少量本地命令或 `STARTING` 时，等应用完成初始化后再查帮助。`AT+CLI` 可查询控制台状态。若命令不可用，保存首个错误，不要反复重启或擦除分区。
 
 ## ESP 与 BK7258 在线升级
 
-已绑定并联网的 ESP 和 BK7258 设备可运行 `ota-check` 立即检查，`ota-status` 显示
-运行版本（含构建号）、分区及升级状态。
+3.0 共享控制台没有 `ota-check`、`ota-status` 别名。在线升级（OTA）取决于构建与板型，默认关闭。不要给旧命令加 `xt` 尝试升级。
 
-上线或重连触发的检查至少间隔 6 小时。收到平台 MQTT `ota_check` 时，设备在在线、已绑定
-且空闲后检查。平台通知和手动命令均独立于上线或重连的检查间隔。
+仅对明确列出命令的 2.x 设备，`ota-status` 查看状态，`ota-check` 可能触发实际安装和重启。先确认空闲、联网、已绑定且允许升级，保持供电。重启后核对实际版本与构建号，另见 [BK7258 版本说明](BK7258_SERIAL_COMMANDS.md#ota)。
 
-BK7258 的升级结果随重启清空。重启后的版本核对见 [BK7258 串口 OTA 命令](BK7258_SERIAL_COMMANDS.md#ota)。
+## ESP 2.x 命令索引
+
+[旧版 ESP 注册表](../../platforms/esp-idf/components/starter_console/src/starter_console.c)包含可选功能。只用设备 `help` 列出的命令，先核对参数。不要把口令写进日志。拨号和录音前先征得同意。
+
+每行按用途归类，不能整行顺序执行。BK7258 和 3.0 共享工程请分别查本机帮助。
+
+| 用途 | 旧版 ESP 命令名 | 操作前确认 |
+|---|---|---|
+| 检查运行状态 | `help`、`version`、`status`、`task-diag`、`log-level` | 先查版本，任务采样持续 5 秒。更改日志级别前记下原值。 |
+| 更换网络 | `wifi-change`、`wifi-set`、`wifi-clear`、`wificlear` | 第一项保留原配置并打开配网，第二项写入网络，后两项清除配置。 |
+| 管理设备绑定 | `tirtc-set`、`tirtc-clear`、`restart` | 写入或清除本机绑定信息会影响下次连接。重启将中断当前会话。 |
+| 检查服务与时间 | `ep-show`、`ep-set`、`ep-reset`、`ntp-show`、`ntp-set`、`ntp-reset` | 分别查询、设置或重置服务发现地址和校时服务器。 |
+| 检查升级 | `ota-status`、`ota-check` | 先查状态。主动检查可能开始安装。 |
+| 对话与拨号 | `ai-start`、`ai-stop`、`call-status`、`device-call`、`wechat-call` | 设备呼叫需要联系人名。微信呼叫省略姓名可能直接拨出。 |
+| 接听与挂断 | `call-answer`、`device-answer`、`wechat-answer`、`call-hangup` | 先确认来电来源。中间两项分别限定设备和微信来电。 |
+| 检查和进出房间 | `room-status`、`room-sync`、`room-join`、`room-leave` | 加入时按帮助提供房间号和可选口令。 |
+| 按住发言 | `room-talk-start`、`room-talk-stop` | 发言后立即停止，检查收听是否恢复。 |
+| 检查音视频 | `video-submit`、`media-diag`、`audio-trace`、`audio-capture` | 可能暂停画面、重置计数或采集私人音频。只在获准的测试环境使用。 |
+| 调整本机音频 | `audio-control`、`voice-config`、`voice-diag`、`voice-test` | 检查音量、识别阈值和麦克风电平。观测时长为 5 到 30 秒。 |
+| 可选实验 | `face-animation`、`call-wideband` | 表情动画与通话宽带试验只在当前运行期生效。 |
+| 可选应用 | `aquarium-open`、`aquarium-status`、`aquarium-return`、`script-app` | 查看水族箱或管理脚本应用。安装前确认脚本来源。 |
