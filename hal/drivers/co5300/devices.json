@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "co5300": {
+      "role": "display",
+      "models": ["CO5300"],
+      "buses": ["spi", "qspi"],
+      "required_pins": [],
+      "required_parameters": ["width", "height"],
+      "optional_parameters": [
+        "reset",
+        "col_offset",
+        "row_offset",
+        "rotation",
+        "brightness_percent",
+        "bgr",
+        "invert",
+        "mirror_x",
+        "mirror_y",
+        "tearing_effect",
+        "start_blank",
+        "init_cmds"
+      ],
+      "capabilities": [
+        "qspi_cmd_frame",
+        "rgb565_be",
+        "even_window",
+        "brightness",
+        "command_page",
+        "sleep",
+        "display_blank",
+        "invert",
+        "rotation",
+        "tearing_effect"
+      ],
+      "sdk_components": [],
+      "targets": ["esp32c6", "esp32s3", "esp32s31", "esp32p4", "host"]
+    }
+  }
+}

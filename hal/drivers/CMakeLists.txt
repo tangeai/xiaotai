@@ -23,6 +23,7 @@ if(ESP_PLATFORM)
              "${dir}/ili9342c/ili9342c.c"
              "${dir}/st7735/st7735.c"
              "${dir}/st7796/st7796.c"
+             "${dir}/co5300/co5300.c"
              "${dir}/sh1106/sh1106.c"
              "${dir}/pcf85063/pcf85063.c"
              "${dir}/gc9a01/gc9a01.c"
@@ -46,6 +47,8 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_st7735 SOURCES st7735/tests/contract.c st7735/st7735.c
                       INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_st7796 SOURCES st7796/tests/contract.c st7796/st7796.c
+                      INCLUDE_ONLY xiaotai_port)
+    xiaotai_host_test(hal_co5300 SOURCES co5300/tests/contract.c co5300/co5300.c
                       INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_sh1106 SOURCES sh1106/tests/contract.c sh1106/sh1106.c
                       INCLUDE_ONLY xiaotai_port)
