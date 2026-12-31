@@ -16,7 +16,8 @@
 #include "xiaotai/port/os.h"
 
 enum {
-    ST7701_STRIP_BYTES = 40 * 1024, /* fits 24 rows of 800 RGB565 pixels (38.4 KiB) */
+    ST7701_STRIP_BYTES = 120 * 800 * 2, /* one rotated RGB565 band */
+    ST7701_PATCH_BYTES = 40 * 1024, /* previous single-transfer budget */
     ST7701_STRIP_ALIGN = 128,       /* DMA2D burst and L2 cache-line alignment */
     ST7701_PART_SLOTS = 4,
     ST7701_OPEN_TIMEOUT_MS = 2000,
@@ -304,6 +305,7 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
     if (p->inflight_job || p->dma_locked) {
         (void)drain_inflight(p, 0u, NULL);
         if (p->inflight_job || p->dma_locked) return XIAOTAI_ERR_BUSY;
+        release_strip(p); /* never recycle a quarantined strip */
     }
 
     const uint32_t stride = (uint32_t)area->width * 2u;
@@ -324,8 +326,8 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
     /* The stream may keep reading after both bounded waits fail. Stage pixels
      * into an adapter-owned aligned BULK buffer (PSRAM on P4) so present()
      * never leaves DMA reading caller memory. Never fall back to borrowing
-     * caller pixels on OOM. Keep the buffer alive while DMA stays pending after
-     * double timeout; release it once idle so no allocation lingers. */
+     * caller pixels on OOM. Only successful REGION transfers keep an idle
+     * cache; a double timeout ties the strip to the outstanding job. */
     if (p->strip && p->strip_cap < alloc_bytes) release_strip(p);
     if (!p->strip) {
         p->strip = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, align, alloc_bytes);
@@ -362,7 +364,11 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
         }
         y += height;
     }
-    if (!p->inflight_job && !p->dma_locked) release_strip(p);
+    /* There is no display close hook. A small UI patch can use the cached
+     * band, then returns it rather than pinning video memory indefinitely. */
+    if (!p->inflight_job && !p->dma_locked &&
+        (err != XIAOTAI_OK || p->stream_mode != XIAOTAI_DISPLAY_REGION || total_bytes <= ST7701_PATCH_BYTES))
+        release_strip(p);
     if (err != XIAOTAI_OK) return err;
 
     /* First-frame gate: unlock backlight only after contiguous coverage from
@@ -370,7 +376,10 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
      * bands), preventing a standalone bottom-right 2x2 patch from lighting early. */
     if (!p->frame_ready && advance_first_frame(p, area)) {
         err = st7701_frame_ready(&p->ctrl, p->desired_backlight, ST7701_IO_TIMEOUT_MS);
-        if (err != XIAOTAI_OK) return err;
+        if (err != XIAOTAI_OK) {
+            release_strip(p);
+            return err;
+        }
         p->frame_ready = true;
     }
     return XIAOTAI_OK;
