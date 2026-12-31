@@ -105,6 +105,7 @@ void ui_switch_destroy(ui_switch_t *s)
 lua_ui_err_t ui_switch_to_lua(ui_switch_t *s, const lua_ui_host_t *host, const char *source, size_t length, const char *file)
 {
     if (!s) return LUA_UI_BAD_SOURCE;
+    if (!s->dead) __atomic_store_n(&s->rescue, 0, __ATOMIC_RELEASE);
     lua_ui_t *ui = NULL; lua_ui_host_t own = host ? *host : (lua_ui_host_t){0}; own.stop = &s->rescue; s->report.message[0] = 0; lua_ui_err_t e = s->dead ? LUA_UI_ABORTED : lua_ui_open(&ui, &own, source, length, file, s->report.message, sizeof s->report.message);
     if (e) { s->report.reason = e; if (!s->report.message[0]) lv_strlcpy(s->report.message, lua_ui_err_name(e), sizeof s->report.message); return e; }
     lv_obj_t *page = container(s); if (!page) { lua_ui_close(ui); lv_strlcpy(s->report.message, "LVGL 内存不够", sizeof s->report.message); return s->report.reason = LUA_UI_MEMORY; }

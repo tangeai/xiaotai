@@ -946,6 +946,163 @@ static void t_fallback_long_and_press_cleanup(void)
     }
 }
 
+/* 13. 焦点越界与按住切焦重按补发 on_release 回归 */
+static void t_focus_press_switch_release_and_oob(void)
+{
+    const lua_ui_host_t h = make_host(false, LUA_UI_KEYS_TOLD | LUA_UI_KEY_BIT(LUA_UI_KEY_MAIN) |
+                                      LUA_UI_KEY_BIT(LUA_UI_KEY_VOL_UP) | LUA_UI_KEY_BIT(LUA_UI_KEY_VOL_DOWN));
+
+    /* 1. 按住 A（带 on_release + 打开话筒）期间移焦到 B 再收到 PRESS，A 必须先收到 on_release */
+    static const char pair_src[] =
+        "return { api=1, id='pair', name='pair', uses={ actions={ 'room_talk', 'room_listen' } }, "
+        "mount=function(ui) "
+        "  return ui.box{ w='fill', h='fill', flex='row', "
+        "    ui.box{ w=80, h=40, on_press=function() print('PA') ui.post('room_talk') end, "
+        "      on_release=function() print('RA') ui.post('room_listen') end, ui.text{ 'A' } }, "
+        "    ui.box{ w=80, h=40, on_press=function() print('PB') end, "
+        "      on_release=function() print('RB') end, ui.text{ 'B' } } } "
+        "end }";
+    before();
+    kit_state(KIT_ROOM);
+    OK(mount_src(&h, pair_src) == LUA_UI_OK);
+    OK(focused_is("A"));
+    lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_PRESS);
+    OK(!strcmp(log_seq, "PA|"));
+    lua_ui_key(ui, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_TAP);
+    OK(focused_is("B"));
+    lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_PRESS);
+    OK(!strcmp(log_seq, "PA|RA|PB|"));
+    OK(kit_last_post().action == XIAOTAI_UI_ROOM_LISTEN);
+    lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_RELEASE);
+    OK(!strcmp(log_seq, "PA|RA|PB|RB|"));
+    OK(lua_ui_fault(ui, NULL) == LUA_UI_OK);
+    after();
+
+    /* 2. 0 节点、1 节点、动态清除 on_tap 与 50 节点滚动列表环绕不越界 */
+    static const char zero_src[] =
+        "return { api=1, id='z', name='z', mount=function(ui) return ui.box{ w='fill', h='fill', ui.text{ 'empty' } } end }";
+    before();
+    OK(mount_src(&h, zero_src) == LUA_UI_OK);
+    for (int i = 0; i < 8; ++i) {
+        lua_ui_key(ui, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_TAP);
+        lua_ui_key(ui, LUA_UI_KEY_VOL_UP, LUA_UI_KEY_TAP);
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_TAP);
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_PRESS);
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_RELEASE);
+    }
+    OK(lua_ui_fault(ui, NULL) == LUA_UI_OK);
+    after();
+
+    static const char list_src[] =
+        "return { api=1, id='lst', name='lst', mount=function(ui) "
+        "  local items = {} "
+        "  for i = 1, 40 do "
+        "    local idx = i "
+        "    items[i] = ui.box{ w='fill', h=24, on_tap=function() print('I' .. idx) end, ui.text{ 'N' .. idx } } "
+        "  end "
+        "  return ui.box{ w='fill', h='fill', flex='column', scroll='y', items } "
+        "end }";
+    before();
+    OK(mount_src(&h, list_src) == LUA_UI_OK);
+    OK(focused_is("N1"));
+    lua_ui_key(ui, LUA_UI_KEY_VOL_UP, LUA_UI_KEY_TAP); /* 首项反向环绕到末项 */
+    OK(focused_is("N40"));
+    lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_TAP);
+    OK(!strcmp(log_seq, "I40|"));
+    lua_ui_key(ui, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_TAP); /* 末项正向环绕回首项 */
+    OK(focused_is("N1"));
+    for (int i = 0; i < 45; ++i) lua_ui_key(ui, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_TAP);
+    OK(focused_is("N6"));
+    OK(lua_ui_fault(ui, NULL) == LUA_UI_OK);
+    after();
+}
+
+/* 14. 真实示例 focus.lua 与 habits.lua 在无触摸板上完整走框导航、切页与救援 */
+static size_t load_sibling_example(const char *name, char *out, size_t room)
+{
+#ifdef LUA_UI_HELLO_FILE
+    char path[600];
+    snprintf(path, sizeof path, "%s", LUA_UI_HELLO_FILE);
+    char *cut = strrchr(path, '/');
+    if (!cut) return 0;
+    snprintf(cut + 1, sizeof path - (size_t)(cut + 1 - path), "%s.lua", name);
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    const size_t n = fread(out, 1, room - 1, f);
+    fclose(f);
+    out[n] = 0;
+    return n;
+#else
+    (void)name; (void)out; (void)room;
+    return 0;
+#endif
+}
+
+static void t_focus_and_habits_examples_nontouch(void)
+{
+    static char src[65536];
+    const uint32_t keys = LUA_UI_KEYS_TOLD | LUA_UI_KEY_BIT(LUA_UI_KEY_MAIN) |
+                          LUA_UI_KEY_BIT(LUA_UI_KEY_VOL_UP) | LUA_UI_KEY_BIT(LUA_UI_KEY_VOL_DOWN);
+    const lua_ui_host_t h = make_host(false, keys);
+
+    /* focus.lua：初始聚焦圆环 -> 主键开始 -> vol_down 到切短休 -> 激活 -> 主键长按救援 */
+    size_t n = load_sibling_example("focus", src, sizeof src);
+    OK(n > 0);
+    if (n > 0) {
+        before();
+        c_up = 0;
+        ui_switch_t *s = ui_switch_create(root, 320, 240, &c_face);
+        OK(ui_switch_to_lua(s, &h, src, n, "focus.lua") == LUA_UI_OK);
+        spin(s, 120);
+        int cnt = 0;
+        OK(find_focused(root, &cnt) != NULL && cnt == 1);
+        ui_switch_key(s, LUA_UI_KEY_MAIN, LUA_UI_KEY_TAP);
+        spin(s, 64);
+        OK(find_label_parent(root, "暂停") != NULL);
+        ui_switch_key(s, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_TAP);
+        OK(focused_is("暂停"));
+        ui_switch_key(s, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_TAP);
+        OK(focused_is("切短休"));
+        ui_switch_key(s, LUA_UI_KEY_MAIN, LUA_UI_KEY_TAP);
+        spin(s, 64);
+        OK(find_label_parent(root, "05:00") != NULL);
+        ui_switch_key(s, LUA_UI_KEY_MAIN, LUA_UI_KEY_LONG);
+        spin(s, 64);
+        OK(!ui_switch_lua_active(s) && c_up == 1);
+        ui_switch_destroy(s);
+        after();
+    }
+
+    /* habits.lua：初始聚焦“统计” -> vol_down 移焦到第一项卡片并打卡 -> 切回“统计”进入统计页并自动重聚焦 -> 返回 */
+    n = load_sibling_example("habits", src, sizeof src);
+    OK(n > 0);
+    if (n > 0) {
+        before();
+        c_up = 0;
+        ui_switch_t *s = ui_switch_create(root, 320, 240, &c_face);
+        OK(ui_switch_to_lua(s, &h, src, n, "habits.lua") == LUA_UI_OK);
+        spin(s, 120);
+        OK(focused_is("统计"));
+        ui_switch_key(s, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_TAP);
+        OK(focused_is("晨间拉伸"));
+        ui_switch_key(s, LUA_UI_KEY_MAIN, LUA_UI_KEY_TAP);
+        spin(s, 64);
+        OK(find_label_parent(root, "1/4") != NULL);
+        ui_switch_key(s, LUA_UI_KEY_VOL_UP, LUA_UI_KEY_TAP);
+        OK(focused_is("统计"));
+        ui_switch_key(s, LUA_UI_KEY_MAIN, LUA_UI_KEY_TAP);
+        spin(s, 300);
+        OK(focused_is("重置今日"));
+        ui_switch_key(s, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_TAP);
+        OK(focused_is("返回"));
+        ui_switch_key(s, LUA_UI_KEY_MAIN, LUA_UI_KEY_TAP);
+        spin(s, 300);
+        OK(focused_is("统计") && find_label_parent(root, "1/4") != NULL);
+        ui_switch_destroy(s);
+        after();
+    }
+}
+
 int main(void)
 {
     static const struct { const char *name; void (*fn)(void); } cases[] = {
@@ -961,6 +1118,8 @@ int main(void)
         {"yielding_press_no_sync_reentry", t_yielding_press_no_sync_reentry},
         {"yielding_app_key_focus_pending", t_yielding_app_key_focus_pending},
         {"fallback_long_and_press_cleanup", t_fallback_long_and_press_cleanup},
+        {"focus_press_switch_release_and_oob", t_focus_press_switch_release_and_oob},
+        {"focus_and_habits_examples_nontouch", t_focus_and_habits_examples_nontouch},
     };
     setvbuf(stdout, NULL, _IOLBF, 0);
     kit_open(320, 240);

@@ -293,7 +293,7 @@ bool companion_lua_host_enqueue_key(lua_ui_key_t key, lua_ui_key_event_t ev)
         companion_lua_host_rescue();
         return true;
     }
-    if (!companion_lua_host_lock()) return false;
+    if (!atomic_load(&s_wanted) || !companion_lua_host_lock()) return false;
     if ((uint8_t)(s_host.key_head - s_host.key_tail) >= COMPANION_LUA_KEY_QUEUE_CAP) {
         companion_lua_host_unlock();
         return false;

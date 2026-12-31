@@ -95,38 +95,41 @@ static void parse_saves_locked(const char *text)
     if (!text || !text[0]) return;
     const char *p = text;
     while (*p) {
-        const char *eq = strchr(p, '=');
-        if (!eq) break;
-        const char *semi = strchr(eq + 1, ';');
-        const char *end = semi ? semi : (eq + 1 + strlen(eq + 1));
-        const size_t klen = (size_t)(eq - p);
-        if (klen > 0U && klen < LUA_SAVE_KEY_MAX) {
-            char key[LUA_SAVE_KEY_MAX];
-            memcpy(key, p, klen);
-            key[klen] = '\0';
-            if (companion_lua_saves_valid_key(key) && end > eq + 1 && (size_t)(end - (eq + 1)) < 16U) {
+        const char *semi = strchr(p, ';');
+        const char *end = semi ? semi : (p + strlen(p));
+        const char *eq = memchr(p, '=', (size_t)(end - p));
+        if (eq && eq > p && end > eq + 1) {
+            const size_t klen = (size_t)(eq - p);
+            const size_t vlen = (size_t)(end - (eq + 1));
+            if (klen < LUA_SAVE_KEY_MAX && vlen < 16U) {
+                char key[LUA_SAVE_KEY_MAX];
                 char vbuf[16];
-                const size_t vlen = (size_t)(end - (eq + 1));
+                memcpy(key, p, klen);
+                key[klen] = '\0';
                 memcpy(vbuf, eq + 1, vlen);
                 vbuf[vlen] = '\0';
-                errno = 0;
-                char *ep = NULL;
-                const long v = strtol(vbuf, &ep, 10);
-                if (errno == 0 && ep && *ep == '\0' && v >= INT32_MIN && v <= INT32_MAX) {
-                    int free_idx = -1;
-                    bool placed = false;
-                    for (size_t i = 0U; i < LUA_SAVE_ENTRIES_MAX; ++i) {
-                        if (s_saves[i].used && strcmp(s_saves[i].key, key) == 0) {
-                            s_saves[i].value = (int32_t)v;
-                            placed = true;
-                            break;
+                const bool lead_ok = (vbuf[0] == '-' && vlen > 1U) ||
+                                     (vbuf[0] >= '0' && vbuf[0] <= '9');
+                if (companion_lua_saves_valid_key(key) && lead_ok) {
+                    errno = 0;
+                    char *ep = NULL;
+                    const long long v = strtoll(vbuf, &ep, 10);
+                    if (errno == 0 && ep && *ep == '\0' && v >= INT32_MIN && v <= INT32_MAX) {
+                        int free_idx = -1;
+                        bool placed = false;
+                        for (size_t i = 0U; i < LUA_SAVE_ENTRIES_MAX; ++i) {
+                            if (s_saves[i].used && strcmp(s_saves[i].key, key) == 0) {
+                                s_saves[i].value = (int32_t)v;
+                                placed = true;
+                                break;
+                            }
+                            if (!s_saves[i].used && free_idx < 0) free_idx = (int)i;
                         }
-                        if (!s_saves[i].used && free_idx < 0) free_idx = (int)i;
-                    }
-                    if (!placed && free_idx >= 0) {
-                        s_saves[free_idx].used = true;
-                        memcpy(s_saves[free_idx].key, key, klen + 1U);
-                        s_saves[free_idx].value = (int32_t)v;
+                        if (!placed && free_idx >= 0) {
+                            s_saves[free_idx].used = true;
+                            memcpy(s_saves[free_idx].key, key, klen + 1U);
+                            s_saves[free_idx].value = (int32_t)v;
+                        }
                     }
                 }
             }

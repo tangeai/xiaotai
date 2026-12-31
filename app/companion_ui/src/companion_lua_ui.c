@@ -463,6 +463,8 @@ static void process_pending_cmd_ui(companion_lua_host_t *h)
         sync_telemetry_ui(h);
         if (companion_lua_host_lock()) {
             h->last_ok = true;
+            h->key_head = 0U;
+            h->key_tail = 0U;
             h->done_seq = seq;
             companion_lua_host_unlock();
         }
@@ -530,6 +532,8 @@ static void on_switch_tick(lv_timer_t *timer)
         h->awaiting_rescue_seq = 0U;
         if (companion_lua_host_lock()) {
             h->fault = rep.reason;
+            h->key_head = 0U;
+            h->key_tail = 0U;
             if (fseq > h->done_seq) h->done_seq = fseq;
             if (qseq > h->done_seq) h->done_seq = qseq;
             companion_lua_host_unlock();
@@ -653,6 +657,8 @@ static void lua_template_close(void *state)
         h->manual_covered = false;
         h->switch_cover = UI_COVER_NONE;
         h->script_name[0] = '\0';
+        h->key_head = 0U;
+        h->key_tail = 0U;
         memset(&h->stats, 0, sizeof h->stats);
         /* Settle any STOP / COVER / RESCUE waiting on the console stream before teardown. */
         const uint32_t rseq = companion_lua_host_take_rescue_seq();
