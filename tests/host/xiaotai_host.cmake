@@ -165,7 +165,9 @@ function(xiaotai_host_test name)
     if(arg_STACK)
         target_sources("${name}" PRIVATE "${_XIAOTAI_HOST_STACK_DIR}/host_stack.c")
     endif()
-    target_compile_options("${name}" PRIVATE ${XIAOTAI_HOST_COMPILE_OPTIONS})
+    # Keep assert() active in host test executables under Release/-DNDEBUG
+    # without leaking -UNDEBUG into production library targets.
+    target_compile_options("${name}" PRIVATE ${XIAOTAI_HOST_COMPILE_OPTIONS} -UNDEBUG)
     target_link_options("${name}" PRIVATE ${XIAOTAI_HOST_LINK_OPTIONS})
     get_property(visiting GLOBAL PROPERTY XIAOTAI_HOST_VISITING)
     foreach(item IN LISTS arg_LINK arg_INCLUDE_ONLY)

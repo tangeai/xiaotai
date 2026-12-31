@@ -122,6 +122,8 @@ add_executable(host_all_headers "${generated}/all_headers.c" "${generated}/all_h
 target_link_libraries(host_all_headers PRIVATE ${built})
 add_test(NAME host_all_headers COMMAND host_all_headers)
 set_tests_properties(host_all_headers PROPERTIES TIMEOUT 120 LABELS headers)
+xiaotai_host_test(host_assert_enabled
+    SOURCES "${CMAKE_CURRENT_LIST_DIR}/assert_enabled_test.c")
 xiaotai_host_test(c6_factory_updater_fsm
     SOURCES
         "${CMAKE_CURRENT_LIST_DIR}/c6_factory_updater_fsm_test.c"
