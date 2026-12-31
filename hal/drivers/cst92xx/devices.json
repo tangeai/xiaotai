@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "cst92xx": {
+      "role": "touch",
+      "models": ["CST9217", "CST9220"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["address"],
+      "optional_parameters": [
+        "width",
+        "height",
+        "max_points",
+        "mirror_x",
+        "mirror_y",
+        "swap_xy",
+        "clamp_bounds",
+        "reset",
+        "delay_ms"
+      ],
+      "capabilities": ["two_points", "poll", "sleep", "wake", "chip_info"],
+      "sdk_components": [],
+      "targets": ["esp32c6", "esp32p4", "esp32s3", "esp32s31", "host"]
+    }
+  }
+}
