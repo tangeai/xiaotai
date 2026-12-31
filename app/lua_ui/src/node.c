@@ -973,7 +973,7 @@ static void apply(lua_State *L, lu_node_t *n, int p, int v, lv_style_selector_t 
         break;
     case P_CLIP: st(n, LV_STYLE_CLIP_CORNER, lua_toboolean(L, v), s); break;
     case P_OVERFLOW: n->spill = (int16_t)(lua_type(L, v) == LUA_TNUMBER ? px(L, v, key, 0, 400) : lua_toboolean(L, v) ? 24 : 0); lv_obj_set_flag(o, LV_OBJ_FLAG_OVERFLOW_VISIBLE, n->spill > 0); lv_obj_refresh_ext_draw_size(o); break;
-    case P_HIDDEN: if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) != (bool)lua_toboolean(L, v)) lv_obj_set_flag(o, LV_OBJ_FLAG_HIDDEN, lua_toboolean(L, v)); break;
+    case P_HIDDEN: if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) != (bool)lua_toboolean(L, v)) { lv_obj_set_flag(o, LV_OBJ_FLAG_HIDDEN, lua_toboolean(L, v)); lu_focus_dirty(n->ui); } break;
     case P_BG:
         if (lua_type(L, v) == LUA_TTABLE) {
             const int c = (int)lua_rawlen(L, v); if (c < 2 || c > LV_GRADIENT_MAX_STOPS) luaL_error(L, "渐变要 2 到 %d 个颜色", LV_GRADIENT_MAX_STOPS);
@@ -1056,7 +1056,7 @@ static void apply(lua_State *L, lu_node_t *n, int p, int v, lv_style_selector_t 
         const int e = p == P_ON_TAP ? LU_EV_TAP : p == P_ON_LONG ? LU_EV_LONG : p == P_ON_PRESS ? LU_EV_PRESS : LU_EV_RELEASE;
         if (lua_type(L, v) == LUA_TSTRING) { lua_pushcfunction(L, lu_can); lua_pushvalue(L, v); lua_call(L, 1, 0); } /* name must be declared */
         else if (lua_toboolean(L, v)) luaL_checktype(L, v, LUA_TFUNCTION);
-        luaL_unref(L, LUA_REGISTRYINDEX, n->cb[e]); n->cb[e] = LUA_NOREF; if (lua_toboolean(L, v)) { lua_pushvalue(L, v); n->cb[e] = luaL_ref(L, LUA_REGISTRYINDEX); n->taps = true; lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE); }
+        luaL_unref(L, LUA_REGISTRYINDEX, n->cb[e]); n->cb[e] = LUA_NOREF; if (lua_toboolean(L, v)) { lua_pushvalue(L, v); n->cb[e] = luaL_ref(L, LUA_REGISTRYINDEX); n->taps = true; lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE); } lu_focus_dirty(n->ui);
         break;
     }
     case P_PRESSED:
@@ -1113,6 +1113,7 @@ static void on_delete(lu_node_t *n)
     lu_free(ui, n->data); lu_free(ui, n->grad[0]); lu_free(ui, n->grad[1]); n->data = NULL; n->grad[0] = n->grad[1] = NULL; n->images = NULL; n->image_count = 0; ui->graphics -= n->charge; n->charge = 0; --ui->nodes;
     if (ui->touch == n) ui->touch = NULL;
     if (ui->held == n) { ui->held = NULL; ui->late = n; }
+    lu_focus_on_delete(ui, n);
     fresh_forget(n); if (ui->owner == n) ui->owner = NULL; if (ui->job.owner == n) ui->job.owner = NULL;
     drop(n);
 }
@@ -1153,6 +1154,7 @@ static void node_now(lu_node_t *n, int e)
     const bool heard = n->cb[LU_EV_RELEASE] != LUA_NOREF, over = fire(n, e); if (e != LU_EV_RELEASE) return;
     if (!over) ui->job.heard = true; else if (heard) lu_heard(ui); else if (!ui->held && !ui->keys) lu_mic_off(ui); /* nobody wrote what a release means: close it */
 }
+void lu_node_key_event(lu_node_t *n, int e) { node_now(n, e); }
 
 /* ---- while a callback is half done ---- */
 /* Hanging up or letting go of the talk button need not wait when no script code
@@ -1193,7 +1195,7 @@ void lu_cut(lua_ui_t *ui)
         if (w.n->obj) lv_obj_remove_state(w.n->obj, LV_STATE_PRESSED);
         --w.n->waits; drop(w.n);
     }
-    memcpy(ui->waits, keep, sizeof keep[0] * (size_t)k); ui->wait_at = 0; ui->wait_n = (uint8_t)k; ui->touch = NULL;
+    memcpy(ui->waits, keep, sizeof keep[0] * (size_t)k); ui->wait_at = 0; ui->wait_n = (uint8_t)k; ui->touch = NULL; lu_focus_release_held(ui);
     if (ui->held) { if (at_once(ui->held, LU_EV_RELEASE)) node_now(ui->held, LU_EV_RELEASE); else lu_wait(ui, LU_EV_RELEASE, 0, 0, ui->held); }
     for (int i = 0; i < LUA_UI_KEYS; ++i) if (ui->keys >> i & 1) lu_wait(ui, LU_WAIT_KEY, i, LUA_UI_KEY_RELEASE, NULL);
 }
@@ -1483,16 +1485,16 @@ static int add_on(lua_State *L, int status, lua_KContext again)
 {
     (void)status; (void)again; lu_node_t *n = lua_touserdata(L, 1); if (!build_on(L, 2)) return lua_yieldk(L, 0, 0, add_on);
     if (n->kind == LU_KIND_RIG && n->obj) move_rig(n);
-    return rest(L, 1);
+    lu_focus_dirty(n->ui); return rest(L, 1);
 }
 static int n_add(lua_State *L)
 {
     lu_node_t *n = live_node(L, 1); if (n->kind != LU_KIND_BOX && n->kind != LU_KIND_RIG) return luaL_error(L, "只有 ui.box 和 ui.rig 能加子节点");
     check_node(L, 2); lua_settop(L, 2); lua_pushvalue(L, 2); lu_get(L)->torn = true; const int32_t line = n->ui->line; put_in(L, n->page, n->obj); n->ui->line = line; return add_on(L, LUA_OK, 0);
 }
-static int n_clear(lua_State *L) { lu_node_t *n = live_node(L, 1); if (n->kind != LU_KIND_BOX) return luaL_error(L, "只有 ui.box 能清空"); n->ui->torn = true; lu_native(L, true); lv_obj_clean(n->obj); lu_native(L, false); lua_settop(L, 1); return rest(L, 1); }
-static int n_remove(lua_State *L) { lu_node_t *n = check_node(L, 1); if (n->obj) { n->ui->torn = true; lu_native(L, true); lv_obj_delete(n->obj); lu_native(L, false); } return rest(L, 0); }
-static int n_show(lua_State *L) { lu_node_t *n = check_node(L, 1); const bool hide = lua_gettop(L) > 1 && !lua_toboolean(L, 2); if (n->obj && lv_obj_has_flag(n->obj, LV_OBJ_FLAG_HIDDEN) != hide) { n->ui->torn = true; lv_obj_set_flag(n->obj, LV_OBJ_FLAG_HIDDEN, hide); } lua_settop(L, 1); return rest(L, 1); }
+static int n_clear(lua_State *L) { lu_node_t *n = live_node(L, 1); if (n->kind != LU_KIND_BOX) return luaL_error(L, "只有 ui.box 能清空"); n->ui->torn = true; lu_native(L, true); lv_obj_clean(n->obj); lu_native(L, false); lu_focus_dirty(n->ui); lua_settop(L, 1); return rest(L, 1); }
+static int n_remove(lua_State *L) { lu_node_t *n = check_node(L, 1); if (n->obj) { n->ui->torn = true; lu_native(L, true); lv_obj_delete(n->obj); lu_native(L, false); lu_focus_dirty(n->ui); } return rest(L, 0); }
+static int n_show(lua_State *L) { lu_node_t *n = check_node(L, 1); const bool hide = lua_gettop(L) > 1 && !lua_toboolean(L, 2); if (n->obj && lv_obj_has_flag(n->obj, LV_OBJ_FLAG_HIDDEN) != hide) { n->ui->torn = true; lv_obj_set_flag(n->obj, LV_OBJ_FLAG_HIDDEN, hide); lu_focus_dirty(n->ui); } lua_settop(L, 1); return rest(L, 1); }
 static int n_size(lua_State *L) { lu_node_t *n = live_node(L, 1); lu_charge(L, 200); lv_obj_update_layout(n->obj); lua_pushinteger(L, lv_obj_get_width(n->obj)); lua_pushinteger(L, lv_obj_get_height(n->obj)); return 2; }
 static int n_to(lua_State *L) { lu_node_t *n = check_node(L, 1); lua_settop(L, 2); if (!n->built) return luaL_error(L, "这个节点还没放到页面上"); if (n->obj) animate(L, n, 2); lua_settop(L, 1); return rest(L, 1); }
 static int n_stop(lua_State *L)
@@ -1522,7 +1524,7 @@ static int go_on(lua_State *L, int status, lua_KContext again)
     lu_node_t *n = lua_touserdata(L, 1), *old = lua_touserdata(L, OLD); lua_ui_t *ui = n->ui;
     lu_node_t *w = n->current; if (!n->obj || !w || !old || !old->obj) return rest(L, 0);
     lu_native(L, true); ui->torn = true; if (ui->held && ui->held->page == old) { ui->late = ui->held; ui->held = NULL; }
-    old->leaving = true; lu_drop_owned(ui, old); lv_obj_remove_flag(w->obj, LV_OBJ_FLAG_HIDDEN);
+    old->leaving = true; lu_drop_owned(ui, old); lv_obj_remove_flag(w->obj, LV_OBJ_FLAG_HIDDEN); lu_focus_reset(ui);
     const int32_t W = ui->w, H = ui->h; const uint32_t ms = (uint32_t)lua_tointeger(L, MS);
     switch (ms ? (int)lua_tointeger(L, TRANS) : T_NONE) {
     case T_FADE: slide(w, AP_OPA, 0, 255, ms, false); slide(old, AP_OPA, 255, 0, ms * 3 / 5, true); break;

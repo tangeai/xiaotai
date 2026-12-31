@@ -56,6 +56,6 @@ return {
   end,
   key = function(ui, key, event)
     if key ~= "main" then return end
-    if event == "tap" then drink() elseif event == "double" then undo() end
+    if event == "tap" then drink() return true elseif event == "double" then undo() return true end
   end,
 }

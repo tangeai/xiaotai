@@ -13,6 +13,7 @@
 | `src/node.c` | 声明式节点、绑定、动画、页面、骨架组、片段、像素画的绘制 |
 | `src/contract.c` | 脚本能看见的状态名和动作名，与 `ui_contract.h` 一致；以后应由契约生成 |
 | `src/keys.c` | 键名表与宿主声明的键；打开脚本时查旧键名，报出行号和新名 |
+| `src/focus.c` | 无触摸板卡默认按键走框（焦点环、外轮廓高亮、移焦与激活、节点删隐禁与切页安全清理） |
 | `src/lib.c` | 自写的受限标准库 |
 | `src/shape.c` | 矢量路径栅格化与内置图标 |
 
@@ -36,6 +37,7 @@
 | 一次按下 | 只属于手指真正按下去的那个节点。LVGL 会给滑进来的、按住时露出来的控件补发长按和松开，这里拦掉（`lua_ui_t.touch`）；脚本没听到按下的节点也不给松开（`held`） |
 | 按键里建的东西 | `key()` 里建的定时器、`ui.watch`、时间线归建的那一刻正显示的页；没有 `ui.pages` 或并排两组时不归任何页 |
 | 键 | 键名和次序同能力表：`main vol_up vol_down ptt call aux1 aux2`。宿主用 `keys`、`full` 说这块板声明了哪些键、能不能跑完整界面，脚本读 `ui.keys.main`、`ui.full`。没声明的键宿主送来也不给脚本；没有声明表时不送任何键，`touch` 为假时忽略触摸。主键长按归系统，不给脚本。旧名 `contact volume_up volume_down` 不再送，脚本里写了就报错并指出新名 |
+| 无触摸走框 | 仅在 `touch == false` 且显式声明了至少一个键时启用，按页面树顺序在可见未禁用的可交互节点间维护焦点环与 `LV_STATE_FOCUSED` 外轮廓高亮。`app.key` 优先，返回 `true` 显式消费后不再走框；未实现或返回 `false`/`nil` 时按已声明键移焦（`vol_up`/`vol_down`/`aux1`/`aux2` 或单主键双击）和激活（`main`，缺省回退 `call`/`ptt`），不抢占主键长按救援；节点删除、隐藏、禁用、切页、热替换或卸载时即时清理焦点指针，避免悬空指针 |
 | 按住说话 | 按住期间打开的话筒，在节点被删、换页、出错、卸载、被接管时一定会关上，正常松手而脚本没写 `on_release` 时也一样：先补一次松手给脚本，脚本不能运行就由运行时发停止动作。动作队列忙，或 AI 会话号还没出来时，每 50 毫秒再试，最多 1 秒，界面卸载了也接着试 |
 | 数值 | 进 LVGL 之前逐个查范围。圆角封在 900（LVGL 9.5 的 `circ_calc_aa4` 从 922 起有些半径会越界读写），阴影的角缓冲封在 200×200 |
 | 变量 | 读写没声明的全局变量会报错并给行号 |
@@ -75,13 +77,14 @@ LVGL 的 `LV_USE_ASSERT_MALLOC` 打开时，LVGL 自己的堆耗尽会停在断�
 
 ```bash
 cmake -S tests/host -B .local/lua -DXIAOTAI_HOST_LVGL9=/path/to/lvgl-9.5.0 -DXIAOTAI_HOST_LUA_UI=ON -DXIAOTAI_HOST_SANITIZE=ON
-cmake --build .local/lua --target lua_ui lua_ui_hw_control lua_hw_control_replay
-ctest --test-dir .local/lua -R '^(lua_ui$|lua_ui_hw_|lua_hw_control_replay|lua_ui_needs_external_ram)' --output-on-failure
+cmake --build .local/lua --target lua_ui lua_ui_focus lua_ui_hw_control lua_hw_control_replay
+ctest --test-dir .local/lua -R '^(lua_ui$|lua_ui_focus$|lua_ui_hw_|lua_hw_control_replay|lua_ui_needs_external_ram)' --output-on-failure
 ```
 
 | 测试 | 看什么 |
 |---|---|
 | `lua_ui` | 沙箱、预算、绑定、动作、松手、滑进滑出、热切换、滚动框、像素画逐像素核对；`examples/` 四套样板走遍全部场景，再各注入语法错、运行错、指令超限、一帧太久、内存超限，核对退回和回收 |
+| `lua_ui_focus` | 无触摸板卡默认按键走框：初始聚焦、双向循环、外轮廓像素高亮、跳过隐藏/禁用按钮、单键/多键/回退键映射、`app.key` 显式消费优先级、切页/重建/自删/热替换/救援零泄漏零悬空、未声明键门禁与有触摸零变化 |
 | `lua_ui_hw_control`、`lua_hw_control_replay` | 控制事件字段、脚本回执与默认确认、脚本异常、代次、无视频连接和队列满 |
 | `lua_ui_turn` | 分拍：每拍封顶、不露半成品、排队次序、半路来电、半路卸载、死循环照停 |
 | `lua_ui_needs_external_ram` | 没有外部内存的目标要在配置阶段停下 |
