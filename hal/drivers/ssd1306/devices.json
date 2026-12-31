@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "ssd1306": {
+      "role": "display",
+      "models": ["SSD1306"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": ["width", "height"],
+      "optional_parameters": ["address", "charge_pump", "com_pins", "contrast", "mirror_x", "mirror_y", "invert"],
+      "capabilities": ["mono_128x64", "mono_128x32", "page_write", "window_write", "callback_flush", "contrast", "invert", "mirror", "sleep"],
+      "sdk_components": [],
+      "targets": ["esp32c3", "esp32c6", "esp32p4", "esp32s3", "host"]
+    }
+  }
+}
