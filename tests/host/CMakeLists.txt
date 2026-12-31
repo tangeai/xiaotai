@@ -9,6 +9,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(XIAOTAI_HOST_TESTS "Build and register each module's tests/ directory" ON)
+option(XIAOTAI_HOST_LUA_UI "Build the optional Lua UI and its control replay" OFF)
 
 include("${CMAKE_CURRENT_LIST_DIR}/xiaotai_host.cmake")
 if(APPLE OR (UNIX AND XIAOTAI_HOST_SANITIZE))
@@ -34,6 +35,15 @@ endif()
 
 if(XIAOTAI_HOST_TESTS)
     add_subdirectory("${XIAOTAI_ROOT}/app/headless_key/tests" "${CMAKE_BINARY_DIR}/components/app/headless_key/tests")
+endif()
+
+if(XIAOTAI_HOST_LUA_UI)
+    if(NOT TARGET lvgl::lvgl)
+        message(FATAL_ERROR "XIAOTAI_HOST_LUA_UI requires XIAOTAI_HOST_LVGL9")
+    endif()
+    target_compile_definitions(lvgl PUBLIC LV_USE_FLOAT=1 LV_GRADIENT_MAX_STOPS=4
+                               LV_FONT_MONTSERRAT_20=1 LV_FONT_MONTSERRAT_28=1)
+    xiaotai_host_require(xiaotai_lua_ui)
 endif()
 
 if(UNIX AND XIAOTAI_HOST_TESTS)
@@ -152,14 +162,7 @@ if(XIAOTAI_HOST_TESTS)
                  APPEND PROPERTY COMPILE_DEFINITIONS XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
 endif()
 
-option(XIAOTAI_HOST_LUA_UI "Build the optional Lua UI and its control replay" OFF)
 if(XIAOTAI_HOST_LUA_UI AND XIAOTAI_HOST_TESTS AND XIAOTAI_HOST_SANITIZE)
-    if(NOT TARGET lvgl::lvgl)
-        message(FATAL_ERROR "XIAOTAI_HOST_LUA_UI requires XIAOTAI_HOST_LVGL9")
-    endif()
-    target_compile_definitions(lvgl PUBLIC LV_USE_FLOAT=1 LV_GRADIENT_MAX_STOPS=4
-                               LV_FONT_MONTSERRAT_20=1 LV_FONT_MONTSERRAT_28=1)
-    add_subdirectory("${XIAOTAI_ROOT}/app/lua_ui" "${CMAKE_BINARY_DIR}/components/app/lua_ui")
     xiaotai_host_test(lua_hw_control_replay SOURCES lua_hw_control_replay.c
         "${XIAOTAI_ROOT}/assembly/lua_hw_control.c"
         "${XIAOTAI_ROOT}/app/lua_ui/tests/kit.c"
