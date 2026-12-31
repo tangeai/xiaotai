@@ -24,6 +24,7 @@ if(ESP_PLATFORM)
              "${dir}/st7735/st7735.c"
              "${dir}/st7796/st7796.c"
              "${dir}/sh1106/sh1106.c"
+             "${dir}/pcf85063/pcf85063.c"
              "${dir}/gc9a01/gc9a01.c"
              "${dir}/esp-idf/power_gpio.c" "${dir}/../adapters/network_wifi.c" "${dir}/esp-idf/display_spi_lcd.c"
              "${dir}/esp-idf/display_st7789.c" "${dir}/esp-idf/display_ssd1306.c"
@@ -59,6 +60,8 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_axp2101 SOURCES axp2101/tests/contract.c axp2101/axp2101.c LINK xiaotai_port)
     xiaotai_host_test(hal_ov5647 SOURCES ov5647/tests/contract.c ov5647/ov5647.c LINK xiaotai_port)
     xiaotai_host_test(hal_rx8025t SOURCES rx8025t/tests/contract.c rx8025t/rx8025t.c LINK xiaotai_port)
+    xiaotai_host_test(hal_pcf85063 SOURCES pcf85063/tests/contract.c pcf85063/pcf85063.c
+                      INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_qmi8658 SOURCES qmi8658/tests/contract.c qmi8658/qmi8658.c LINK xiaotai_port)
     xiaotai_host_test(hal_ft6336 SOURCES ft6336/tests/contract.c ft6336/ft6336.c
                       pca9557/pca9557.c LINK xiaotai_port)
