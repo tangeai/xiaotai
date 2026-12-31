@@ -96,7 +96,8 @@ static int l_chime(lua_State *L)
 }
 
 /* ---- faults and budgets ---- */
-static void fault(lua_ui_t *ui, lua_ui_err_t e, const char *text) { if (ui->fault) return; ui->fault = e; lu_fit(ui->message, text ? text : lua_ui_err_name(e), sizeof ui->message); lu_mic_off(ui); chime_stop(ui); }
+static void picture(lua_ui_t *ui, bool hold);
+static void fault(lua_ui_t *ui, lua_ui_err_t e, const char *text) { if (ui->fault) return; ui->fault = e; lu_fit(ui->message, text ? text : lua_ui_err_name(e), sizeof ui->message); lu_mic_off(ui); chime_stop(ui); if (ui->deferred) picture(ui, false); }
 static int32_t line_now(lua_State *L) /* 0: no script function is running */
 {
     lua_Debug d; for (int i = 0; i < 6 && lua_getstack(L, i, &d); ++i) if (lua_getinfo(L, "l", &d) && d.currentline > 0) return d.currentline;
@@ -205,7 +206,18 @@ static bool invoke(lua_ui_t *ui, int args, bool gesture, uint32_t limit, uint32_
 /* LVGL draws from its own timer. hold: not before another full period. */
 static void picture(lua_ui_t *ui, bool hold)
 {
-    lv_display_t *d = ui->holder ? lv_obj_get_display(ui->holder) : NULL; lv_timer_t *t = d ? lv_display_get_refr_timer(d) : NULL; if (!t) return;
+    if (!ui->holder) { ui->deferred = false; return; }
+    if (ui->host.defer_refresh) {
+        if (hold) {
+            ui->host.defer_refresh(ui->host.ctx, ui->holder, true);
+            ui->deferred = true;
+        } else if (ui->deferred) {
+            ui->deferred = false;
+            ui->host.defer_refresh(ui->host.ctx, ui->holder, false);
+        }
+        return;
+    }
+    lv_display_t *d = lv_obj_get_display(ui->holder); lv_timer_t *t = d ? lv_display_get_refr_timer(d) : NULL; if (!t) return;
     if (hold) lv_timer_reset(t); else lv_timer_ready(t);
 }
 /* The callback is through, or it failed. */
@@ -216,6 +228,7 @@ static void over(lua_ui_t *ui)
     ui->job.focus_pending = false;
     ui->busy = false;
     if (!ui->fault) { lu_hold_new(ui, false); if (ui->unwrapped) lu_settle(ui, true); if (ui->turns && (ui->torn || !ui->has_old)) picture(ui, false); }
+    if (ui->deferred) picture(ui, false);
     counted(ui, ui->turns + 1);
     if (ui->job.refresh) { ui->job.refresh = false; --ui->walking; ui->has_old = true; }
     lu_sweep(ui); if (ui->job.heard) { ui->job.heard = false; lu_heard(ui); }
@@ -475,7 +488,7 @@ static void on_tick(lv_timer_t *t)
     if (lu_later(ui)) { lv_timer_ready(t); return; }
     const lu_clock_t c = read_clock(ui); if (memcmp(&c, &ui->clock_now, sizeof c)) refresh(ui, NULL, c);
 }
-static void holder_gone(lv_event_t *e) { lua_ui_t *ui = lv_event_get_user_data(e); if (lv_event_get_target(e) == ui->holder) ui->holder = NULL; } /* the caller may delete root first */
+static void holder_gone(lv_event_t *e) { lua_ui_t *ui = lv_event_get_user_data(e); if (lv_event_get_target(e) == ui->holder) { ui->holder = NULL; ui->deferred = false; } } /* the caller may delete root first */
 lua_ui_err_t lua_ui_mount(lua_ui_t *ui, lv_obj_t *root, int w, int h)
 {
     if (!ui || !root || ui->holder) return LUA_UI_SCRIPT;
@@ -682,7 +695,9 @@ void lua_ui_pause(lua_ui_t *ui, bool paused)
         if (lu_later(ui)) { lu_cut(ui); lu_mic_off(ui); } else let_go(ui); /* half way: the caller has something urgent to show, the script hears the rest when it is back */
         chime_stop(ui); if (ui->fault) return;
     }
-    ui->paused = paused; lu_pause(ui, paused); if (paused) return;
+    ui->paused = paused; lu_pause(ui, paused);
+    if (paused) { if (ui->deferred) picture(ui, false); return; }
+    if (ui->busy && (ui->torn || !ui->has_old)) picture(ui, true);
     if (ui->busy || ui->wait_n || ui->due) lv_timer_resume(ui->worker);
     if (ui->ticker) lv_timer_ready(ui->ticker); /* minutes went by meanwhile */
 }
@@ -706,6 +721,7 @@ bool lua_ui_close(lua_ui_t *ui)
     if (!ui) return true;
     if (ui->depth) { lua_ui_abort(ui); return false; }
     ui->parting = true; let_go(ui); chime_stop(ui); ui->closing = true; ui->walking = 0;
+    if (ui->deferred) picture(ui, false);
     for (lu_res_t *r = ui->res; r; r = r->next) r->ref = r->last_ref = LUA_NOREF;
     if (ui->holder) lv_obj_delete(ui->holder); /* objects, their animations and page resources */
     lu_focus_close(ui);
