@@ -208,6 +208,12 @@ static xiaotai_i2c_bus_t *s_board_i2c;
 const xiaotai_chip_cap_t *board_panel_query(uint32_t id);
 const xiaotai_chip_cap_t *board_panel_query(uint32_t id) { return panel_query(id); }
 
+int bus_register_backlight_shutdown(int pin, bool active_low)
+{
+    assert(pin == 42 && active_low);
+    return XIAOTAI_OK;
+}
+
 xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *c, const xiaotai_input_t **o)
 {
     static const xiaotai_input_t s = {0};

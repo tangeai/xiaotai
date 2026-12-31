@@ -32,6 +32,12 @@ xiaotai_err_t xiaotai_i2c_bus_open(const xiaotai_i2c_bus_config_t *c, xiaotai_i2
     return XIAOTAI_OK;
 }
 xiaotai_err_t xiaotai_i2c_bus_probe(xiaotai_i2c_bus_t *b, uint8_t a) { (void)b; (void)a; return XIAOTAI_ERR_NOT_FOUND; }
+int bus_register_backlight_shutdown(int pin, bool active_low)
+{
+    (void)pin;
+    (void)active_low;
+    return XIAOTAI_OK;
+}
 xiaotai_err_t xiaotai_gpio_expander_pca9557_open(const xiaotai_gpio_expander_pca9557_config_t *c,
                                                  xiaotai_gpio_expander_pca9557_t **out)
 {
