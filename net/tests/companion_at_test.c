@@ -3,6 +3,7 @@
 // Replaces legacy: tests/regression/test_companion_maintenance.py
 // Replaces legacy: tests/host_crypto/run.py::c61_image_sha256
 // Replaces legacy: tests/regression/test_p4_companion_identity.py
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <stdatomic.h>
@@ -23,7 +24,7 @@ static const char update_line[] = "+COMPANION-UPDATE: stage=done percent=100 err
 static atomic_uint s_commands, s_updates, s_downloads, s_restarts, s_quiesce_attempts;
 static atomic_bool s_rollback_written, s_update_written, s_progress_published;
 static atomic_bool s_fail_update_task;
-static xiaotai_signal_t s_owner, s_restarted, s_allow_update_return;
+static xiaotai_signal_t s_owner, s_restarted, s_progress_ready, s_allow_update_return;
 static uint32_t s_activity, s_other_quiesce;
 static bool s_external = true, s_hook_fail, s_fail_output, s_no_hooks;
 static bool s_need_rollback_line, s_need_update_line, s_stress_notice;
@@ -172,6 +173,7 @@ static xiaotai_err_t part_update(void *self, const uint8_t *data, size_t size,
     report(XIAOTAI_NETWORK_WRITING, 50, ctx);
     if (!s_hook_fail) report(XIAOTAI_NETWORK_RESTARTING, 100, ctx);
     atomic_store(&s_progress_published, true);
+    xiaotai_signal_give(&s_progress_ready);
     if (s_stress_notice) assert(xiaotai_signal_take(&s_allow_update_return, WAIT));
     return s_hook_fail ? XIAOTAI_FAIL : XIAOTAI_OK;
 }
@@ -245,6 +247,7 @@ static void boot(void)
     }) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&s_owner) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&s_restarted) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&s_progress_ready) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&s_allow_update_return) == XIAOTAI_OK);
     uint8_t record[99] = {1};
     memcpy(record + 1, "fixture", sizeof("fixture"));
@@ -297,6 +300,7 @@ static void stop(void)
     xiaotai_at_reset();
     xiaotai_eventlog_reset();
     xiaotai_signal_deinit(&s_allow_update_return);
+    xiaotai_signal_deinit(&s_progress_ready);
     xiaotai_signal_deinit(&s_restarted);
     xiaotai_signal_deinit(&s_owner);
 }
@@ -572,7 +576,8 @@ static void roll(bool send_fail)
 
 static void wait_update_failure(void)
 {
-    for (unsigned i = 0; i < 100 && (!strstr(s_output, "stage=failed") || xiaotai_quiesced()); ++i)
+    const int64_t deadline = xiaotai_time_us() + WAIT * INT64_C(1000);
+    while ((!strstr(s_output, "stage=failed") || xiaotai_quiesced()) && xiaotai_time_us() < deadline)
         assert(xiaotai_at_service(10) == XIAOTAI_OK);
     assert(strstr(s_output, "stage=failed") && !xiaotai_quiesced() && !atomic_load(&s_restarts));
 }
@@ -593,8 +598,7 @@ static void maintenance_info_during_transfer(void)
     settle();
 
     serial(update_command, "OK\r\n");
-    const int64_t deadline = xiaotai_time_us() + WAIT * INT64_C(1000);
-    while (!atomic_load(&s_progress_published) && xiaotai_time_us() < deadline) xiaotai_delay_ms(1);
+    assert(xiaotai_signal_take(&s_progress_ready, WAIT));
     assert(atomic_load(&s_progress_published) && atomic_load(&s_updates) == 1);
     assert(xiaotai_net_maintenance_begin(&ticket) == XIAOTAI_ERR_INVALID_STATE && !ticket);
     assert(xiaotai_run(try_activity_during_update, NULL) == XIAOTAI_OK);
@@ -669,8 +673,7 @@ static void fill_notice_ring(void)
 {
     /* Prevent the port from draining this line until enqueueing the terminal
      * notice has hit the full-ring path at least once. */
-    const int64_t deadline = xiaotai_time_us() + 500000;
-    while (!atomic_load(&s_progress_published) && xiaotai_time_us() < deadline) xiaotai_delay_ms(1);
+    assert(xiaotai_signal_take(&s_progress_ready, WAIT));
     assert(atomic_load(&s_progress_published));
     owner_sync();
     assert(xiaotai_at_service(15) == XIAOTAI_OK);
@@ -683,7 +686,7 @@ static void fill_notice_ring(void)
     xiaotai_at_stats(&stats);
     const uint32_t dropped_before = stats.notify_dropped;
     xiaotai_signal_give(&s_allow_update_return);
-    const int64_t retry_deadline = xiaotai_time_us() + 500000;
+    const int64_t retry_deadline = xiaotai_time_us() + WAIT * INT64_C(1000);
     do {
         xiaotai_delay_ms(1);
         xiaotai_at_stats(&stats);
@@ -700,7 +703,8 @@ static void success(bool stress_notice)
     xiaotai_http_host_set_responder(http_reply, NULL, false);
     serial(update_command, "OK\r\n");
     if (stress_notice) fill_notice_ring();
-    for (unsigned i = 0; i < 100 && !atomic_load(&s_restarts); ++i)
+    const int64_t deadline = xiaotai_time_us() + WAIT * INT64_C(1000);
+    while (!atomic_load(&s_restarts) && xiaotai_time_us() < deadline)
         assert(xiaotai_at_service(10) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&s_restarted, WAIT));
     const char *accepted = strstr(s_output, "OK\r\n");

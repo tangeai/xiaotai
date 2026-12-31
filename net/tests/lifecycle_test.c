@@ -892,19 +892,25 @@ static int test_prepare_faults(void)
 
 static atomic_int s_restarts;
 static atomic_bool s_restart_on_worker;
+static xiaotai_signal_t s_restart_done;
 static void fake_restart(void)
 {
-    atomic_fetch_add(&s_restarts, 1);
     atomic_store(&s_restart_on_worker, xiaotai_net_host_on_worker());
+    atomic_fetch_add(&s_restarts, 1);
+    xiaotai_signal_give(&s_restart_done);
 }
 
 static atomic_int s_tapped;
+static atomic_int s_tap_target;
+static xiaotai_signal_t s_tap_done;
 static uint32_t s_tapped_tokens[32];
 static void tap(const xiaotai_net_driver_event_t *event, void *ctx)
 {
     (void)ctx;
     const int index = atomic_fetch_add(&s_tapped, 1);
     if (index < 32) s_tapped_tokens[index] = event->token;
+    const int target = atomic_load(&s_tap_target);
+    if (target > 0 && index + 1 == target) xiaotai_signal_give(&s_tap_done);
 }
 
 /* RESTARTING: the immediate restart on the worker, no driver start, and the
@@ -916,10 +922,11 @@ static int test_prepare_restart(void)
     const uint8_t percents[] = {50, 100};
     script(XIAOTAI_OK, 2, stages, percents);
     atomic_store(&s_restarts, 0);
+    CHECK(xiaotai_signal_init(&s_restart_done) == XIAOTAI_OK);
     xiaotai_net_host_set_restart(fake_restart);
     CHECK(boot(NULL, false) == XIAOTAI_OK);
-    /* No barrier can pass the worker once it restarted: poll. */
-    for (int i = 0; i < 200 && atomic_load(&s_restarts) == 0; ++i) xiaotai_delay_ms(10);
+    /* No barrier can pass the worker once it restarted: wait on the hook signal. */
+    CHECK(xiaotai_signal_take(&s_restart_done, 3000));
     CHECK(drain_owner());
     CHECK(atomic_load(&s_restarts) == 1 && atomic_load(&s_restart_on_worker));
     CHECK(records(XIAOTAI_NET_HOST_START, NULL) == 0);
@@ -933,6 +940,7 @@ static int test_prepare_restart(void)
     CHECK(xiaotai_net_host_sync(1000) == XIAOTAI_ERR_INVALID_STATE);
     CHECK(atomic_load(&s_prepare_calls) == 1 && atomic_load(&s_tapped) == 0);
     teardown();
+    xiaotai_signal_deinit(&s_restart_done);
     return 0;
 }
 
@@ -944,10 +952,12 @@ static int test_queue_full(void)
     parts(&s_wifi_part, NULL);
     const xiaotai_net_host_step_t hold = {.result = XIAOTAI_OK, .hold = true};
     CHECK(xiaotai_net_host_step(XIAOTAI_NET_HOST_START, &hold) == XIAOTAI_OK);
+    CHECK(xiaotai_signal_init(&s_tap_done) == XIAOTAI_OK);
     CHECK(boot(NULL, false) == XIAOTAI_OK);
     CHECK(drain_owner());
     CHECK(xiaotai_net_host_wait_held(3000));   /* the worker sits in start() */
     atomic_store(&s_tapped, 0);
+    atomic_store(&s_tap_target, (int)XIAOTAI_NET_QUEUE_DEPTH);
     xiaotai_net_host_tap(tap, NULL);
 
     for (uint32_t i = 1; i <= XIAOTAI_NET_QUEUE_DEPTH; ++i) {
@@ -970,8 +980,8 @@ static int test_queue_full(void)
 
     xiaotai_net_host_release();
     /* The barrier itself cannot enter a full queue: wait for the worker to
-     * take the queued events first. */
-    for (int i = 0; i < 300 && atomic_load(&s_tapped) < (int)XIAOTAI_NET_QUEUE_DEPTH; ++i) xiaotai_delay_ms(10);
+     * drain every queued event first. */
+    CHECK(xiaotai_signal_take(&s_tap_done, 3000));
     CHECK(settle());
     CHECK(net_events_lost_take());    /* raised by the dropped driver event */
     CHECK(!net_events_lost_take());   /* and only once */
@@ -985,6 +995,8 @@ static int test_queue_full(void)
     xiaotai_net_status(&status);
     CHECK(status.state == XIAOTAI_NET_UNCONFIGURED);
     teardown();
+    atomic_store(&s_tap_target, 0);
+    xiaotai_signal_deinit(&s_tap_done);
     return 0;
 }
 
@@ -1057,9 +1069,12 @@ static xiaotai_err_t reverse_call(net_call_t *call)
 
 static atomic_llong s_slow_end_us;
 static atomic_llong s_next_begin_us;
+static xiaotai_signal_t s_slow_entered, s_slow_release, s_waiter_ready;
+static xiaotai_err_t s_waiter_result;
 static xiaotai_err_t slow_call(net_call_t *call)
 {
-    xiaotai_delay_ms(300);
+    xiaotai_signal_give(&s_slow_entered);
+    (void)xiaotai_signal_take(&s_slow_release, 5000);
     call->size = 1;
     call->data[0] = 0x42;
     atomic_store(&s_slow_end_us, xiaotai_time_us());
@@ -1070,6 +1085,14 @@ static xiaotai_err_t stamp_call(net_call_t *call)
     atomic_store(&s_next_begin_us, xiaotai_time_us());
     call->size = 0;
     return XIAOTAI_OK;
+}
+
+static void *wait_for_slot_call(void *unused)
+{
+    (void)unused;
+    xiaotai_signal_give(&s_waiter_ready);
+    s_waiter_result = net_call(stamp_call, 0, NULL, 0, NULL, 0, NULL, 2000);
+    return NULL;
 }
 
 static atomic_int s_nested_result;
@@ -1083,6 +1106,9 @@ static int test_jobs_and_calls(void)
 {
     parts(&s_wifi_part, NULL);
     CHECK(boot(NULL, true) == XIAOTAI_OK);
+    CHECK(xiaotai_signal_init(&s_slow_entered) == XIAOTAI_OK);
+    CHECK(xiaotai_signal_init(&s_slow_release) == XIAOTAI_OK);
+    CHECK(xiaotai_signal_init(&s_waiter_ready) == XIAOTAI_OK);
     s_job_trace[0] = '\0';
     CHECK(net_post(trace_job, 1, "one", 3) == XIAOTAI_OK);
     CHECK(net_post(trace_job, 2, "two", 3) == XIAOTAI_OK);
@@ -1110,20 +1136,39 @@ static int test_jobs_and_calls(void)
     CHECK(net_post(nested_call_job, 0, NULL, 0) == XIAOTAI_OK && settle());
     CHECK(atomic_load(&s_nested_result) == XIAOTAI_ERR_INVALID_STATE);
 
-    /* A timed-out call still runs; the next caller gets the slot only after it. */
+    /* A timed-out call still runs; while held on the barrier, another caller
+     * cannot get the slot in time, and the next caller runs only after release. */
     atomic_store(&s_slow_end_us, 0);
-    const int64_t begun = xiaotai_time_us();
-    CHECK(net_call(slow_call, 0, NULL, 0, out, sizeof(out), &size, 50) == XIAOTAI_ERR_TIMEOUT);
-    CHECK(xiaotai_time_us() - begun < 250000);
-    CHECK(size == 0);
+    atomic_store(&s_next_begin_us, 0);
+    const xiaotai_err_t timed_out = net_call(slow_call, 0, NULL, 0, out, sizeof(out), &size, 50);
+    const bool entered = xiaotai_signal_take(&s_slow_entered, 2000);
+    const int64_t end_while_held = atomic_load(&s_slow_end_us);
+    const xiaotai_err_t slot_busy = net_call(stamp_call, 0, NULL, 0, NULL, 0, NULL, 50);
+    const int64_t begin_while_held = atomic_load(&s_next_begin_us);
+    xiaotai_signal_give(&s_slow_release);
+    CHECK(timed_out == XIAOTAI_ERR_TIMEOUT && entered && end_while_held == 0 && size == 0);
+    CHECK(slot_busy == XIAOTAI_ERR_TIMEOUT && begin_while_held == 0);
     CHECK(net_call(stamp_call, 0, NULL, 0, NULL, 0, NULL, 2000) == XIAOTAI_OK);
     CHECK(atomic_load(&s_slow_end_us) != 0 && atomic_load(&s_next_begin_us) >= atomic_load(&s_slow_end_us));
-    /* A caller that cannot get the slot in time. */
+
+    /* A concurrent waiter blocked on the slot receives it once the abandoned call exits. */
     atomic_store(&s_slow_end_us, 0);
-    CHECK(net_call(slow_call, 0, NULL, 0, NULL, 0, NULL, 20) == XIAOTAI_ERR_TIMEOUT);
-    CHECK(net_call(stamp_call, 0, NULL, 0, NULL, 0, NULL, 50) == XIAOTAI_ERR_TIMEOUT);
-    CHECK(net_call(stamp_call, 0, NULL, 0, NULL, 0, NULL, 2000) == XIAOTAI_OK);
+    atomic_store(&s_next_begin_us, 0);
+    s_waiter_result = XIAOTAI_FAIL;
+    const xiaotai_err_t timed_out2 = net_call(slow_call, 0, NULL, 0, NULL, 0, NULL, 20);
+    const bool entered2 = xiaotai_signal_take(&s_slow_entered, 2000);
+    pthread_t waiter;
+    const int spawned = pthread_create(&waiter, NULL, wait_for_slot_call, NULL);
+    const bool waiter_ready = spawned == 0 && xiaotai_signal_take(&s_waiter_ready, 2000);
+    xiaotai_signal_give(&s_slow_release);
+    if (spawned == 0) CHECK(pthread_join(waiter, NULL) == 0);
+    CHECK(timed_out2 == XIAOTAI_ERR_TIMEOUT && entered2 && spawned == 0 && waiter_ready);
+    CHECK(s_waiter_result == XIAOTAI_OK);
+    CHECK(atomic_load(&s_slow_end_us) != 0 && atomic_load(&s_next_begin_us) >= atomic_load(&s_slow_end_us));
     teardown();
+    xiaotai_signal_deinit(&s_waiter_ready);
+    xiaotai_signal_deinit(&s_slow_release);
+    xiaotai_signal_deinit(&s_slow_entered);
     return 0;
 }
 
@@ -1218,6 +1263,7 @@ static int64_t s_fired_at[NET_DEADLINE_COUNT];
 static atomic_int s_fired_order[4];
 static atomic_int s_fired_count;
 static atomic_bool s_fired_off_worker;
+static xiaotai_signal_t s_deadlines_done;
 static int64_t s_due[NET_DEADLINE_COUNT];
 
 static void fired(net_deadline_t which)
@@ -1226,6 +1272,7 @@ static void fired(net_deadline_t which)
     if (!xiaotai_net_host_on_worker()) atomic_store(&s_fired_off_worker, true);
     const int index = atomic_fetch_add(&s_fired_count, 1);
     if (index < 4) atomic_store(&s_fired_order[index], (int)which);
+    if (index + 1 == 3) xiaotai_signal_give(&s_deadlines_done);
 }
 static void fired_backoff(void) { fired(NET_DEADLINE_BACKOFF); }
 static void fired_signal(void) { fired(NET_DEADLINE_SIGNAL); }
@@ -1258,14 +1305,15 @@ static int test_deadlines(void)
 {
     parts(&s_wifi_part, NULL);
     CHECK(boot(NULL, true) == XIAOTAI_OK);
+    CHECK(xiaotai_signal_init(&s_deadlines_done) == XIAOTAI_OK);
     memset(s_fired_at, 0, sizeof(s_fired_at));
     atomic_store(&s_fired_count, 0);
     atomic_store(&s_fired_off_worker, false);
     CHECK(net_post(arm_job, 0, NULL, 0) == XIAOTAI_OK && settle());
     CHECK(net_post(read_due_job, 0, NULL, 0) == XIAOTAI_OK && settle());
     CHECK(s_seen_due == s_due[NET_DEADLINE_BACKOFF]);
-    for (int i = 0; i < 100 && atomic_load(&s_fired_count) < 3; ++i) xiaotai_delay_ms(10);
-    xiaotai_delay_ms(50);   /* the cleared one would have been due long ago */
+    CHECK(xiaotai_signal_take(&s_deadlines_done, 3000));
+    CHECK(settle());   /* the cleared one would have been due long ago */
     CHECK(atomic_load(&s_fired_count) == 3);
     CHECK(!atomic_load(&s_fired_off_worker));
     CHECK(atomic_load(&s_fired_order[0]) == NET_DEADLINE_SIGNAL);
@@ -1278,6 +1326,7 @@ static int test_deadlines(void)
     CHECK(net_post(read_due_job, 0, NULL, 0) == XIAOTAI_OK && settle());
     CHECK(s_seen_due == 0);   /* a deadline that ran is clear */
     teardown();
+    xiaotai_signal_deinit(&s_deadlines_done);
     return 0;
 }
 
@@ -1443,6 +1492,7 @@ int main(int argc, char **argv)
     RUN(test_deadlines);
     RUN(test_commits);
     RUN(test_reset_and_failed_starts);
+    xiaotai_signal_deinit(&s_sync);
     puts("net_lifecycle: ok");
     return 0;
 }
