@@ -31,6 +31,7 @@
 #include "xiaotai/ui_surface.h"
 #include "xiaotai/view.h"
 #include "xiaotai_mem_host.h"
+#include "xiaotai_os_host.h"
 
 #include "live_internal.h"
 #include "companion_ui_internal.h"
@@ -38,6 +39,7 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -205,7 +207,8 @@ static struct {
     unsigned reprov_calls;
     unsigned factory_reset_calls;
     unsigned contacts_refresh_calls;
-    unsigned mic_set_calls;
+    unsigned mic_set_calls, mic_commands;
+    bool speaking;
     bool last_mic_tx;
     char last_room_pw[8];
     char room_code[8];
@@ -393,6 +396,10 @@ static xiaotai_err_t mock_rtc_send(xiaotai_cloud_service_session *cs, const xiao
 {
     (void)cs;
     assert(q && q->generation == s_mock.last_rtc_gen);
+    if (q->action == XIAOTAI_CLOUD_SERVICE_RTC_SET_MIC) {
+        ++s_mock.mic_commands;
+        s_mock.speaking = q->speaking;
+    }
     return XIAOTAI_OK;
 }
 static xiaotai_err_t mock_ai_access(xiaotai_cloud_service_session *cs, xiaotai_cloud_service_access *out)
@@ -506,6 +513,41 @@ static void owner_settle(void)
     }
     assert(xiaotai_run(owner_nop, NULL) == XIAOTAI_OK);
     assert(xiaotai_signal_take(&s_owner_done, 5000U));
+}
+
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); abort(); } } while (0)
+
+static void ptt_edge(const char *edge)
+{
+    xiaotai_args_t args = {0};
+    snprintf(args.text, sizeof args.text, "%s", edge);
+    CHECK(!xiaotai_intent_post(COMP_INTENT_ROOM_PTT, &args));
+    owner_settle();
+}
+
+static void check_room_tail(void)
+{
+    const unsigned gates = s_mock.mic_set_calls, commands = s_mock.mic_commands;
+    ptt_edge(XIAOTAI_ARG_PRESS);
+    CHECK(s_mock.last_mic_tx && s_mock.speaking);
+    ptt_edge(XIAOTAI_ARG_RELEASE);
+    CHECK(s_mock.last_mic_tx && s_mock.speaking);
+    ptt_edge(XIAOTAI_ARG_PRESS);
+    xiaotai_os_host_advance_us(410000);
+    owner_settle();
+    CHECK(s_mock.mic_set_calls == gates + 1 && s_mock.mic_commands == commands + 1);
+    ptt_edge(XIAOTAI_ARG_RELEASE);
+    xiaotai_os_host_advance_us(250000);
+    owner_settle();
+    CHECK(s_mock.last_mic_tx && s_mock.speaking);
+    xiaotai_os_host_advance_us(150000);
+    owner_settle();
+    CHECK(!s_mock.last_mic_tx && !s_mock.speaking);
+    CHECK(s_mock.mic_set_calls == gates + 2 && s_mock.mic_commands == commands + 2);
+    /* Leave during another tail. No timer advance should be necessary. */
+    ptt_edge(XIAOTAI_ARG_PRESS);
+    ptt_edge(XIAOTAI_ARG_RELEASE);
+    CHECK(s_mock.last_mic_tx && s_mock.speaking);
 }
 
 static void owner_nav_cb(void *arg)
@@ -1600,14 +1642,20 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
     assert(xiaotai_intent_post("companion.room.create_open", NULL) == XIAOTAI_OK);
     owner_settle();
     assert(s_mock.room_create_calls == 1U && s_mock.last_room_pw[0] == '\0');
+    const xiaotai_cloud_service_rtc_signal joined = {
+        .generation = s_mock.last_rtc_gen, .kind = XIAOTAI_CLOUD_SERVICE_RTC_JOIN_RESULT, .request_id = 1};
+    CHECK(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, NULL, &joined, sizeof joined));
+    owner_settle();
     sync_and_fence(&surf, lvgl_theme, "room.active");
     (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
     m = analyze_rgb(surf.rgb888, width, height);
     xiaotai_mutex_unlock(&surf.lock);
     assert(m.lit_pixels >= min_lit);
     hashes[h_idx++] = m.fnv1a;
-    assert(xiaotai_intent_post("companion.room.disconnect", NULL) == XIAOTAI_OK);
+    check_room_tail();
+    CHECK(!xiaotai_intent_post("companion.room.disconnect", NULL));
     owner_settle();
+    CHECK(!s_mock.last_mic_tx);
     assert(s_mock.room_leave_calls == 0U);
 
     /* Group 5: Live View + Talkback Stop (local privacy cut-off returning view to idle). */

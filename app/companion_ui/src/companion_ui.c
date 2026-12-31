@@ -9,6 +9,7 @@
 #include "companion_ui_internal.h"
 #include "companion_faces.h"
 #include "companion_room.h"
+#include "companion_ptt.h"
 
 #include <string.h>
 
@@ -227,8 +228,7 @@ static void reset_account_ui(companion_ui_state_t *st)
 #if XIAOTAI_FEATURE_ROOM
     st->room_ticket = next_ticket(st->room_ticket, INT32_MAX);
     st->room_page_gen = st->room_page_offset = 0;
-    st->ptt_generation = 0;
-    st->listen_pending = false;
+    clear_ptt(st);
 #endif
     st->ota_ticket = next_ticket(st->ota_ticket, INT32_MAX);
     st->ota_generation = st->ota_revision = 0;
@@ -652,41 +652,12 @@ static bool start_ai(const xiaotai_ui_snapshot_t *snap)
 }
 #endif
 
-#if XIAOTAI_FEATURE_ROOM
-/* Release belongs to the hold, even when a call takes over the controls.
- * A queued TALK need not be visible in the snapshot yet. */
-static bool release_ptt(companion_ui_state_t *st)
-{
-    if (!st->ptt_generation) return false;
-    const xiaotai_err_t err = companion_post_action(XIAOTAI_UI_ROOM_LISTEN, st->ptt_generation, 0, 0, NULL);
-    st->listen_pending = err == XIAOTAI_ERR_BUSY;
-    if (!st->listen_pending) st->ptt_generation = 0;
-    return err == XIAOTAI_OK;
-}
-#endif
-
 void companion_retry_listen(void)
 {
 #if XIAOTAI_FEATURE_ROOM
     if (s_state.listen_pending) (void)release_ptt(&s_state);
 #endif
 }
-
-#if XIAOTAI_FEATURE_ROOM
-static bool update_ptt(companion_ui_state_t *st)
-{
-    const xiaotai_ui_snapshot_t *s = &st->snap;
-    if (st->ptt_generation != s->room.generation || s->room.state != XIAOTAI_UI_SESSION_ACTIVE) {
-        st->ptt_generation = 0;
-        st->listen_pending = false;
-    }
-    /* A ringing overlay can remove a touch target before its release.
-     * Physical holds receive HOLD_END from the gesture classifier. */
-    const bool preempted = (!companion_room_uncovered(s) || strcmp(st->projected_room_code, s->room_code)) &&
-                           !xiaotai_key_gesture_room_hold_active(&st->key_state);
-    return (st->listen_pending || preempted) && release_ptt(st);
-}
-#endif
 
 static void update_end_guard(companion_ui_state_t *st, uint32_t now)
 {
@@ -742,16 +713,15 @@ static bool dispatch_control(companion_ui_state_t *st, uint8_t action, uint32_t 
         generation = s->room.generation;
         break;
     case XIAOTAI_UI_ROOM_TALK:
-        generation = s->room.generation;
-        if (st->ptt_generation || s->call.state != XIAOTAI_UI_CALL_IDLE || !companion_room_can_press(s)) return false;
-        if (companion_post_action(action, generation, 0, 0, NULL) != XIAOTAI_OK) return false;
-        st->ptt_generation = generation;
-        return true;
+        return begin_ptt_hold(st);
 #endif
     default:
         return false;
     }
     if (companion_post_action(action, generation, 0, 0, NULL) != XIAOTAI_OK) return false;
+#if XIAOTAI_FEATURE_ROOM
+    if (action == XIAOTAI_UI_ROOM_LEAVE) clear_ptt(st);
+#endif
     if (action == XIAOTAI_UI_AI_STOP || action == XIAOTAI_UI_REJECT || action == XIAOTAI_UI_HANGUP) {
         st->ended.generation = generation;
         st->ended.ai = action == XIAOTAI_UI_AI_STOP;
@@ -827,9 +797,12 @@ static bool handle_room_intent(companion_ui_state_t *st, const char *n, const xi
         return true;
     }
     if (!strcmp(n, COMP_INTENT_ROOM_PTT)) {
+        /* The tail may have closed between the last paint and this press. */
+        if (!strcmp(a->text, XIAOTAI_ARG_PRESS) && snap->ptt && !st->ptt_generation &&
+            xiaotai_companion_ui_sync() != XIAOTAI_OK) return true;
         if (a->value && ((uint32_t)a->value != st->room_ticket || !same_room(st, &st->snap))) return true;
         if (!strcmp(a->text, XIAOTAI_ARG_PRESS)) (void)dispatch_control(st, XIAOTAI_UI_ROOM_TALK, 0);
-        if (!strcmp(a->text, XIAOTAI_ARG_RELEASE)) (void)release_ptt(st);
+        if (!strcmp(a->text, XIAOTAI_ARG_RELEASE)) (void)end_ptt_hold(st);
         return true;
     }
     if (strcmp(n, COMP_INTENT_ROOM_CREATE_OPEN) == 0) {
@@ -852,8 +825,9 @@ static bool handle_room_intent(companion_ui_state_t *st, const char *n, const xi
         if (st->room_page_offset + COMPANION_ROOM_PAGE_SIZE < st->member_cache_count)
             st->room_page_offset += COMPANION_ROOM_PAGE_SIZE;
     } else if (strcmp(n, COMP_INTENT_ROOM_DISCONNECT) == 0) {
-        if (!a->value || ((uint32_t)a->value == st->room_ticket && same_room(st, snap)))
-            (void)companion_post_action(XIAOTAI_UI_ROOM_DISCONNECT, snap->room.generation, 0U, 0U, NULL);
+        if ((!a->value || ((uint32_t)a->value == st->room_ticket && same_room(st, snap))) &&
+            !companion_post_action(XIAOTAI_UI_ROOM_DISCONNECT, snap->room.generation, 0U, 0U, NULL))
+            clear_ptt(st);
     } else if (strcmp(n, COMP_INTENT_ROOM_LEAVE_ASK) == 0) {
         if (a->value > 0 && (uint32_t)a->value == st->room_ticket && same_room(st, snap) &&
             can_leave_room(snap)) st->overlay = COMP_OVERLAY_ROOM_LEAVE;
@@ -1281,7 +1255,7 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
     const xiaotai_ui_snapshot_t *snap = &st->snap;
 
 #if XIAOTAI_FEATURE_ROOM
-    if (ev->kind == XIAOTAI_KEY_GESTURE_HOLD_END) return release_ptt(st);
+    if (ev->kind == XIAOTAI_KEY_GESTURE_HOLD_END) return end_ptt_hold(st);
 #endif
     if (ev->kind == XIAOTAI_KEY_GESTURE_REPROVISION) {
         return companion_post_action(XIAOTAI_UI_REPROVISION, 0U, 0U, 0U, NULL) == XIAOTAI_OK;
