@@ -18,12 +18,21 @@ static st7796_config_t cfg = {.controller = 2, .cs = 23, .dc = (void *)&handles[
                               .reset = (void *)&handles[2], .width = 320, .height = 480};
 static bool dc, owned, removed, fail_release, fail_open;
 static unsigned n, calls, fail_at, fail_again, releases;
+static unsigned delay_calls, reset_writes;
+static uint32_t delay_total_ms, gpio_cost_ms, last_reset_ms;
+static int reset_level = -1;
+static bool check_reset_hold = true;
 static int64_t now, low, stamp[512];
 static uint16_t wire[512]; // D/C in bit 8
 static const uint8_t pixels[] = {0xf8, 0, 7, 0xe0, 0, 31};
 
 int64_t xiaotai_time_us(void) { return now; }
-void xiaotai_delay_ms(uint32_t ms) { now += 1000LL * ms; }
+void xiaotai_delay_ms(uint32_t ms)
+{
+    ++delay_calls;
+    delay_total_ms += ms;
+    now += 1000LL * ms;
+}
 
 static int acquire(uint32_t controller, uint32_t cs, uint32_t mode, uint32_t hz, xiaotai_spi_t **out)
 {
@@ -57,8 +66,12 @@ static int pin(xiaotai_gpio_t *p, uint32_t level, uint32_t ms)
     if (p == cfg.dc) dc = level;
     else {
         assert(p == cfg.reset);
+        ++reset_writes;
+        last_reset_ms = ms;
+        reset_level = (int)level;
+        if (gpio_cost_ms) now += 1000LL * gpio_cost_ms;
         if (!level) low = now;
-        else assert(now - low >= 10000);
+        else if (check_reset_hold) assert(now - low >= 10000);
     }
     return event();
 }
@@ -253,11 +266,134 @@ static void failures(unsigned steps)
     CHECK(st7796_close(&d, 500), XIAOTAI_FAIL);
     CHECK(st7796_close(&d, 500), 0);
 }
+static void rollback_and_budget_guards(void)
+{
+    st7796_config_t saved = cfg;
+    fail_at = fail_again = 0;
+    fail_release = fail_open = false;
+
+    /* 1. shutdown(FAULT) entry budget pre-check: HW reset 370 ms (incl. 125U), SW reset 240 ms. */
+    n = 0;
+    CHECK(OPEN(), 0);
+    fail_at = calls + 1;
+    CHECK(st7796_invert(&d, true, 100), XIAOTAI_FAIL);
+    fail_at = 0;
+    assert(d.state == ST7796_FAULT && owned);
+    delay_calls = delay_total_ms = reset_writes = 0;
+    unsigned before = calls;
+    n = 0;
+    CHECK(st7796_close(&d, 0), XIAOTAI_ERR_TIMEOUT);
+    CHECK(st7796_close(&d, 125), XIAOTAI_ERR_TIMEOUT);
+    CHECK(st7796_close(&d, 370), XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && !delay_total_ms && calls == before && !n && !reset_writes);
+    assert(reset_level != 0 && d.state == ST7796_FAULT && owned);
+    CHECK(st7796_close(&d, 371), 0);
+    assert(delay_total_ms == 370 && reset_writes == 2 && reset_level == 1);
+    assert(d.state == ST7796_CLOSED && !owned);
+
+    cfg.reset = NULL;
+    n = 0;
+    CHECK(OPEN(), 0);
+    fail_at = calls + 1;
+    CHECK(st7796_invert(&d, false, 100), XIAOTAI_FAIL);
+    fail_at = 0;
+    assert(d.state == ST7796_FAULT && owned);
+    delay_calls = delay_total_ms = 0;
+    before = calls;
+    n = 0;
+    CHECK(st7796_close(&d, 0), XIAOTAI_ERR_TIMEOUT);
+    CHECK(st7796_close(&d, 125), XIAOTAI_ERR_TIMEOUT);
+    CHECK(st7796_close(&d, 240), XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && !delay_total_ms && calls == before && !n);
+    assert(d.state == ST7796_FAULT && owned);
+    CHECK(st7796_close(&d, 241), 0);
+    assert(delay_total_ms == 240 && d.state == ST7796_CLOSED && !owned);
+
+    /* 2. stop() & wake() entry budget pre-check (140 ms): zero blocking, no 0U SPI commands. */
+    cfg = saved;
+    n = 0;
+    CHECK(OPEN(), 0);
+    delay_calls = delay_total_ms = 0;
+    before = calls;
+    n = 0;
+    CHECK(st7796_close(&d, 0), XIAOTAI_ERR_TIMEOUT);
+    CHECK(st7796_close(&d, 140), XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && !delay_total_ms && calls == before && !n);
+    assert(d.state == ST7796_ACTIVE && owned);
+    CHECK(st7796_close(&d, 141), 0);
+    assert(delay_total_ms == 140 && n == 2 && wire[0] == 0x28 && wire[1] == 0x10 && !owned);
+
+    n = 0;
+    CHECK(OPEN(), 0);
+    delay_calls = delay_total_ms = 0;
+    before = calls;
+    n = 0;
+    CHECK(st7796_power(&d, false, 0), XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && !delay_total_ms && calls == before && !n && d.state == ST7796_FAULT);
+    CHECK(st7796_close(&d, 500), 0);
+
+    n = 0;
+    CHECK(OPEN(), 0);
+    CHECK(st7796_power(&d, false, 500), 0);
+    delay_calls = delay_total_ms = 0;
+    before = calls;
+    n = 0;
+    CHECK(st7796_power(&d, true, 0), XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && !delay_total_ms && calls == before && !n && d.state == ST7796_FAULT);
+    CHECK(st7796_close(&d, 500), 0);
+
+    /* 3. reset() mid-abort during open_panel() releases borrowed RESX high with bounded timeout. */
+    n = 0;
+    delay_calls = delay_total_ms = reset_writes = 0;
+    last_reset_ms = 0;
+    gpio_cost_ms = 381;
+    check_reset_hold = false;
+    CHECK(st7796_driver.open(&d, query, &cfg, 391), XIAOTAI_ERR_TIMEOUT);
+    gpio_cost_ms = 0;
+    check_reset_hold = true;
+    assert(!delay_calls && !delay_total_ms && reset_writes == 2 && reset_level == 1);
+    assert(last_reset_ms > 0 && last_reset_ms <= 10 && d.state == ST7796_FAULT && owned);
+    CHECK(st7796_close(&d, 500), 0);
+
+    /* 3b. reset() mid-abort inside shutdown(FAULT) releases RESX high with bounded timeout. */
+    n = 0;
+    CHECK(OPEN(), 0);
+    fail_at = calls + 1;
+    CHECK(st7796_invert(&d, true, 100), XIAOTAI_FAIL);
+    fail_at = 0;
+    delay_calls = delay_total_ms = reset_writes = 0;
+    last_reset_ms = 0;
+    gpio_cost_ms = 241;
+    check_reset_hold = false;
+    CHECK(st7796_close(&d, 371), XIAOTAI_ERR_TIMEOUT);
+    gpio_cost_ms = 0;
+    check_reset_hold = true;
+    assert(delay_total_ms == 120 && reset_writes == 2 && reset_level == 1);
+    assert(last_reset_ms > 0 && last_reset_ms <= 10 && d.state == ST7796_FAULT && owned);
+    CHECK(st7796_close(&d, 500), 0);
+
+    /* 3c. reset() pin-high failure retries bounded non-zero release, preserving first error. */
+    n = 0;
+    CHECK(OPEN(), 0);
+    fail_at = calls + 1;
+    CHECK(st7796_invert(&d, false, 100), XIAOTAI_FAIL);
+    fail_at = calls + 2; // RESX low succeeds, RESX high fails
+    reset_writes = 0;
+    last_reset_ms = 0;
+    CHECK(st7796_close(&d, 500), XIAOTAI_FAIL);
+    fail_at = 0;
+    assert(reset_writes == 3 && reset_level == 1 && last_reset_ms > 0 && last_reset_ms <= 10);
+    CHECK(st7796_close(&d, 500), 0);
+
+    cfg = saved;
+    n = 0;
+}
 int main(void)
 {
     validation();
     unsigned steps = sequence();
     failures(steps);
+    rollback_and_budget_guards();
     cfg.reset = NULL;
     cfg.bgr = cfg.invert = true;
     for (unsigned i = 0; i < 100; ++i) {

@@ -2,6 +2,8 @@
 #include "st7789.h"
 #include "xiaotai/port/os.h"
 
+enum { CLEANUP_TIMEOUT_MS = 10U };
+
 typedef struct {
     st7789_t *d;
     uint32_t ms;
@@ -11,8 +13,10 @@ typedef struct {
 static uint32_t left(transaction_t t)
 {
     if (!t.ms || t.ms == UINT32_MAX) return t.ms;
-    uint64_t elapsed = (xiaotai_time_us() - t.start) / 1000;
-    return elapsed >= t.ms ? 0 : t.ms - elapsed;
+    int64_t delta = xiaotai_time_us() - t.start;
+    if (delta <= 0) return t.ms;
+    uint64_t elapsed = (uint64_t)delta / 1000u;
+    return elapsed >= t.ms ? 0 : t.ms - (uint32_t)elapsed;
 }
 static bool expired(transaction_t t) { return t.ms && !left(t); }
 static int delay(transaction_t t, uint32_t ms)
@@ -71,18 +75,34 @@ static int command(transaction_t t, uint8_t cmd, const uint8_t *p, uint32_t len)
 // after either reset and in both directions across sleep.
 static int reset(transaction_t t)
 {
+    uint32_t waits = (t.d->cfg.reset ? 121u : 0u) + 120u;
+    if (left(t) <= waits) return XIAOTAI_ERR_TIMEOUT;
     int e = 0;
     if (t.d->cfg.reset) {
+        bool pulled_low = false, released = false;
         e = pin(t, t.d->cfg.reset, false);
-        if (!e) e = delay(t, 1);
-        if (!e) e = pin(t, t.d->cfg.reset, true);
+        if (!e) {
+            pulled_low = true;
+            e = delay(t, 1);
+        }
+        if (!e) {
+            e = pin(t, t.d->cfg.reset, true);
+            if (!e) released = true;
+        }
         if (!e) e = delay(t, 120);
+        if (e && pulled_low && !released) {
+            // Never leave a borrowed active-low RESX pin stuck low on mid-reset
+            // timeout/error; attempt a bounded release and preserve the first error.
+            (void)pin((transaction_t){t.d, CLEANUP_TIMEOUT_MS, xiaotai_time_us()},
+                      t.d->cfg.reset, true);
+        }
     }
     if (!e) e = command(t, 0x01, NULL, 0);
     return e ? e : delay(t, 120);
 }
 static int wake(transaction_t t)
 {
+    if (left(t) <= 120u) return XIAOTAI_ERR_TIMEOUT;
     const st7789_config_t *c = &t.d->cfg;
     uint8_t madctl = (c->mirror_y << 7) | (c->mirror_x << 6) | (c->swap_xy << 5) | (c->bgr << 3);
     uint8_t format = 0x55;
@@ -98,6 +118,7 @@ static int wake(transaction_t t)
 }
 static int stop(transaction_t t)
 {
+    if (left(t) <= 120u) return XIAOTAI_ERR_TIMEOUT;
     int e = light(t, false);
     if (!e) e = command(t, 0x28, NULL, 0);
     if (!e) e = command(t, 0x10, NULL, 0);
@@ -121,9 +142,10 @@ static int finish(transaction_t t, int e, bool awake, bool close)
     if (close || e) d->frame_ready = false;
     if (e) {
         // A failed transfer may have committed. Only close can recover.
+        // A zero-time poll cannot drive some virtual outputs (e.g. I2C expander).
+        // Give backlight inhibit a short bounded cleanup attempt, preserving e.
         d->fault = true;
-        if (expired(t)) t.ms = 0;
-        light(t, false);
+        (void)light((transaction_t){d, CLEANUP_TIMEOUT_MS, xiaotai_time_us()}, false);
     } else {
         d->awake = awake;
         d->fault = false;
@@ -157,11 +179,17 @@ static int open_panel(st7789_t *d, xiaotai_chip_query_t query, xiaotai_spi_t *bu
         !supports(g, XIAOTAI_CHIP_GPIO, sizeof(*d->gpio), 0) ||
         (c->pwm && !supports(p, XIAOTAI_CHIP_PWM, sizeof(*d->pwm), c->hz)))
         return leave(d, XIAOTAI_ERR_NOT_SUPPORTED);
-    d->spi = s->ops;
-    d->gpio = g->ops;
-    d->pwm = p ? p->ops : NULL;
-    if (!d->spi->transfer || !d->gpio->write || (p && !d->pwm->set))
+    const xiaotai_spi_ops_t *spi = s->ops;
+    const xiaotai_gpio_ops_t *gpio = g->ops;
+    const xiaotai_pwm_ops_t *pwm = p ? p->ops : NULL;
+    if (!spi->transfer || !gpio->write || (pwm && !pwm->set))
         return leave(d, XIAOTAI_ERR_NOT_SUPPORTED);
+    // Refuse before taking ownership or touching hardware if mandatory waits cannot fit.
+    uint32_t waits = (c->reset ? 121u : 0u) + 120u + 120u;
+    if (left(t) <= waits) return leave(d, XIAOTAI_ERR_TIMEOUT);
+    d->spi = spi;
+    d->gpio = gpio;
+    d->pwm = pwm;
     d->chunk = s->limit & ~1u;
     d->cfg = *c;
     d->bus = bus;
@@ -191,6 +219,7 @@ int st7789_power(st7789_t *d, bool awake, uint32_t ms)
     if (!d->bus || d->fault) return leave(d, XIAOTAI_ERR_INVALID_STATE);
     if (d->awake == awake) return leave(d, 0);
     transaction_t t = {d, ms, xiaotai_time_us()};
+    if (left(t) <= 120u) return leave(d, XIAOTAI_ERR_TIMEOUT);
     return finish(t, awake ? wake(t) : stop(t), awake, false);
 }
 int st7789_close(st7789_t *d, uint32_t ms)
@@ -202,11 +231,15 @@ int st7789_close(st7789_t *d, uint32_t ms)
     if (d->fault) {
         // Last sleep/reset command and RESX state unknown. Wait out any
         // outstanding transition, then restore sleep-in/display-off defaults.
+        uint32_t waits = 120u + (d->cfg.reset ? 121u : 0u) + 120u;
+        if (left(t) <= waits) return leave(d, XIAOTAI_ERR_TIMEOUT);
         e = light(t, false);
         if (!e) e = delay(t, 120);
         if (!e) e = reset(t);
-    } else if (d->awake)
+    } else if (d->awake) {
+        if (left(t) <= 120u) return leave(d, XIAOTAI_ERR_TIMEOUT);
         e = stop(t);
+    }
     return finish(t, e, false, true);
 }
 

@@ -18,12 +18,26 @@ static bool opened, selected, dc, lit, allow_light, race;
 static bool device_removed;
 static unsigned transfers, releases, release_failures;
 static unsigned calls, fail_at, stall_at, n, limit = 5, cmd;
+static unsigned delay_calls, reset_writes, cs_zero_timeouts;
+static uint32_t delay_total_ms, gpio_cost_ms, transfer_cost_ms;
+static uint32_t last_reset_ms, last_cs_release_ms;
+static int reset_level = -1;
+static bool check_reset_hold = true, delay_oversleep_once;
 static int64_t now, selected_at, last_clock, reset_low, reset_high, stamp[256];
 static uint16_t wire[320 * 240 * 2 + 128]; // bit 8 is D/C
 static const uint8_t pixels[] = {0xf8, 0, 7, 0xe0, 0, 31};
 
 int64_t xiaotai_time_us(void) { return now; }
-void xiaotai_delay_ms(uint32_t ms) { now += 1000LL * ms; }
+void xiaotai_delay_ms(uint32_t ms)
+{
+    ++delay_calls;
+    delay_total_ms += ms;
+    now += 1000LL * ms;
+    if (delay_oversleep_once) {
+        delay_oversleep_once = false;
+        now += 1000LL;
+    }
+}
 
 static void *contend(void *unused)
 {
@@ -71,15 +85,25 @@ static int pin(xiaotai_gpio_t *p, uint32_t level, uint32_t ms)
     assert(p && level <= 1);
     if (p == cfg.dc) dc = level;
     else if (p == cfg.reset) {
+        ++reset_writes;
+        last_reset_ms = ms;
+        reset_level = (int)level;
+        if (gpio_cost_ms) now += 1000LL * gpio_cost_ms;
         if (!level) reset_low = now;
         else {
-            assert(now - reset_low >= 10000);
+            if (check_reset_hold) assert(now - reset_low >= 10000);
             reset_high = now;
         }
     } else if (p == cfg.external_cs) {
         assert(opened);
-        // An expander may require a blocking bus transaction to release CS.
-        if (level && !ms) return XIAOTAI_ERR_TIMEOUT;
+        if (level) {
+            last_cs_release_ms = ms;
+            // An expander may require a blocking bus transaction to release CS.
+            if (!ms) {
+                ++cs_zero_timeouts;
+                return XIAOTAI_ERR_TIMEOUT;
+            }
+        }
         if (!level) selected_at = now;
         else if (selected && last_clock >= selected_at) assert(now > last_clock);
         selected = !level;
@@ -115,6 +139,7 @@ static int transfer(xiaotai_spi_t *b, const xiaotai_spi_segment_t *s, uint32_t c
     } else if (cmd == 0x2c) assert(!(s->bytes & 1));
     for (unsigned i = 0; i < s->bytes; i++) wire[n++] = s->tx[i] + 256 * dc;
     last_clock = now;
+    if (transfer_cost_ms) now += 1000LL * transfer_cost_ms;
     if (race) {
         pthread_t thread;
         race = false;
@@ -320,6 +345,154 @@ static void faults(bool external)
     assert(ili9342c_power(&d, false, 10) == XIAOTAI_ERR_TIMEOUT && !selected);
     assert(ili9342c_close(&d, 1) == XIAOTAI_ERR_TIMEOUT && !selected);
     assert(!ili9342c_close(&d, 1000) && !opened && !lit);
+    assert(!cs_zero_timeouts);
+}
+static void rollback_and_budget_guards(void)
+{
+    /* 1. open_panel() entry budget pre-check: zero blocking, zero hardware touch. */
+    cfg = panel;
+    delay_calls = delay_total_ms = reset_writes = 0;
+    unsigned before = calls;
+    assert(ili9342c_driver.open(&d, query, &cfg, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(ili9342c_driver.open(&d, query, &cfg, 390) == XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && !delay_total_ms && calls == before && !reset_writes && !opened);
+    assert(!ili9342c_driver.open(&d, query, &cfg, 391) && opened && delay_total_ms == 390);
+    assert(!ili9342c_close(&d, 500) && !opened);
+
+    cfg = panel;
+    cfg.reset = NULL;
+    delay_calls = delay_total_ms = 0;
+    before = calls;
+    assert(ili9342c_driver.open(&d, query, &cfg, 260) == XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && !delay_total_ms && calls == before && !opened);
+    assert(!ili9342c_driver.open(&d, query, &cfg, 261) && opened && delay_total_ms == 260);
+    assert(!ili9342c_close(&d, 500) && !opened);
+
+    /* 2. stop() / wake() / close(ACTIVE) entry budget pre-check (140 ms native CS). */
+    cfg = panel;
+    assert(!start() && opened);
+    delay_calls = delay_total_ms = 0;
+    before = calls;
+    assert(ili9342c_power(&d, false, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(ili9342c_power(&d, false, 140) == XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && !delay_total_ms && calls == before && !d.fault);
+    assert(!ili9342c_power(&d, false, 141) && delay_total_ms == 140);
+    delay_calls = delay_total_ms = 0;
+    before = calls;
+    assert(ili9342c_power(&d, true, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(ili9342c_power(&d, true, 140) == XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && !delay_total_ms && calls == before && !d.fault);
+    assert(!ili9342c_power(&d, true, 141) && delay_total_ms == 140);
+    delay_calls = delay_total_ms = 0;
+    before = calls;
+    assert(ili9342c_close(&d, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(ili9342c_close(&d, 140) == XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && !delay_total_ms && calls == before && opened && !d.fault);
+    assert(!ili9342c_close(&d, 141) && delay_total_ms == 140 && !opened);
+
+    /* 3. close(FAULT) budget pre-check: HW reset 370 ms (incl. 125U), SW reset 240 ms. */
+    cfg = panel;
+    assert(!start() && opened);
+    fail_at = calls + 1;
+    assert(ili9342c_write(&d, 0, 0, 1, 1, pixels, 2, 100) == XIAOTAI_FAIL);
+    fail_at = 0;
+    assert(d.fault);
+    delay_calls = delay_total_ms = reset_writes = 0;
+    before = calls;
+    assert(ili9342c_close(&d, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(ili9342c_close(&d, 125) == XIAOTAI_ERR_TIMEOUT);
+    assert(ili9342c_close(&d, 370) == XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && !delay_total_ms && calls == before && !reset_writes);
+    assert(reset_level != 0 && opened && d.fault);
+    assert(!ili9342c_close(&d, 371) && delay_total_ms == 370 && reset_writes == 2);
+    assert(reset_level == 1 && !opened && !d.fault);
+
+    cfg = panel;
+    cfg.reset = NULL;
+    assert(!start() && opened);
+    fail_at = calls + 1;
+    assert(ili9342c_write(&d, 0, 0, 1, 1, pixels, 2, 100) == XIAOTAI_FAIL);
+    fail_at = 0;
+    delay_calls = delay_total_ms = 0;
+    before = calls;
+    assert(ili9342c_close(&d, 125) == XIAOTAI_ERR_TIMEOUT);
+    assert(ili9342c_close(&d, 240) == XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && !delay_total_ms && calls == before && opened && d.fault);
+    assert(!ili9342c_close(&d, 241) && delay_total_ms == 240 && !opened);
+
+    /* 4. reset() mid-abort releases borrowed RESX high with bounded non-zero timeout. */
+    cfg = panel;
+    delay_calls = delay_total_ms = reset_writes = 0;
+    last_reset_ms = 0;
+    gpio_cost_ms = 381;
+    check_reset_hold = false;
+    assert(ili9342c_driver.open(&d, query, &cfg, 391) == XIAOTAI_ERR_TIMEOUT);
+    gpio_cost_ms = 0;
+    check_reset_hold = true;
+    assert(!delay_calls && !delay_total_ms && reset_writes == 2 && reset_level == 1);
+    assert(last_reset_ms > 0 && last_reset_ms <= 10);
+    assert(!ili9342c_close(&d, 1000) && !opened);
+
+    /* 4b. reset() mid-abort inside close(FAULT) releases RESX high with bounded timeout. */
+    assert(!start() && opened);
+    fail_at = calls + 1;
+    assert(ili9342c_write(&d, 0, 0, 1, 1, pixels, 2, 100) == XIAOTAI_FAIL);
+    fail_at = 0;
+    delay_calls = delay_total_ms = reset_writes = 0;
+    last_reset_ms = 0;
+    gpio_cost_ms = 241;
+    check_reset_hold = false;
+    assert(ili9342c_close(&d, 371) == XIAOTAI_ERR_TIMEOUT);
+    gpio_cost_ms = 0;
+    check_reset_hold = true;
+    assert(delay_total_ms == 120 && reset_writes == 2 && reset_level == 1);
+    assert(last_reset_ms > 0 && last_reset_ms <= 10);
+    assert(!ili9342c_close(&d, 1000) && !opened);
+
+    /* 4c. reset() pin-high failure retries bounded non-zero release, preserving first error. */
+    reset_writes = 0;
+    last_reset_ms = 0;
+    fail_at = calls + 4; // light(off), spi->open, RESX low, RESX high
+    assert(ili9342c_driver.open(&d, query, &cfg, 1000) == XIAOTAI_FAIL);
+    fail_at = 0;
+    assert(reset_writes == 3 && reset_level == 1 && last_reset_ms > 0 && last_reset_ms <= 10);
+    assert(!ili9342c_close(&d, 1000) && !opened);
+
+    /* 5. deselect() budget exhaustion & oversleep never pass timeout_ms == 0U to external_cs. */
+    cfg = panel;
+    cfg.cs = XIAOTAI_SPI_CS_EXTERNAL;
+    cfg.external_cs = (void *)&handles[4];
+    delay_calls = delay_total_ms = 0;
+    before = calls;
+    assert(ili9342c_driver.open(&d, query, &cfg, 392) == XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && calls == before && !opened);
+    assert(!ili9342c_driver.open(&d, query, &cfg, 393) && opened && !selected);
+
+    /* 8 SPI chunks * 1 ms + 1 ms select delay = 9 ms -> left(t) == 1 ms entering deselect. */
+    cs_zero_timeouts = 0;
+    last_cs_release_ms = 0;
+    transfer_cost_ms = 1;
+    assert(ili9342c_write(&d, 0, 0, 1, 1, pixels, 2, 10) == XIAOTAI_ERR_TIMEOUT);
+    transfer_cost_ms = 0;
+    assert(!selected && !cs_zero_timeouts && last_cs_release_ms > 0 && last_cs_release_ms <= 10);
+    assert(d.fault);
+    delay_calls = delay_total_ms = reset_writes = 0;
+    before = calls;
+    assert(ili9342c_close(&d, 372) == XIAOTAI_ERR_TIMEOUT);
+    assert(!delay_calls && calls == before && !reset_writes && opened);
+    assert(!ili9342c_close(&d, 373) && !opened && !selected);
+
+    /* Oversleep during deselect(1 ms) exhausts left(t) to 0 -> must not call gpio->write(..., 0). */
+    assert(!start() && opened);
+    cs_zero_timeouts = 0;
+    last_cs_release_ms = 0;
+    transfer_cost_ms = 1;
+    delay_oversleep_once = true;
+    assert(ili9342c_write(&d, 0, 0, 1, 1, pixels, 2, 11) == XIAOTAI_ERR_TIMEOUT);
+    transfer_cost_ms = 0;
+    delay_oversleep_once = false;
+    assert(!selected && !cs_zero_timeouts && last_cs_release_ms > 0 && last_cs_release_ms <= 10);
+    assert(!ili9342c_close(&d, 1000) && !opened && !selected);
 }
 int main(void)
 {
@@ -327,6 +500,7 @@ int main(void)
     geometry();
     faults(false);
     faults(true);
+    rollback_and_budget_guards();
     assert(!strcmp(ili9342c_driver.model, "ILI9342C"));
     return 0;
 }

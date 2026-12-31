@@ -22,8 +22,10 @@ static st7789_config_t cfg = {.dc = (void *)&handles[1],
                               .invert = true};
 // Trace tags: 0x0 command, 0x1 data, 0x2 DC, 0x3 RESX, 0x4 light (high byte).
 static unsigned calls, fail_at, dc, n, trace[64];
-static unsigned stall_at;
-static bool allow_light;
+static unsigned stall_at, reset_writes, light_zero_timeouts;
+static uint32_t reset_stall_ms, spi_stall_ms, last_reset_ms, last_light_ms;
+static int reset_level = -1;
+static bool allow_light, reject_zero_light_ms;
 static int64_t stamp[64];
 static int event(unsigned code)
 {
@@ -36,12 +38,22 @@ static int event(unsigned code)
 }
 static int pin(xiaotai_gpio_t *p, uint32_t level, uint32_t ms)
 {
-    (void)ms;
     if (p == cfg.dc)
         dc = level;
-    else
-        assert(p == cfg.reset || p == cfg.light);
-    if (p == cfg.light && !allow_light) assert(level == cfg.active_low);
+    else if (p == cfg.reset) {
+        ++reset_writes;
+        last_reset_ms = ms;
+        reset_level = (int)level;
+        if (!level && reset_stall_ms) xiaotai_delay_ms(reset_stall_ms);
+    } else {
+        assert(p == cfg.light);
+        last_light_ms = ms;
+        if (!ms) {
+            ++light_zero_timeouts;
+            if (reject_zero_light_ms) return XIAOTAI_ERR_TIMEOUT;
+        }
+        if (!allow_light) assert(level == cfg.active_low);
+    }
     return event((p == cfg.dc ? 0x200 : p == cfg.reset ? 0x300 : 0x400) + level);
 }
 static int send_bytes(xiaotai_spi_t *b, const xiaotai_spi_segment_t *s, uint32_t count, uint32_t ms)
@@ -49,7 +61,7 @@ static int send_bytes(xiaotai_spi_t *b, const xiaotai_spi_segment_t *s, uint32_t
     (void)ms;
     assert(b == bus && count == 1 && !s->pulse_cs && !s->rx && s->bytes && s->bytes <= 5);
     assert(dc ? !(s->bytes & 1) || s->bytes == 1 : s->bytes == 1);
-    if (calls + 1 == stall_at) xiaotai_delay_ms(30);
+    if (calls + 1 == stall_at) xiaotai_delay_ms(spi_stall_ms ? spi_stall_ms : 30);
     assert(n + s->bytes <= 64);
     int e = event(s->tx[0] + dc * 256);
     for (unsigned i = 1; i < s->bytes; i++)
@@ -110,8 +122,13 @@ static void windows(void)
     assert(stamp[2] - stamp[1] >= 120000);
     EXPECT(0x200, 0x11, 0x200, 0x36, 0x201, 0x160, 0x200, 0x3a, 0x201, 0x155, 0x200, 0x21, 0x200, 0x29);
     stall_at = calls + 2; // D/C, then the CASET transfer
+    last_light_ms = 0;
+    light_zero_timeouts = 0;
+    reject_zero_light_ms = true;
     assert(st7789_write(&d, 0, 0, 1, 1, pixels, 2, 20) == XIAOTAI_ERR_TIMEOUT);
+    reject_zero_light_ms = false;
     stall_at = 0;
+    assert(!light_zero_timeouts && last_light_ms > 0 && last_light_ms <= 10);
     EXPECT(0x200, 0x2a, 0x401);
     assert(!st7789_close(&d, 1000));
     assert(!st7789_close(&d, 0));
@@ -173,7 +190,7 @@ static void faults(void)
     assert(!st7789_close(&d, 500));
     n = 0;
     assert(st7789_driver.open(&d, query, bus, &cfg, 5) == XIAOTAI_ERR_TIMEOUT);
-    EXPECT(1010000, 0x200, 0x1, 1010000);
+    assert(!n);
     assert(!st7789_close(&d, 500));
 }
 static void first_frame_faults(void)
@@ -325,6 +342,153 @@ static void reopen_white(void)
     n = 0;
 }
 
+static void rollback_and_budget_guards(void)
+{
+    st7789_config_t saved = cfg;
+    cfg = (st7789_config_t){.dc = (void *)&handles[1],
+                            .reset = (void *)&handles[2],
+                            .light = (void *)&handles[3],
+                            .active_low = true,
+                            .width = 240,
+                            .height = 320,
+                            .swap_xy = true,
+                            .mirror_x = true,
+                            .invert = true};
+    fail_at = stall_at = 0;
+    spi_stall_ms = reset_stall_ms = 0;
+    allow_light = false;
+
+    /* 1. open_panel() entry budget pre-check (HW reset: 361 ms, SW reset: 240 ms). */
+    n = 0;
+    reset_writes = 0;
+    int64_t t0 = xiaotai_time_us();
+    assert(st7789_driver.open(&d, query, bus, &cfg, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(st7789_driver.open(&d, query, bus, &cfg, 125) == XIAOTAI_ERR_TIMEOUT);
+    assert(st7789_driver.open(&d, query, bus, &cfg, 361) == XIAOTAI_ERR_TIMEOUT);
+    assert(xiaotai_time_us() - t0 < 50000 && !n && !reset_writes && !d.bus);
+
+    cfg.reset = NULL;
+    t0 = xiaotai_time_us();
+    assert(st7789_driver.open(&d, query, bus, &cfg, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(st7789_driver.open(&d, query, bus, &cfg, 240) == XIAOTAI_ERR_TIMEOUT);
+    assert(xiaotai_time_us() - t0 < 50000 && !n && !d.bus);
+
+    /* 1b. Mid-open stall timeout: finish() inhibits backlight with non-zero bounded timeout. */
+    light_zero_timeouts = 0;
+    last_light_ms = 0;
+    reject_zero_light_ms = true;
+    spi_stall_ms = 190;
+    stall_at = calls + 3; // light(off), D/C, SWRESET
+    assert(st7789_driver.open(&d, query, bus, &cfg, 300) == XIAOTAI_ERR_TIMEOUT);
+    reject_zero_light_ms = false;
+    spi_stall_ms = 0;
+    stall_at = 0;
+    assert(!light_zero_timeouts && last_light_ms > 0 && last_light_ms <= 10 && d.fault);
+    EXPECT(0x401, 0x200, 0x01, 0x401);
+    assert(!st7789_close(&d, 500));
+
+    /* 2. stop() / wake() / close(ACTIVE) entry budget pre-check (120 ms). */
+    cfg.reset = (void *)&handles[2];
+    n = 0;
+    assert(!st7789_driver.open(&d, query, bus, &cfg, 600));
+    n = 0;
+    t0 = xiaotai_time_us();
+    assert(st7789_power(&d, false, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(st7789_power(&d, false, 120) == XIAOTAI_ERR_TIMEOUT);
+    assert(xiaotai_time_us() - t0 < 50000 && !n && !d.fault && d.awake);
+    assert(st7789_close(&d, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(st7789_close(&d, 120) == XIAOTAI_ERR_TIMEOUT);
+    assert(xiaotai_time_us() - t0 < 50000 && !n && !d.fault && d.awake && d.bus == bus);
+    assert(!st7789_power(&d, false, 500));
+    n = 0;
+    t0 = xiaotai_time_us();
+    assert(st7789_power(&d, true, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(st7789_power(&d, true, 120) == XIAOTAI_ERR_TIMEOUT);
+    assert(xiaotai_time_us() - t0 < 50000 && !n && !d.fault && !d.awake);
+    assert(!st7789_power(&d, true, 500));
+
+    /* 3. Poll-only write failure (ms == 0) must still use non-zero cleanup for light off. */
+    n = 0;
+    light_zero_timeouts = 0;
+    last_light_ms = 0;
+    reject_zero_light_ms = true;
+    fail_at = calls + 2; // D/C, CASET fails
+    assert(st7789_write(&d, 0, 0, 1, 1, pixels, 2, 0) == XIAOTAI_FAIL);
+    reject_zero_light_ms = false;
+    fail_at = 0;
+    assert(!light_zero_timeouts && last_light_ms > 0 && last_light_ms <= 10 && d.fault);
+
+    /* 4. close(FAULT) entry budget pre-check (HW reset: 361 ms incl. 125U). */
+    n = 0;
+    reset_writes = 0;
+    t0 = xiaotai_time_us();
+    assert(st7789_close(&d, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(st7789_close(&d, 125) == XIAOTAI_ERR_TIMEOUT);
+    assert(st7789_close(&d, 361) == XIAOTAI_ERR_TIMEOUT);
+    assert(xiaotai_time_us() - t0 < 50000 && !n && !reset_writes && reset_level != 0);
+    assert(d.fault && d.bus == bus);
+
+    /* 4b. reset() mid-abort inside close(FAULT) releases RESX high with bounded timeout. */
+    n = 0;
+    reset_writes = 0;
+    last_reset_ms = last_light_ms = 0;
+    light_zero_timeouts = 0;
+    reject_zero_light_ms = true;
+    reset_stall_ms = 400;
+    assert(st7789_close(&d, 500) == XIAOTAI_ERR_TIMEOUT);
+    reset_stall_ms = 0;
+    reject_zero_light_ms = false;
+    assert(reset_writes == 2 && reset_level == 1 && last_reset_ms > 0 && last_reset_ms <= 10);
+    assert(!light_zero_timeouts && last_light_ms > 0 && last_light_ms <= 10 && d.fault);
+    n = 0;
+    assert(!st7789_close(&d, 600) && !d.bus);
+
+    /* 4c. close(FAULT) entry budget pre-check without HW reset (SW reset: 240 ms). */
+    cfg.reset = NULL;
+    n = 0;
+    assert(!st7789_driver.open(&d, query, bus, &cfg, 500));
+    fail_at = calls + 1;
+    assert(st7789_write(&d, 0, 0, 1, 1, pixels, 2, 100) == XIAOTAI_FAIL);
+    fail_at = 0;
+    n = 0;
+    t0 = xiaotai_time_us();
+    assert(st7789_close(&d, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(st7789_close(&d, 125) == XIAOTAI_ERR_TIMEOUT);
+    assert(st7789_close(&d, 240) == XIAOTAI_ERR_TIMEOUT);
+    assert(xiaotai_time_us() - t0 < 50000 && !n && d.fault && d.bus == bus);
+    assert(!st7789_close(&d, 500) && !d.bus);
+
+    /* 5. reset() mid-abort during open_panel() releases RESX high with bounded timeout. */
+    cfg.reset = (void *)&handles[2];
+    n = 0;
+    reset_writes = 0;
+    last_reset_ms = last_light_ms = 0;
+    light_zero_timeouts = 0;
+    reject_zero_light_ms = true;
+    reset_stall_ms = 420;
+    assert(st7789_driver.open(&d, query, bus, &cfg, 400) == XIAOTAI_ERR_TIMEOUT);
+    reset_stall_ms = 0;
+    reject_zero_light_ms = false;
+    assert(reset_writes == 2 && reset_level == 1 && last_reset_ms > 0 && last_reset_ms <= 10);
+    assert(!light_zero_timeouts && last_light_ms > 0 && last_light_ms <= 10 && d.fault);
+    n = 0;
+    assert(!st7789_close(&d, 600) && !d.bus);
+
+    /* 5b. reset() pin-high failure retries bounded non-zero release, preserving first error. */
+    n = 0;
+    reset_writes = 0;
+    last_reset_ms = 0;
+    fail_at = calls + 3; // light(off), RESX low, RESX high
+    assert(st7789_driver.open(&d, query, bus, &cfg, 600) == XIAOTAI_FAIL);
+    fail_at = 0;
+    assert(reset_writes == 3 && reset_level == 1 && last_reset_ms > 0 && last_reset_ms <= 10);
+    n = 0;
+    assert(!st7789_close(&d, 600) && !d.bus);
+
+    cfg = saved;
+    n = 0;
+}
+
 int main(void)
 {
     reopen_white();
@@ -339,6 +503,7 @@ int main(void)
     windows();
     faults();
     first_frame_faults();
+    rollback_and_budget_guards();
     n = 0;
     cfg.pwm = NULL;
     cfg.hz = cfg.brightness_ppm = 0;
