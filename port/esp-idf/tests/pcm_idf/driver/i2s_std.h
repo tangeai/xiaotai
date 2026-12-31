@@ -16,7 +16,8 @@ typedef struct {
     struct { int mclk, bclk, ws, dout, din; } gpio_cfg;
 } i2s_std_config_t;
 
-enum { I2S_DATA_BIT_WIDTH_16BIT = 16, I2S_SLOT_BIT_WIDTH_16BIT = 16, I2S_SLOT_MODE_STEREO = 2 };
+enum { I2S_DATA_BIT_WIDTH_16BIT = 16, I2S_DATA_BIT_WIDTH_32BIT = 32,
+       I2S_SLOT_BIT_WIDTH_16BIT = 16, I2S_SLOT_MODE_STEREO = 2 };
 enum { I2S_GPIO_UNUSED = -1, I2S_ROLE_MASTER, I2S_ROLE_SLAVE, I2S_SLOT_BIT_WIDTH_32BIT = 32 };
 #define I2S_CHANNEL_DEFAULT_CONFIG(port, mode) { .id = (port), .role = (mode) }
 #define I2S_STD_CLK_DEFAULT_CONFIG(rate) { .rate_hz = (rate) }

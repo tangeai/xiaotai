@@ -1178,6 +1178,41 @@ class BoardContractTest(unittest.TestCase):
         self.board["capabilities"].append("display")
         self.assertFalse(validator.is_valid(self.board))
 
+    def test_es8389_default_address_and_pa_rail(self):
+        from firmware import board_codegen, board_smoke
+        from firmware.platforms import esp_idf, esp_idf_project
+
+        def compile_generated():
+            code = board_codegen.render(self.board, json.dumps)
+            with tempfile.TemporaryDirectory() as tmp:
+                source = Path(tmp) / "xiaotai_board_gen.c"
+                source.write_bytes(code)
+                board_smoke.compile_board(Path(__file__).resolve().parents[2], source, Path(tmp))
+            self.assertIn(b"xiaotai_board_hook_init(s_i2c)", code)
+            return code.decode("ascii")
+
+        self.board["target"] = "esp32s31"
+        devices = self.wiring["devices"]
+        devices["audio"] = dict(driver="es8389", amp_pin=10, mic_gain_db=24)
+        self.wiring["hooks"] = ["init", "amp_power"]
+        for role in ("speaker", "microphone"):
+            self.board["peripherals"][role]["part"] = "ES8389"
+        esp_idf.validate_contract(self.board)
+        devices["display"]["address"] = 16
+        with self.assertRaisesRegex(esp_idf.WiringError, "default codec address"):
+            esp_idf.validate_contract(self.board)
+        devices["display"]["address"] = 60
+        code = compile_generated()
+        self.assertIn('#include "xiaotai/drivers/audio_es8389.h"', code)
+        self.assertIn("xiaotai_audio_es8389_create", code)
+        self.assertIn(".address = 16", code)
+        self.assertIn(".amp = xiaotai_board_hook_amp_power", code)
+        esp_idf_project.prune_wiring(self.wiring, {"audio"})
+        self.assertEqual(self.wiring["hooks"], ["init"])
+        code = compile_generated()
+        self.assertNotIn("amp_power", code)
+        self.assertNotIn("es8389", code)
+
     def test_es8389_shared_i2s_and_amp_power_schema(self):
         validator = self.validator("board")
         devices = self.wiring["devices"]

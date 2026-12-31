@@ -502,7 +502,9 @@ def render(board, quote):
             spec.update(buses["i2s"], bus="s_i2c", rate_hz=parts["speaker"]["sample_rate_hz"], group=1)
             # The portable codecs use a synchronous 256fs external clock.
             spec.setdefault("mclk_multiple", 256)
-            spec.setdefault("address", 0x36 if name == "audio_aw88298" else 0x18)
+            spec.setdefault("address", {"audio_aw88298": 0x36, "audio_es8389": 0x10}.get(name, 0x18))
+            if "amp_power" in hooks:
+                spec.update(amp="xiaotai_board_hook_amp_power", amp_ctx="s_i2c")
             if "adc" in devices:
                 adc = devices["adc"]
                 spec.update(

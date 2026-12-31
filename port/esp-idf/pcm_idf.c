@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "pcm_device.h"
+#include <string.h>
 #include "streams_idf.h"
 #include "xiaotai/port/os.h"
 #include "esp_attr.h"
@@ -31,7 +32,7 @@ const xiaotai_chip_cap_t *pcm_query(void)
 {
     static const xiaotai_chip_cap_t cap = {
         sizeof(cap), XIAOTAI_CHIP_PCM, XIAOTAI_PCM_API_VERSION_MAJOR, XIAOTAI_PCM_API_VERSION_MINOR,
-        XIAOTAI_PCM_API_VERSION_PATCH, PCM_MODES
+        XIAOTAI_PCM_API_VERSION_PATCH, PCM_MODES | XIAOTAI_PCM_STEREO_64FS
 #if SOC_I2S_SUPPORTS_TDM
         | XIAOTAI_PCM_TDM4
 #endif
@@ -151,9 +152,15 @@ static int init_rx(const xiaotai_pcm_duplex_config_t *c, i2s_std_config_t std)
 int pcm_hw_validate(const xiaotai_pcm_duplex_config_t *c)
 {
     if (c->controller >= I2S_LL_GET(INST_NUM)) return XIAOTAI_ERR_NOT_FOUND;
-    if (c->dma_descriptors < 2 || c->dma_frames > 4092 / (2 * c->rx_slots))
+    const unsigned frame = c->endpoint == XIAOTAI_PCM_ENDPOINT_STEREO_64FS ? 8 : 2 * c->rx_slots;
+    if (c->dma_descriptors < 2 || c->dma_frames > 4092 / frame)
         return XIAOTAI_ERR_NOT_SUPPORTED;
     return 0;
+}
+
+static uint32_t ws_width(const xiaotai_pcm_duplex_config_t *c)
+{
+    return c->rx_slots == 4 || c->endpoint == XIAOTAI_PCM_ENDPOINT_STEREO_64FS ? 32 : 16;
 }
 
 int pcm_hw_open(const xiaotai_pcm_duplex_config_t *c)
@@ -170,15 +177,17 @@ int pcm_hw_open(const xiaotai_pcm_duplex_config_t *c)
     if (err == ESP_ERR_INVALID_ARG) return XIAOTAI_ERR_NOT_FOUND;
     if (err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_STATE) return XIAOTAI_ERR_BUSY;
     if (err) return mapped(err);
+    const bool wide = c->endpoint == XIAOTAI_PCM_ENDPOINT_STEREO_64FS;
     i2s_std_config_t std = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(c->rate_hz),
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
+            (wide ? I2S_DATA_BIT_WIDTH_32BIT : I2S_DATA_BIT_WIDTH_16BIT), I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {.mclk = c->mclk_pin, .bclk = c->bclk_pin, .ws = c->ws_pin,
                      .dout = c->dout_pin, .din = I2S_GPIO_UNUSED},
     };
     std.clk_cfg.mclk_multiple = (i2s_mclk_multiple_t)c->mclk_multiple;
-    std.slot_cfg.slot_bit_width = c->rx_slots == 4 ? I2S_SLOT_BIT_WIDTH_32BIT : I2S_SLOT_BIT_WIDTH_16BIT;
-    std.slot_cfg.ws_width = c->rx_slots * 8;
+    std.slot_cfg.slot_bit_width = ws_width(c) == 32 ? I2S_SLOT_BIT_WIDTH_32BIT : I2S_SLOT_BIT_WIDTH_16BIT;
+    std.slot_cfg.ws_width = ws_width(c);
     err = i2s_channel_init_std_mode(tx.handle, &std);
     if (!err) err = init_rx(c, std);
     const i2s_event_callbacks_t r = {.on_recv_q_ovf = overflow}, t = {.on_send_q_ovf = overflow};
@@ -189,15 +198,16 @@ int pcm_hw_open(const xiaotai_pcm_duplex_config_t *c)
 
 int pcm_hw_capture(bool first)
 {
-    if (first) {
+    if (first || pcm_config->endpoint == XIAOTAI_PCM_ENDPOINT_STEREO_64FS) {
         i2s_chan_info_t t = {0}, r = {0};
         int err = i2s_channel_get_info(tx.handle, &t);
         if (!err) err = i2s_channel_get_info(rx.handle, &r);
         if (err) return mapped(err);
-        const uint32_t bclk = pcm_config->rate_hz * 16 * pcm_config->rx_slots;
+        const uint32_t bclk = pcm_config->rate_hz * 2 * ws_width(pcm_config);
         if (!t.is_enabled || r.is_enabled || t.bclk_hz != bclk || r.bclk_hz != bclk ||
             t.mclk_hz != pcm_config->rate_hz * pcm_config->mclk_multiple)
             return XIAOTAI_ERR_INVALID_RESPONSE;
+        if (!first) return enable(&rx);
         err = pcm_device_clock();
         if (err) return err;
         if (pcm_config->settle_ms) xiaotai_delay_ms(pcm_config->settle_ms);
@@ -207,12 +217,40 @@ int pcm_hw_capture(bool first)
 
 int pcm_hw_read(void *dst, size_t size, size_t *done)
 {
-    return mapped(i2s_channel_read(pcm_config ? rx.handle : basic_rx.handle, dst, size, done, 0));
+    int err = mapped(i2s_channel_read(pcm_config ? rx.handle : basic_rx.handle, dst, size, done, 0));
+    if (err && err != XIAOTAI_ERR_TIMEOUT) return err;
+    if (pcm_config && pcm_config->endpoint == XIAOTAI_PCM_ENDPOINT_STEREO_64FS) {
+        if (*done > size || *done % 8) return XIAOTAI_ERR_INVALID_RESPONSE;
+        /* Compact little-endian DMA slots in place, including unused channels. */
+        uint8_t *bytes = dst;
+        for (size_t i = 0; i < *done; i += 4) memcpy(bytes + i / 2, bytes + i + 2, 2);
+        *done /= 2;
+    }
+    return err;
 }
 
 int pcm_hw_write(const void *src, size_t size, size_t *done)
 {
-    return mapped(i2s_channel_write(pcm_config ? tx.handle : basic_tx.handle, src, size, done, 0));
+    if (!pcm_config || pcm_config->endpoint != XIAOTAI_PCM_ENDPOINT_STEREO_64FS)
+        return mapped(i2s_channel_write(pcm_config ? tx.handle : basic_tx.handle, src, size, done, 0));
+    const uint8_t *bytes = src;
+    uint32_t slots[64];
+    *done = 0;
+    while (*done < size) {
+        size_t count = (size - *done) / 2;
+        if (count > 64) count = 64;
+        for (size_t i = 0; i < count; ++i) {
+            uint16_t sample;
+            memcpy(&sample, bytes + *done + 2 * i, sizeof(sample));
+            slots[i] = (uint32_t)sample << 16;
+        }
+        size_t sent = 0;
+        int err = mapped(i2s_channel_write(tx.handle, slots, count * 4, &sent, 0));
+        if (sent > count * 4 || sent % 8) return XIAOTAI_ERR_INVALID_RESPONSE;
+        *done += sent / 2;
+        if (err || sent < count * 4) return err;
+    }
+    return 0;
 }
 
 static int retire(channel_t *p)

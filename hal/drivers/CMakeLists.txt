@@ -12,6 +12,7 @@ if(ESP_PLATFORM)
              "${dir}/ch422g/ch422g.c"
              "${dir}/es7210/es7210.c"
              "${dir}/wm8960/wm8960.c"
+             "${dir}/es8389/es8389.c"
              "${dir}/pca9557/pca9557.c" "${dir}/es8311/es8311.c" "${dir}/st7789/st7789.c"
              "${dir}/st7701/st7701.c" "${dir}/../adapters/display_st7701.c"
              "${dir}/ft6336/ft6336.c"
@@ -75,7 +76,7 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_wm8960 SOURCES wm8960/tests/contract.c wm8960/wm8960.c INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_gt911 SOURCES gt911/tests/contract.c gt911/gt911.c LINK xiaotai_port)
     xiaotai_host_test(hal_gc0308 SOURCES gc0308/tests/contract.c gc0308/gc0308.c LINK xiaotai_port)
-    set(audio_sources esp-idf/audio_es8311.c es8311/es8311.c es7210/es7210.c)
+    set(audio_sources esp-idf/audio_es8311.c es8311/es8311.c es7210/es7210.c es8389/es8389.c)
     xiaotai_host_test(hal_audio_es8311_idf SOURCES tests/audio_es8311_idf_test.c ${audio_sources}
                       INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly LINK pthread)
     xiaotai_host_test(hal_display_spi_lcd_idf SOURCES tests/display_spi_lcd_idf_test.c esp-idf/display_spi_lcd.c

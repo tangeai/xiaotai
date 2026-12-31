@@ -55,6 +55,17 @@
       "sdk_components": ["esp_driver_i2c", "esp_driver_i2s", "espressif__esp_codec_dev"],
       "targets": ["esp32s3"]
     },
+    "es8389": {
+      "role": "audio",
+      "models": ["ES8389"],
+      "buses": ["i2c", "i2s"],
+      "required_pins": ["amp_pin"],
+      "required_parameters": ["mic_gain_db"],
+      "optional_parameters": ["address"],
+      "capabilities": ["audio"],
+      "sdk_components": ["esp_driver_i2c", "esp_driver_i2s"],
+      "targets": ["esp32s31"]
+    },
     "es8311": {
       "role": "audio",
       "models": ["ES8311"],

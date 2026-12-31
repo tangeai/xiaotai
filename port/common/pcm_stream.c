@@ -76,9 +76,12 @@ static int pcm_open(const xiaotai_stream_config_t *c, xiaotai_stream_t **out, ui
 static int validate(const xiaotai_pcm_duplex_config_t *c)
 {
     if (c->struct_size < sizeof(*c)) return XIAOTAI_ERR_INVALID_SIZE;
-    if (!c->rate_hz || !c->mclk_multiple || c->sample_bits != 16 ||
+    const bool wide = c->endpoint == XIAOTAI_PCM_ENDPOINT_STEREO_64FS;
+    const uint32_t bits = pcm_query()->features;
+    if (wide && !(bits & XIAOTAI_PCM_STEREO_64FS)) return XIAOTAI_ERR_NOT_FOUND;
+    if (!c->rate_hz || !c->mclk_multiple || c->sample_bits != 16 || (wide && c->rx_slots != 2) ||
         (c->rx_slots != 2 && c->rx_slots != 4) || c->rx_mask != (1U << c->rx_slots) - 1 ||
-        !c->mic_mask || !c->reference_mask || (c->reference_mask & (c->reference_mask - 1)) ||
+        !c->mic_mask || (!wide && !c->reference_mask) || (c->reference_mask & (c->reference_mask - 1)) ||
         (c->mic_mask & c->reference_mask) || ((c->mic_mask | c->reference_mask) & ~c->rx_mask) ||
         !c->dma_descriptors || !c->dma_frames || c->settle_ms == UINT32_MAX ||
         (c->external && c->rx_slots != 4)) return XIAOTAI_ERR_INVALID_ARG;
@@ -88,11 +91,10 @@ static int validate(const xiaotai_pcm_duplex_config_t *c)
         for (unsigned j = 0; j < i; ++j) if (pins[i] == pins[j]) return XIAOTAI_ERR_INVALID_ARG;
     }
     if (c->rate_hz > UINT32_MAX / c->mclk_multiple ||
-        c->rate_hz > UINT32_MAX / (16 * c->rx_slots) ||
-        c->dma_frames > UINT32_MAX / c->dma_descriptors / (2 * c->rx_slots))
+        c->rate_hz > UINT32_MAX / (wide ? 64 : 16 * c->rx_slots) ||
+        c->dma_frames > UINT32_MAX / c->dma_descriptors / (wide ? 8 : 2 * c->rx_slots))
         return XIAOTAI_ERR_INVALID_SIZE;
-    if (c->endpoint) return XIAOTAI_ERR_NOT_FOUND;
-    const uint32_t bits = pcm_query()->features;
+    if (c->endpoint && !wide) return XIAOTAI_ERR_NOT_FOUND;
     if ((c->rate_hz != 8000 && c->rate_hz != 16000) || c->mclk_multiple != 256 ||
         (c->rx_slots == 4 && !(bits & XIAOTAI_PCM_TDM4)) ||
         (c->external & ~(bits & (PCM_AMP | PCM_ADC)))) return XIAOTAI_ERR_NOT_SUPPORTED;

@@ -27,7 +27,8 @@ def prune_wiring(wiring, disabled):
     if "audio" in disabled:
         devices.pop("audio", None)
         devices.pop("adc", None)
-    for role, hook in (("display", "backlight"), ("camera", "camera_power"), ("audio", "amp")):
+    for role, hook in (("display", "backlight"), ("camera", "camera_power"),
+                       ("audio", "amp"), ("audio", "amp_power")):
         if role in disabled and hook in wiring.get("hooks", []):
             wiring["hooks"].remove(hook)
 

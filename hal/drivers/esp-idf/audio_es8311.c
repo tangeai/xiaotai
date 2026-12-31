@@ -2,6 +2,8 @@
 /* Board-level switches and portable codecs share the serialized control
  * bus. The discovered PCM endpoint owns clocks, DMA and delegated devices. */
 #include "../es8311/es8311.h"
+#include "../es8389/es8389.h"
+#include "xiaotai/drivers/audio_es8389.h"
 #include "../es7210/es7210.h"
 #include "i2c_bus_esp.h"
 #include "audio_pcm.h"
@@ -38,6 +40,8 @@ typedef struct {
     xiaotai_audio_es8311_config_t config;
     route_t output_route, input_route;
     es8311_t dac;
+    es8389_t stereo;
+    bool es8389;
     es7210_t capture;
     const xiaotai_pcm_ops_t *pcm;
     const xiaotai_pcm_duplex_ops_t *duplex;
@@ -107,10 +111,35 @@ static void refresh(audio_pair_t *a)
     atomic_store(&a->managing, false);
 }
 
+static xiaotai_err_t first_error(xiaotai_err_t first, xiaotai_err_t next);
+
+static int stereo_amp(audio_pair_t *a, bool on)
+{
+    if (!a->gpio) return XIAOTAI_ERR_INVALID_STATE;
+    const xiaotai_audio_es8311_config_t *c = &a->config;
+    int err = a->stereo.bus ? es8389_dac_mute(&a->stereo, true) : 0;
+    if (!a->amp_pin) {
+        int rc = a->gpio->open(c->amp_pin, XIAOTAI_GPIO_OUTPUT, 0, UINT32_MAX, &a->amp_pin);
+        if (rc) {
+            if (c->amp) (void)c->amp(c->amp_ctx, false);
+            return first_error(err, rc);
+        }
+    }
+    err = first_error(err, a->gpio->write(a->amp_pin, 0, UINT32_MAX));
+    if (!err && on && c->amp) err = c->amp(c->amp_ctx, true);
+    if (!err && on) err = a->gpio->write(a->amp_pin, 1, UINT32_MAX);
+    if (!err && on && !a->muted) err = es8389_dac_mute(&a->stereo, false);
+    if (err && on) (void)a->gpio->write(a->amp_pin, 0, UINT32_MAX);
+    if ((!on || err) && c->amp) err = first_error(err, c->amp(c->amp_ctx, false));
+    return err;
+}
+
 static xiaotai_err_t set_amp(audio_pair_t *a, bool on)
 {
     xiaotai_err_t err = XIAOTAI_OK;
-    if (a->aw88298) {
+    if (a->es8389) {
+        err = stereo_amp(a, on);
+    } else if (a->aw88298) {
         if (a->phase == PAIR_RUNNING) err = a->duplex->set_amp(a->playback, on, a->muted);
     } else if (a->config.amp_pin >= 0) {
         const uint32_t level = on != a->config.amp_active_low;
@@ -148,6 +177,7 @@ static uint32_t mic_slots(const audio_pair_t *a)
 
 static uint32_t reference_slot(const audio_pair_t *a)
 {
+    if (a->es8389) return 0;
     return uses_adc_list(&a->config) ? 1U << a->config.reference_slot : 2U;
 }
 
@@ -257,6 +287,10 @@ static int start_output(audio_pair_t *a)
 {
     const xiaotai_audio_es8311_config_t *c = &a->config;
     if (a->aw88298) return delegate(a, &a->output_route, XIAOTAI_PCM_EXTERNAL_AMP, a->amp_gain_db);
+    if (a->es8389) {
+        const es8389_config_t cfg = {c->address, c->rate_hz, c->rate_hz * 64, c->mic_gain_db};
+        return es8389_driver.open(&a->stereo, query, (xiaotai_i2c_t *)&a->output_route, &cfg);
+    }
     const es8311_config_t dac = {
         .address = c->address ? c->address : 0x18, .rate_hz = c->rate_hz,
         .external_mclk_hz = c->rate_hz * c->mclk_multiple, .bits = 16, .format = ES8311_PHILIPS,
@@ -333,7 +367,8 @@ static xiaotai_err_t teardown(audio_pair_t *a)
     int err = close_capture(a, 0);
     if (!err) err = cancel_pending(a);
     if (!err) err = es7210_close(&a->capture, UINT32_MAX);
-    if (!err && !a->aw88298) err = es8311_close(&a->dac, UINT32_MAX);
+    if (!err && a->es8389) err = es8389_close(&a->stereo);
+    else if (!err && !a->aw88298) err = es8311_close(&a->dac, UINT32_MAX);
     if (!err && a->playback) err = a->pcm->close(a->playback, READ_TIMEOUT_MS);
     if (err) return err;
     a->playback = NULL;
@@ -367,6 +402,7 @@ static xiaotai_err_t start(audio_pair_t *a)
     if (amp_err != XIAOTAI_OK) return amp_err;
     const bool tdm = has_adc(c);
     const xiaotai_pcm_duplex_config_t config = {
+        .endpoint = a->es8389 ? XIAOTAI_PCM_ENDPOINT_STEREO_64FS : 0,
         .struct_size = sizeof(config), .controller = c->i2s_port, .mclk_pin = c->mclk_pin,
         .bclk_pin = c->bclk_pin, .ws_pin = c->ws_pin, .din_pin = c->din_pin, .dout_pin = c->dout_pin,
         .rate_hz = c->rate_hz, .mclk_multiple = c->mclk_multiple, .sample_bits = 16,
@@ -510,6 +546,7 @@ static xiaotai_err_t input_close(void *self)
 
 static xiaotai_err_t input_set_gain_locked(audio_pair_t *a, int8_t gain_db)
 {
+    if (a->es8389) return gain_db == 24 ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_ARG;
     if (gain_db < 0 || gain_db > GAIN_MAX_DB) return XIAOTAI_ERR_INVALID_ARG;
     if (a->phase == PAIR_RUNNING) {
         int err;
@@ -590,6 +627,7 @@ static xiaotai_err_t output_set_volume_locked(audio_pair_t *a, uint8_t percent)
 {
     if (percent > 100) return XIAOTAI_ERR_INVALID_ARG;
     if (a->phase != PAIR_RUNNING) return XIAOTAI_ERR_INVALID_STATE;
+    if (a->es8389) return es8389_volume(&a->stereo, percent ? (int)percent - 100 : -191);
     if (a->aw88298)
         return a->duplex->base.set_volume(a->playback, percent);
     /* Preserve 0.5 dB steps and 5 V PA / 3.3 V DAC compensation (+3.6 dB). */
@@ -606,6 +644,12 @@ static xiaotai_err_t output_set_volume(void *self, uint8_t percent)
 static xiaotai_err_t output_set_muted_locked(audio_pair_t *a, bool muted)
 {
     if (a->phase != PAIR_RUNNING) return XIAOTAI_ERR_INVALID_STATE;
+    if (a->es8389) {
+        int err = es8389_dac_mute(&a->stereo, muted || !a->amp_known || !a->amp_on);
+        if (!err) a->muted = muted;
+        else (void)set_amp(a, false);
+        return err;
+    }
     if (a->aw88298) {
         if (!a->output_open) return XIAOTAI_ERR_INVALID_STATE;
         int err = a->duplex->set_amp(a->playback, a->amp_on, muted);
@@ -677,10 +721,12 @@ xiaotai_err_t xiaotai_audio_bind_pcm(const xiaotai_audio_input_t *input, audio_p
     const xiaotai_chip_cap_t *cap = binding.query(XIAOTAI_CHIP_PCM);
     uint32_t bits = XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK | XIAOTAI_PCM_DUPLEX;
     if (has_adc(&a->config)) bits |= XIAOTAI_PCM_TDM4;
+    if (a->es8389) bits |= XIAOTAI_PCM_STEREO_64FS;
     if (a->aw88298) bits |= XIAOTAI_PCM_EXTERNAL_AMP | XIAOTAI_PCM_VOLUME;
     if (a->config.rate_hz != 16000) bits |= XIAOTAI_PCM_EXTERNAL_ADC;
     if (!cap || cap->struct_size < sizeof(*cap) || cap->id != XIAOTAI_CHIP_PCM ||
-        cap->major != XIAOTAI_PCM_API_VERSION_MAJOR || cap->minor < 2 || (cap->features & bits) != bits ||
+        cap->major != XIAOTAI_PCM_API_VERSION_MAJOR || cap->minor < (a->es8389 ? 3 : 2) ||
+        (cap->features & bits) != bits ||
         cap->limit < ((cap->features & XIAOTAI_PCM_TDM4) ? 8U : 4U) || !cap->ops || cap->ops_size < sizeof(xiaotai_pcm_duplex_ops_t))
         return XIAOTAI_ERR_NOT_SUPPORTED;
     const uint32_t external = cap->features & (XIAOTAI_PCM_EXTERNAL_ADC | XIAOTAI_PCM_EXTERNAL_AMP);
@@ -709,7 +755,7 @@ xiaotai_err_t xiaotai_audio_bind_pcm(const xiaotai_audio_input_t *input, audio_p
     return XIAOTAI_OK;
 }
 
-static xiaotai_err_t create_pair(const xiaotai_audio_es8311_config_t *config, bool aw88298, uint8_t amp_gain_db,
+static xiaotai_err_t create_pair(const xiaotai_audio_es8311_config_t *config, bool aw88298, bool es8389, uint8_t amp_gain_db,
                                  const xiaotai_audio_input_t **input, const xiaotai_audio_output_t **output)
 {
     if (!config || !config->bus || !input || !output || !config->rate_hz || !config->group ||
@@ -719,7 +765,7 @@ static xiaotai_err_t create_pair(const xiaotai_audio_es8311_config_t *config, bo
     const uint32_t hz = config->i2c_hz ? config->i2c_hz : xiaotai_i2c_bus_hz(config->bus);
     if (!hz || hz > 400000 || (!aw88298 && config->rate_hz != 16000) ||
         (config->rate_hz == 16000 && config->mclk_multiple && config->mclk_multiple != 256) ||
-        (!aw88298 && config->address && config->address != 0x18 && config->address != 0x19) ||
+        (!aw88298 && !es8389 && config->address && config->address != 0x18 && config->address != 0x19) ||
         (config->adc_address && (config->adc_address < 0x40 || config->adc_address > 0x43)))
         return XIAOTAI_ERR_INVALID_ARG;
     if (config->adc_address_count > 0u) {
@@ -753,6 +799,7 @@ static xiaotai_err_t create_pair(const xiaotai_audio_es8311_config_t *config, bo
     a->config = *config;
     a->config.i2c_hz = hz;
     a->aw88298 = aw88298;
+    a->es8389 = es8389;
     a->amp_gain_db = amp_gain_db;
     if (!a->config.mclk_multiple) a->config.mclk_multiple = 256;
     if (!a->config.dma_descriptors) a->config.dma_descriptors = 6;
@@ -789,6 +836,11 @@ static xiaotai_err_t create_pair(const xiaotai_audio_es8311_config_t *config, bo
         a->input.desc.roles[config->mic_slot] = XIAOTAI_CHANNEL_MIC;
         a->input.desc.roles[config->reference_slot] = XIAOTAI_CHANNEL_REFERENCE;
     }
+    if (es8389) {
+        a->input.desc.roles[1] = XIAOTAI_CHANNEL_UNUSED;
+        a->input.info.gain_min_db = a->input.info.gain_max_db = 24;
+        a->input.info.gain_step_db = 0;
+    }
     *input = &a->input;
     *output = &a->output;
     return XIAOTAI_OK;
@@ -798,7 +850,31 @@ xiaotai_err_t xiaotai_audio_es8311_create(const xiaotai_audio_es8311_config_t *c
                                           const xiaotai_audio_input_t **input,
                                           const xiaotai_audio_output_t **output)
 {
-    return create_pair(config, false, 0, input, output);
+    return create_pair(config, false, false, 0, input, output);
+}
+
+xiaotai_err_t xiaotai_audio_es8389_create(const xiaotai_audio_es8389_config_t *c,
+                                          const xiaotai_audio_input_t **input,
+                                          const xiaotai_audio_output_t **output)
+{
+    if (!c || c->i2s_port < 0 || c->amp_pin < 0 || c->amp_active_low || c->mic_gain_db != 24 ||
+        (c->address && c->address != 0x10)) return XIAOTAI_ERR_INVALID_ARG;
+    const int pins[] = {c->mclk_pin, c->bclk_pin, c->ws_pin, c->din_pin, c->dout_pin};
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); ++i) {
+        if (pins[i] < 0) return XIAOTAI_ERR_INVALID_ARG;
+        for (size_t j = 0; j < i; ++j)
+            if (pins[j] == pins[i]) return XIAOTAI_ERR_INVALID_ARG;
+    }
+    const xiaotai_audio_es8311_config_t pair = {
+        .bus = c->bus, .address = 0x10, .i2c_hz = c->i2c_hz, .i2s_port = c->i2s_port,
+        .mclk_pin = c->mclk_pin, .bclk_pin = c->bclk_pin, .ws_pin = c->ws_pin,
+        .din_pin = c->din_pin, .dout_pin = c->dout_pin, .rate_hz = c->rate_hz,
+        .mclk_multiple = c->mclk_multiple, .dma_descriptors = c->dma_descriptors,
+        .dma_frames = c->dma_frames, .amp_pin = c->amp_pin, .amp_active_low = c->amp_active_low,
+        .amp = c->amp, .amp_ctx = c->amp_ctx, .amp_enable_ms = c->amp_enable_ms,
+        .mic_gain_db = c->mic_gain_db, .group = c->group,
+    };
+    return create_pair(&pair, false, true, 0, input, output);
 }
 
 xiaotai_err_t xiaotai_audio_aw88298_create(const xiaotai_audio_aw88298_config_t *c,
@@ -815,7 +891,7 @@ xiaotai_err_t xiaotai_audio_aw88298_create(const xiaotai_audio_aw88298_config_t 
         .mic_slot = c->mic_slot, .reference_slot = c->reference_slot,
     };
     memcpy(pair.adc_addresses, c->adc_addresses, sizeof(pair.adc_addresses));
-    return create_pair(&pair, true, c->amp_gain_db, input, output);
+    return create_pair(&pair, true, false, c->amp_gain_db, input, output);
 }
 
 static void report_pair(const xiaotai_audio_input_t *input, xiaotai_hal_write_fn_t write, void *ctx)
@@ -834,13 +910,18 @@ static void report_pair(const xiaotai_audio_input_t *input, xiaotai_hal_write_fn
         snprintf(adc, sizeof(adc), " + es7210 (probe)");
     snprintf(line, sizeof(line), "audio %s at 0x%02x%s, i2s%d %u Hz x%u: %s (opens %u, last 0x%x), "
              "capture overruns %u errors %u, playback underruns %u errors %u",
-             a->aw88298 ? "aw88298" : "es8311",
+             a->aw88298 ? "aw88298" : a->es8389 ? "es8389" : "es8311",
              (unsigned)(a->config.address ? a->config.address : 0x18), adc,
              a->config.i2s_port, (unsigned)a->config.rate_hz, (unsigned)capture_slots(a),
              phase == PAIR_RUNNING ? "running" : phase == PAIR_CLEANUP ? "cleanup pending" : "stopped", (unsigned)a->opens,
              (unsigned)a->last_error, (unsigned)a->rx_overruns, (unsigned)a->rx_errors,
              (unsigned)a->tx_underruns, (unsigned)a->tx_errors);
     write(ctx, line);
+}
+
+void xiaotai_audio_es8389_report(const xiaotai_audio_input_t *input, xiaotai_hal_write_fn_t write, void *ctx)
+{
+    report_pair(input, write, ctx);
 }
 
 void xiaotai_audio_es8311_report(const xiaotai_audio_input_t *input, xiaotai_hal_write_fn_t write, void *ctx)
