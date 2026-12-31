@@ -55,6 +55,7 @@ target_link_libraries(port_beken_kv_ef PRIVATE Threads::Threads)
 xiaotai_host_test(port_beken_runtime
     SOURCES
         beken_runtime_test.c
+        ../kv_ef.c
         ../mem.c
         ../sys.c
         ../log.c
@@ -68,6 +69,13 @@ xiaotai_host_test(port_beken_runtime
     INCLUDE mock_armino .. ../include ../../common)
 target_compile_definitions(port_beken_runtime PRIVATE XIAOTAI_BEKEN_HOST_TEST=1)
 target_link_libraries(port_beken_runtime PRIVATE Threads::Threads)
+target_link_options(port_beken_runtime PRIVATE "LINKER:--wrap=xiaotai_delay_ms" "LINKER:--wrap=xiaotai_time_us")
+if(TEST port_beken_runtime)
+    foreach(case cold failed drain blocked reentrant)
+        add_test(NAME port_beken_restart_${case} COMMAND port_beken_runtime ${case})
+        set_tests_properties(port_beken_restart_${case} PROPERTIES LABELS beken TIMEOUT 10)
+    endforeach()
+endif()
 
 xiaotai_host_test(port_beken_os
     SOURCES

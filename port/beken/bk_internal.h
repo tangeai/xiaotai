@@ -16,6 +16,10 @@
 #define XIAOTAI_BK_SPINLOCK_ATTR __attribute__((section(".sram_spinlock_section"), aligned(4)))
 #endif
 
+/* Terminal, called only before reboot. Reject new KV writes and give the
+ * worker at most timeout_ms to close an already admitted transaction. */
+void xiaotai_bk_kv_quiesce(uint32_t timeout_ms);
+
 static inline xiaotai_err_t bk_err_to_xiaotai(bk_err_t err)
 {
     switch (err) {

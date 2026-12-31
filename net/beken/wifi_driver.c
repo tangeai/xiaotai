@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "net_platform.h"
+#include "internal.h"
 #include "wifi_policy.h"
 #include "xiaotai/net_config.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/port/os.h"
 #ifdef NET_WIFI_TEST
 #include "beken_sdk.h"
@@ -19,8 +21,16 @@
 #include <stdio.h>
 #include <string.h>
 
-/* SDK callbacks and worker calls share only the portable token translator.
- * No SDK operation runs in a critical section. */
+/* 398cab28: wdrv_tx_msg's -3 (2 s without confirmation) is mapped to
+ * BK_ERR_TIMEOUT by wifi_send_com_api_cmd. A disconnected STA replies BK_OK.
+ * Keep the link's periodic signal deadline alive: emitting LOST would cancel
+ * the only periodic probe, and STA stop/start can hide IPC failures. */
+enum { IPC_BACKOFF_AT = 3, IPC_RESTART_AT = 6 };
+#define IPC_PROBE_US      INT64_C(60000000)
+#define IPC_MIN_STALL_US  INT64_C(180000000)
+#define IPC_BOOT_GUARD_US INT64_C(600000000)
+
+/* No SDK operation runs in a critical section. */
 static struct {
     xiaotai_critical_t lock;
     net_wifi_flow_t flow;
@@ -28,7 +38,59 @@ static struct {
     bool ap, checking, strict;
     char ssid[XIAOTAI_NET_SSID_MAX + 1];
     int64_t scan_started;
+    int64_t restart_after, first_timeout, probe_after;
+    unsigned timeouts, recoveries;
+    bool restart_requested;
 } wifi;
+
+/* Other confirmed commands, including SDK callback queries, also prove
+ * progress. Do not treat the unconditional OK of STA start/stop as a reply. */
+static int ipc_reply(int rc)
+{
+    if (rc != BK_ERR_TIMEOUT) {
+        xiaotai_critical_enter(&wifi.lock);
+        wifi.timeouts = 0;
+        wifi.probe_after = 0;
+        xiaotai_critical_exit(&wifi.lock);
+    }
+    return rc;
+}
+
+/* Worker only. Continue observation through automatic joins if DHCP expires
+ * and cancels signal sampling. Bursts of retries cannot bypass the time floor.
+ * Do not wait on the network queue or initiate a restart from an SDK callback. */
+static int ipc_probe(int rc, const char *operation)
+{
+    if (rc != BK_ERR_TIMEOUT) return ipc_reply(rc);
+    const int64_t now = xiaotai_time_us();
+    const char *action = NULL;
+    xiaotai_critical_enter(&wifi.lock);
+    if (wifi.restart_requested) {
+        xiaotai_critical_exit(&wifi.lock);
+        return rc;
+    }
+    const unsigned count = ++wifi.timeouts;
+    if (count == 1) wifi.first_timeout = now;
+    if (count >= IPC_BACKOFF_AT) wifi.probe_after = now + IPC_PROBE_US;
+    if (count == IPC_BACKOFF_AT) {
+        ++wifi.recoveries;
+        action = "backoff";
+    } else if (count >= IPC_RESTART_AT && now >= wifi.restart_after &&
+               now - wifi.first_timeout >= IPC_MIN_STALL_US) {
+        wifi.restart_requested = true;
+        action = "restart";
+    } else if (count == IPC_RESTART_AT) {
+        action = "cooldown";
+    }
+    const bool restart = wifi.restart_requested;
+    const unsigned recoveries = wifi.recoveries;
+    xiaotai_critical_exit(&wifi.lock);
+    if (action)
+        XIAOTAI_LOGW("net", "wifi ipc op=%s action=%s timeouts=%u rc=%d recoveries=%u",
+                     operation, action, count, rc, recoveries);
+    if (restart) net_restart_required();
+    return rc;
+}
 
 static void publish(const xiaotai_net_driver_event_t *e) { wifi.config.emit(wifi.config.emit_ctx, e); }
 
@@ -95,7 +157,7 @@ static void fallback_dns(void)
 static void discard_scan(void)
 {
     wifi_scan_result_t list = {0};
-    (void)bk_wifi_scan_get_result(&list);
+    (void)ipc_reply(bk_wifi_scan_get_result(&list));
     if (list.aps)
         bk_wifi_scan_free_result(&list);
 }
@@ -169,7 +231,8 @@ static int on_event(void *ctx, event_module_t module, int id, void *data)
         if (id == EVENT_WIFI_STA_CONNECTED && data && !leaving) {
             const wifi_event_sta_connected_t *ap = data;
             wifi_link_status_t link = {0};
-            bool valid = !strict || (bk_wifi_sta_get_link_status(&link) == BK_OK && secure_mode(link.security));
+            bool valid = !strict || (ipc_reply(bk_wifi_sta_get_link_status(&link)) == BK_OK &&
+                                     secure_mode(link.security));
             xiaotai_critical_enter(&wifi.lock);
             if (token == wifi.flow.join && !wifi.flow.leaving) {
                 if (!valid || (strict && strncmp(link.ssid, wifi.ssid, sizeof wifi.ssid)))
@@ -188,7 +251,7 @@ static int on_event(void *ctx, event_module_t module, int id, void *data)
             if (!leaving) {
                 wifi_linkstate_reason_t current = {0};
                 if (!lost || reason == WIFI_REASON_DISCONNECT_BY_APP) return BK_OK;
-                if (bk_wifi_sta_get_linkstate_with_reason(&current) != BK_OK) {
+                if (ipc_reply(bk_wifi_sta_get_linkstate_with_reason(&current)) != BK_OK) {
                     if (!associated || (lost->local_generated && reason == WIFI_REASON_DEAUTH_LEAVING)) return BK_OK;
                 } else if (current.state != WIFI_LINKSTATE_STA_DISCONNECTED &&
                            current.state != WIFI_LINKSTATE_STA_CONNECT_FAILED) return BK_OK;
@@ -216,13 +279,17 @@ static xiaotai_err_t start(void *self, const xiaotai_network_t *part, const xiao
                  {EVENT_MOD_WIFI, EVENT_WIFI_SCAN_DONE},
                  {EVENT_MOD_NETIF, EVENT_NETIF_GOT_IP4}};
     xiaotai_critical_init(&wifi.lock);
+    wifi.timeouts = wifi.recoveries = 0;
+    wifi.first_timeout = wifi.probe_after = 0;
+    wifi.restart_requested = false;
+    wifi.restart_after = xiaotai_time_us() + IPC_BOOT_GUARD_US;
     wifi.config = *config;
     unsigned i = 0;
     for (; i < sizeof hooks / sizeof hooks[0]; ++i) {
         if (bk_event_register_cb(hooks[i].module, hooks[i].id, on_event, NULL) != BK_OK)
             goto fail;
     }
-    if (bk_wifi_sta_pm_disable() == BK_OK)
+    if (ipc_reply(bk_wifi_sta_pm_disable()) == BK_OK)
         return XIAOTAI_OK;
 fail:
     while (i) {
@@ -244,7 +311,13 @@ static xiaotai_err_t reserve_scan(uint32_t token)
     if (canceling) {
         if (linked && xiaotai_time_us() - started < (int64_t)XIAOTAI_NET_SCAN_TIMEOUT_MS * 1000)
             return XIAOTAI_ERR_BUSY;
-        if (!linked && bk_wifi_scan_stop() != BK_OK) return XIAOTAI_FAIL;
+        if (!linked) {
+            const int stopped = bk_wifi_scan_stop();
+            /* Token zero reserves a strict join. A failed stop leaves the
+             * cancellation pending and can be the only IPC on every retry. */
+            if ((token ? ipc_reply(stopped) : ipc_probe(stopped, "join_scan_stop")) != BK_OK)
+                return XIAOTAI_FAIL;
+        }
         int rc = bk_event_register_cb(EVENT_MOD_WIFI, EVENT_WIFI_SCAN_DONE, on_event, NULL);
         if (rc != BK_OK && rc != BK_ERR_EVENT_CB_EXIST) return XIAOTAI_FAIL;
     }
@@ -270,7 +343,7 @@ static xiaotai_err_t select_secure_ap(wifi_sta_config_t *sta, xiaotai_net_loss_t
     memcpy(query.ssid, sta->ssid, sizeof query.ssid);
     xiaotai_err_t err = reserve_scan(0);
     if (err != XIAOTAI_OK) return err;
-    int rc = bk_wifi_scan_start(&query);
+    int rc = ipc_probe(bk_wifi_scan_start(&query), "join_scan");
     const int64_t deadline = xiaotai_time_us() + 4000000;
     for (;;) {
         const bool expired = xiaotai_time_us() >= deadline;
@@ -287,7 +360,7 @@ static xiaotai_err_t select_secure_ap(wifi_sta_config_t *sta, xiaotai_net_loss_t
         xiaotai_delay_ms(10);
     }
     wifi_scan_result_t list = {0};
-    rc = bk_wifi_scan_get_result(&list);
+    rc = ipc_probe(bk_wifi_scan_get_result(&list), "join_scan_result");
     *loss = XIAOTAI_NET_LOSS_NOT_FOUND;
     /* Some builds ignore the BSSID hint. Reject ambiguous same-name
      * networks when any candidate would permit a downgrade. */
@@ -333,7 +406,7 @@ static xiaotai_err_t join(void *self, uint32_t token, const xiaotai_net_credenti
     sta.is_not_support_auto_fci = strict || !wifi.config.driver_storage;
     sta.auto_reconnect_count = 1;
     sta.disable_auto_reconnect_after_disconnect = true;
-    int rc = bk_wifi_sta_set_config(&sta);
+    int rc = ipc_probe(bk_wifi_sta_set_config(&sta), "sta_config");
     if (rc == BK_OK) {
         xiaotai_critical_enter(&wifi.lock);
         wifi.flow.join = token;
@@ -387,7 +460,7 @@ static xiaotai_err_t scan(void *self, uint32_t token)
         return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_err_t err = reserve_scan(token);
     if (err != XIAOTAI_OK) return err;
-    if (bk_wifi_scan_start(NULL) == BK_OK)
+    if (ipc_reply(bk_wifi_scan_start(NULL)) == BK_OK)
         return XIAOTAI_OK;
     xiaotai_critical_enter(&wifi.lock);
     wifi.flow.scan = 0;
@@ -454,7 +527,7 @@ static xiaotai_err_t scan_read(void *self, xiaotai_net_scan_record_t *records, s
     if (!ready)
         return XIAOTAI_ERR_INVALID_STATE;
     wifi_scan_result_t list = {0};
-    int rc = bk_wifi_scan_get_result(&list);
+    int rc = ipc_reply(bk_wifi_scan_get_result(&list));
     if (rc == BK_OK && list.aps) {
         for (int i = 0; i < list.ap_num; ++i) {
             const wifi_scan_ap_info_t *ap = &list.aps[i];
@@ -506,26 +579,39 @@ static xiaotai_err_t ap_start(void *self, const xiaotai_net_ap_config_t *config)
     ap.disable_dns_server = 1;
     if (!ap.password[0])
         ap.security = WIFI_SECURITY_NONE;
-    if (bk_netif_set_ip4_config(NETIF_IF_AP, &ip) != BK_OK || bk_wifi_ap_set_config(&ap) != BK_OK)
+    if (bk_netif_set_ip4_config(NETIF_IF_AP, &ip) != BK_OK || ipc_reply(bk_wifi_ap_set_config(&ap)) != BK_OK)
         return XIAOTAI_FAIL;
     wifi.ap = true;
-    if (bk_wifi_ap_start() == BK_OK)
+    if (ipc_reply(bk_wifi_ap_start()) == BK_OK)
         return XIAOTAI_OK;
     (void)ap_stop(self);
     return XIAOTAI_FAIL;
 }
 
-static xiaotai_err_t station_signal(void *self, int8_t *dbm)
+static xiaotai_err_t read_signal(int8_t *dbm, bool monitor)
 {
-    (void)self;
     if (!dbm)
         return XIAOTAI_ERR_INVALID_ARG;
+    const int64_t now = xiaotai_time_us();
+    xiaotai_critical_enter(&wifi.lock);
+    bool skip = wifi.restart_requested || now < wifi.probe_after;
+    xiaotai_critical_exit(&wifi.lock);
+    if (skip) return XIAOTAI_ERR_INVALID_STATE;
     wifi_link_status_t link = {0};
-    if (bk_wifi_sta_get_link_status(&link) != BK_OK ||
+    int rc = bk_wifi_sta_get_link_status(&link);
+    if (monitor) ipc_probe(rc, "link_status_0x314");
+    else ipc_reply(rc);
+    if (rc != BK_OK ||
         (link.state != WIFI_LINKSTATE_STA_CONNECTED && link.state != WIFI_LINKSTATE_STA_GOT_IP))
         return XIAOTAI_ERR_INVALID_STATE;
     *dbm = (int8_t)link.rssi;
     return XIAOTAI_OK;
+}
+
+static xiaotai_err_t station_signal(void *self, int8_t *dbm)
+{
+    (void)self;
+    return read_signal(dbm, true);
 }
 
 static xiaotai_err_t mac(void *self, uint8_t address[6])
@@ -533,16 +619,17 @@ static xiaotai_err_t mac(void *self, uint8_t address[6])
     (void)self;
     if (!address)
         return XIAOTAI_ERR_INVALID_ARG;
-    return bk_wifi_sta_get_mac(address) == BK_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
+    return ipc_reply(bk_wifi_sta_get_mac(address)) == BK_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
 
 static void report(void *self, const xiaotai_reply_t *out)
 {
+    (void)self;
     if (!out || !out->write)
         return;
     int8_t dbm;
     char line[48];
-    if (station_signal(self, &dbm) == XIAOTAI_OK)
+    if (read_signal(&dbm, false) == XIAOTAI_OK)
         snprintf(line, sizeof line, "wifi signal=%d dBm", dbm);
     else
         snprintf(line, sizeof line, "wifi disconnected");
