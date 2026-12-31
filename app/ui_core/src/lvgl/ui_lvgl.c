@@ -734,6 +734,9 @@ static xiaotai_err_t capture_part(ui_display_t *display, const xiaotai_ui_captur
     if ((a->step != 1U && a->step != 2U) || !a->width || !a->height || a->width % a->step || a->height % a->step ||
         (uint32_t)a->x + a->width > width || (uint32_t)a->y + a->height > height) return XIAOTAI_ERR_INVALID_ARG;
     const uint16_t kept_w = (uint16_t)(a->width / a->step), kept_h = (uint16_t)(a->height / a->step);
+    if ((uint64_t)kept_w * kept_h * 2U > UINT32_MAX || kept_h > SIZE_MAX / 2U / kept_w ||
+        (uint64_t)width * CAPTURE_STRIP_ROWS * 2U > UINT32_MAX ||
+        (size_t)CAPTURE_STRIP_ROWS > SIZE_MAX / 2U / width) return XIAOTAI_ERR_INVALID_SIZE;
     const size_t bytes = (size_t)kept_w * kept_h * 2U, strip_bytes = (size_t)width * CAPTURE_STRIP_ROWS * 2U;
     const size_t alignment = LV_DRAW_BUF_ALIGN > sizeof(void *) ? LV_DRAW_BUF_ALIGN : sizeof(void *);
     uint8_t *pixels = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, bytes);

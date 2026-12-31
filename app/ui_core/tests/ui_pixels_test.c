@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
 /* Pure-value display contracts exercised without a board or theme. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "ui_internal.h"
 #if XIAOTAI_UI_LVGL
 #include "lvgl/ui_lvgl_private.h"
 #endif
 
-#ifdef NDEBUG
-#undef NDEBUG
-#endif
 #include <assert.h>
+#include <math.h>
+#include <stdatomic.h>
 #include <string.h>
 
 static ui_display_t display;
@@ -119,6 +121,100 @@ static void test_lvgl(uint8_t format, unsigned bpp, uint8_t rotation)
 }
 #endif
 
+static xiaotai_err_t read_idle_pointer(void *ctx, xiaotai_ui_pointer_sample_t *out)
+{
+    (void)ctx;
+    *out = (xiaotai_ui_pointer_sample_t){0};
+    return XIAOTAI_OK;
+}
+
+typedef struct {
+    atomic_bool stop;
+    atomic_uint injected;
+    xiaotai_signal_t done;
+} swipe_injector_t;
+
+static void swipe_injector_task(void *arg)
+{
+    swipe_injector_t *inj = arg;
+    while (!atomic_load_explicit(&inj->stop, memory_order_acquire)) {
+        if (xiaotai_ui_swipe(0, 60, 40, 0, 0, 100) == XIAOTAI_OK) {
+            atomic_fetch_add_explicit(&inj->injected, 1U, memory_order_relaxed);
+        }
+    }
+    xiaotai_signal_give(&inj->done);
+    xiaotai_task_exit();
+}
+
+static void test_pointer_step_velocity_and_race(void)
+{
+    begin(XIAOTAI_UI_SURFACE_PIXEL_XRGB8888, 0, 4);
+    display.surface.width = 64;
+    display.surface.height = 64;
+    display.surface.flags = XIAOTAI_UI_SURFACE_HAS_TOUCH;
+    display.has_pointer = true;
+    display.pointer_ops.read = read_idle_pointer;
+    display.theme = &theme;
+    display.state = UI_DISPLAY_READY;
+    assert(ui_pointer_open(&display) == XIAOTAI_OK);
+    ui_power_init(&display, 0);
+
+    /* Deterministic swipe velocity check: (10,20) -> (50,40) in 200ms => vx=200, vy=100. */
+    assert(xiaotai_ui_swipe(0, 10, 20, 50, 40, 200) == XIAOTAI_OK);
+    ui_pointer_step(&display, 1000U, false);
+    assert(display.touch->queued == 1U && display.touch->queue[0].down);
+    assert(display.touch->queue[0].x == 10 && display.touch->queue[0].y == 20);
+    ui_pointer_step(&display, 1100U, false);
+    assert(display.touch->queued == 1U && display.touch->queue[0].down);
+    assert(display.touch->queue[0].x == 30 && display.touch->queue[0].y == 30);
+    ui_pointer_step(&display, 1200U, false);
+    assert(display.touch->queued == 1U && !display.touch->queue[0].down);
+    assert(display.touch->queue[0].x == 50 && display.touch->queue[0].y == 40);
+    assert(fabsf(display.touch->queue[0].vx - 200.0f) < 0.01f);
+    assert(fabsf(display.touch->queue[0].vy - 100.0f) < 0.01f);
+
+    /* Concurrent injection race check: background injector submits (60,40)->(0,0)/100ms
+     * (vx=-600, vy=-400) while foreground submits (0,0)->(60,40)/200ms (vx=+300, vy=+200).
+     * Each completed gesture's velocity must match its own endpoint without data race. */
+    swipe_injector_t inj = {0};
+    atomic_init(&inj.stop, false);
+    atomic_init(&inj.injected, 0U);
+    assert(xiaotai_signal_init(&inj.done) == XIAOTAI_OK);
+    xiaotai_task_t handle;
+    const xiaotai_task_config_t cfg = {
+        .name = "ui_inj_race", .entry = swipe_injector_task, .arg = &inj,
+        .stack_bytes = 8192U, .stack = XIAOTAI_MEM_INTERNAL, .priority = 2U, .core = XIAOTAI_CORE_ANY,
+    };
+    assert(xiaotai_task_create(&cfg, &handle) == XIAOTAI_OK);
+
+    uint32_t tick = 2000U;
+    unsigned forward_done = 0, reverse_done = 0;
+    for (unsigned round = 0; round < 6000U; ++round) {
+        (void)xiaotai_ui_swipe(0, 0, 0, 60, 40, 200);
+        ui_pointer_step(&display, tick, false);
+        tick += 250U;
+        ui_pointer_step(&display, tick, false);
+        if (display.touch->queued == 1U && !display.touch->queue[0].down) {
+            const ui_contact_t *c = &display.touch->queue[0];
+            if (c->x == 60 && c->y == 40) {
+                assert(fabsf(c->vx - 300.0f) < 0.01f && fabsf(c->vy - 200.0f) < 0.01f);
+                ++forward_done;
+            } else if (c->x == 0 && c->y == 0) {
+                assert(fabsf(c->vx - (-600.0f)) < 0.01f && fabsf(c->vy - (-400.0f)) < 0.01f);
+                ++reverse_done;
+            } else {
+                assert(false);
+            }
+        }
+        tick += 10U;
+    }
+    atomic_store_explicit(&inj.stop, true, memory_order_release);
+    assert(xiaotai_signal_take(&inj.done, 5000U));
+    xiaotai_signal_deinit(&inj.done);
+    assert(forward_done > 0U && reverse_done > 0U);
+    ui_pointer_close(&display);
+}
+
 int main(void)
 {
     begin(XIAOTAI_UI_SURFACE_PIXEL_XRGB8888, 0, 4);
@@ -130,6 +226,7 @@ int main(void)
     g_ui.displays = &display;
     g_ui.display_count = 1;
     for (uint8_t i = 0; i < 4; ++i) test_frame(i);
+    test_pointer_step_velocity_and_race();
 #if XIAOTAI_UI_LVGL
     lv_init();
     test_narrow_strip();

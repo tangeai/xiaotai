@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "ui_internal.h"
 #include "xiaotai_mem_host.h"
 #include <assert.h>
@@ -17,10 +20,30 @@ static xiaotai_ui_surface_t surface = {
 #include "lvgl.h"
 
 static bool fail_start, failed_read, fail_binding;
+static atomic_bool fail_barrier_rearm, delay_barrier_start, barrier_armed_once;
+static atomic_uint barrier_rearm_failed;
+static xiaotai_timer_fn_t barrier_fn;
+
 xiaotai_err_t __real_xiaotai_task_borrow_current(xiaotai_task_t *);
 xiaotai_err_t __wrap_xiaotai_task_borrow_current(xiaotai_task_t *task)
 {
     return fail_binding ? XIAOTAI_ERR_BUSY : __real_xiaotai_task_borrow_current(task);
+}
+
+xiaotai_err_t __real_xiaotai_timer_start(uint32_t delay_ms, xiaotai_timer_fn_t handler, void *ctx, uint32_t *id);
+xiaotai_err_t __wrap_xiaotai_timer_start(uint32_t delay_ms, xiaotai_timer_fn_t handler, void *ctx, uint32_t *id)
+{
+    if ((atomic_load(&fail_barrier_rearm) || atomic_load(&delay_barrier_start)) &&
+        delay_ms == XIAOTAI_UI_VIDEO_POLL_MS && !ctx) {
+        if (!atomic_exchange(&barrier_armed_once, true)) {
+            barrier_fn = handler;
+            if (atomic_load(&delay_barrier_start)) delay_ms = 5000U;
+        } else if (handler == barrier_fn && atomic_load(&fail_barrier_rearm)) {
+            atomic_fetch_add(&barrier_rearm_failed, 1U);
+            return XIAOTAI_ERR_NO_MEM;
+        }
+    }
+    return __real_xiaotai_timer_start(delay_ms, handler, ctx, id);
 }
 
 static unsigned reads, frames, lights, sleeps, starts, stops;
@@ -246,6 +269,65 @@ static void concurrent_close(void)
     xiaotai_signal_deinit(&timed_out);
 }
 
+static void signal_done(void *ctx) { xiaotai_signal_give(ctx); }
+
+static void *stop_framework_once_closing(void *unused)
+{
+    (void)unused;
+    xiaotai_ui_info_t info;
+    for (unsigned i = 0; i < 2000U; ++i) {
+        if (xiaotai_ui_inspect(0, &info) != XIAOTAI_OK) break;
+        xiaotai_delay_ms(1);
+    }
+    xiaotai_framework_reset();
+    return NULL;
+}
+
+static void barrier_rearm_failure_close(void)
+{
+    const unsigned stops_before = stops;
+    atomic_store(&fail_barrier_rearm, true);
+    atomic_store(&delay_barrier_start, false);
+    atomic_store(&barrier_armed_once, false);
+    atomic_store(&barrier_rearm_failed, 0U);
+    barrier_fn = NULL;
+    assert(!xiaotai_ui_external_register(&surface, NULL));
+    boot();
+    for (unsigned i = 0; i < 400U && !atomic_load(&barrier_rearm_failed); ++i) xiaotai_delay_ms(5);
+    assert(atomic_load(&barrier_rearm_failed) >= 1U);
+    /* Synchronize with owner task so owner_barrier() has completed its failure path. */
+    xiaotai_signal_t sync;
+    assert(!xiaotai_signal_init(&sync));
+    assert(!xiaotai_run(signal_done, &sync) && xiaotai_signal_take(&sync, 2000));
+    xiaotai_signal_deinit(&sync);
+    assert(!xiaotai_ui_external_close());
+    atomic_store(&fail_barrier_rearm, false);
+    assert(stops == stops_before + 1U);
+    xiaotai_framework_reset();
+    /* No leaked accesses pin: a fresh register/close cycle works immediately. */
+    assert(!xiaotai_ui_external_register(&surface, NULL));
+    assert(!xiaotai_ui_external_close());
+}
+
+static void barrier_framework_stop_during_close(void)
+{
+    const unsigned stops_before = stops;
+    atomic_store(&fail_barrier_rearm, false);
+    atomic_store(&delay_barrier_start, true);
+    atomic_store(&barrier_armed_once, false);
+    barrier_fn = NULL;
+    assert(!xiaotai_ui_external_register(&surface, NULL));
+    boot();
+    pthread_t stopper;
+    assert(!pthread_create(&stopper, NULL, stop_framework_once_closing, NULL));
+    assert(!xiaotai_ui_external_close());
+    assert(!pthread_join(stopper, NULL));
+    atomic_store(&delay_barrier_start, false);
+    assert(stops == stops_before + 1U);
+    assert(!xiaotai_ui_external_register(&surface, NULL));
+    assert(!xiaotai_ui_external_close());
+}
+
 static void lifecycle(void)
 {
     assert(!xiaotai_task_borrow_current(&bound));
@@ -288,6 +370,8 @@ static void lifecycle(void)
     assert(xiaotai_ui_external_step(1) == XIAOTAI_ERR_INVALID_ARG);
     xiaotai_framework_reset();
     assert(!xiaotai_ui_external_close() && stops == 2);
+    barrier_rearm_failure_close();
+    barrier_framework_stop_during_close();
 }
 #endif
 

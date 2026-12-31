@@ -124,25 +124,30 @@ void ui_pointer_step(ui_display_t *d, uint32_t now, bool poll_real)
     const bool synthetic = p->mode != UI_POINTER_IDLE;
     if (count) p->real_down = samples[count - 1U].down;
     ui_contact_t made = {.at_us = xiaotai_time_us()};
+    xiaotai_ui_touch_point_t start = {0}, end = {0};
+    uint32_t duration = 0;
     if (synthetic) {
         if (p->sample_pending) {
             p->begun_at = now;
             p->sample_pending = false;
         }
+        duration = p->duration;
+        start = p->start;
+        end = p->end;
         uint32_t elapsed = now - p->begun_at;
-        made.down = p->requested_down && elapsed < p->duration;
-        if (!made.down) elapsed = p->duration;
-        made.x = interpolate(p->start.x, p->end.x, elapsed, p->duration);
-        made.y = interpolate(p->start.y, p->end.y, elapsed, p->duration);
+        made.down = p->requested_down && elapsed < duration;
+        if (!made.down) elapsed = duration;
+        made.x = interpolate(start.x, end.x, elapsed, duration);
+        made.y = interpolate(start.y, end.y, elapsed, duration);
         if (!made.down) p->mode = UI_POINTER_IDLE;
     }
     unlock();
     if (synthetic) {
         /* A finger meanwhile is seen again once the gesture is over. */
         ui_touch_reset(&t->filter);
-        if (!made.down && p->duration) {
-            made.vx = ((float)p->end.x - (float)p->start.x) * 1000.0f / (float)p->duration;
-            made.vy = ((float)p->end.y - (float)p->start.y) * 1000.0f / (float)p->duration;
+        if (!made.down && duration) {
+            made.vx = ((float)end.x - (float)start.x) * 1000.0f / (float)duration;
+            made.vy = ((float)end.y - (float)start.y) * 1000.0f / (float)duration;
         }
         deliver(d, &made, now);
         return;
