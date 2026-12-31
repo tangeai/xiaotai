@@ -576,9 +576,9 @@ static void pace_output(media_session_t *s, int64_t until)
 }
 
 /* A later failure cannot undo a block already accepted by the speaker. */
-static bool write_samples(media_session_t *s, const int16_t *samples, size_t n, bool decoded)
+static size_t write_samples(media_session_t *s, const int16_t *samples, size_t n, bool decoded)
 {
-    bool wrote = false;
+    size_t written = 0;
     const xiaotai_audio_output_t *p = s->speaker;
     size_t limit = p->info.max_write_frames;
     if (!limit || limit > XIAOTAI_MEDIA_BOARD_FRAME) limit = XIAOTAI_MEDIA_BOARD_FRAME;
@@ -587,7 +587,7 @@ static bool write_samples(media_session_t *s, const int16_t *samples, size_t n, 
         if (samples) memcpy(s->output, samples, block * sizeof(*samples));
         else memset(s->output, 0, block * sizeof(*s->output));
         bool setup_failed = apply(s) != XIAOTAI_OK;
-        if (expired(s)) return wrote;
+        if (expired(s)) return written;
         bool mixed = xt_mix_block(&s->mix, s->output, block);
         media_lock();
         bool silent = s->muted || !s->volume;
@@ -606,18 +606,18 @@ static bool write_samples(media_session_t *s, const int16_t *samples, size_t n, 
             media_unlock();
             media_fault(s);
             if (!samples) pace_output(s, xiaotai_time_us() + 1000);
-            return wrote;
+            return written;
         }
-        wrote = true;
+        written += block;
         if (!(p->info.flags & XIAOTAI_AUDIO_OUTPUT_PACED)) {
             int64_t until = xiaotai_time_us() + (int64_t)block * 1000000 / XIAOTAI_MEDIA_BOARD_RATE;
             pace_output(s, until);
-            if (expired(s)) return wrote;
+            if (expired(s)) return written;
         }
         if (samples) samples += block;
         n -= block;
     }
-    return wrote;
+    return written;
 }
 
 #if XIAOTAI_DEVICE_PLAYOUT
@@ -679,8 +679,11 @@ static void playback(void *arg)
     playout_reset(p);
     while (s->phase == RUNNING || s->count || p->jitter.count || p->filled) {
 #else
+    const bool burst = s->policy == XIAOTAI_PLAYBACK_BURST;
     bool primed = false;
     bool padded = false;
+    unsigned fade_pos = 0;
+    int64_t burst_tail_us = 0;
     while (s->phase == RUNNING || s->count) {
 #endif
         if (s->flush_pending) {
@@ -693,6 +696,8 @@ static void playback(void *arg)
 #else
             primed = false;
             padded = false;
+            fade_pos = 0;
+            burst_tail_us = 0;
 #endif
             s->flush_pending = false;
             media_wake(MEDIA_CONTROL);
@@ -711,20 +716,39 @@ static void playback(void *arg)
                 if (++s->head == s->capacity) s->head = 0;
             }
 #else
-        if (continuous && !primed && s->count)
-            primed = s->queued >= PRIME_BYTES || xiaotai_time_us() >= s->prime_deadline;
-        /* Draining bypasses priming. An empty primed queue emits silence only while running. */
-        if (s->park_output || (s->phase == RUNNING && !s->mix.mixing && (continuous ? !primed : !s->count))) {
+        if ((continuous || burst) && !primed && s->count) {
+            const unsigned need = continuous ? PRIME_BYTES : BURST_PRIME_BYTES;
+            primed = s->queued >= need || !s->prime_deadline || xiaotai_time_us() >= s->prime_deadline;
+        }
+        /* Draining bypasses priming. Continuous emits silence when an active queue empties;
+         * burst stays primed while hardware DMA is still playing out, and only resets
+         * priming/fade-in and the upsampler delay line after DMA tail + idle grace elapses. */
+        if (s->park_output ||
+            (s->phase == RUNNING && !s->mix.mixing && (continuous ? !primed : (!s->count || (burst && !primed))))) {
             uint32_t wait = XIAOTAI_WAIT_FOREVER;
-            if (!s->park_output && continuous && s->count) {
-                int64_t left = s->prime_deadline - xiaotai_time_us();
-                if (left <= 0) continue;
-                wait = (uint32_t)((left + 999) / 1000);
+            if (!s->park_output) {
+                if (burst && !s->count && primed) {
+                    const int64_t now = xiaotai_time_us();
+                    const int64_t left = burst_tail_us ? (burst_tail_us + (int64_t)BURST_IDLE_GRACE_US) - now : 0;
+                    if (left > 0) {
+                        wait = (uint32_t)((left + 999) / 1000);
+                    } else {
+                        memset(bridge.up.history, 0, sizeof bridge.up.history);
+                        primed = false;
+                        s->prime_deadline = 0;
+                        fade_pos = 0;
+                        burst_tail_us = 0;
+                    }
+                } else if ((continuous || burst) && s->count && s->prime_deadline) {
+                    int64_t left = s->prime_deadline - xiaotai_time_us();
+                    if (left <= 0) continue;
+                    wait = (uint32_t)((left + 999) / 1000);
+                }
             }
             media_wait_locked(MEDIA_OUTPUT, wait);
             continue;
         }
-        if (s->count && (!continuous || primed || s->phase != RUNNING)) {
+        if (s->count && (!(continuous || burst) || primed || s->phase != RUNNING)) {
 #endif
             uint16_t sample;
             do {
@@ -772,11 +796,15 @@ static void playback(void *arg)
         const bool decoded = true;
         if (!packet.size) {
             if (s->speaker && s->speaker_open && s->enabled) {
-                bool wrote = write_samples(s, NULL, XIAOTAI_MEDIA_BOARD_FRAME, false);
-                if (continuous && wrote && !padded) {
+                size_t wrote = write_samples(s, NULL, XIAOTAI_MEDIA_BOARD_FRAME, false);
+                if ((continuous || burst) && wrote && !padded) {
                     /* Silence bypasses up2. Clear only its delay line, not clipping or priming. */
                     memset(bridge.up.history, 0, sizeof bridge.up.history);
                     padded = true;
+                    if (burst) {
+                        fade_pos = 0;
+                        burst_tail_us = 0;
+                    }
                 }
             }
             media_lock();
@@ -788,6 +816,13 @@ static void playback(void *arg)
         int16_t pcm[2 * XIAOTAI_PCMA_DOWN_MAX];
         size_t n = 0;
         xiaotai_media_bridge_downlink(&bridge, packet.data, packet.size, pcm, 2 * XIAOTAI_PCMA_DOWN_MAX, &n);
+        if (burst && fade_pos < BURST_FADE_SAMPLES) {
+            size_t limit = BURST_FADE_SAMPLES - fade_pos;
+            if (limit > n) limit = n;
+            for (size_t i = 0; i < limit; ++i)
+                pcm[i] = (int16_t)(((int32_t)pcm[i] * (int32_t)(fade_pos + i)) / (int32_t)BURST_FADE_SAMPLES);
+            fade_pos += (unsigned)limit;
+        }
         padded = false;
 #endif
         /* Concealment keeps the DAC running without reporting received audio. */
@@ -798,7 +833,18 @@ static void playback(void *arg)
             media_unlock();
             report_level(s, pcm, n, false);
         }
-        if (s->speaker && s->speaker_open && s->enabled) write_samples(s, pcm, n, decoded);
+        if (s->speaker && s->speaker_open && s->enabled) {
+#if !XIAOTAI_DEVICE_PLAYOUT
+            const int64_t write_start_us = burst ? xiaotai_time_us() : 0;
+            const size_t written = write_samples(s, pcm, n, decoded);
+            if (burst && written) {
+                const int64_t base = burst_tail_us > write_start_us ? burst_tail_us : write_start_us;
+                burst_tail_us = base + (int64_t)written * 1000000LL / XIAOTAI_MEDIA_BOARD_RATE;
+            }
+#else
+            (void)write_samples(s, pcm, n, decoded);
+#endif
+        }
         media_lock();
         write_finished_locked(s);
     }

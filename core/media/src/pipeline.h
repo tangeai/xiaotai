@@ -16,6 +16,12 @@ enum { PACKET_CLOCK_WORDS = 0 };
 #endif
 
 enum { PLAY_DEPTH = 8, PRIME_BYTES = XIAOTAI_PCMA_RATE_HZ * 320 / 1000, PACKET_END = 256 };
+enum {
+    BURST_PRIME_BYTES = XIAOTAI_PCMA_RATE_HZ * 60 / 1000,     /* 480 B = 60 ms (3 x 20 ms) */
+    BURST_PRIME_TIMEOUT_US = 60000,                           /* 60 ms max startup wait */
+    BURST_FADE_SAMPLES = XIAOTAI_MEDIA_BOARD_RATE * 5 / 1000, /* 80 samples = 5 ms @ 16 kHz */
+    BURST_IDLE_GRACE_US = 20000,                              /* 20 ms grace past DMA tail before idle reset */
+};
 
 /* Burst playback queue, in PCMA bytes; each takes a 16-bit slot. Without
  * external RAM 20 s (320000 bytes in one block) can never be allocated.
