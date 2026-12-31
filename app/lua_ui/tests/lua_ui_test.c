@@ -1250,12 +1250,168 @@ static void t_key_owner(void)
     }
 }
 
+static void t_open_fail_cleanup(void) /* 打开失败时，顶层创建的 saver/定时器/时间线必须全部清理，不能 UAF 或落盘 */
+{
+    /* 1. 顶层 ui.save + 非法清单：推进超过 SAVE_MS(3000ms) 不能 UAF、不能回调 host.save、不留定时器 */
+    before();
+    const int timers0 = timer_count();
+    saves = 0;
+    OK(open_text("ui.save('coins', 42)\nreturn {}") == LUA_UI_BAD_MANIFEST);
+    OK(!ui);
+    OK(timer_count() == timers0);
+    kit_run(3500);
+    OK(saves == 0);
+    close_ui();
+
+    /* 2. 顶层 ui.save + 顶层运行时报错 */
+    before();
+    saves = 0;
+    OK(open_text("ui.save('coins', 7)\nerror('boom')") == LUA_UI_SCRIPT);
+    OK(!ui);
+    OK(timer_count() == timers0);
+    kit_run(3500);
+    OK(saves == 0);
+    close_ui();
+
+    /* 3. 顶层 ui.after / ui.every + 非法清单：推进定时器不能 UAF、不漏资源 */
+    before();
+    OK(open_text("ui.after(50, function() end)\nui.every(50, function() end)\nreturn {}") == LUA_UI_BAD_MANIFEST);
+    OK(!ui);
+    OK(timer_count() == timers0);
+    kit_run(200);
+    close_ui();
+
+    /* 4. 顶层 ui.timeline 失败路径：资源与 LVGL timeline 不漏 */
+    before();
+    OK(open_text("ui.timeline({ { ui.box{} } })\nreturn {}") == LUA_UI_SCRIPT);
+    OK(!ui);
+    OK(timer_count() == timers0);
+    close_ui();
+
+    /* 5. 顶层 ui.save + 合法脚本：正常挂载后仍按期保存 */
+    before();
+    saves = 0;
+    OK(open_text("ui.save('coins', 99)\nreturn { api=1, id='t', name='t', mount=function(ui) return ui.box{} end }") == LUA_UI_OK);
+    OK(ui && lua_ui_mount(ui, root, 320, 240) == LUA_UI_OK);
+    kit_run(3500);
+    OK(saves == 1);
+    OK(fault() == LUA_UI_OK);
+    close_ui();
+
+    /* 6. 顶层 ui.after / ui.every + 合法脚本：未 mount 前推进 timer 不得提前触发，mount 后正常执行 */
+    before();
+    OK(open_text("local a, e = 0, 0\n"
+                 "ui.after(50, function() a = a + 1 print('a=' .. a .. ',e=' .. e) end)\n"
+                 "ui.every(50, function() e = e + 1 print('a=' .. a .. ',e=' .. e) end)\n"
+                 "return { api=1, id='t', name='t', mount=function(ui) return ui.box{} end }") == LUA_UI_OK);
+    OK(ui != NULL);
+    kit_run(200);
+    OK(!last_log[0]);
+    OK(lua_ui_mount(ui, root, 320, 240) == LUA_UI_OK);
+    kit_run(200);
+    OK(strstr(last_log, "a=1,e=") != NULL && strcmp(last_log, "a=1,e=0") != 0);
+    OK(fault() == LUA_UI_OK);
+    close_ui();
+}
+
+static void t_page_line_gap(void) /* 分页文本负行距：lh == 0 不除零，lh < 0 不出负高度或正向错滚，动态改回照常翻页 */
+{
+    const int32_t fh = lv_font_get_line_height(kit_font(16, false));
+    const int32_t bad_gaps[] = {-fh, -fh - 1, -100};
+    for (unsigned i = 0; i < sizeof bad_gaps / sizeof *bad_gaps; ++i) {
+        char s[1024];
+        snprintf(s, sizeof s,
+                 "mount=function(ui) return ui.box{ w=120, h=200, "
+                 "ui.text{ 'line1 line2 line3 line4 line5 line6 line7 line8 line9 line10 line11 line12', "
+                 "w=100, lines=2, page_ms=500, line_gap=%d } } end",
+                 (int)bad_gaps[i]);
+        before();
+        const int timers0 = timer_count();
+        OK(run_text(s) == LUA_UI_OK);
+        feed();
+        kit_run(1600);
+        OK(fault() == LUA_UI_OK);
+        lv_obj_t *box = lv_obj_get_child(lv_obj_get_child(root, 0), 0);
+        lv_obj_t *paged = lv_obj_get_child(box, 0);
+        lv_obj_t *label = lv_obj_get_child(paged, 0);
+        OK(paged && label);
+        if (paged && label) {
+            OK(lv_obj_get_style_height(paged, 0) >= 0);
+            OK(lv_obj_get_y(label) == 0);
+        }
+        OK(timer_count() == timers0 + 1); /* 仅 ui->worker，锁死 n->pager == NULL */
+        close_ui();
+        OK(timer_count() == timers0);
+    }
+
+    /* 最小合法正行距 lh == 1，及空字符串 */
+    for (int empty = 0; empty < 2; ++empty) {
+        char s[1024];
+        snprintf(s, sizeof s,
+                 "mount=function(ui) return ui.box{ w=120, h=200, "
+                 "ui.text{ '%s', w=100, lines=2, page_ms=500, line_gap=%d } } end",
+                 empty ? "" : "word1 word2 word3 word4 word5 word6 word7 word8 word9 word10",
+                 (int)(-fh + 1));
+        before();
+        OK(run_text(s) == LUA_UI_OK);
+        feed();
+        kit_run(1200);
+        OK(fault() == LUA_UI_OK);
+        lv_obj_t *paged = lv_obj_get_child(lv_obj_get_child(lv_obj_get_child(root, 0), 0), 0);
+        lv_obj_t *label = lv_obj_get_child(paged, 0);
+        OK(paged && label);
+        if (paged && label) {
+            OK(lv_obj_get_style_height(paged, 0) >= 0);
+            OK(lv_obj_get_y(label) <= 0);
+        }
+        close_ui();
+    }
+
+    /* 动态切换：正常翻页 -> 负行距停止并归零 -> 恢复正常继续翻页 */
+    {
+        char s[1200];
+        snprintf(s, sizeof s,
+                 "mount=function(ui) local t = ui.text{ 'word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12', "
+                 "w=90, lines=2, page_ms=500 } "
+                 "ui.after(600, function() t:set{ line_gap=%d } end) "
+                 "ui.after(1200, function() t:set{ line_gap=-100 } end) "
+                 "ui.after(1800, function() t:set{ line_gap=0 } end) "
+                 "return ui.box{ w=120, h=200, t } end",
+                 (int)(-fh));
+        before();
+        OK(run_text(s) == LUA_UI_OK);
+        feed();
+        lv_obj_t *paged = lv_obj_get_child(lv_obj_get_child(lv_obj_get_child(root, 0), 0), 0);
+        lv_obj_t *label = lv_obj_get_child(paged, 0);
+        kit_run(560);
+        OK(paged && label && lv_obj_get_y(label) < 0); /* 正常已翻页 */
+        kit_run(300);
+        OK(paged && label && lv_obj_get_y(label) == 0); /* lh == 0 归零停翻页 */
+        kit_run(600);
+        OK(paged && label && lv_obj_get_y(label) == 0); /* lh < 0 归零停翻页 */
+        kit_run(1100);
+        OK(paged && label && lv_obj_get_y(label) < 0); /* 恢复 line_gap=0 后照常翻页 */
+        OK(fault() == LUA_UI_OK);
+        close_ui();
+    }
+
+    /* 非分页 lines 限制遇负行距：max_height 不为负 */
+    before();
+    OK(run_text("mount=function(ui) return ui.box{ w=120, h=200, ui.text{ 'a b c d e f g h i j k', w=90, lines=3, line_gap=-100 } } end") == LUA_UI_OK);
+    feed();
+    kit_run(100);
+    lv_obj_t *plain = lv_obj_get_child(lv_obj_get_child(lv_obj_get_child(root, 0), 0), 0);
+    OK(plain && lv_obj_get_style_max_height(plain, 0) >= 0);
+    OK(fault() == LUA_UI_OK);
+    close_ui();
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*fn)(void); } all[] = {{"sandbox_names", t_sandbox_names}, {"sandbox_io_open", t_sandbox_io_open}, {"sandbox_bytecode", t_sandbox_bytecode}, {"sandbox_c_loops", t_sandbox_c_loops}, {"sandbox_recursion", t_sandbox_recursion}, {"manifest", t_manifest}, {"undeclared", t_undeclared},
         {"replace_pixels", t_replace_pixels},
         {"loop_everywhere", t_loop_everywhere}, {"time_limit", t_time_limit}, {"memory", t_memory}, {"memory_slow_leak", t_memory_slow_leak}, {"nodes", t_nodes}, {"charge_covers_lvgl", t_charge_covers_lvgl}, {"action_needs_hand", t_action_needs_hand}, {"action_tap", t_action_tap}, {"stale_generation", t_stale_generation}, {"keys", t_keys}, {"key_declared", t_keys_declared}, {"key_old_names", t_key_old_names},
-        {"examples", t_examples}, {"example_water", t_example_water}, {"example_faults", t_example_faults}, {"slide_in", t_slide_in}, {"slide_scroll", t_slide_scroll}, {"slide_gone", t_slide_gone}, {"key_owner", t_key_owner}, {"errors", t_errors}, {"unmount_midway", t_unmount_midway}, {"remove_in_callback", t_remove_in_callback}, {"no_idle_redraw", t_no_idle_redraw}, {"save", t_save}, {"rig_pose", t_rig_pose}, {"uptime_and_at", t_uptime_and_at}, {"switch_in_call", t_switch_in_call}, {"switch_faults", t_switch_faults}, {"rescue", t_rescue}, {"rescue_thread", t_rescue_thread}, {"clip", t_clip}, {"cover_call", t_cover_call}, {"first_touch", t_first_touch}, {"cover_setup", t_cover_setup}, {"globals", t_globals}, {"shape_memory", t_shape_memory}, {"release_owed", t_release_owed}, {"release_unload", t_release_unload}, {"release_ai", t_release_ai}, {"release_busy", t_release_busy}, {"rotate_sign", t_rotate_sign}, {"radius_huge", t_radius_huge}, {"default_heap", t_default_heap}, {"layer_memory", t_layer_memory}, {"from_percent", t_from_percent}, {"extremes", t_extremes}, {"out_of_range", t_out_of_range}, {"extreme_shapes", t_extreme_shapes}, {"timeline_keeps", t_timeline_keeps}, {"not_a_table", t_not_a_table}, {"picture_swap", t_picture_swap}, {"steep_edges", t_steep_edges}, {"stroke_budget", t_stroke_budget}, {"sprite_rows", t_sprite_rows}, {"print_nothing", t_print_nothing}, {"number_edges", t_number_edges}, {"nesting", t_nesting}, {"nesting_pages", t_nesting_pages}, {"format_strict", t_format_strict}, {"owner_gone", t_owner_gone}, {"scale_far", t_scale_far}, {"grad_pair", t_grad_pair}, {"thin_font", t_thin_font}, {"switch_nulls", t_switch_nulls}, {"switch_nested", t_switch_nested}, {"fuzz", t_fuzz}, {"scroll", t_scroll}, {"sprite_cells", t_sprite_cells}, {"release_plain", t_release_plain}, {"no_return", t_no_return}, {"encoding", t_encoding}, {"unknown_member", t_unknown_member}, {"long_names", t_long_names}, {"every_steady", t_every_steady}, {"every_late", t_every_late}, {"every_stop", t_every_stop}, {"seconds", t_seconds}};
+        {"examples", t_examples}, {"example_water", t_example_water}, {"example_faults", t_example_faults}, {"slide_in", t_slide_in}, {"slide_scroll", t_slide_scroll}, {"slide_gone", t_slide_gone}, {"key_owner", t_key_owner}, {"errors", t_errors}, {"unmount_midway", t_unmount_midway}, {"remove_in_callback", t_remove_in_callback}, {"no_idle_redraw", t_no_idle_redraw}, {"save", t_save}, {"rig_pose", t_rig_pose}, {"uptime_and_at", t_uptime_and_at}, {"switch_in_call", t_switch_in_call}, {"switch_faults", t_switch_faults}, {"rescue", t_rescue}, {"rescue_thread", t_rescue_thread}, {"clip", t_clip}, {"cover_call", t_cover_call}, {"first_touch", t_first_touch}, {"cover_setup", t_cover_setup}, {"globals", t_globals}, {"shape_memory", t_shape_memory}, {"release_owed", t_release_owed}, {"release_unload", t_release_unload}, {"release_ai", t_release_ai}, {"release_busy", t_release_busy}, {"rotate_sign", t_rotate_sign}, {"radius_huge", t_radius_huge}, {"default_heap", t_default_heap}, {"layer_memory", t_layer_memory}, {"from_percent", t_from_percent}, {"extremes", t_extremes}, {"out_of_range", t_out_of_range}, {"extreme_shapes", t_extreme_shapes}, {"timeline_keeps", t_timeline_keeps}, {"not_a_table", t_not_a_table}, {"picture_swap", t_picture_swap}, {"steep_edges", t_steep_edges}, {"stroke_budget", t_stroke_budget}, {"sprite_rows", t_sprite_rows}, {"print_nothing", t_print_nothing}, {"number_edges", t_number_edges}, {"nesting", t_nesting}, {"nesting_pages", t_nesting_pages}, {"format_strict", t_format_strict}, {"owner_gone", t_owner_gone}, {"scale_far", t_scale_far}, {"grad_pair", t_grad_pair}, {"thin_font", t_thin_font}, {"switch_nulls", t_switch_nulls}, {"switch_nested", t_switch_nested}, {"fuzz", t_fuzz}, {"scroll", t_scroll}, {"sprite_cells", t_sprite_cells}, {"release_plain", t_release_plain}, {"no_return", t_no_return}, {"encoding", t_encoding}, {"unknown_member", t_unknown_member}, {"long_names", t_long_names}, {"every_steady", t_every_steady}, {"every_late", t_every_late}, {"every_stop", t_every_stop}, {"seconds", t_seconds}, {"open_fail_cleanup", t_open_fail_cleanup}, {"page_line_gap", t_page_line_gap}};
     setvbuf(stdout, NULL, _IOLBF, 0); kit_open(320, 240); int ran = 0, part = 0, parts = 1; if (getenv("PART")) sscanf(getenv("PART"), "%d/%d", &part, &parts); /* PART=0/6：只跑其中一份，几份可以同时跑 */
     for (unsigned i = 0; i < sizeof all / sizeof *all; ++i) { if ((argc > 1 && strncmp(all[i].name, argv[1], strlen(argv[1]))) || (int)(i % (unsigned)parts) != part) continue; now_case = all[i].name; const int was = bad; kit_state(KIT_IDLE); all[i].fn(); printf("%s %s\n", bad == was ? "通过" : "失败", now_case); ++ran; }
     printf("%d 个用例，%d 项检查，%d 项不对\n", ran, checks, bad); return bad ? 1 : ran ? 0 : 2;

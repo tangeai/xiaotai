@@ -423,7 +423,24 @@ static int start(lua_State *L)
     ui->key_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     ui->app_ref = luaL_ref(L, LUA_REGISTRYINDEX); ui->co = lua_newthread(L); luaL_ref(L, LUA_REGISTRYINDEX); return 0; /* the thread stays as long as the VM */
 }
-static void quit(lua_ui_t *ui) { if (ui->main) lua_close(ui->main); void *(*a)(void *, void *, size_t) = ui->host.alloc; void *ctx = ui->host.ctx; if (a) a(ctx, ui, 0); else xiaotai_mem_free(ui); }
+static void quit(lua_ui_t *ui)
+{
+    ui->closing = true; ui->walking = 0;
+    if (ui->deferred) picture(ui, false);
+    for (lu_res_t *r = ui->res; r; r = r->next) r->ref = r->last_ref = LUA_NOREF;
+    if (ui->holder) { lv_obj_t *h = ui->holder; ui->holder = NULL; ui->deferred = false; lv_obj_delete(h); }
+    lu_focus_close(ui);
+    lu_drop_all(ui);
+    if (ui->poser) { lv_timer_delete(ui->poser); ui->poser = NULL; }
+    if (ui->worker) { lv_timer_delete(ui->worker); ui->worker = NULL; }
+    if (ui->cells) { lu_cells_use(false); ui->cells = false; }
+    if (ui->ticker) { lv_timer_delete(ui->ticker); ui->ticker = NULL; }
+    if (ui->saver) { lv_timer_delete(ui->saver); ui->saver = NULL; }
+    if (ui->scratch) { lu_free(ui, ui->scratch); ui->scratch = NULL; }
+    if (ui->main) lua_close(ui->main);
+    void *(*a)(void *, void *, size_t) = ui->host.alloc; void *ctx = ui->host.ctx;
+    if (a) a(ctx, ui, 0); else xiaotai_mem_free(ui);
+}
 static int panic(lua_State *L) { fault(lu_get(L), LUA_UI_MEMORY, "虚拟机内部错误"); return 0; }
 
 lua_ui_err_t lua_ui_open(lua_ui_t **out, const lua_ui_host_t *host, const char *source, size_t length, const char *file, char *text, size_t text_size)
@@ -491,13 +508,15 @@ static void on_tick(lv_timer_t *t)
 static void holder_gone(lv_event_t *e) { lua_ui_t *ui = lv_event_get_user_data(e); if (lv_event_get_target(e) == ui->holder) { ui->holder = NULL; ui->deferred = false; } } /* the caller may delete root first */
 lua_ui_err_t lua_ui_mount(lua_ui_t *ui, lv_obj_t *root, int w, int h)
 {
-    if (!ui || !root || ui->holder) return LUA_UI_SCRIPT;
+    if (!ui || !root || ui->holder || ui->fault) return LUA_UI_SCRIPT;
     ui->root = root; ui->w = w; ui->h = h; ui->px = h >= 400 ? 24 : 16; ui->mount_tick = lv_tick_get(); ui->random = ui->host.seed ? ui->host.seed : 0x5eed1234U;
     ui->now = (xiaotai_ui_snapshot_t){.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof ui->now}; ui->has_now = xiaotai_ui_snapshot(&ui->now) == XIAOTAI_OK;
     ui->worker = lv_timer_create(on_worker, 1, ui); if (ui->worker) { lv_timer_pause(ui->worker); ui->cells = lu_cells_use(true); }
     if (lu_uses_clock(ui)) { ui->clock_now = read_clock(ui); ui->ticker = lv_timer_create(on_tick, CLOCK_MS, ui); }
-    ui->holder = lv_obj_create(root); if (!ui->holder || !ui->worker || !ui->cells || (lu_uses_clock(ui) && !ui->ticker)) { fault(ui, LUA_UI_MEMORY, "LVGL 内存不够"); return ui->fault; }
-    lv_obj_remove_style_all(ui->holder); lv_obj_set_size(ui->holder, w, h); lv_obj_remove_flag(ui->holder, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE); lv_obj_add_event_cb(ui->holder, holder_gone, LV_EVENT_DELETE, ui);
+    if (!ui->worker || !ui->cells || (lu_uses_clock(ui) && !ui->ticker)) { fault(ui, LUA_UI_MEMORY, "LVGL 内存不够"); return ui->fault; }
+    ui->holder = lv_obj_create(root); if (!ui->holder) { fault(ui, LUA_UI_MEMORY, "LVGL 内存不够"); return ui->fault; }
+    lv_obj_add_event_cb(ui->holder, holder_gone, LV_EVENT_DELETE, ui);
+    lv_obj_remove_style_all(ui->holder); lv_obj_set_size(ui->holder, w, h); lv_obj_remove_flag(ui->holder, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lu_focus_init(ui);
     lu_protect(ui, mount, NULL, false, LUA_UI_BUILD_STEPS_MAX, LUA_UI_LOAD_US); ui->mounted = true; lu_sweep(ui);
     if (!ui->fault) { lu_focus_reset(ui); lu_focus_sync(ui); }
@@ -720,15 +739,7 @@ bool lua_ui_close(lua_ui_t *ui)
 {
     if (!ui) return true;
     if (ui->depth) { lua_ui_abort(ui); return false; }
-    ui->parting = true; let_go(ui); chime_stop(ui); ui->closing = true; ui->walking = 0;
-    if (ui->deferred) picture(ui, false);
-    for (lu_res_t *r = ui->res; r; r = r->next) r->ref = r->last_ref = LUA_NOREF;
-    if (ui->holder) lv_obj_delete(ui->holder); /* objects, their animations and page resources */
-    lu_focus_close(ui);
-    lu_drop_all(ui); if (ui->poser) lv_timer_delete(ui->poser);
-    if (ui->worker) lv_timer_delete(ui->worker);
-    if (ui->cells) lu_cells_use(false);
-    if (ui->ticker) lv_timer_delete(ui->ticker);
+    ui->parting = true; let_go(ui); chime_stop(ui); ui->closing = true;
     if (ui->saver) on_save(ui->saver);
     quit(ui); return true;
 }
