@@ -133,6 +133,9 @@ static xiaotai_err_t theme_init(void)
 #if XIAOTAI_UI_THEME_DUAL_EYE
     if (err == XIAOTAI_OK && eyes) err = register_eyes();
 #endif
+#if XIAOTAI_ENABLE_LUA_UI
+    if (err == XIAOTAI_OK) err = companion_lua_host_register_template();
+#endif
 #endif
     return err;
 }

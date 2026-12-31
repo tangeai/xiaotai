@@ -92,6 +92,23 @@ class PlatformFeatures(unittest.TestCase):
                 src = path.relative_to(ROOT).as_posix()
                 sources.add(src)
                 args = shlex.split(item["command"])
+                stack_defs = {arg for arg in args if arg.startswith("-DCONFIG_XIAOTAI_UI_TASK_STACK_BYTES=")}
+                lua_defs = {arg for arg in args if arg.startswith("-DXIAOTAI_ENABLE_LUA_UI=")}
+                lua_enabled = (sdk == "esp-idf" and
+                               str(lua_ui if lua_ui is not None else (lua_ui_cmake or "OFF")).upper()
+                               in ("1", "ON", "TRUE"))
+                if sdk == "esp-idf" and src.startswith("app/ui_core/"):
+                    self.assertEqual(
+                        stack_defs,
+                        {"-DCONFIG_XIAOTAI_UI_TASK_STACK_BYTES=32768"} if lua_enabled else set(),
+                        src,
+                    )
+                else:
+                    self.assertFalse(stack_defs, src)
+                if sdk == "esp-idf" and src.startswith("app/companion_ui/"):
+                    self.assertEqual(lua_defs, {"-DXIAOTAI_ENABLE_LUA_UI=1"} if lua_enabled else set(), src)
+                else:
+                    self.assertFalse(lua_defs, src)
                 budget = {arg for arg in args if arg.startswith("-DXIAOTAI_MJPEG_VIEW_FPS=")}
                 fast = (sdk == "esp-idf" and board == "lckfb-szpi-esp32s3" and
                         (bits or "111111")[4] == "1" and src.startswith("core/media/"))
@@ -149,24 +166,28 @@ class PlatformFeatures(unittest.TestCase):
         default_sources = self.configure("esp-idf", "111111", spiram=True,
                                          sdkconfig_out=default_sdkconfig)
         self.assertNotIn("app/lua_ui/src/lua_ui.c", default_sources)
+        self.assertNotIn("app/companion_ui/src/companion_lua_host.c", default_sources)
         self.assertFalse(has_lua_sdkconfig(default_sdkconfig), default_sdkconfig)
 
         env_off_sdkconfig = []
         env_off_sources = self.configure("esp-idf", "111111", lua_ui="OFF", spiram=True,
                                          sdkconfig_out=env_off_sdkconfig)
         self.assertNotIn("app/lua_ui/src/lua_ui.c", env_off_sources)
+        self.assertNotIn("app/companion_ui/src/companion_lua_host.c", env_off_sources)
         self.assertFalse(has_lua_sdkconfig(env_off_sdkconfig), env_off_sdkconfig)
 
         enabled_sdkconfig = []
         enabled_sources = self.configure("esp-idf", "111111", lua_ui="ON", spiram=True,
                                          sdkconfig_out=enabled_sdkconfig)
         self.assertIn("app/lua_ui/src/lua_ui.c", enabled_sources)
+        self.assertIn("app/companion_ui/src/companion_lua_host.c", enabled_sources)
         self.assertTrue(has_lua_sdkconfig(enabled_sdkconfig), enabled_sdkconfig)
 
         cmake_sdkconfig = []
         cmake_enabled_sources = self.configure("esp-idf", "111111", lua_ui_cmake="ON", spiram=True,
                                                sdkconfig_out=cmake_sdkconfig)
         self.assertIn("app/lua_ui/src/lua_ui.c", cmake_enabled_sources)
+        self.assertIn("app/companion_ui/src/companion_lua_host.c", cmake_enabled_sources)
         self.assertTrue(has_lua_sdkconfig(cmake_sdkconfig), cmake_sdkconfig)
 
         self.configure("esp-idf", "111111", lua_ui="ON", spiram=False,
