@@ -132,15 +132,15 @@ static bool release_assembly(void)
         s_panel_bound = false;
     }
     for (size_t i = 2; i > 0; --i) s_applications[i - 1] = NULL;
-    s_console_app = (xiaotai_application_t){0};
-    s_ui_app = (xiaotai_application_t){0};
+    s_console_app = (xiaotai_application_t){.name = NULL};
+    s_ui_app = (xiaotai_application_t){.name = NULL};
     for (size_t i = LIVE_BUILTIN_COUNT + s_options.module_count; i > 0; --i) {
         s_modules[i - 1] = NULL;
     }
-    s_live_mod = (xiaotai_module_t){0};
-    s_net_mod = (xiaotai_module_t){0};
-    s_identity_mod = (xiaotai_module_t){0};
-    s_options = (xiaotai_live_options_t){0};
+    s_live_mod = (xiaotai_module_t){.name = NULL};
+    s_net_mod = (xiaotai_module_t){.name = NULL};
+    s_identity_mod = (xiaotai_module_t){.name = NULL};
+    s_options = (xiaotai_live_options_t){.version = 0};
     return true;
 }
 
@@ -157,12 +157,12 @@ static xiaotai_err_t start_application(const char *url, void (*boot)(void))
 
     /* Step 2: Prepare board HAL capabilities and handle-less display/input callbacks. */
     uint32_t available_needs = 0U;
-    xiaotai_live_display_t display = {0};
+    xiaotai_live_display_t display = {.width = 0};
     xiaotai_err_t err = xiaotai_hal_live_prepare(&available_needs, &display);
     if (err) return err;
 
     /* Step 3: Acquire generation-scoped L4a media frame pump callbacks. */
-    xiaotai_live_pump_t pump = {0};
+    xiaotai_live_pump_t pump = {.start = NULL};
     err = xiaotai_net_live_pump_get(&pump);
     if (err) return err;
 
@@ -172,7 +172,7 @@ static xiaotai_err_t start_application(const char *url, void (*boot)(void))
     s_panel_bound = true;
 
     /* Step 4b: Wire borrowed live video frame source from L4b into L1 UI before framework start. */
-    xiaotai_live_video_source_t video_source = {0};
+    xiaotai_live_video_source_t video_source = {.ctx = NULL};
     err = xiaotai_media_live_video_source_get(&video_source);
     const bool has_video = err == XIAOTAI_OK;
     if (err != XIAOTAI_ERR_NOT_SUPPORTED && err) return err;
@@ -206,19 +206,19 @@ static xiaotai_err_t start_application(const char *url, void (*boot)(void))
     if (err) return err;
 
     /* Step 6: Assemble static module/application descriptors and start framework. */
-    xiaotai_module_t net_mod = {0};
+    xiaotai_module_t net_mod = {.name = NULL};
     err = xiaotai_net_live_module(url, &net_mod);
     if (err == XIAOTAI_OK && module_conflicts(&net_mod, s_options.modules, s_options.module_count)) {
         err = XIAOTAI_ERR_INVALID_ARG;
     }
     if (err) return err;
 
-    xiaotai_application_t ui_app = {0};
+    xiaotai_application_t ui_app = {.name = NULL};
     err = s_options.ui_app(&ui_app);
     if (err == XIAOTAI_OK && (!ui_app.name || !ui_app.name[0])) err = XIAOTAI_ERR_INVALID_ARG;
     if (err) return err;
 
-    xiaotai_application_t console_app = {0};
+    xiaotai_application_t console_app = {.name = NULL};
     err = xiaotai_live_console_app(&console_app);
     if (err == XIAOTAI_OK && (!console_app.name || !*console_app.name ||
                               !strcmp(ui_app.name, console_app.name))) {

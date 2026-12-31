@@ -12,7 +12,7 @@ xiaotai_err_t xiaotai_cloud_selftest(const xiaotai_cloud_options_t *device,
     /* One offline configuration supplies both endpoints. For a separate call
      * base, replay with that configuration and keep the device stages if the
      * service rejects it before binding. Never add two runs' counters. */
-    xiaotai_cloud_report_t second = {0};
+    xiaotai_cloud_report_t second = {.demo_code = 0};
     err = xiaotai_cloud_service_selftest(NULL, call, profile, &second);
     if (err == XIAOTAI_FAIL && !second.demo_code) {
         out->contacts = out->devices = out->wechat = 0;

@@ -36,7 +36,7 @@ static void release_book(void)
         cloud_business.wipe(pending.items, LIVE_START_CONTACTS_CAP * sizeof *pending.items);
         xiaotai_mem_free(pending.items);
     }
-    pending = (contact_book_t){0};
+    pending = (contact_book_t){.items = NULL};
 }
 
 void cloud_contacts_session_locked(bool connected)
@@ -86,7 +86,7 @@ static xiaotai_err_t fetch_book(xiaotai_cloud_service_session *session, uint64_t
     pending.items = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, LIVE_START_CONTACTS_CAP, sizeof *pending.items);
     if (!pending.items) return XIAOTAI_ERR_NO_MEM;
 
-    xiaotai_cloud_service_contact_stats stats = {0};
+    xiaotai_cloud_service_contact_stats stats = {.count = 0};
     const xiaotai_err_t err =
         xiaotai_cloud_service_contacts(session, pending.items, LIVE_START_CONTACTS_CAP, &stats);
     cloud_business.wipe(&stats.first_wechat, sizeof stats.first_wechat);

@@ -27,7 +27,7 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
         return XIAOTAI_ERR_INVALID_STATE;
     b->storage_failed = false;
     b->signing_generation = b->rebind_generation ? b->rebind_generation() : 0;
-    first_credentials_t stored = {0};
+    first_credentials_t stored = {.device_id = ""};
     xiaotai_err_t state = b->load(stored.device_id, sizeof stored.device_id,
                                   stored.device_key, sizeof stored.device_key);
     if (state != XIAOTAI_OK && state != XIAOTAI_ERR_NOT_FOUND) {
@@ -35,7 +35,7 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
         b->storage_failed = true;
         return state;
     }
-    xiaotai_cloud_service_report_fields report = {0};
+    xiaotai_cloud_service_report_fields report = {.fingerprint = ""};
     xiaotai_err_t err = fingerprint_copy(report.fingerprint, sizeof report.fingerprint, fingerprint);
     if (err || (state == XIAOTAI_OK) != (b->signing_generation != 0) ||
         (b->signing_generation && (!b->replace || !b->identity_generation || !b->service->rebind ||
@@ -44,7 +44,7 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
         return err ? err : XIAOTAI_ERR_INVALID_STATE;
     }
     if (state == XIAOTAI_OK) report.identity = &stored;
-    xiaotai_cloud_service_expiry expiry = {0};
+    xiaotai_cloud_service_expiry expiry = {.known = false};
     b->expiry = expiry;
     err = b->signing_generation ? b->service->rebind(session, &report, b->signing_generation, ms)
                                 : b->service->report(session, &report, ms);
@@ -65,7 +65,7 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
     }
     if (err) {
         memset(code, 0, capacity);
-        b->expiry = (xiaotai_cloud_service_expiry){0};
+        b->expiry = (xiaotai_cloud_service_expiry){.known = false};
     }
     b->phase = err ? FIRST_STOPPED : FIRST_WAITING;
     return err;
@@ -116,7 +116,7 @@ xiaotai_err_t first_bind_save(first_bind_t *b, bool approved)
      * frame or reconnect. The service returns any latched reason first,
      * otherwise INVALID_STATE for the already delivered grant. Validate
      * the original reference separately before trusting that result. */
-    first_ref_t unused = {0};
+    first_ref_t unused = {.opaque = {0}};
     first_reason_t reason = XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE;
     xiaotai_err_t status = b->service->receive(b->session, 1, &unused, &reason);
     if (reason != XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE) {
@@ -127,7 +127,7 @@ xiaotai_err_t first_bind_save(first_bind_t *b, bool approved)
         if (status == XIAOTAI_ERR_BUSY) b->phase = FIRST_PENDING;
         return status ? status : XIAOTAI_ERR_INVALID_RESPONSE;
     }
-    first_credentials_t identity = {0};
+    first_credentials_t identity = {.device_id = ""};
     bool replace = false;
     xiaotai_err_t err = read_grant(b, &identity, &replace);
     if (err == XIAOTAI_ERR_INVALID_RESPONSE && b->signing_generation) {
@@ -155,7 +155,7 @@ static xiaotai_err_t deliver(first_bind_t *b, uint32_t ms, bool retry)
         return XIAOTAI_ERR_INVALID_STATE;
 
     b->reason = XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE;
-    first_credentials_t expected = {0};
+    first_credentials_t expected = {.device_id = ""};
     bool replace = false;
     /* SAVED rebinds may have advanced the identity. Pin the durable pair
      * for delivery instead of re-reading a grant under the old generation. */
@@ -202,7 +202,7 @@ xiaotai_err_t first_bind_close(first_bind_t *b)
 {
     if (!b || !b->service || !b->session) return XIAOTAI_ERR_INVALID_STATE;
     b->phase = FIRST_STOPPED;
-    b->ref = (first_ref_t){0};
+    b->ref = (first_ref_t){.opaque = {0}};
     xiaotai_err_t err = b->service->close(b->session);
     if (!err) b->session = NULL;
     return err;
@@ -212,7 +212,7 @@ xiaotai_err_t first_bind_login(first_bind_t *b, first_session_t *session, const 
 {
     if (!b || !session || !b->service || !b->load || b->session || b->phase != FIRST_IDLE)
         return XIAOTAI_ERR_INVALID_STATE;
-    xiaotai_cloud_service_login_fields login = {0};
+    xiaotai_cloud_service_login_fields login = {.fingerprint = ""};
     xiaotai_err_t err = fingerprint_copy(login.fingerprint, sizeof login.fingerprint, fingerprint);
     if (!err) err = b->load(login.identity.device_id, sizeof login.identity.device_id,
                             login.identity.device_key, sizeof login.identity.device_key);

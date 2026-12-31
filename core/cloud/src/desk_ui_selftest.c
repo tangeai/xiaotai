@@ -18,14 +18,14 @@ xiaotai_err_t xiaotai_desk_ui_api_selftest(const xiaotai_desk_ui_api_config_t *c
                                            xiaotai_desk_ui_api_report_t *out)
 {
     if (!config || !out) return XIAOTAI_ERR_INVALID_ARG;
-    xiaotai_cloud_options_t device = {0}, call = {0};
-    xiaotai_cloud_profile_t profile = {0};
+    xiaotai_cloud_options_t device = {.override_base = ""}, call = {.override_base = ""};
+    xiaotai_cloud_profile_t profile = {.version = ""};
     diagnostic_field(device.override_base, sizeof device.override_base, config->device_base);
     diagnostic_field(call.override_base, sizeof call.override_base, config->call_base);
     diagnostic_field(profile.version, sizeof profile.version, config->version);
     diagnostic_field(profile.chip, sizeof profile.chip, config->chip);
     diagnostic_field(profile.board, sizeof profile.board, config->board);
-    xiaotai_cloud_report_t r = {0};
+    xiaotai_cloud_report_t r = {.demo_code = 0};
     const xiaotai_err_t err = xiaotai_cloud_selftest(config->device_base ? &device : NULL,
                                                      config->call_base ? &call : NULL, &profile, &r);
     *out = (xiaotai_desk_ui_api_report_t){
