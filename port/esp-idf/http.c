@@ -112,11 +112,22 @@ static int budget_ms(const xiaotai_http_request_t *request, int64_t start)
     return (int)http_rules_io_budget(request, since_ms(start));
 }
 
+/* XIAOTAI_OK while the request may go on; when timeout_ms is non-NULL,
+ * receives the positive per-operation budget from the same clock reading. */
+static xiaotai_err_t still_running_budget(xiaotai_http_t *client, const xiaotai_http_request_t *request,
+                                          int64_t start, int *timeout_ms)
+{
+    if (atomic_load_explicit(&client->state, memory_order_acquire) == CANCELLED) return XIAOTAI_ERR_INVALID_STATE;
+    const int ms = budget_ms(request, start);
+    if (ms <= 0) return XIAOTAI_ERR_TIMEOUT;
+    if (timeout_ms) *timeout_ms = ms;
+    return XIAOTAI_OK;
+}
+
 /* XIAOTAI_OK while the request may go on. */
 static xiaotai_err_t still_running(xiaotai_http_t *client, const xiaotai_http_request_t *request, int64_t start)
 {
-    if (atomic_load_explicit(&client->state, memory_order_acquire) == CANCELLED) return XIAOTAI_ERR_INVALID_STATE;
-    return budget_ms(request, start) > 0 ? XIAOTAI_OK : XIAOTAI_ERR_TIMEOUT;
+    return still_running_budget(client, request, start, NULL);
 }
 
 /* A native client for the request's origin; reuses the kept one when the
@@ -163,9 +174,10 @@ static xiaotai_err_t send_body(xiaotai_http_t *client, const xiaotai_http_reques
         const char *data = request->body;
         size_t left = request->body_size;
         while (left) {
-            const xiaotai_err_t running = still_running(client, request, start);
+            int ms = 0;
+            const xiaotai_err_t running = still_running_budget(client, request, start, &ms);
             if (running != XIAOTAI_OK) return running;
-            (void)esp_http_client_set_timeout_ms(client->native, budget_ms(request, start));
+            (void)esp_http_client_set_timeout_ms(client->native, ms);
             const int piece = left > INT32_MAX ? INT32_MAX : (int)left;
             const int sent = esp_http_client_write(client->native, data, piece);
             if (sent <= 0) return XIAOTAI_FAIL;
@@ -183,9 +195,12 @@ static xiaotai_err_t send_body(xiaotai_http_t *client, const xiaotai_http_reques
         size_t size = 0;
         const xiaotai_err_t produced = http_rules_source(request, chunk, left, &size);
         if (produced != XIAOTAI_OK) return produced;
-        (void)esp_http_client_set_timeout_ms(client->native, budget_ms(request, start));
         size_t done = 0;
         while (done < size) {
+            int ms = 0;
+            const xiaotai_err_t write_running = still_running_budget(client, request, start, &ms);
+            if (write_running != XIAOTAI_OK) return write_running;
+            (void)esp_http_client_set_timeout_ms(client->native, ms);
             const int sent = esp_http_client_write(client->native, (const char *)chunk + done, (int)(size - done));
             if (sent <= 0) return XIAOTAI_FAIL;
             done += (size_t)sent;
@@ -200,9 +215,10 @@ static xiaotai_err_t receive_body(xiaotai_http_t *client, const xiaotai_http_req
 {
     char piece[READ_PIECE];
     for (;;) {
-        const xiaotai_err_t running = still_running(client, request, start);
+        int ms = 0;
+        const xiaotai_err_t running = still_running_budget(client, request, start, &ms);
         if (running != XIAOTAI_OK) return running;
-        (void)esp_http_client_set_timeout_ms(client->native, budget_ms(request, start));
+        (void)esp_http_client_set_timeout_ms(client->native, ms);
         const int got = esp_http_client_read(client->native, piece, (int)sizeof(piece));
         if (got > 0) {
             const xiaotai_err_t consumed = http_rules_consume(response, (const uint8_t *)piece, (size_t)got);
@@ -254,9 +270,10 @@ static xiaotai_err_t exchange(xiaotai_http_t *client, const xiaotai_http_request
 
     response->stage = XIAOTAI_HTTP_STAGE_RECEIVE;
     mark = xiaotai_time_us();
-    result = still_running(client, request, start);
+    int ms = 0;
+    result = still_running_budget(client, request, start, &ms);
     if (result != XIAOTAI_OK) return result;
-    (void)esp_http_client_set_timeout_ms(client->native, budget_ms(request, start));
+    (void)esp_http_client_set_timeout_ms(client->native, ms);
     const int64_t length = esp_http_client_fetch_headers(client->native);
     response->timing.wait_ms = since_ms(mark);
     if (length == -ESP_ERR_HTTP_EAGAIN) return XIAOTAI_ERR_TIMEOUT;
