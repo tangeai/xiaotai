@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#undef NDEBUG
 #include "kit.h"
 #include "xiaotai/lua_ui.h"
 #include <assert.h>

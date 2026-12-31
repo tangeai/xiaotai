@@ -46,6 +46,7 @@ set(XIAOTAI_COMPONENT_LAYERS
     xiaotai_theme_lcd320=app/ui_themes/lcd320
     xiaotai_theme_lcd480=app/ui_themes/lcd480
     xiaotai_companion_ui=app/companion_ui
+    xiaotai_lua_ui=app/lua_ui
     xiaotai_status_panel=app/status_panel
     xiaotai_esp_app=firmware/esp-idf/common/xiaotai_esp_app)
 
@@ -71,7 +72,7 @@ function(xiaotai_components)
         set(dst "${root}/${name}")
         file(MAKE_DIRECTORY "${dst}")
         set(features "")
-        if(layer MATCHES "^(app/|core/|net/api$)" AND XIAOTAI_FEATURE_DEFINITIONS)
+        if(layer MATCHES "^(app/|core/|net/api$)" AND NOT name STREQUAL "xiaotai_lua_ui" AND XIAOTAI_FEATURE_DEFINITIONS)
             # Directory scope covers additional libraries such as cloud's
             # xiaotai_live_start without exporting flags to other components.
             set(features "${XIAOTAI_FEATURE_SETTINGS}if(NOT CMAKE_BUILD_EARLY_EXPANSION)

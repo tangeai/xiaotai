@@ -46,7 +46,8 @@ set(XIAOTAI_HOST_COMPONENT_DIRS
     xiaotai_theme_lcd480=app/ui_themes/lcd480
     xiaotai_theme_compact=app/ui_themes/compact
     xiaotai_status_panel=app/status_panel
-    xiaotai_companion_ui=app/companion_ui)
+    xiaotai_companion_ui=app/companion_ui
+    xiaotai_lua_ui=app/lua_ui)
 set(_XIAOTAI_HOST_STACK_DIR "${CMAKE_CURRENT_LIST_DIR}/support")
 
 option(XIAOTAI_HOST_SANITIZE "Instrument all host code with ASan and UBSan" ON)
@@ -80,6 +81,9 @@ function(xiaotai_host_components out)
     foreach(entry IN LISTS XIAOTAI_HOST_COMPONENT_DIRS)
         string(REPLACE "=" ";" pair "${entry}")
         list(GET pair 0 name)
+        if(name STREQUAL "xiaotai_lua_ui")
+            continue()
+        endif()
         list(APPEND names "${name}")
     endforeach()
     set(${out} "${names}" PARENT_SCOPE)

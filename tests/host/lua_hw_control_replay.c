@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#undef NDEBUG
 /* Actual pruned cloud service and Lua VM. Only the peer and display are simulated. */
 #include "lua_hw_control.h"
 #include "kit.h"

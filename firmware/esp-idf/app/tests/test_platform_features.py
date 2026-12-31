@@ -20,13 +20,15 @@ COMPONENTS = ("api identity media call ai_chat intercom protocol contacts desk b
 
 
 class PlatformFeatures(unittest.TestCase):
-    def configure(self, sdk, bits, zero="0", board="", remote=None, network=True):
+    def configure(self, sdk, bits, zero="0", board="", remote=None, network=True,
+                  ui_stack="lvgl", lua_ui=None, lua_ui_cmake=None, spiram=False,
+                  expect_error=None, sdkconfig_out=None):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()
             gen = work / "generated"
             gen.mkdir()
             (gen / "xiaotai_board_gen.c").touch()
-            config = ["set(XIAOTAI_GENERATED_BOARD ON)", "set(XIAOTAI_UI_STACK lvgl)",
+            config = ["set(XIAOTAI_GENERATED_BOARD ON)", f"set(XIAOTAI_UI_STACK {ui_stack})",
                       "set(XIAOTAI_COMPONENTS " + " ".join("xiaotai_" + c for c in COMPONENTS) + ")"]
             config.append(f'set(XIAOTAI_BOARD_ID "{board}")')
             if remote is not None:
@@ -38,6 +40,9 @@ class PlatformFeatures(unittest.TestCase):
             (gen / "xiaotai_3_0.cmake").write_text("\n".join(config) + "\n")
             env = dict(os.environ, IDF_PATH=str(work), ARMINO_TOOLS_PATH=str(work),
                        ARMINO_SOC="bk7258_ap", XIAOTAI_TIRTC_DIR="", XIAOTAI_DEVICE_PLAYOUT="0")
+            env.pop("XIAOTAI_ENABLE_LUA_UI", None)
+            if lua_ui is not None:
+                env["XIAOTAI_ENABLE_LUA_UI"] = str(lua_ui)
             if sdk == "esp-idf":
                 source = work
                 shutil.copy(HERE.parent / "CMakeLists.txt", source)
@@ -48,16 +53,33 @@ class PlatformFeatures(unittest.TestCase):
             project.mkdir(parents=True)
             shutil.copy(HERE / "project.cmake", project)
             build = work / "build"
+            cmake_cmd = [
+                "cmake", "-S", source, "-B", build, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+                f"-DXIAOTAI_ROOT={ROOT}", f"-DXIAOTAI_GENERATED_DIR={gen}",
+                f"-DFETCHCONTENT_SOURCE_DIR_LVGL={work}", f"-DEXPECTED_BITS={bits or '111111'}",
+            ]
+            if lua_ui_cmake is not None:
+                cmake_cmd.append(f"-DXIAOTAI_ENABLE_LUA_UI={lua_ui_cmake}")
+            if spiram:
+                cmake_cmd.append("-DCONFIG_SPIRAM=y")
             result = subprocess.run(
-                ["cmake", "-S", source, "-B", build, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-                 f"-DXIAOTAI_ROOT={ROOT}", f"-DXIAOTAI_GENERATED_DIR={gen}",
-                 f"-DFETCHCONTENT_SOURCE_DIR_LVGL={work}", f"-DEXPECTED_BITS={bits or '111111'}"],
+                cmake_cmd,
                 env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if expect_error is not None:
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(expect_error, result.stdout)
+                return set()
             if remote and not network:
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("remote_control requires NETWORK", result.stdout)
                 return
             self.assertEqual(result.returncode, 0, result.stdout)
+            if sdk == "esp-idf" and sdkconfig_out is not None:
+                defaults_file = build / "sdkconfig_defaults.txt"
+                self.assertTrue(defaults_file.is_file(), "sdkconfig_defaults.txt not generated")
+                sdkconfig_out.extend(
+                    line for line in defaults_file.read_text(encoding="utf-8").splitlines() if line
+                )
             commands = json.loads((build / "compile_commands.json").read_text())
             expected = {f"-DXIAOTAI_FEATURE_{name}={bit}" for name, bit in zip(FEATURES, bits or "111111")}
             if remote is not None:
@@ -75,7 +97,7 @@ class PlatformFeatures(unittest.TestCase):
                         (bits or "111111")[4] == "1" and src.startswith("core/media/"))
                 self.assertEqual(budget, {"-DXIAOTAI_MJPEG_VIEW_FPS=12"} if fast else set(), src)
                 flags = {arg for arg in args if arg.startswith("-DXIAOTAI_FEATURE_")}
-                if src.startswith(("core/", "app/", "net/api/", "assembly/")):
+                if src.startswith(("core/", "app/", "net/api/", "assembly/")) and not src.startswith("app/lua_ui/"):
                     self.assertEqual(flags, expected, src)
                 else:
                     self.assertFalse(flags, src)
@@ -117,6 +139,44 @@ class PlatformFeatures(unittest.TestCase):
             for bits in ("111111", "111101"):
                 with self.subTest(board=board, bits=bits):
                     self.assertIn("core/media/src/video.c", self.configure("esp-idf", bits, board=board))
+
+    def test_lua_ui_opt_in_and_psram_gate(self):
+        def has_lua_sdkconfig(defaults):
+            return any(entry.replace("\\", "/").endswith("firmware/esp-idf/app/sdkconfig.lua")
+                       for entry in defaults)
+
+        default_sdkconfig = []
+        default_sources = self.configure("esp-idf", "111111", spiram=True,
+                                         sdkconfig_out=default_sdkconfig)
+        self.assertNotIn("app/lua_ui/src/lua_ui.c", default_sources)
+        self.assertFalse(has_lua_sdkconfig(default_sdkconfig), default_sdkconfig)
+
+        env_off_sdkconfig = []
+        env_off_sources = self.configure("esp-idf", "111111", lua_ui="OFF", spiram=True,
+                                         sdkconfig_out=env_off_sdkconfig)
+        self.assertNotIn("app/lua_ui/src/lua_ui.c", env_off_sources)
+        self.assertFalse(has_lua_sdkconfig(env_off_sdkconfig), env_off_sdkconfig)
+
+        enabled_sdkconfig = []
+        enabled_sources = self.configure("esp-idf", "111111", lua_ui="ON", spiram=True,
+                                         sdkconfig_out=enabled_sdkconfig)
+        self.assertIn("app/lua_ui/src/lua_ui.c", enabled_sources)
+        self.assertTrue(has_lua_sdkconfig(enabled_sdkconfig), enabled_sdkconfig)
+
+        cmake_sdkconfig = []
+        cmake_enabled_sources = self.configure("esp-idf", "111111", lua_ui_cmake="ON", spiram=True,
+                                               sdkconfig_out=cmake_sdkconfig)
+        self.assertIn("app/lua_ui/src/lua_ui.c", cmake_enabled_sources)
+        self.assertTrue(has_lua_sdkconfig(cmake_sdkconfig), cmake_sdkconfig)
+
+        self.configure("esp-idf", "111111", lua_ui="ON", spiram=False,
+                       expect_error="external RAM")
+        self.configure("esp-idf", "111111", ui_stack="status", lua_ui="ON", spiram=True,
+                       expect_error="LVGL target")
+        self.configure("esp-idf", "111111", lua_ui="invalid", spiram=True,
+                       expect_error="XIAOTAI_ENABLE_LUA_UI must be ON/OFF, TRUE/FALSE, or 1/0")
+        self.configure("esp-idf", "111111", lua_ui_cmake="invalid", spiram=True,
+                       expect_error="XIAOTAI_ENABLE_LUA_UI must be ON/OFF, TRUE/FALSE, or 1/0")
 
     def test_platforms(self):
         for sdk in ("esp-idf", "beken"):
