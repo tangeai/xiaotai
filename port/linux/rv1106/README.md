@@ -60,7 +60,7 @@ git -C "$SDK_ROOT" checkout --detach 824b817f889c2cbff1d48fcdb18ab494a68f69d1
 
 ```bash
 set -e
-export TIRTC="$HOME/tirtc-rv1103-2.3.0"
+export TIRTC="$HOME/tirtc-rv1103-2.7.1"
 archive=$(python3 tools/tirtc_sources.py fetch rockchip-rv1103-linux --dest "$HOME/xt-sdk-cache")
 python3 tools/tirtc_sources.py verify rockchip-rv1103-linux "$archive"
 mkdir "$TIRTC"

@@ -65,7 +65,7 @@ class TirtcSources(unittest.TestCase):
         self.assertEqual(entry["abi"], "armv7-uclibc-hard-float")
         self.assertIn(entry, ts.entries(data))
         self.assertTrue(ts.url(data, entry).startswith(ts.RELEASE_ROOT + "/rockchip-rv1103/"))
-        self.assertTrue(ts.url(data, entry).endswith("__v2.3.0__standard.tgz"))
+        self.assertTrue(ts.url(data, entry).endswith("__v2.7.1__standard.tgz"))
         url = subprocess.check_output(
             [sys.executable, str(ts.ROOT / "tools/tirtc_sources.py"), "url", entry["id"]],
             text=True, cwd=ts.ROOT)

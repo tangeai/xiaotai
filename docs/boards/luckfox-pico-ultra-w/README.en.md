@@ -132,7 +132,7 @@ Keep the sources, toolchain and full build output, including Buildroot curl 8.4.
 
 For manual upgrades or custom system images, use the steps below. This board supports the `default` hardware variant. Linux applications have their own package format. Check the [third-party notices](../../../THIRD_PARTY.md) before distribution.
 
-Use Linux with Python 3, CMake, build tools, patchelf and the vendor build dependencies. Select the Ultra eMMC Buildroot IPC configuration in the pinned SDK and run `./build.sh`. Set `SDK_ROOT` to that built tree and `TIRTC` to the extracted official rockchip-rv1103 standard 2.3.0 package.
+Use Linux with Python 3, CMake, build tools, patchelf and the vendor build dependencies. Select the Ultra eMMC Buildroot IPC configuration in the pinned SDK and run `./build.sh`. Set `SDK_ROOT` to that built tree and `TIRTC` to the extracted official rockchip-rv1103 standard 2.7.1 package.
 
 For an offline build, point `TIRTC_ARCHIVE` and `LVGL_SOURCE` at the downloaded [official SDK](../../../net/rtc/sources.json) and [LVGL 9.5.0 source archive](../../../tools/firmware/lvgl_sources.json). The [build tool](../../../tools/linux_inputs.py) also verifies the five SDK inputs and the UI sources on cache hits.
 

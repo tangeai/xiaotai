@@ -190,6 +190,7 @@ class LinuxBoard(unittest.TestCase):
             self.assertIn("--package", guide)
             self.assertIn("app.tar", guide)
 
+    @patch.dict(os.environ, {"TIRTC_ARCHIVE": ""})
     def test_ultra_w_official_sdk_archive_is_verified_and_scoped(self):
         import build_rv1106 as kit
         import io
@@ -312,8 +313,8 @@ class LinuxBoard(unittest.TestCase):
         self.assertEqual(pkg["chip"], "rv1103")  # Keep the real upstream target.
         self.assertNotIn("idf_versions", pkg)
         self.assertEqual(pkg["toolchain"], "arm-rockchip830-linux-uclibcgnueabihf")
-        self.assertEqual(pkg["sha256"], "d1aa7e99abe66c3826e177ceb8f478afa1d77c964874e7d772f4d2d27098a62b")
-        self.assertTrue(sdk.url(catalog, pkg).endswith("__v2.3.0__standard.tgz"))
+        self.assertEqual(pkg["sha256"], "b403f3ac90ee0e308f96003860b343d0ee45edbf421433ece59755ab58e299bf")
+        self.assertTrue(sdk.url(catalog, pkg).endswith("__v2.7.1__standard.tgz"))
 
     def test_linux_source_never_impersonates_an_idf_build(self):
         data = sdk.load()

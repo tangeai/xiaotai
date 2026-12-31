@@ -150,12 +150,12 @@ git clone https://github.com/LuckfoxTECH/luckfox-pico.git "$HOME/luckfox-pico"
 
 [平台检查](../../../port/linux/rv1106/tools/setup_sdk.py)校验提交、板型和 ABI。[构建工具](../../../tools/linux_inputs.py)按[官方来源](../../../net/rtc/sources.json)核对 TiRTC 归档与 5 个编译输入，按[界面版本记录](../../../tools/firmware/lvgl_sources.json)校验 LVGL 9.5.0。离线构建可将 `TIRTC_ARCHIVE` 和 `LVGL_SOURCE` 分别指向已下载的官方 SDK 和 LVGL 源码归档。
 
-从小钛仓库根目录取得 [TiRTC 官网登记包](../../../net/rtc/sources.json)。上游包名是 rockchip-rv1103 standard 2.3.0。保持官方包内容不变。
+从小钛仓库根目录取得 [TiRTC 官网登记包](../../../net/rtc/sources.json)。上游包名是 rockchip-rv1103 standard 2.7.1。保持官方包内容不变。
 下列命令要求 `TIRTC` 为新目录。已有匹配 SDK 时直接导出其目录。
 
 ```bash
 set -e
-export TIRTC="$HOME/tirtc-rv1103-2.3.0"
+export TIRTC="$HOME/tirtc-rv1103-2.7.1"
 archive=$(python3 tools/tirtc_sources.py fetch rockchip-rv1103-linux --dest "$HOME/xt-sdk-cache")
 python3 tools/tirtc_sources.py verify rockchip-rv1103-linux "$archive"
 mkdir "$TIRTC"

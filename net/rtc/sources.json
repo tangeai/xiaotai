@@ -56,13 +56,13 @@
   "linux_packages": [
     {
       "id": "rockchip-rv1103-linux",
-      "version": "2.3.0",
+      "version": "2.7.1",
       "chip": "rv1103",
       "system": "Linux ARMv7 uClibc hard-float",
       "toolchain": "arm-rockchip830-linux-uclibcgnueabihf",
       "abi": "armv7-uclibc-hard-float",
-      "path": "rockchip-rv1103/tirtc__rockchip-rv1103__arm-rockchip830-linux-uclibcgnueabihf__v2.3.0__standard",
-      "sha256": "d1aa7e99abe66c3826e177ceb8f478afa1d77c964874e7d772f4d2d27098a62b"
+      "path": "rockchip-rv1103/tirtc__rockchip-rv1103__arm-rockchip830-linux-uclibcgnueabihf__v2.7.1__standard",
+      "sha256": "b403f3ac90ee0e308f96003860b343d0ee45edbf421433ece59755ab58e299bf"
     }
   ],
   "components": [
