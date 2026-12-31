@@ -101,6 +101,11 @@ target_link_options(cloud_local_guide PRIVATE "$<TARGET_PROPERTY:cloud_live_star
 include(../assembly/local_guide.cmake)
 xiaotai_target_local_guide(cloud_local_guide "${guide_dir}")
 if(TEST cloud_local_guide)
+    foreach(entry IN ITEMS generic idf)
+        add_test(NAME cloud_guide_build_${entry} COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/guide_build_test.py" "${entry}" "${CMAKE_COMMAND}" "${CMAKE_GENERATOR}")
+        set_tests_properties(cloud_guide_build_${entry} PROPERTIES LABELS cloud TIMEOUT 120)
+    endforeach()
     add_test(NAME cloud_local_guide_screen COMMAND cloud_local_guide screen)
     foreach(scenario IN ITEMS busy_start busy_play reset natural)
         add_test(NAME cloud_local_guide_${scenario} COMMAND cloud_local_guide ${scenario})
