@@ -437,7 +437,7 @@ static void capture(void *arg)
         if (bad) media_add(&s->diag.audio_read_errors, 1);
         media_add(&s->diag.capture_overruns, delta);
         s->sampling_overruns = false;
-        if (epoch != s->epoch) media_wake(MEDIA_CONTROL);
+        if (epoch != s->epoch) media_wake(MEDIA_CAPTURE_DRAIN);
         bool admit = transmit && !settling && epoch == s->epoch && s->phase == RUNNING;
         if (admit && !bad && !silence && s->shared_ptt && !s->ptt.sample) s->ptt.sample = xiaotai_time_us();
         media_unlock();
@@ -700,7 +700,7 @@ static void playback(void *arg)
             burst_tail_us = 0;
 #endif
             s->flush_pending = false;
-            media_wake(MEDIA_CONTROL);
+            media_wake(MEDIA_PLAYBACK_FLUSH);
         }
         audio_packet_t packet;
         packet.size = 0;
@@ -795,19 +795,27 @@ static void playback(void *arg)
 #else
         const bool decoded = true;
         if (!packet.size) {
+            bool reset_burst = false;
             if (s->speaker && s->speaker_open && s->enabled) {
                 size_t wrote = write_samples(s, NULL, XIAOTAI_MEDIA_BOARD_FRAME, false);
                 if ((continuous || burst) && wrote && !padded) {
-                    /* Silence bypasses up2. Clear only its delay line, not clipping or priming. */
+                    /* Silence bypasses up2. Clear only its delay line, not clipping or
+                     * continuous priming. Burst resets priming so the next utterance
+                     * still completes its 60 ms prebuffer. */
                     memset(bridge.up.history, 0, sizeof bridge.up.history);
                     padded = true;
                     if (burst) {
                         fade_pos = 0;
                         burst_tail_us = 0;
+                        reset_burst = primed;
                     }
                 }
             }
             media_lock();
+            if (reset_burst && !s->flush_pending) {
+                primed = false;
+                s->prime_deadline = s->count ? xiaotai_time_us() + BURST_PRIME_TIMEOUT_US : 0;
+            }
             write_finished_locked(s);
             if (!s->enabled && !s->count && !s->flush_pending && s->phase == RUNNING)
                 media_wait_locked(MEDIA_OUTPUT, XIAOTAI_WAIT_FOREVER);

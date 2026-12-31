@@ -6,6 +6,7 @@
 #undef NDEBUG
 #include <assert.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -39,10 +40,21 @@ static bool flushed, speaker_live, unpaced;
 static int mic_tag;
 static unsigned cam_powered, cam_opens, cam_closes;
 static unsigned start_seq, cam_open_seq, mic_open_seq;
+static atomic_bool hold_cam_close, hold_mic_open;
+static atomic_int active_mic_opens, max_concurrent_mic_opens;
+static xiaotai_signal_t cam_closing, cam_close_resume, mic_opening, mic_open_resume;
 
 static xiaotai_err_t open_part(void *p)
 {
     if (p == &mic_tag) {
+        int cur = atomic_fetch_add(&active_mic_opens, 1) + 1;
+        int prev_max = atomic_load(&max_concurrent_mic_opens);
+        while (cur > prev_max && !atomic_compare_exchange_weak(&max_concurrent_mic_opens, &prev_max, cur)) {}
+        if (atomic_load(&hold_mic_open)) {
+            xiaotai_signal_give(&mic_opening);
+            assert(xiaotai_signal_take(&mic_open_resume, 3000));
+        }
+        atomic_fetch_sub(&active_mic_opens, 1);
         ++mic_attempts;
         if (!mic_open_seq) mic_open_seq = ++start_seq;
         if (mic_dead) return XIAOTAI_ERR_INVALID_STATE;
@@ -161,6 +173,10 @@ static xiaotai_err_t cam_open(void *p, const xiaotai_camera_mode_t *m)
 static xiaotai_err_t cam_close(void *p)
 {
     (void)p;
+    if (atomic_load(&hold_cam_close)) {
+        xiaotai_signal_give(&cam_closing);
+        assert(xiaotai_signal_take(&cam_close_resume, 3000));
+    }
     ++cam_closes;
     return XIAOTAI_OK;
 }
@@ -400,11 +416,345 @@ static void camera_audio_start_rollback(void)
     assert(cam_opens == 2 && cam_closes == 2 && cam_powered == 0 && opens == closes);
 }
 
+typedef struct {
+    uint64_t g;
+    bool silence;
+    xiaotai_media_camera_gate_t target;
+    xiaotai_media_status_t status;
+    xiaotai_signal_t *done;
+} ctrl_inputs_req_t;
+
+static void *ctrl_set_inputs_thread(void *arg)
+{
+    ctrl_inputs_req_t *r = arg;
+    r->status = xiaotai_media_set_inputs(r->g, r->silence, r->target);
+    xiaotai_signal_give(r->done);
+    return NULL;
+}
+
+typedef struct {
+    uint64_t g;
+    bool transmit;
+    xiaotai_media_status_t status;
+    xiaotai_signal_t *done;
+} ctrl_capture_req_t;
+
+static void *ctrl_set_capture_thread(void *arg)
+{
+    ctrl_capture_req_t *r = arg;
+    r->status = xiaotai_media_set_capture(r->g, r->transmit);
+    xiaotai_signal_give(r->done);
+    return NULL;
+}
+
+typedef struct {
+    uint64_t g;
+    xiaotai_media_status_t status;
+    xiaotai_signal_t *done;
+    atomic_bool *finished;
+} ctrl_simple_req_t;
+
+static void *ctrl_flush_thread(void *arg)
+{
+    ctrl_simple_req_t *r = arg;
+    r->status = xiaotai_media_flush_playback(r->g);
+    if (r->finished) atomic_store(r->finished, true);
+    xiaotai_signal_give(r->done);
+    return NULL;
+}
+
+static void *ctrl_stop_thread(void *arg)
+{
+    ctrl_simple_req_t *r = arg;
+    r->status = xiaotai_media_stop(r->g, 0);
+    if (r->finished) atomic_store(r->finished, true);
+    xiaotai_signal_give(r->done);
+    return NULL;
+}
+
+static uint64_t held_audio_gen;
+static xiaotai_frame_result_t hold_audio_sink_cb(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    assert(g == held_audio_gen && f && f->size == 160);
+    xiaotai_signal_give(&entered);
+    assert(xiaotai_signal_take(&resume, 3000));
+    return XIAOTAI_FRAME_OK;
+}
+
+static void *poll_hold_audio_thread(void *arg)
+{
+    uint64_t g = *(uint64_t *)arg;
+    int64_t until = xiaotai_time_us() + 3000000;
+    xiaotai_frame_result_t r;
+    do {
+        assert(xiaotai_time_us() < until);
+        r = xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, hold_audio_sink_cb);
+        if (r == XIAOTAI_FRAME_AGAIN) xiaotai_delay_ms(1);
+    } while (r == XIAOTAI_FRAME_AGAIN);
+    assert(r == XIAOTAI_FRAME_OK);
+    return NULL;
+}
+
+/* Defect 1a: flush_playback() and set_inputs() must not share MEDIA_CONTROL.
+ * While set_inputs(CAMERA_OFF) waits for camera_worker, flush_playback() must
+ * complete as soon as playback acknowledges flush, without losing wakeups. */
+static void test_control_flush_set_inputs_deadlock(uint64_t g)
+{
+    const xiaotai_media_config_t av = {
+        .capture = true, .transmit = true, .decode_audio = true, .playback = true, .video = XIAOTAI_VIDEO_MJPEG};
+    xiaotai_signal_t inputs_done, flush_done, stop_done;
+    assert(!xiaotai_signal_init(&inputs_done) && !xiaotai_signal_init(&flush_done) && !xiaotai_signal_init(&stop_done));
+
+    /* Round 1: set_inputs waits first, flush_playback finishes while camera close is still held. */
+    writes = 0;
+    memset(bytes, 0x80, sizeof bytes);
+    hold = true;
+    atomic_store(&hold_cam_close, true);
+    assert(!xiaotai_media_set_output(60, false));
+    assert(!xiaotai_media_prepare(g, &av) && !xiaotai_media_start(g));
+    assert(!xiaotai_media_submit(g, &packet));
+    assert(xiaotai_signal_take(&entered, 3000));
+
+    ctrl_inputs_req_t ireq = {
+        .g = g, .silence = false, .target = XIAOTAI_MEDIA_CAMERA_OFF, .done = &inputs_done};
+    ctrl_simple_req_t freq = {.g = g, .done = &flush_done};
+    pthread_t t_inputs, t_flush;
+    assert(!pthread_create(&t_inputs, NULL, ctrl_set_inputs_thread, &ireq));
+    assert(xiaotai_signal_take(&cam_closing, 3000));
+    xiaotai_delay_ms(10);
+
+    assert(!pthread_create(&t_flush, NULL, ctrl_flush_thread, &freq));
+    xiaotai_delay_ms(10);
+    /* Release playback write FIRST while cam_close is still held: flush must not deadlock. */
+    xiaotai_signal_give(&resume);
+    assert(xiaotai_signal_take(&flush_done, 1500));
+    assert(freq.status == XIAOTAI_MEDIA_OK);
+
+    atomic_store(&hold_cam_close, false);
+    xiaotai_signal_give(&cam_close_resume);
+    assert(xiaotai_signal_take(&inputs_done, 1500));
+    assert(ireq.status == XIAOTAI_MEDIA_OK);
+    assert(!pthread_join(t_flush, NULL) && !pthread_join(t_inputs, NULL));
+    hold = false;
+    assert(!xiaotai_media_stop(g, 0) && opens == closes && cam_opens == cam_closes);
+
+    /* Round 2: flush_playback waits first, set_inputs(OFF) finishes while playback write is held. */
+    const uint64_t g2 = g + 1;
+    writes = 0;
+    hold = true;
+    atomic_store(&hold_cam_close, true);
+    assert(!xiaotai_media_prepare(g2, &av) && !xiaotai_media_start(g2));
+    assert(!xiaotai_media_submit(g2, &packet));
+    assert(xiaotai_signal_take(&entered, 3000));
+
+    freq = (ctrl_simple_req_t){.g = g2, .done = &flush_done};
+    ireq = (ctrl_inputs_req_t){
+        .g = g2, .silence = false, .target = XIAOTAI_MEDIA_CAMERA_OFF, .done = &inputs_done};
+    assert(!pthread_create(&t_flush, NULL, ctrl_flush_thread, &freq));
+    xiaotai_delay_ms(10);
+    assert(!pthread_create(&t_inputs, NULL, ctrl_set_inputs_thread, &ireq));
+    assert(xiaotai_signal_take(&cam_closing, 3000));
+    xiaotai_delay_ms(10);
+    /* Release camera close FIRST while play() is still held: set_inputs must not deadlock. */
+    atomic_store(&hold_cam_close, false);
+    xiaotai_signal_give(&cam_close_resume);
+    assert(xiaotai_signal_take(&inputs_done, 1500));
+    assert(ireq.status == XIAOTAI_MEDIA_OK);
+
+    /* Launch concurrent stop while flush_playback is still blocked in play(). */
+    ctrl_simple_req_t sreq = {.g = g2, .done = &stop_done};
+    pthread_t t_stop;
+    assert(!pthread_create(&t_stop, NULL, ctrl_stop_thread, &sreq));
+    xiaotai_delay_ms(10);
+    xiaotai_signal_give(&resume);
+    assert(xiaotai_signal_take(&flush_done, 1500));
+    assert(xiaotai_signal_take(&stop_done, 1500));
+    assert(freq.status == XIAOTAI_MEDIA_OK || freq.status == XIAOTAI_MEDIA_STATE);
+    assert(sreq.status == XIAOTAI_MEDIA_OK);
+    assert(!pthread_join(t_flush, NULL) && !pthread_join(t_inputs, NULL) && !pthread_join(t_stop, NULL));
+    hold = false;
+    assert(opens == closes && cam_opens == cam_closes);
+
+    xiaotai_signal_deinit(&inputs_done);
+    xiaotai_signal_deinit(&flush_done);
+    xiaotai_signal_deinit(&stop_done);
+}
+
+static xiaotai_frame_result_t discard_video_cb(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    (void)g;
+    (void)f;
+    return XIAOTAI_FRAME_OK;
+}
+
+/* Defect 1b: set_inputs(silence) + set_capture(false) + stop() concurrently while
+ * audio sink holds lane->busy must not lose wakeups on MEDIA_CONTROL or MEDIA_SWITCH. */
+static void test_control_capture_set_inputs_deadlock(uint64_t g)
+{
+    const xiaotai_media_config_t av = {
+        .capture = true, .transmit = true, .decode_audio = true, .playback = true, .video = XIAOTAI_VIDEO_MJPEG};
+    xiaotai_signal_t inputs_done, cap_done, stop_done;
+    assert(!xiaotai_signal_init(&inputs_done) && !xiaotai_signal_init(&cap_done) && !xiaotai_signal_init(&stop_done));
+
+    held_audio_gen = g;
+    assert(!xiaotai_media_prepare(g, &av) && !xiaotai_media_start(g));
+    pthread_t t_poll, t_inputs, t_cap, t_stop;
+    assert(!pthread_create(&t_poll, NULL, poll_hold_audio_thread, &g));
+    assert(xiaotai_signal_take(&entered, 3000));
+
+    ctrl_inputs_req_t ireq = {
+        .g = g, .silence = true, .target = XIAOTAI_MEDIA_CAMERA_OFF, .done = &inputs_done};
+    assert(!pthread_create(&t_inputs, NULL, ctrl_set_inputs_thread, &ireq));
+    int64_t deadline = xiaotai_time_us() + 3000000;
+    while (xiaotai_media_take(g, XIAOTAI_FRAME_VIDEO, discard_video_cb) != XIAOTAI_FRAME_INACTIVE) {
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(1);
+    }
+    xiaotai_delay_ms(10);
+
+    ctrl_capture_req_t creq = {.g = g, .transmit = false, .done = &cap_done};
+    assert(!pthread_create(&t_cap, NULL, ctrl_set_capture_thread, &creq));
+    xiaotai_delay_ms(10);
+
+    ctrl_simple_req_t sreq = {.g = g, .done = &stop_done};
+    assert(!pthread_create(&t_stop, NULL, ctrl_stop_thread, &sreq));
+    xiaotai_delay_ms(10);
+
+    /* Release the audio sink; all three control waiters must wake and finish cleanly. */
+    xiaotai_signal_give(&resume);
+    assert(xiaotai_signal_take(&inputs_done, 1500));
+    assert(xiaotai_signal_take(&cap_done, 1500));
+    assert(xiaotai_signal_take(&stop_done, 1500));
+    assert(!pthread_join(t_poll, NULL) && !pthread_join(t_inputs, NULL) && !pthread_join(t_cap, NULL) &&
+           !pthread_join(t_stop, NULL));
+    assert(ireq.status == XIAOTAI_MEDIA_OK);
+    assert(creq.status == XIAOTAI_MEDIA_OK || creq.status == XIAOTAI_MEDIA_STATE);
+    assert(sreq.status == XIAOTAI_MEDIA_OK);
+    assert(opens == closes && cam_opens == cam_closes);
+
+    xiaotai_signal_deinit(&inputs_done);
+    xiaotai_signal_deinit(&cap_done);
+    xiaotai_signal_deinit(&stop_done);
+}
+
+typedef struct {
+    uint64_t g;
+    atomic_bool *false_done;
+    xiaotai_signal_t *done;
+} capture_toggle_req_t;
+
+static void *ctrl_capture_toggle_thread(void *arg)
+{
+    capture_toggle_req_t *r = arg;
+    assert(xiaotai_media_set_capture(r->g, false) == XIAOTAI_MEDIA_OK);
+    atomic_store(r->false_done, true);
+    assert(xiaotai_media_set_capture(r->g, true) == XIAOTAI_MEDIA_OK);
+    xiaotai_signal_give(r->done);
+    return NULL;
+}
+
+/* Defect 2a: while set_inputs(unmute) is unlocked inside media_refresh_capture_locked(),
+ * concurrent set_capture(false)/(true) must wait for inputs_changing instead of mutating
+ * epoch/transmit and concurrently re-entering media_refresh_capture_locked(). */
+static void test_race_set_inputs_vs_set_capture(uint64_t g)
+{
+    xiaotai_signal_t inputs_done, cap_done;
+    assert(!xiaotai_signal_init(&inputs_done) && !xiaotai_signal_init(&cap_done));
+
+    assert(!xiaotai_media_prepare(g, &cfg) && !xiaotai_media_start(g));
+    assert(!xiaotai_media_set_inputs(g, true, XIAOTAI_MEDIA_CAMERA_OFF));
+
+    atomic_store(&active_mic_opens, 0);
+    atomic_store(&max_concurrent_mic_opens, 0);
+    atomic_store(&hold_mic_open, true);
+
+    ctrl_inputs_req_t ireq = {
+        .g = g, .silence = false, .target = XIAOTAI_MEDIA_CAMERA_OFF, .done = &inputs_done};
+    pthread_t t_inputs, t_cap;
+    assert(!pthread_create(&t_inputs, NULL, ctrl_set_inputs_thread, &ireq));
+    assert(xiaotai_signal_take(&mic_opening, 3000));
+
+    atomic_bool false_done = false;
+    capture_toggle_req_t treq = {.g = g, .false_done = &false_done, .done = &cap_done};
+    assert(!pthread_create(&t_cap, NULL, ctrl_capture_toggle_thread, &treq));
+    xiaotai_delay_ms(30);
+
+    /* set_capture(false) must still be blocked on inputs_changing; no concurrent mic->open(). */
+    assert(!atomic_load(&false_done));
+    assert(atomic_load(&max_concurrent_mic_opens) == 1);
+
+    atomic_store(&hold_mic_open, false);
+    xiaotai_signal_give(&mic_open_resume);
+    assert(xiaotai_signal_take(&inputs_done, 2000));
+    assert(xiaotai_signal_take(&cap_done, 2000));
+    assert(!pthread_join(t_inputs, NULL) && !pthread_join(t_cap, NULL));
+    assert(ireq.status == XIAOTAI_MEDIA_OK);
+    assert(atomic_load(&max_concurrent_mic_opens) == 1);
+    assert(!xiaotai_media_stop(g, 0) && opens == closes);
+
+    xiaotai_signal_deinit(&inputs_done);
+    xiaotai_signal_deinit(&cap_done);
+}
+
+/* Defect 2b: while set_capture(true) is unlocked inside media_refresh_capture_locked(),
+ * concurrent set_inputs() must return BUSY, duplicate set_capture(true) must serialize
+ * without re-entering refresh, and stop() must wait instead of freeing the session. */
+static void test_race_set_capture_refresh_vs_inputs_and_stop(uint64_t g)
+{
+    const xiaotai_media_config_t listen_cfg = {.capture = true, .decode_audio = true, .playback = true};
+    xiaotai_signal_t cap1_done, cap2_done, stop_done;
+    assert(!xiaotai_signal_init(&cap1_done) && !xiaotai_signal_init(&cap2_done) && !xiaotai_signal_init(&stop_done));
+
+    assert(!xiaotai_media_prepare(g, &listen_cfg) && !xiaotai_media_start(g));
+    const unsigned mic_opens_before = mic_attempts;
+    atomic_store(&active_mic_opens, 0);
+    atomic_store(&max_concurrent_mic_opens, 0);
+    atomic_store(&hold_mic_open, true);
+
+    ctrl_capture_req_t c1 = {.g = g, .transmit = true, .done = &cap1_done};
+    ctrl_capture_req_t c2 = {.g = g, .transmit = true, .done = &cap2_done};
+    atomic_bool stop_finished = false;
+    ctrl_simple_req_t sreq = {.g = g, .done = &stop_done, .finished = &stop_finished};
+    pthread_t t_c1, t_c2, t_stop;
+
+    assert(!pthread_create(&t_c1, NULL, ctrl_set_capture_thread, &c1));
+    assert(xiaotai_signal_take(&mic_opening, 3000));
+
+    /* set_inputs must see capture refresh in progress and return BUSY. */
+    assert(xiaotai_media_set_inputs(g, true, XIAOTAI_MEDIA_CAMERA_OFF) == XIAOTAI_MEDIA_BUSY);
+
+    /* Duplicate set_capture(true) and stop() must wait until capture refresh finishes. */
+    assert(!pthread_create(&t_c2, NULL, ctrl_set_capture_thread, &c2));
+    assert(!pthread_create(&t_stop, NULL, ctrl_stop_thread, &sreq));
+    xiaotai_delay_ms(30);
+    assert(!atomic_load(&stop_finished));
+    assert(atomic_load(&max_concurrent_mic_opens) == 1);
+
+    atomic_store(&hold_mic_open, false);
+    xiaotai_signal_give(&mic_open_resume);
+    assert(xiaotai_signal_take(&cap1_done, 2000));
+    assert(xiaotai_signal_take(&cap2_done, 2000));
+    assert(xiaotai_signal_take(&stop_done, 2000));
+    assert(!pthread_join(t_c1, NULL) && !pthread_join(t_c2, NULL) && !pthread_join(t_stop, NULL));
+    assert(c1.status == XIAOTAI_MEDIA_OK);
+    assert(c2.status == XIAOTAI_MEDIA_OK || c2.status == XIAOTAI_MEDIA_STATE);
+    assert(sreq.status == XIAOTAI_MEDIA_OK);
+    assert(atomic_load(&max_concurrent_mic_opens) == 1);
+    assert(mic_attempts == mic_opens_before + 1);
+    assert(opens == closes);
+
+    xiaotai_signal_deinit(&cap1_done);
+    xiaotai_signal_deinit(&cap2_done);
+    xiaotai_signal_deinit(&stop_done);
+}
+
 int main(int argc, char **argv)
 {
     unpaced = argc == 2 && !strcmp(argv[1], "unpaced");
     assert(!xiaotai_hal_init());
     assert(!xiaotai_signal_init(&entered) && !xiaotai_signal_init(&resume));
+    assert(!xiaotai_signal_init(&cam_closing) && !xiaotai_signal_init(&cam_close_resume));
+    assert(!xiaotai_signal_init(&mic_opening) && !xiaotai_signal_init(&mic_open_resume));
 #ifdef TEST_WORKER_WAKE
     probe_audio = argc == 2 && !strcmp(argv[1], "audio_wake");
     probe_video = argc == 2 && !strcmp(argv[1], "video_wake");
@@ -447,6 +797,22 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "privacy")) {
         privacy();
+        goto done;
+    }
+    if (argc == 2 && !strcmp(argv[1], "red_flush")) {
+        test_control_flush_set_inputs_deadlock(1);
+        goto done;
+    }
+    if (argc == 2 && !strcmp(argv[1], "red_capture_deadlock")) {
+        test_control_capture_set_inputs_deadlock(1);
+        goto done;
+    }
+    if (argc == 2 && !strcmp(argv[1], "red_inputs_capture_race")) {
+        test_race_set_inputs_vs_set_capture(1);
+        goto done;
+    }
+    if (argc == 2 && !strcmp(argv[1], "red_capture_refresh_race")) {
+        test_race_set_capture_refresh_vs_inputs_and_stop(1);
         goto done;
     }
     unsigned v = 999U;
@@ -542,9 +908,17 @@ int main(int argc, char **argv)
     privacy();
     camera_audio_start_rollback();
     call_gates();
+    test_control_flush_set_inputs_deadlock(13);
+    test_control_capture_set_inputs_deadlock(15);
+    test_race_set_inputs_vs_set_capture(16);
+    test_race_set_capture_refresh_vs_inputs_and_stop(17);
     terminal();
     assert(xiaotai_media_prepare(27, NULL) == XIAOTAI_MEDIA_INVALID);
 done:
     xiaotai_signal_deinit(&entered);
     xiaotai_signal_deinit(&resume);
+    xiaotai_signal_deinit(&cam_closing);
+    xiaotai_signal_deinit(&cam_close_resume);
+    xiaotai_signal_deinit(&mic_opening);
+    xiaotai_signal_deinit(&mic_open_resume);
 }

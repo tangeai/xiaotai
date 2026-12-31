@@ -38,6 +38,21 @@ struct media_encoder {
     uint8_t scale;
 };
 
+/* Keep pending-close state across sessions so a BUSY close is retried before
+ * opening a replacement, preventing HAL handle and scale_alloc leaks. */
+static media_encoder_t encoder_slot;
+
+static xiaotai_err_t close_encoder(media_encoder_t *e)
+{
+    if (!e || !e->handle) return XIAOTAI_OK;
+    xiaotai_err_t err = xiaotai_hal_video_encoder_close(e->handle);
+    if (err != XIAOTAI_ERR_BUSY) {
+        xiaotai_mem_free(e->scale_alloc);
+        *e = (media_encoder_t){0};
+    }
+    return err;
+}
+
 static unsigned input_rows(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc)
 {
     const unsigned align = desc->row_align ? desc->row_align : 1U;
@@ -287,7 +302,10 @@ static xiaotai_err_t open_encoder(xiaotai_codec_t codec, const xiaotai_camera_mo
                                   const xiaotai_camera_desc_t *desc, xiaotai_h264_profile_t profile,
                                   media_encoder_t **out)
 {
-    static media_encoder_t slot;
+    if (encoder_slot.handle) {
+        xiaotai_err_t pending_err = close_encoder(&encoder_slot);
+        if (pending_err) return pending_err;
+    }
     const bool yuv420 = mode->format == XIAOTAI_CAMERA_YUV420_PAIRED;
     xiaotai_hal_video_encoder_config_t cfg = {0};
     xiaotai_hal_video_encoder_t *handle = NULL;
@@ -349,7 +367,9 @@ static xiaotai_err_t open_encoder(xiaotai_codec_t codec, const xiaotai_camera_mo
         scale_size = ((size_t)cfg.input.width * (size_t)cfg.rows * 3U) / 2U;
         scale_alloc = (uint8_t *)xiaotai_mem_alloc(XIAOTAI_MEM_BULK, scale_size + MEDIA_YUV420_ALIGN_BYTES);
         if (!scale_alloc) {
-            (void)xiaotai_hal_video_encoder_close(handle);
+            if (xiaotai_hal_video_encoder_close(handle) == XIAOTAI_ERR_BUSY) {
+                encoder_slot = (media_encoder_t){.handle = handle};
+            }
             return XIAOTAI_ERR_NO_MEM;
         }
         const uintptr_t aligned = ((uintptr_t)scale_alloc + (MEDIA_YUV420_ALIGN_BYTES - 1U)) &
@@ -357,7 +377,7 @@ static xiaotai_err_t open_encoder(xiaotai_codec_t codec, const xiaotai_camera_mo
         scale_buf = (uint8_t *)aligned;
     }
 
-    slot = (media_encoder_t){
+    encoder_slot = (media_encoder_t){
         .handle = handle,
         .format = (codec == XIAOTAI_CODEC_H264) ? XIAOTAI_FRAME_H264 : XIAOTAI_FRAME_MJPEG,
         .scale_alloc = scale_alloc,
@@ -370,7 +390,7 @@ static xiaotai_err_t open_encoder(xiaotai_codec_t codec, const xiaotai_camera_mo
         .enc_rows = cfg.rows,
         .scale = scale,
     };
-    *out = &slot;
+    *out = &encoder_slot;
     return XIAOTAI_OK;
 }
 
@@ -421,16 +441,6 @@ static xiaotai_err_t release(media_encoder_t *e, const xiaotai_media_frame_t *fr
 {
     (void)frame;
     return xiaotai_hal_video_encoder_release(e->handle, &e->packet);
-}
-
-static xiaotai_err_t close_encoder(media_encoder_t *e)
-{
-    xiaotai_err_t err = xiaotai_hal_video_encoder_close(e->handle);
-    if (err != XIAOTAI_ERR_BUSY) {
-        xiaotai_mem_free(e->scale_alloc);
-        *e = (media_encoder_t){0};
-    }
-    return err;
 }
 #endif
 
