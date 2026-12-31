@@ -130,7 +130,8 @@ typedef struct {
 typedef enum {
     XIAOTAI_LIVE_GUIDE_NONE = 0, /* no request */
     XIAOTAI_LIVE_GUIDE_WECHAT_AUTHORIZATION = 1,
-    XIAOTAI_LIVE_GUIDE_CANCEL = 2
+    XIAOTAI_LIVE_GUIDE_CANCEL = 2,
+    XIAOTAI_LIVE_GUIDE_AP_PROVISIONING = 3
 } xiaotai_live_guide_action_t;
 
 typedef struct {
@@ -159,6 +160,13 @@ typedef struct {
      * while busy, during a session or for stale, partial or refreshing
      * books. Each request has a fresh, strictly increasing nonzero ID.
      * Do not reuse IDs across resets. No retries or implicit replays.
+     *
+     * AP_PROVISIONING is independent of WeChat eligibility and network
+     * connectivity. Only when enabled by product configuration, on devices
+     * with or without a display, the serialized business control path
+     * issues one request when the AP first becomes ready in each round.
+     * Never derive it from UI snapshot revisions. Immediately CANCEL the
+     * admitted request on credential submission or exit from provisioning.
      *
      * OK acknowledges admission only. BUSY, NOT_SUPPORTED (unavailable),
      * NOT_ALLOWED (policy) and other errors drop the request. A repeated
