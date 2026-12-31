@@ -533,7 +533,8 @@ def render(board, quote):
                 spec.update(setup="s_setup", setup_count=len(setup))
             if "camera_power" in hooks:
                 spec.update(power="xiaotai_board_hook_camera_power", power_ctx="s_i2c")
-            elif spec.pop("power_pin", None):
+            elif isinstance(spec.get("power_pin"), dict):
+                spec.pop("power_pin")
                 spec["power"] = "switch_camera"
         config(name, role, spec)
         check(f"xiaotai_{name}_create(&{role}, " + ", ".join("&s_" + g for g in outputs) + ")")

@@ -357,6 +357,73 @@ class AppOnlyFlash(unittest.TestCase):
             with self.assertRaisesRegex(af.PlanError, "no second app slot"):
                 af.plan(build, project, protect_below=0x20000, board_table=table, board_otadata=otadata)
 
+    def test_single_slot_build_against_dual_slot_board_requires_trial(self):
+        """A single-slot build (ota_0 only) must still enter dual-slot trial when the board has ota_0 + ota_1."""
+        project = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"
+        board_rows = af.read_csv(project / "partitions.csv")
+        single_ota0 = [row for row in board_rows if row[0] != "ota_1"]
+        csv_ota0 = "".join(
+            f"{name},{'app' if kind == 0 else 'data'},"
+            f"{next(k for k, v in af.SUBTYPES['app' if kind == 0 else 'data'].items() if v == subtype)},"
+            f"0x{offset:x},0x{size:x}\n"
+            for name, kind, subtype, offset, size in single_ota0
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj = root / "project"
+            proj.mkdir()
+            (proj / "partitions.csv").write_text(csv_ota0, encoding="utf-8")
+            build = root / "build"
+            build.mkdir()
+            self.build(build, single_ota0, app_offset=0x20000, chip="esp32s3")
+            board_pt = root / "board_pt.bin"
+            board_pt.write_bytes(board_bytes(board_rows))
+            otadata = root / "otadata.bin"
+            otadata.write_bytes(otadata_bytes((1, go.ESP_OTA_IMG_VALID)))
+
+            # Without --board-otadata, refusing prevents overwriting the running ota_0 on a dual-slot board.
+            with self.assertRaisesRegex(af.PlanError, "two app slots"):
+                af.plan(build, proj, protect_below=0x20000, board_table=board_pt)
+
+            # With --board-otadata, the dual-slot board enters trial() and writes the spare slot (ota_1).
+            result = af.plan(build, proj, protect_below=0x20000, board_table=board_pt, board_otadata=otadata)
+            self.assertEqual((result["slot"], result["offset"]), ("ota_1", 0x720000))
+            self.assertIsNotNone(result["otadata"])
+            self.assertEqual(result["otadata"]["running"], "ota_0")
+            self.assertEqual(result["command"][result["command"].index("--after") + 1], "no-reset")
+            self.assertEqual(result["command"][result["command"].index("write-flash") + 1], "0x720000")
+
+            # Passing --board-otadata for a single-slot build + single-slot board (or without board_table) stays refused.
+            single_pt = root / "single_pt.bin"
+            single_pt.write_bytes(board_bytes(single_ota0))
+            for kwargs in ({"board_otadata": otadata}, {"board_table": single_pt, "board_otadata": otadata}):
+                with self.subTest(kwargs=sorted(kwargs)), self.assertRaisesRegex(af.PlanError, "two app slots"):
+                    af.plan(build, proj, protect_below=0x20000, **kwargs)
+
+        # Single-slot build targeting ota_1 @ 0x720000 against a dual-slot board running ota_1:
+        # trial() picks spare ota_0 @ 0x20000, which must still be checked against protect_below (0x200000).
+        single_ota1 = [row for row in board_rows if row[0] != "ota_0"]
+        csv_ota1 = "".join(
+            f"{name},{'app' if kind == 0 else 'data'},"
+            f"{next(k for k, v in af.SUBTYPES['app' if kind == 0 else 'data'].items() if v == subtype)},"
+            f"0x{offset:x},0x{size:x}\n"
+            for name, kind, subtype, offset, size in single_ota1
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj = root / "project"
+            proj.mkdir()
+            (proj / "partitions.csv").write_text(csv_ota1, encoding="utf-8")
+            build = root / "build"
+            build.mkdir()
+            self.build(build, single_ota1, app_offset=0x720000, chip="esp32s3")
+            board_pt = root / "board_pt.bin"
+            board_pt.write_bytes(board_bytes(board_rows))
+            otadata = root / "otadata.bin"
+            otadata.write_bytes(otadata_bytes(None, (2, go.ESP_OTA_IMG_VALID)))
+            with self.assertRaisesRegex(af.PlanError, "0x20000.*protected"):
+                af.plan(build, proj, board_table=board_pt, board_otadata=otadata)
+
     def build(self, tmp, rows, app_offset=0x210000, app_size=0x1000, chip="esp32s31", files=None):
         build = Path(tmp)
         (build / "partition_table").mkdir()

@@ -2621,6 +2621,21 @@ class RepositoryTargets(unittest.TestCase):
                     with self.assertRaisesRegex(gen.ConfigError, "profile_model"):
                         gen.render(REPO, path, P4_PRODUCT)
 
+    def test_profile_model_checks_utf8_byte_length(self):
+        """profile_model 上限按 UTF-8 字节数（47 字节）检查，而非字符数。"""
+        base = gen._validate_assembly(REPO, SZPI_BOARD, P4_PRODUCT, variant=None, tirtc=False)
+        physical, product, board, report, isolated, plugin = base
+        for model, fits in (("中" * 15 + "ab", True), ("中" * 16, False), ("中" * 15 + "abc", False)):
+            patched = (physical, product, {**board, "profile_model": model}, report, isolated, plugin)
+            with self.subTest(model=model, utf8_len=len(model.encode("utf-8"))), \
+                    mock.patch.object(gen, "_validate_assembly", return_value=patched):
+                if fits:
+                    cmake = gen.render(REPO, SZPI_BOARD, P4_PRODUCT)[gen.CMAKE_NAME].decode("utf-8")
+                    self.assertIn(f"set(XIAOTAI_PROFILE_MODEL {gen.cmake_string(model)})", cmake)
+                else:
+                    with self.assertRaisesRegex(gen.ConfigError, "profile_model 最长 47 字节"):
+                        gen.render(REPO, SZPI_BOARD, P4_PRODUCT)
+
     def test_all_targets_resolve_one_product(self):
         self.assertEqual({p for _, p, _ in gen.TARGETS}, {"products/companion/product.json"})
         for b, p, _ in gen.TARGETS:
@@ -2700,6 +2715,54 @@ class RepositoryTargets(unittest.TestCase):
             drift = gen.main_component_drift(root, board)
             self.assertEqual(len(drift), 1)
             self.assertIn("xiaotai_hal_camera", drift[0])
+
+    def test_main_component_drift_handles_comments_quotes_and_nested_parens(self):
+        """idf_component_register 扫描须跳过注释与引号并做括号平衡，不被内嵌 ) 提前截断。"""
+        cases = (
+            ("comment_paren",
+             'idf_component_register(\n'
+             '    SRCS "main.c"\n'
+             '    # camera support (optional)\n'
+             '    PRIV_REQUIRES xiaotai_hal xiaotai_hal_camera\n'
+             ')\n',
+             True),
+            ("quoted_paren_and_hash",
+             'idf_component_register(\n'
+             '    SRCS "main(1).c" "note#\\")still_string.c"\n'
+             '    PRIV_REQUIRES "xiaotai_hal_camera"\n'
+             ')\n',
+             True),
+            ("nested_cmake_parens",
+             'idf_component_register(\n'
+             '    SRCS "main.c"\n'
+             '    PRIV_REQUIRES (xiaotai_hal) $<$<BOOL:(1)>:xiaotai_hal_camera>\n'
+             ')\n',
+             True),
+            ("commented_out_component_ignored",
+             '# idf_component_register(PRIV_REQUIRES xiaotai_hal_camera)\n'
+             'idf_component_register(\n'
+             '    SRCS "main.c"\n'
+             '    # xiaotai_hal_camera (disabled)\n'
+             '    PRIV_REQUIRES xiaotai_hal\n'
+             ')\n',
+             False),
+        )
+        data = gen.read_json(MOSAICO_BOARD)
+        for label, cmake_text, expect_drift in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                board = root / MOSAICO_BOARD.relative_to(REPO)
+                board.parent.mkdir(parents=True)
+                board.write_text(json.dumps(data), encoding="utf-8")
+                main = root / data["project_dir"] / "main"
+                main.mkdir(parents=True)
+                (main / "CMakeLists.txt").write_text(cmake_text, encoding="utf-8")
+                drift = gen.main_component_drift(root, board)
+                if expect_drift:
+                    self.assertEqual(len(drift), 1, drift)
+                    self.assertIn("xiaotai_hal_camera", drift[0])
+                else:
+                    self.assertEqual(drift, [])
 
     def test_aec_boards_declare_esp_sr_dependency(self):
         """所有 3.0 ESP-IDF 板级清单：声明 aec 能力的工程必须声明 espressif/esp-sr 依赖，未声明的不得多余引入。"""
