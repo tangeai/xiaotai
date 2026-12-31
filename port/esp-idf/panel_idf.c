@@ -175,22 +175,35 @@ int panel_hw_control(xiaotai_spi_panel_t *p, uint32_t op, uint32_t value, bus_bu
 int panel_hw_init(xiaotai_spi_panel_t *p, const xiaotai_spi_panel_cmd_t *cmds, uint32_t count, bus_budget b)
 {
     esp_err_t err = ESP_OK;
-    if (!count) err = esp_lcd_panel_init(p->device);
+    if (!count) {
+        if (!remaining(b)) return XIAOTAI_ERR_TIMEOUT;
+        err = esp_lcd_panel_init(p->device);
+        if (err) return translate(err);
+    }
     for (uint32_t i = 0; i < count; ++i) {
-        if (expired(b)) return XIAOTAI_ERR_TIMEOUT;
+        if (!remaining(b)) return XIAOTAI_ERR_TIMEOUT;
         err = command(p, cmds[i].command, cmds[i].params, cmds[i].bytes);
         if (err) return translate(err);
         int delay = pause_ms(b, cmds[i].delay_ms);
         if (delay) return delay;
     }
     const uint32_t f = p->cfg.flags;
-    if (!err && !expired(b)) err = esp_lcd_panel_invert_color(p->device, f & XIAOTAI_SPI_PANEL_INVERT);
-    if (!err && !expired(b)) err = esp_lcd_panel_swap_xy(p->device, f & XIAOTAI_SPI_PANEL_SWAP_XY);
-    if (!err && !expired(b))
-        err = esp_lcd_panel_mirror(p->device, f & XIAOTAI_SPI_PANEL_MIRROR_X, f & XIAOTAI_SPI_PANEL_MIRROR_Y);
-    if (!err && !expired(b)) err = esp_lcd_panel_set_gap(p->device, (int)p->cfg.gap_x, 0);
-    if (!err && !expired(b)) err = esp_lcd_panel_disp_on_off(p->device, false);
-    return translate(err);
+    if (!remaining(b)) return XIAOTAI_ERR_TIMEOUT;
+    err = esp_lcd_panel_invert_color(p->device, f & XIAOTAI_SPI_PANEL_INVERT);
+    if (err) return translate(err);
+    if (!remaining(b)) return XIAOTAI_ERR_TIMEOUT;
+    err = esp_lcd_panel_swap_xy(p->device, f & XIAOTAI_SPI_PANEL_SWAP_XY);
+    if (err) return translate(err);
+    if (!remaining(b)) return XIAOTAI_ERR_TIMEOUT;
+    err = esp_lcd_panel_mirror(p->device, f & XIAOTAI_SPI_PANEL_MIRROR_X, f & XIAOTAI_SPI_PANEL_MIRROR_Y);
+    if (err) return translate(err);
+    if (!remaining(b)) return XIAOTAI_ERR_TIMEOUT;
+    err = esp_lcd_panel_set_gap(p->device, (int)p->cfg.gap_x, 0);
+    if (err) return translate(err);
+    if (!remaining(b)) return XIAOTAI_ERR_TIMEOUT;
+    err = esp_lcd_panel_disp_on_off(p->device, false);
+    if (err) return translate(err);
+    return !remaining(b) ? XIAOTAI_ERR_TIMEOUT : 0;
 }
 
 int panel_hw_draw(xiaotai_spi_panel_t *p)

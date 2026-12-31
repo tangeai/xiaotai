@@ -10,6 +10,9 @@
  *      ppa_do_scale_rotate_mirror() whenever flush_dst_before=true or the target
  *      window is partial/unaligned, preventing ESP-IDF ppa_srm.c's DIR_M2C from
  *      discarding CPU-dirty calloc/memset borders; M2C runs after SRM. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "ppa_internal.h"
 #include "driver/ppa.h"
 #include "esp_cache.h"
@@ -18,7 +21,6 @@
 #include "esp_private/esp_cache_private.h"
 #include "hal/ppa_ll.h"
 
-#undef NDEBUG
 #include <assert.h>
 #include <math.h>
 #include <stdbool.h>
@@ -54,6 +56,10 @@ static trace_ev_t s_trace[64];
 static size_t s_trace_len;
 static ppa_srm_oper_config_t s_last_srm;
 static esp_err_t s_fill_err = ESP_OK;
+static esp_err_t s_int_align_err = ESP_OK;
+static esp_err_t s_ext_align_err = ESP_OK;
+static size_t s_mock_int_align = 64U;
+static size_t s_mock_ext_align = 128U;
 static bool s_dst_is_ext = true;
 
 static void trace_reset(void)
@@ -72,7 +78,13 @@ static void trace_push(trace_ev_t ev)
 esp_err_t esp_cache_get_alignment(uint32_t heap_caps, size_t *out_alignment)
 {
     if (!out_alignment) return ESP_ERR_INVALID_ARG;
-    *out_alignment = (heap_caps & MALLOC_CAP_SPIRAM) ? 128U : 64U;
+    if (heap_caps & MALLOC_CAP_SPIRAM) {
+        if (s_ext_align_err != ESP_OK) return s_ext_align_err;
+        *out_alignment = s_mock_ext_align;
+        return ESP_OK;
+    }
+    if (s_int_align_err != ESP_OK) return s_int_align_err;
+    *out_alignment = s_mock_int_align;
     return ESP_OK;
 }
 
@@ -391,7 +403,143 @@ static void test_quantization_uncovered_bands_and_cache_order(void)
     assert(xt_ppa_srm_rgb565(&strip_rot) == XIAOTAI_OK);
     assert(s_trace_len == 2U && s_trace[0].kind == EV_SRM && s_trace[1].kind == EV_M2C);
 
+    /* Case 6 (P1 regression): SRM with clear_uncovered_dst && actual_out_h < dst_h
+     * MUST flush the FULL [dst_y, dst_y + dst_h) span C2M before SRM+bottom-band fill
+     * (not only actual_out_h) so adjacent CPU-dirty border pixels on the bottom band
+     * are never discarded by bottom-band DIR_M2C invalidation. */
+    trace_reset();
+    op.require_exact_dst = false;
+    op.clear_uncovered_dst = true;
+    op.flush_dst_before = false;
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_OK);
+    assert(aw == 780U && ah == 468U);
+    assert(s_trace[0].kind == EV_C2M);
+    assert(s_trace[0].addr == (uintptr_t)dst);
+    assert(s_trace[0].size == (size_t)480U * 800U * 2U);
+
+    /* Also when SRM rows [0, 468) are full-width & cache-line aligned, an odd
+     * dst_h=479 leaves bottom-band fill ending mid-cache-line at row 479, which
+     * MUST trigger C2M pre-flush before SRM + bottom fill. */
+    trace_reset();
+    const xt_ppa_srm_rgb565_t odd_bottom = {
+        .src = (const uint8_t *)src,
+        .src_stride_bytes = 800U * 2U,
+        .src_pic_w = 800U,
+        .src_pic_h = 288U,
+        .src_w = 800U,
+        .src_h = 288U,
+        .dst = (uint8_t *)dst,
+        .dst_capacity = (uint32_t)dst_cap,
+        .dst_pic_w = 800U,
+        .dst_pic_h = 480U,
+        .dst_x = 0U,
+        .dst_y = 0U,
+        .dst_w = 800U,
+        .dst_h = 479U,
+        .flush_dst_before = false,
+        .clear_uncovered_dst = true,
+        .actual_out_w = &aw,
+        .actual_out_h = &ah,
+    };
+    assert(xt_ppa_srm_rgb565(&odd_bottom) == XIAOTAI_OK);
+    assert(aw == 800U && ah == 468U);
+    assert(s_trace[0].kind == EV_C2M);
+    assert(s_trace[0].addr == (uintptr_t)dst);
+    assert(s_trace[0].size >= (size_t)479U * 800U * 2U);
+
     free(src_raw);
+    free(dst_raw);
+}
+
+static void test_fill_cache_coherency_and_align_errors(void)
+{
+    size_t dst_cap = 0U;
+    void *dst_raw = NULL;
+    uint16_t *dst = alloc_aligned_buf(800U * 480U * 2U, &dst_cap, &dst_raw);
+
+    /* P1 regression: partial-width hardware fill MUST flush C2M before ppa_do_fill
+     * and invalidate M2C after, preserving neighboring CPU-dirty pixels on the same
+     * cache lines. */
+    for (size_t i = 0U; i < 800U * 480U; ++i) dst[i] = 0x2222U;
+    trace_reset();
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 800U, 480U,
+                              100U, 10U, 200U, 20U, 0xF800U) == XIAOTAI_OK);
+    assert(s_trace_len == 3U);
+    assert(s_trace[0].kind == EV_C2M);
+    assert(s_trace[1].kind == EV_FILL && s_trace[1].x == 100U && s_trace[1].y == 10U &&
+           s_trace[1].w == 200U && s_trace[1].h == 20U);
+    assert(s_trace[2].kind == EV_M2C);
+    assert(s_trace[0].addr == s_trace[2].addr && s_trace[0].size == s_trace[2].size);
+    assert(dst[10U * 800U + 99U] == 0x2222U);
+    assert(dst[10U * 800U + 100U] == 0xF800U);
+    assert(dst[10U * 800U + 299U] == 0xF800U);
+    assert(dst[10U * 800U + 300U] == 0x2222U);
+
+    /* Full-width fill starting on an unaligned row boundary (y=1 -> off=1600,
+     * 1600 % 128 == 64) shares a cache line with row 0 -> MUST pre-flush C2M. */
+    trace_reset();
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 800U, 480U,
+                              0U, 1U, 800U, 1U, 0x07E0U) == XIAOTAI_OK);
+    assert(s_trace_len == 3U);
+    assert(s_trace[0].kind == EV_C2M);
+    assert(s_trace[1].kind == EV_FILL);
+    assert(s_trace[2].kind == EV_M2C);
+    assert(s_trace[0].addr == s_trace[2].addr && s_trace[0].size == s_trace[2].size);
+
+    /* Full-width, cache-line-aligned fill (y=0, h=2 -> 3200 = 25 * 128) skips C2M. */
+    trace_reset();
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 800U, 480U,
+                              0U, 0U, 800U, 2U, 0x001FU) == XIAOTAI_OK);
+    assert(s_trace_len == 2U && s_trace[0].kind == EV_FILL && s_trace[1].kind == EV_M2C);
+
+    /* P2 regression: esp_cache_get_alignment() failure MUST NOT latch alignment=0
+     * and silently disable alignment validation & cache msync. */
+    xt_ppa_test_reset();
+    s_ext_align_err = ESP_ERR_INVALID_STATE;
+    assert(xt_ppa_prewarm() == XIAOTAI_ERR_INVALID_STATE);
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 800U, 480U,
+                              0U, 0U, 16U, 16U, 0x1234U) == XIAOTAI_ERR_INVALID_STATE);
+    s_ext_align_err = ESP_OK;
+    assert(xt_ppa_prewarm() == XIAOTAI_OK);
+    /* Unaligned dst pointer must STILL be rejected after recovery (alignment == 128, not 0). */
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst + 2U, (uint32_t)dst_cap - 128U, 16U, 16U,
+                              0U, 0U, 16U, 16U, 0x1234U) == XIAOTAI_ERR_NOT_SUPPORTED);
+
+    /* Internal alignment query failure also must not latch 0. */
+    xt_ppa_test_reset();
+    s_int_align_err = ESP_FAIL;
+    assert(xt_ppa_prewarm() == XIAOTAI_FAIL);
+    s_int_align_err = ESP_OK;
+    assert(xt_ppa_prewarm() == XIAOTAI_OK);
+    s_dst_is_ext = false;
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst + 2U, (uint32_t)dst_cap - 64U, 16U, 16U,
+                              0U, 0U, 16U, 16U, 0x1234U) == XIAOTAI_ERR_NOT_SUPPORTED);
+    s_dst_is_ext = true;
+
+    /* PSRAM-less target (SPIRAM alignment returns ESP_ERR_NOT_SUPPORTED): internal
+     * RAM still works with real 64B alignment, while external RAM is cleanly rejected. */
+    xt_ppa_test_reset();
+    s_ext_align_err = ESP_ERR_NOT_SUPPORTED;
+    assert(xt_ppa_prewarm() == XIAOTAI_OK);
+    s_dst_is_ext = true;
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 16U, 16U,
+                              0U, 0U, 16U, 16U, 0x1234U) == XIAOTAI_ERR_NOT_SUPPORTED);
+    s_dst_is_ext = false;
+    trace_reset();
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 800U, 480U,
+                              10U, 10U, 20U, 20U, 0x1234U) == XIAOTAI_OK);
+    assert(s_trace_len == 3U && s_trace[0].kind == EV_C2M && s_trace[1].kind == EV_FILL &&
+           s_trace[2].kind == EV_M2C);
+    s_ext_align_err = ESP_OK;
+    s_dst_is_ext = true;
+
+    /* Non-power-of-two alignment from buggy driver must be rejected, not latched. */
+    xt_ppa_test_reset();
+    s_mock_ext_align = 48U;
+    assert(xt_ppa_prewarm() == XIAOTAI_FAIL);
+    s_mock_ext_align = 128U;
+    assert(xt_ppa_prewarm() == XIAOTAI_OK);
+
     free(dst_raw);
 }
 
@@ -400,6 +548,7 @@ int main(void)
     assert(xt_ppa_prewarm() == XIAOTAI_OK);
     test_small_1to1_and_exact_multiples();
     test_quantization_uncovered_bands_and_cache_order();
+    test_fill_cache_coherency_and_align_errors();
     xt_ppa_test_reset();
     puts("port_ppa_idf: ok");
     return 0;

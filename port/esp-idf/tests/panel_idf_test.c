@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include "bus_host.h"
+#include "panel_internal.h"
 #include "xiaotai_mem_host.h"
 #include "xiaotai/port/spi.h"
 #include "xiaotai/port/os.h"
@@ -23,6 +24,8 @@ static atomic_int queued, calls;
 static atomic_bool hold;
 static bool persistent;
 static unsigned drains, draws;
+static uint32_t init_delay_ms, invert_delay_ms;
+static unsigned invert_calls, swap_calls, mirror_calls, gap_calls, disp_calls;
 static const uint8_t *pending;
 static _Thread_local bool in_interrupt;
 static const uint8_t *loan;
@@ -104,12 +107,24 @@ esp_err_t esp_lcd_panel_del(void *h)
     return 0;
 }
 esp_err_t esp_lcd_panel_reset(void *h) { assert(h == &handle); return reset_error; }
-esp_err_t esp_lcd_panel_init(void *h) { assert(h == &handle); ++defaults; return 0; }
-esp_err_t esp_lcd_panel_set_gap(void *h, int x, int y) { assert(h && !y); gap = x; return 0; }
-esp_err_t esp_lcd_panel_mirror(void *h, bool x, bool y) { assert(h && !x && y); return 0; }
-esp_err_t esp_lcd_panel_swap_xy(void *h, bool swap) { assert(h && !swap); return 0; }
-esp_err_t esp_lcd_panel_invert_color(void *h, bool invert) { assert(h && invert); return 0; }
-esp_err_t esp_lcd_panel_disp_on_off(void *h, bool on) { assert(h && !on); return 0; }
+esp_err_t esp_lcd_panel_init(void *h)
+{
+    assert(h == &handle);
+    ++defaults;
+    if (init_delay_ms) xiaotai_delay_ms(init_delay_ms);
+    return 0;
+}
+esp_err_t esp_lcd_panel_set_gap(void *h, int x, int y) { assert(h && !y); ++gap_calls; gap = x; return 0; }
+esp_err_t esp_lcd_panel_mirror(void *h, bool x, bool y) { assert(h && !x && y); ++mirror_calls; return 0; }
+esp_err_t esp_lcd_panel_swap_xy(void *h, bool swap) { assert(h && !swap); ++swap_calls; return 0; }
+esp_err_t esp_lcd_panel_invert_color(void *h, bool invert)
+{
+    assert(h && invert);
+    ++invert_calls;
+    if (invert_delay_ms) xiaotai_delay_ms(invert_delay_ms);
+    return 0;
+}
+esp_err_t esp_lcd_panel_disp_on_off(void *h, bool on) { assert(h && !on); ++disp_calls; return 0; }
 esp_err_t esp_lcd_panel_co5300_set_brightness(void *h, uint8_t v) { assert(h); brightness = v; return 0; }
 
 esp_err_t esp_lcd_panel_io_tx_param(void *h, int command, const void *data, size_t bytes)
@@ -295,6 +310,66 @@ int main(void)
         persistent = false;
     }
     assert(defaults == 3 && deletes == 4 && io_deletes == 5 && frees == 5);
+    assert(xiaotai_mem_host_outstanding() == 0);
+
+    /* P1 regression: panel_hw_init() must return XIAOTAI_ERR_TIMEOUT whenever
+     * budget is zero/already expired or expires mid-init, instead of skipping
+     * panel configuration steps and returning 0 for a half-initialized panel. */
+    profile = 1;
+    c.profile = XIAOTAI_SPI_PANEL_ST7789;
+    c.dc = 6;
+    c.data[1] = c.data[2] = c.data[3] = UINT32_MAX;
+    p = NULL;
+    CHECK(!o->open_panel(&c, &p, &align) && p != NULL);
+    CHECK(!o->control(p, XIAOTAI_SPI_PANEL_RESET, 0, 500));
+
+    /* 1a. Already-expired budget before esp_lcd_panel_init (count == 0). */
+    bus_budget stale_b = budget_start(1);
+    xiaotai_delay_ms(5);
+    int def_before = defaults;
+    unsigned inv_before = invert_calls;
+    CHECK(panel_hw_init(p, NULL, 0, stale_b) == XIAOTAI_ERR_TIMEOUT);
+    CHECK(defaults == def_before && invert_calls == inv_before);
+
+    /* 1b. Zero-ms budget with count == 0 must not execute init or return OK. */
+    unsigned disp_before = disp_calls;
+    CHECK(panel_hw_init(p, NULL, 0, budget_start(0)) == XIAOTAI_ERR_TIMEOUT);
+    CHECK(defaults == def_before && disp_calls == disp_before);
+
+    /* 1c. Budget expires inside esp_lcd_panel_init -> skip config & return TIMEOUT. */
+    init_delay_ms = 20;
+    inv_before = invert_calls;
+    unsigned swap_before = swap_calls;
+    unsigned mir_before = mirror_calls;
+    unsigned gap_before = gap_calls;
+    disp_before = disp_calls;
+    CHECK(panel_hw_init(p, NULL, 0, budget_start(5)) == XIAOTAI_ERR_TIMEOUT);
+    init_delay_ms = 0;
+    CHECK(defaults == def_before + 1);
+    CHECK(invert_calls == inv_before && swap_calls == swap_before &&
+          mirror_calls == mir_before && gap_calls == gap_before && disp_calls == disp_before);
+
+    /* 1d. Budget expires inside invert_color -> skip swap/mirror/gap/disp & return TIMEOUT. */
+    invert_delay_ms = 20;
+    swap_before = swap_calls;
+    mir_before = mirror_calls;
+    gap_before = gap_calls;
+    disp_before = disp_calls;
+    CHECK(panel_hw_init(p, NULL, 0, budget_start(5)) == XIAOTAI_ERR_TIMEOUT);
+    invert_delay_ms = 0;
+    CHECK(swap_calls == swap_before && mirror_calls == mir_before &&
+          gap_calls == gap_before && disp_calls == disp_before);
+
+    /* 1e. Public o->init() propagates timeout and keeps panel unready until reset. */
+    invert_delay_ms = 20;
+    swap_before = swap_calls;
+    CHECK(o->init(p, NULL, 0, 5) == XIAOTAI_ERR_TIMEOUT);
+    invert_delay_ms = 0;
+    CHECK(swap_calls == swap_before);
+    CHECK(o->init(p, NULL, 0, 500) == XIAOTAI_ERR_INVALID_STATE);
+    CHECK(!o->control(p, XIAOTAI_SPI_PANEL_RESET, 0, 500));
+    CHECK(!o->init(p, NULL, 0, 500));
+    CHECK(!o->close_panel(p, 500) && !bus && !handle && !io);
     assert(xiaotai_mem_host_outstanding() == 0);
     return 0;
 }

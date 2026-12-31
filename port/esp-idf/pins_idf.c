@@ -105,7 +105,7 @@ typedef struct {
     uint32_t key;
     xiaotai_gpio_irq_t fn;
     void *ctx;
-    bool running, attached;
+    bool running, attached, busy;
 } listener;
 #ifndef BUS_GPIO_LISTENERS
 #define BUS_GPIO_LISTENERS BUS_PINS
@@ -183,19 +183,39 @@ int bus_watch(uint32_t pin, uint32_t edges, xiaotai_gpio_irq_t fn, void *ctx)
     if (e)
         return e;
     listener *l = slots + pin;
-    uint32_t key = ((l->key + 256) & ~255u) | pin;
+    portENTER_CRITICAL(&guard);
+    if (l->busy || l->attached || l->running) {
+        portEXIT_CRITICAL(&guard);
+        return XIAOTAI_ERR_BUSY;
+    }
+    l->busy = true;
+    uint32_t key = ((l->key + 256u) & ~255u) | pin;
+    portEXIT_CRITICAL(&guard);
+
     e = gpio_set_intr_type(pin, edges == 3   ? GPIO_INTR_ANYEDGE
                                 : edges == 1 ? GPIO_INTR_POSEDGE
                                              : GPIO_INTR_NEGEDGE);
-    if (e)
-        return e;
-    e = gpio_isr_handler_add(pin, edge, (void *)(uintptr_t)key);
     if (e) {
-        gpio_set_intr_type(pin, GPIO_INTR_DISABLE);
+        portENTER_CRITICAL(&guard);
+        l->busy = false;
+        portEXIT_CRITICAL(&guard);
         return e;
     }
+    e = gpio_isr_handler_add(pin, edge, (void *)(uintptr_t)key);
+    if (e) {
+        (void)gpio_set_intr_type(pin, GPIO_INTR_DISABLE);
+        portENTER_CRITICAL(&guard);
+        l->busy = false;
+        portEXIT_CRITICAL(&guard);
+        return e;
+    }
+    /* Publish without touching l->running (owned solely by deliver()). */
     portENTER_CRITICAL(&guard);
-    *l = (listener){key, fn, ctx, false, true};
+    l->key = key;
+    l->fn = fn;
+    l->ctx = ctx;
+    l->attached = true;
+    l->busy = false;
     portEXIT_CRITICAL(&guard);
     return 0;
 }
@@ -203,16 +223,32 @@ int bus_unwatch(uint32_t pin, bus_budget b)
 {
     if (pin >= BUS_GPIO_LISTENERS) return XIAOTAI_ERR_NOT_FOUND;
     listener *l = slots + pin;
-    portENTER_CRITICAL(&guard);
-    bool attached = l->attached;
-    l->fn = NULL;
-    l->ctx = NULL;
-    portEXIT_CRITICAL(&guard);
+    bool attached = false;
+    for (;;) {
+        portENTER_CRITICAL(&guard);
+        if (!l->busy) {
+            attached = l->attached;
+            l->fn = NULL;
+            l->ctx = NULL;
+            if (attached)
+                l->busy = true;
+            portEXIT_CRITICAL(&guard);
+            break;
+        }
+        portEXIT_CRITICAL(&guard);
+        if (!remaining(b))
+            return XIAOTAI_ERR_TIMEOUT;
+        vTaskDelay(1);
+    }
     if (attached) {
         int e = gpio_isr_handler_remove(pin);
+        portENTER_CRITICAL(&guard);
+        if (!e)
+            l->attached = false;
+        l->busy = false;
+        portEXIT_CRITICAL(&guard);
         if (e)
             return e;
-        l->attached = false;
     }
     for (;;) {
         portENTER_CRITICAL(&guard);

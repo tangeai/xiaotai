@@ -5,6 +5,7 @@
 #include "sdkconfig.h"
 #include "bus_internal.h"
 #include "bus_idf.h"
+#include "xiaotai/port/atomic.h"
 #include "xiaotai/port/display.h"
 #include "xiaotai/port/dsi.h"
 #include "xiaotai/port/os.h"
@@ -59,11 +60,15 @@ typedef struct {
     bool claimed;
     bool open;
     bool disp_open;
+    bool disp_published;
+    bool disp_tearing_down;
+    bool job_submitting;
+    bool job_collecting;
     bool dma2d_enabled;
     bus_dsi_route_t route;
 
     xiaotai_mutex_t lock;
-    bool lock_ready;
+    atomic_bool lock_ready;
 
     esp_ldo_channel_handle_t ldo;
     esp_lcd_dsi_bus_handle_t dsi_bus;
@@ -153,13 +158,13 @@ static xiaotai_err_t dsi_open(uint32_t endpoint, xiaotai_dsi_t **out)
         bus_registry_unlock();
         return XIAOTAI_ERR_BUSY;
     }
-    if (!slot->lock_ready) {
+    if (!atomic_load_explicit(&slot->lock_ready, memory_order_acquire)) {
         int err = xiaotai_mutex_init(&slot->lock);
         if (err != XIAOTAI_OK) {
             bus_registry_unlock();
             return err;
         }
-        slot->lock_ready = true;
+        atomic_store_explicit(&slot->lock_ready, true, memory_order_release);
     }
     bus_dsi_route_t route = slot->route;
     slot->claimed = true;
@@ -234,7 +239,8 @@ static xiaotai_err_t dsi_write_dcs(xiaotai_dsi_t *dsi, uint8_t command, const ui
     if (dsi->endpoint >= DSI_ENDPOINTS) return XIAOTAI_ERR_INVALID_ARG;
 
     dsi_slot_t *slot = &s_slots[dsi->endpoint];
-    if (!slot->open || dsi != &slot->dsi_handle || !slot->dbi_io)
+    if (!atomic_load_explicit(&slot->lock_ready, memory_order_acquire) ||
+        !slot->open || dsi != &slot->dsi_handle || !slot->dbi_io)
         return XIAOTAI_ERR_INVALID_STATE;
 
     bus_budget b = budget_start(timeout_ms);
@@ -408,6 +414,13 @@ static xiaotai_err_t disp_open(const xiaotai_stream_config_t *cfg, xiaotai_strea
     bus_registry_unlock();
 
     slot->done_sem = xSemaphoreCreateBinaryStatic(&slot->done_sem_buf);
+    if (!slot->done_sem) {
+        if (bus_registry_lock() == XIAOTAI_OK) {
+            slot->disp_open = false;
+            bus_registry_unlock();
+        }
+        return XIAOTAI_ERR_NO_MEM;
+    }
     const esp_lcd_dpi_panel_config_t dpi_cfg = {
         .virtual_channel = 0,
         .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
@@ -481,12 +494,16 @@ static xiaotai_err_t disp_open(const xiaotai_stream_config_t *cfg, xiaotai_strea
                 bus_registry_unlock();
             }
         } else {
+            (void)xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER);
             slot->dpi_panel = panel;
             slot->dma2d_enabled = dma2d_enabled;
+            slot->disp_published = false;
+            xiaotai_mutex_unlock(&slot->lock);
         }
         return map_esp_err(err);
     }
 
+    (void)xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER);
     slot->dpi_panel = panel;
     slot->dma2d_enabled = dma2d_enabled;
     slot->stream_handle = (struct xiaotai_stream){
@@ -502,6 +519,11 @@ static xiaotai_err_t disp_open(const xiaotai_stream_config_t *cfg, xiaotai_strea
         .dma_pending = false,
         .active = false,
     };
+    slot->job_submitting = false;
+    slot->job_collecting = false;
+    slot->disp_tearing_down = false;
+    slot->disp_published = true;
+    xiaotai_mutex_unlock(&slot->lock);
 
     *alignment = 4u;
     *out = &slot->stream_handle;
@@ -518,35 +540,74 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
     if (stream->endpoint >= DSI_ENDPOINTS) return XIAOTAI_ERR_INVALID_ARG;
 
     dsi_slot_t *slot = &s_slots[stream->endpoint];
-    if (!slot->disp_open || stream != &slot->stream_handle || stream->closing)
+    if (stream != &slot->stream_handle ||
+        !atomic_load_explicit(&slot->lock_ready, memory_order_acquire))
         return XIAOTAI_ERR_INVALID_STATE;
-    if (slot->job_slot.active) return XIAOTAI_ERR_BUSY;
 
+    if (!xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER))
+        return XIAOTAI_ERR_BUSY;
+    if (!slot->disp_open || !slot->disp_published || !slot->dpi_panel || !slot->done_sem ||
+        stream->closing || slot->disp_tearing_down) {
+        xiaotai_mutex_unlock(&slot->lock);
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    if (slot->job_slot.active || slot->job_submitting) {
+        xiaotai_mutex_unlock(&slot->lock);
+        return XIAOTAI_ERR_BUSY;
+    }
+
+    const uint32_t stream_mode = stream->mode;
+    const uint32_t stream_w = stream->width;
+    const uint32_t stream_h = stream->height;
     if (info->width == 0u || info->height == 0u ||
-        (uint64_t)info->x + (uint64_t)info->width > (uint64_t)stream->width ||
-        (uint64_t)info->y + (uint64_t)info->height > (uint64_t)stream->height)
+        (uint64_t)info->x + (uint64_t)info->width > (uint64_t)stream_w ||
+        (uint64_t)info->y + (uint64_t)info->height > (uint64_t)stream_h) {
+        xiaotai_mutex_unlock(&slot->lock);
         return XIAOTAI_ERR_INVALID_ARG;
-    if (stream->mode == XIAOTAI_DISPLAY_FULL &&
-        (info->x != 0u || info->y != 0u || info->width != stream->width || info->height != stream->height))
+    }
+    if (stream_mode == XIAOTAI_DISPLAY_FULL &&
+        (info->x != 0u || info->y != 0u || info->width != stream_w || info->height != stream_h)) {
+        xiaotai_mutex_unlock(&slot->lock);
         return XIAOTAI_ERR_INVALID_ARG;
+    }
 
     const uint64_t row_bytes = (uint64_t)info->width * 2ULL;
-    if (info->stride == 0u || (uint64_t)info->stride < row_bytes)
+    if (info->stride == 0u || (uint64_t)info->stride < row_bytes) {
+        xiaotai_mutex_unlock(&slot->lock);
         return XIAOTAI_ERR_INVALID_ARG;
+    }
     const uint64_t stride = (uint64_t)info->stride;
-    if (stride > (uint64_t)DSI_DISPLAY_MAX_BYTES / (uint64_t)info->height)
+    if (stride > (uint64_t)DSI_DISPLAY_MAX_BYTES / (uint64_t)info->height) {
+        xiaotai_mutex_unlock(&slot->lock);
         return XIAOTAI_ERR_INVALID_SIZE;
+    }
     const uint64_t expected_bytes = stride * (uint64_t)info->height;
     if (info->capacity == 0u || info->capacity > DSI_DISPLAY_MAX_BYTES ||
         info->bytes == 0u || info->bytes > info->capacity ||
-        (uint64_t)info->bytes != expected_bytes)
+        (uint64_t)info->bytes != expected_bytes) {
+        xiaotai_mutex_unlock(&slot->lock);
         return XIAOTAI_ERR_INVALID_SIZE;
+    }
+
+    /* Claim the single job slot before releasing slot->lock so a concurrent
+     * disp_close() sees active == true and cannot tear down dpi_panel or
+     * done_sem while draw_bitmap() / strided row waits are in flight. */
+    slot->job_slot = (struct xiaotai_job){
+        .endpoint = stream->endpoint,
+        .draw_err = XIAOTAI_OK,
+        .dma_pending = false,
+        .active = true,
+    };
+    slot->job_submitting = true;
+    esp_lcd_panel_handle_t panel = slot->dpi_panel;
+    SemaphoreHandle_t done_sem = slot->done_sem;
+    xiaotai_mutex_unlock(&slot->lock);
 
     xiaotai_err_t draw_err = XIAOTAI_OK;
     bool dma_pending = false;
     if (stride == row_bytes) {
-        (void)xSemaphoreTake(slot->done_sem, 0);
-        esp_err_t e = esp_lcd_panel_draw_bitmap(slot->dpi_panel,
+        (void)xSemaphoreTake(done_sem, 0);
+        esp_err_t e = esp_lcd_panel_draw_bitmap(panel,
                                                 (int)info->x, (int)info->y,
                                                 (int)(info->x + info->width),
                                                 (int)(info->y + info->height),
@@ -562,8 +623,8 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
          * keep dma_pending = true so wait()/cancel() MUST still drain the
          * in-flight DMA before the caller's pixel buffer is released. */
         for (uint32_t row = 0u; row < info->height; ++row) {
-            (void)xSemaphoreTake(slot->done_sem, 0);
-            esp_err_t e = esp_lcd_panel_draw_bitmap(slot->dpi_panel,
+            (void)xSemaphoreTake(done_sem, 0);
+            esp_err_t e = esp_lcd_panel_draw_bitmap(panel,
                                                     (int)info->x, (int)(info->y + row),
                                                     (int)(info->x + info->width),
                                                     (int)(info->y + row + 1u),
@@ -574,7 +635,7 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
             }
             dma_pending = true;
             if (row + 1u < info->height) {
-                if (xSemaphoreTake(slot->done_sem, ms_to_ticks(DSI_ROW_WAIT_MS)) != pdTRUE) {
+                if (xSemaphoreTake(done_sem, ms_to_ticks(DSI_ROW_WAIT_MS)) != pdTRUE) {
                     draw_err = XIAOTAI_ERR_TIMEOUT;
                     break;
                 }
@@ -583,12 +644,12 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
         }
     }
 
-    slot->job_slot = (struct xiaotai_job){
-        .endpoint = stream->endpoint,
-        .draw_err = draw_err,
-        .dma_pending = dma_pending,
-        .active = true,
-    };
+    (void)xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER);
+    slot->job_slot.draw_err = draw_err;
+    slot->job_slot.dma_pending = dma_pending;
+    slot->job_submitting = false;
+    xiaotai_mutex_unlock(&slot->lock);
+
     *job = &slot->job_slot;
     return XIAOTAI_OK;
 }
@@ -599,16 +660,41 @@ static xiaotai_err_t disp_wait(xiaotai_job_t *job, uint32_t timeout_ms,
     if (!job || !result || !produced || job->endpoint >= DSI_ENDPOINTS)
         return XIAOTAI_ERR_INVALID_ARG;
     dsi_slot_t *slot = &s_slots[job->endpoint];
-    if (!job->active || job != &slot->job_slot) return XIAOTAI_ERR_INVALID_STATE;
+    if (job != &slot->job_slot ||
+        !atomic_load_explicit(&slot->lock_ready, memory_order_acquire))
+        return XIAOTAI_ERR_INVALID_STATE;
 
+    if (!xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER))
+        return XIAOTAI_ERR_BUSY;
+    if (!job->active || slot->job_submitting) {
+        xiaotai_mutex_unlock(&slot->lock);
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    if (slot->job_collecting) {
+        xiaotai_mutex_unlock(&slot->lock);
+        return XIAOTAI_ERR_BUSY;
+    }
     if (job->dma_pending) {
-        if (xSemaphoreTake(slot->done_sem, ms_to_ticks(timeout_ms)) != pdTRUE)
+        slot->job_collecting = true;
+        SemaphoreHandle_t done_sem = slot->done_sem;
+        xiaotai_mutex_unlock(&slot->lock);
+
+        const BaseType_t taken = xSemaphoreTake(done_sem, ms_to_ticks(timeout_ms));
+
+        (void)xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER);
+        slot->job_collecting = false;
+        if (taken != pdTRUE) {
+            xiaotai_mutex_unlock(&slot->lock);
             return XIAOTAI_ERR_TIMEOUT;
+        }
         job->dma_pending = false;
     }
-    *result = job->draw_err;
-    *produced = 0u;
+    const xiaotai_err_t draw_err = job->draw_err;
     job->active = false;
+    xiaotai_mutex_unlock(&slot->lock);
+
+    *result = draw_err;
+    *produced = 0u;
     return XIAOTAI_OK;
 }
 
@@ -616,14 +702,37 @@ static xiaotai_err_t disp_cancel(xiaotai_job_t *job, uint32_t timeout_ms)
 {
     if (!job || job->endpoint >= DSI_ENDPOINTS) return XIAOTAI_ERR_INVALID_ARG;
     dsi_slot_t *slot = &s_slots[job->endpoint];
-    if (!job->active || job != &slot->job_slot) return XIAOTAI_ERR_INVALID_STATE;
+    if (job != &slot->job_slot ||
+        !atomic_load_explicit(&slot->lock_ready, memory_order_acquire))
+        return XIAOTAI_ERR_INVALID_STATE;
 
+    if (!xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER))
+        return XIAOTAI_ERR_BUSY;
+    if (!job->active || slot->job_submitting) {
+        xiaotai_mutex_unlock(&slot->lock);
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    if (slot->job_collecting) {
+        xiaotai_mutex_unlock(&slot->lock);
+        return XIAOTAI_ERR_BUSY;
+    }
     if (job->dma_pending) {
-        if (xSemaphoreTake(slot->done_sem, ms_to_ticks(timeout_ms)) != pdTRUE)
+        slot->job_collecting = true;
+        SemaphoreHandle_t done_sem = slot->done_sem;
+        xiaotai_mutex_unlock(&slot->lock);
+
+        const BaseType_t taken = xSemaphoreTake(done_sem, ms_to_ticks(timeout_ms));
+
+        (void)xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER);
+        slot->job_collecting = false;
+        if (taken != pdTRUE) {
+            xiaotai_mutex_unlock(&slot->lock);
             return XIAOTAI_ERR_TIMEOUT;
+        }
         job->dma_pending = false;
     }
     job->active = false;
+    xiaotai_mutex_unlock(&slot->lock);
     return XIAOTAI_OK;
 }
 
@@ -632,25 +741,75 @@ static xiaotai_err_t disp_close(xiaotai_stream_t *stream, uint32_t timeout_ms)
     (void)timeout_ms;
     if (!stream || stream->endpoint >= DSI_ENDPOINTS) return XIAOTAI_ERR_INVALID_ARG;
     dsi_slot_t *slot = &s_slots[stream->endpoint];
-    if (!slot->disp_open || stream != &slot->stream_handle) return XIAOTAI_ERR_INVALID_STATE;
-    stream->closing = true;
-    if (slot->job_slot.active) return XIAOTAI_ERR_BUSY;
+    if (stream != &slot->stream_handle ||
+        !atomic_load_explicit(&slot->lock_ready, memory_order_acquire))
+        return XIAOTAI_ERR_INVALID_STATE;
 
-    if (slot->dpi_panel && slot->dma2d_enabled) {
-        esp_err_t de = esp_lcd_dpi_panel_disable_dma2d(slot->dpi_panel);
-        if (de != ESP_OK) return map_esp_err(de);
+    if (!xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER))
+        return XIAOTAI_ERR_BUSY;
+    if (!slot->disp_open || !slot->disp_published) {
+        xiaotai_mutex_unlock(&slot->lock);
+        return XIAOTAI_ERR_INVALID_STATE;
+    }
+    /* Stream contract (docs/framework/chip-interface.md): close stops further
+     * admission immediately, even when an outstanding job returns BUSY. */
+    stream->closing = true;
+    if (slot->job_slot.active || slot->job_submitting || slot->job_collecting ||
+        slot->disp_tearing_down) {
+        xiaotai_mutex_unlock(&slot->lock);
+        return XIAOTAI_ERR_BUSY;
+    }
+    slot->disp_tearing_down = true;
+    esp_lcd_panel_handle_t panel = slot->dpi_panel;
+    const bool dma2d_enabled = slot->dma2d_enabled;
+    xiaotai_mutex_unlock(&slot->lock);
+
+    if (panel && dma2d_enabled) {
+        esp_err_t de = esp_lcd_dpi_panel_disable_dma2d(panel);
+        if (de != ESP_OK) {
+            (void)xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER);
+            slot->disp_tearing_down = false;
+            xiaotai_mutex_unlock(&slot->lock);
+            return map_esp_err(de);
+        }
+        (void)xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER);
         slot->dma2d_enabled = false;
+        xiaotai_mutex_unlock(&slot->lock);
     }
-    esp_err_t e = slot->dpi_panel ? esp_lcd_panel_del(slot->dpi_panel) : ESP_OK;
-    if (e != ESP_OK) return map_esp_err(e);
-    slot->dpi_panel = NULL;
-    if (slot->done_sem) {
-        vSemaphoreDelete(slot->done_sem);
-        slot->done_sem = NULL;
+    if (panel) {
+        esp_err_t e = esp_lcd_panel_del(panel);
+        if (e != ESP_OK) {
+            (void)xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER);
+            slot->disp_tearing_down = false;
+            xiaotai_mutex_unlock(&slot->lock);
+            return map_esp_err(e);
+        }
+        (void)xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER);
+        slot->dpi_panel = NULL;
+        xiaotai_mutex_unlock(&slot->lock);
     }
+
+    (void)xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER);
+    SemaphoreHandle_t sem = slot->done_sem;
+    slot->done_sem = NULL;
+    xiaotai_mutex_unlock(&slot->lock);
+    if (sem) {
+        vSemaphoreDelete(sem);
+    }
+
+    /* Acquire bus_registry_lock() before slot->lock to match dsi_close() lock order. */
     int lock_err = bus_registry_lock();
-    if (lock_err) return lock_err;
+    if (lock_err) {
+        (void)xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER);
+        slot->disp_tearing_down = false;
+        xiaotai_mutex_unlock(&slot->lock);
+        return lock_err;
+    }
+    (void)xiaotai_mutex_lock(&slot->lock, XIAOTAI_WAIT_FOREVER);
+    slot->disp_published = false;
+    slot->disp_tearing_down = false;
     slot->disp_open = false;
+    xiaotai_mutex_unlock(&slot->lock);
     bus_registry_unlock();
     return XIAOTAI_OK;
 }
