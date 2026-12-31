@@ -40,7 +40,8 @@ git commit -s
 git rebase --signoff origin/3.0
 ```
 
-CI 任务 `dco` 检查目标为 `3.0` 或 `2.1` 的 Pull Request。
+[许可检查](../.github/workflows/license-checks.yml)对目标为 `3.0`、`3.1` 或 `2.1` 的 PR 运行 `dco` 和 `third-party`。默认发布线 `main` 不触发该工作流，另由[主分支检查](../.github/workflows/reject-main-pr.yml)核对 `release` 标签。所有分支均须遵守签名和来源要求。
+
 合并提交（两个及以上父提交）不检查签名。
 作者为 GitHub 且标题以 `Merge ` 开头的自动合并提交也不检查。
 其余提交，包括网页编辑产生的普通提交，都必须带匹配的 `Signed-off-by`。

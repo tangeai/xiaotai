@@ -6,21 +6,21 @@
 [架构产品需求文档 PRD v2.1](docs/framework/architecture/prd-framework-architecture.md) 为准。
 协作方式见 [docs/collaboration.md](docs/collaboration.md)，参与方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
-## 3.0 分支
+## 3.x 分支
 
-在 `3.0` 上开发时，先读本文件、目标目录的 `AGENTS.md`（若有）和对应 skill，再改代码。
-现行固件的使用、烧录和发布仍以 `README.md`、`ARCHITECTURE.md`、`CONTRIBUTING.md` 为准。
-`product/`、`platforms/` 以及尚未迁出的过渡代码，在迁入 3.0 目录之前继续遵守下文现行固件规则。
+先读本文件、目标目录的 `AGENTS.md`（若有）和对应 skill，再改代码。按[分支、PR 与发布流程](CONTRIBUTING.md#分支pr-与发布流程)选目标线。使用与烧录见 [README.md](README.md)，当前实现见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+`product/`、`platforms/` 中的旧运行时与适配代码仍按下文 2.x 规则维护。改动 `product/assets/` 或平台共享依赖前，先查 3.x 构建引用，覆盖所有受影响的工程。
 
 ### 七层与目录归属
 
 | 模块 | 目录 | 职责摘要 |
 |---|---|---|
 | ① 界面与交互 | `app/` | 呈现、输入映射、界面契约消费；不保存权威业务状态 |
-| ② 业务 | `core/`（媒体管线归位前，`core/media/` 仍按 ④b 约束） | 纯 C 状态机；只调云服务接口与媒体控制口 |
-| ③ 会话与资源仲裁 | 当前主要在 `common/framework/`，P0 定型后以公开契约为准 | 五类资源独立租约；旁侧服务，不接管业务流程 |
+| ② 业务 | `core/`（媒体管线与插件按 ④b 约束） | 纯 C 状态机；只调云服务接口与媒体控制口 |
+| ③ 会话与资源仲裁 | `common/framework/` 的 `resource_lease.h` 与对应实现 | 五类资源独立租约；旁侧服务，不接管业务流程 |
 | ④a 云服务与传输 | `net/` | HTTP、MQTT、可插拔音视频传输、统一数据通道 |
-| ④b 独立媒体管线 | 目标为独立媒体目录；过渡期见 `core/media/` | 编解码、AEC、抖动缓冲、同步、本地录音与提示音 |
+| ④b 独立媒体管线 | `core/media/`、`core/media_plugins/` | 编解码、AEC、抖动缓冲、同步、本地录音与提示音 |
 | ⑤ 外设抽象 | `hal/include/`、`hal/src/`、`boards/` | 无芯片细节的逻辑外设与能力表；`board.json` 只写硬件事实 |
 | ⑥ 跨芯片外设驱动 | `hal/drivers/` | 按型号注册的控制面驱动 |
 | ⑦ 芯片 SDK 与统一芯片接口 | `port/`、`firmware/` | 按能力拆分的可选芯片接口与最小原厂工程 |
@@ -61,18 +61,19 @@
 
 ### 协作流程
 
-1. 一个 issue 对应一个短生命周期分支。从最新 `origin/3.0` 创建，PR 目标为 `3.0`。
-2. 不直接推送 `3.0`。合并前将分支变基到最新 `3.0` 并重跑检查。
+1. 一个议题对应一个短分支，从最新目标线创建，PR 投回同一分支。`3.0` 收口缺陷修复、必要测试和 3.0 文档修正。`3.1` 接收新功能、新板、新芯片和新驱动。3.x 议题和 PR 各用唯一的匹配版本标签。
+2. 不直接推送长期分支。合并前变基到最新目标分支并重跑检查。受保护路径须加 `interface-change`，由代码所有者批准。AI 不得自审或自行合并。
 3. 一个 PR 只做一件事。跨层公开接口、受保护路径或依赖规则的改动，先单独提接口 PR；必要时附 ADR。接口合入后再提实现 PR。
 4. 需要其他模块提供新能力时，停止越界修改，在 PR 或 issue 中提交跨层接口变更单：提出方、提供方、输入输出与错误码、调用线程与频率、验收标准。
 5. 分支命名沿用 `feat/`、`fix/`、`docs/`、`chore/`。
-6. `2.1` 紧急修复从最新 `2.1` 切分支，并向 `2.1` 提交 PR；必要时再挑到 `3.0`。`main` 只用于已发布稳定版，不接受普通 PR。不要创建或使用 `develop`。
+6. `2.1` 紧急修复从最新 `2.1` 切分支，向 `2.1` 提交 PR，必要时再挑到 `3.0`。不要创建或使用 `develop`。
+7. `main` 是默认发布线，禁止贡献者直接向其提 PR。仅维护者从已验证的 `3.0` 同步发布。[主分支检查](.github/workflows/reject-main-pr.yml)要求发版 PR 带 `release` 标签。
 
 受保护路径包括：`AGENTS.md`、各目录 `AGENTS.md`、`skills/`、`docs/framework/architecture/`、`docs/adr/`、跨层公开头与 Schema。这些改动必须单独 PR，并由代码所有者批准。
 
 ### 提交前必须运行
 
-提 PR 与每次追加评审修改前，第一道必跑命令：
+提 PR 与每次追加评审修改前，先同步并自查。以下以 `3.0` 为例，其他开发线替换为实际目标分支。
 
 ```bash
 git fetch origin 3.0
@@ -98,8 +99,9 @@ python3 tools/run_3_0_host_tests.py
 When changing behavior or fixing a defect, read [`tests/README.md`](tests/README.md)
 and use a red-green loop through the affected public interface. Add or strengthen
 a regression test that fails before the implementation change, register it in
-`tools/check.sh`, and run `bash tools/check.sh` before completion. For
-documentation-only changes or mechanical refactors that preserve behavior, state
+`tools/check.sh`, and run `bash tools/check.sh` before completion.
+
+For documentation-only changes or mechanical refactors that preserve behavior, state
 which existing tests cover the change instead of adding a tautological test.
 
 ### 验证状态
@@ -136,15 +138,16 @@ which existing tests cover the change instead of adding a tautological test.
 | 协作与 ADR | [docs/collaboration.md](docs/collaboration.md)、[CONTRIBUTING.md](CONTRIBUTING.md)、[分层协作框架](docs/framework/分层目录与Agent-Skill协作框架.md)、[docs/adr](docs/adr/README.md) |
 | Skill 清单 | [docs/skills/Skill清单与推荐指南总览.md](docs/skills/Skill清单与推荐指南总览.md) |
 
-## 现行固件与 `2.1`
+## 固件通用要求与 `2.1` 维护
 
 Before starting a `2.1` maintenance task, read the
 [branch, PR, and release workflow](CONTRIBUTING.md#分支pr-与发布流程).
 Start a short-lived branch from the latest upstream `2.1`, preserve existing
 uncommitted work, and submit a focused PR to `2.1`. Do not create or use
-`develop` as a development or integration branch. Do not open ordinary PRs
-against `main`. Verify the merged commit before tagging or releasing; retain
-the board-specific build and HIL gates.
+`develop` as a development or integration branch.
+
+Verify the merged commit before tagging or releasing. Retain the board-specific build and HIL gates.
+
 After a PR merges, verify that the local branch tip is the PR's merged head
 or is already reachable from the target branch, then delete the local PR
 branch before handoff. Preserve any additional commits and worktree changes.
@@ -157,7 +160,9 @@ Report passed, failed, pending, and not-applicable checks with evidence.
 When adding a board or changing media behavior or buffering parameters, read
 [the cross-board media policy](docs/product/MEDIA_CONTRACT.md#跨板策略一致性).
 Select policy by business, reuse the common implementation on every board, and
-limit board overrides to resource budgets. Add each adapter to the same behavior
+limit board overrides to resource budgets.
+
+Add each adapter to the same behavior
 replays in `tools/tests/test_media_queue_policy.py`; policy changes require all
 affected board builds. Keep unverified hardware outcomes explicit.
 
@@ -171,8 +176,10 @@ python3 -m unittest discover -s tools/tests -v
 ```
 
 Keep ESP-IDF and Beken as separate SDK projects. Reuse product behavior through
-stable C interfaces and platform adapters; keep GPIO, buses, DMA, clocks, power
-sequencing, and peripherals in board/platform code. During migration, preserve
+stable C interfaces and platform adapters. Keep GPIO, buses, DMA, clocks, power
+sequencing, and peripherals in board/platform code.
+
+During migration, preserve
 the existing project directories and use `tools/build.py` as the only new
 cross-platform dispatch interface.
 
@@ -182,9 +189,12 @@ grade. A build selects exactly one board and one variant.
 
 Before building, packaging, creating or editing a GitHub Release, or replacing
 online assets, read [firmware versions and releases](CONTRIBUTING.md#固件版本与发布).
+
 For tag creation, release notes, assets, or download-link changes, also read
 [the unified release policy](docs/development/release-policy.md) and use its
-public naming rules and completion checks. Native build scripts and board
+public naming rules and completion checks.
+
+Native build scripts and board
 guides define artifact paths; the rule index in
 [CONTRIBUTING.md](CONTRIBUTING.md#约束规则索引) identifies each other authority.
 
@@ -198,19 +208,14 @@ Keep investigation-specific scripts and captures under `.local/diagnostics/`.
 When drafting or editing release notes, use the
 [bilingual release template](.github/release_notes_template.md) and follow
 [the release-note rules](CONTRIBUTING.md#发布说明模板).
+
 Verify board-specific changes against an explicit baseline and publish matching
 Chinese and English sections, including unresolved issues and validation scope.
 
-When changing UI, buttons, voice controls, or user-visible flow, read
-[`PRODUCT_INTERACTION_PROFILES.md`](docs/product/PRODUCT_INTERACTION_PROFILES.md)
-and [`product/interaction/README.md`](product/interaction/README.md). Keep
-business state in the product runtime; interaction adapters emit intents and
-render its view model. Select explicit interaction and layout profiles in each
-board variant. Physical quick-call keys and the home call button select the first WeChat contact
-in platform order; when none exists, show contact authorization guidance.
+### 交互与房间分配
 
-When changing room-assignment triggers, read the room-assignment section in
-[`PRODUCT_INTERACTION_PROFILES.md`](docs/product/PRODUCT_INTERACTION_PROFILES.md#64-房间分配刷新).
-MQTT and an explicit user entry are the only assignment refresh intents: the
-Room page for `touch-full`, or long PTT while disconnected for
-`display-key`/`headless-key`.
+修改交互前先读[交互能力与策略](docs/product/PRODUCT_INTERACTION_PROFILES.md)和[房间分配刷新](docs/product/PRODUCT_INTERACTION_PROFILES.md#64-房间分配刷新)。业务状态由运行时维护，交互层发出意图并呈现快照。
+
+- **2.x 旧工程**。使用 [product/interaction/](product/interaction/README.md) 的工程在板卡变体中明确交互与布局档位。实体快捷键和首页电话键直拨平台顺序首位微信联系人，无联系人时提示授权。除 MQTT 通知外，`touch-full` 打开房间页、`display-key` 或 `headless-key` 未连接时长按 PTT 可刷新房间分配。
+- **3.0 共享工程**。按 `products/<id>/product.json`、界面契约和产品交互规约核对动作。除 MQTT 分配变更通知和打开多人对讲页外，只有产品显式映射入房键且设备未连接房间时，才由该按键触发分配刷新。不得将旧工程的长按 PTT 规则写成框架默认行为。
+- **小钛参考产品**。按[交互规约](products/companion/INTERACTION_SPEC.md)验收。首页电话按联系人数量分别进入授权、详情或通讯录，实体快捷键优先语音呼叫首位有效微信联系人。[默认清单](products/companion/product.json)未绑定待机按键入房。
