@@ -24,6 +24,7 @@ typedef enum {
     EYE_MODE_QR,
     EYE_MODE_DIGITS,
     EYE_MODE_SPLIT,
+    EYE_MODE_AP,
     EYE_MODE_DUAL,
 } eye_mode_t;
 
@@ -282,6 +283,13 @@ static void draw(lv_event_t *event)
         digits(layer, RIGHT, s->view.pair.left + split, n - split);
         break;
     }
+    case EYE_MODE_AP:
+        /* The farthest corner is (64, 24) from the centre, within R72. */
+        label(layer, LEFT, 66, 128, 20, "Wi-Fi AP", MINT);
+        label(layer, RIGHT, 66, 128, 20, "Browser", MINT);
+        label(layer, LEFT, 94, 128, 20, s->view.pair.left, WHITE);
+        label(layer, RIGHT, 94, 128, 20, s->view.pair.right, WHITE);
+        break;
     case EYE_MODE_SPLIT:
         line(layer, LEFT, CY, s->view.pair.left, WHITE);
         line(layer, RIGHT, CY, s->view.pair.right, WHITE);
@@ -352,6 +360,14 @@ static void materialize_call(eyes_t *s, const xiaotai_ui_layer_t *top)
 
 static void materialize_code(eyes_t *s, const xiaotai_view_t *v)
 {
+    if (same(v->id, "setup.ap") && !(v->flags & XIAOTAI_VIEW_QR) && v->items && v->item_count == 2) {
+        const char *address = latin(v->items[1].detail, "");
+        if (!strncmp(address, "http://", 7)) address += 7;
+        s->mode = EYE_MODE_AP;
+        copy_text(s->view.pair.left, sizeof s->view.pair.left, v->items[0].detail);
+        copy_text(s->view.pair.right, sizeof s->view.pair.right, address);
+        return;
+    }
     const char *text = latin(v->text, "------");
     const char *detail = v->item_count && v->items ? v->items[0].detail : NULL;
 #if LV_USE_QRCODE

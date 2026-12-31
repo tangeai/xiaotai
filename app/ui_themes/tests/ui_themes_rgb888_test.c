@@ -27,10 +27,13 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Evaluate calls even when the surrounding build disables assertions. */
-#define CHECK(...) do { const bool passed = (__VA_ARGS__); assert(passed); } while (0)
+#define CHECK(...) do { \
+    if (!(__VA_ARGS__)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #__VA_ARGS__); abort(); } \
+} while (0)
 
 typedef struct {
     uint16_t width;
@@ -39,6 +42,7 @@ typedef struct {
     xiaotai_mutex_t lock;
     uint8_t *rgb888; /* packed width * height * 3 */
     bool check_clock;
+    atomic_bool check_ap;
     char clock_text[6];
     lv_area_t clock_box, caption_box;
     atomic_bool check_settings, check_incoming_call, watch_ring;
@@ -281,6 +285,63 @@ static void check_compact_geometry(capture_surface_t *s, lv_obj_t *obj)
     atomic_fetch_add(&s->geometry_seen, 1);
 }
 
+static const xiaotai_view_item_t ap_steps[] = {
+    {.label = "1. 手机连接设备热点（无需密码）\n提示“无互联网”是正常的", .detail = "XiaoTai-A1B2"},
+    {.label = "2. 选择家庭 Wi-Fi 并输入密码\n配网页没自动弹出？用浏览器访问", .detail = "http://192.168.6.1"},
+};
+
+static const xiaotai_view_t ap_view = {
+    .kind = XIAOTAI_VIEW_CODE, .id = "setup.ap", .title = "配置网络", .subtitle = "让设备连接家庭 Wi-Fi",
+    .items = ap_steps, .item_count = 2,
+};
+
+/* Inspect the laid-out labels on the display thread. Measuring each complete
+ * string detects clipping even when its widget itself fits the screen. */
+static void check_ap_labels(lv_obj_t *obj, lv_area_t boxes[6], unsigned *seen)
+{
+    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return;
+#if LV_USE_QRCODE
+    CHECK(!lv_obj_check_type(obj, &lv_qrcode_class));
+#endif
+    CHECK(!lv_obj_check_type(obj, &lv_image_class));
+    if (lv_obj_check_type(obj, &lv_label_class)) {
+        const char *text = lv_label_get_text(obj);
+        if (!*text) return;
+        const char *expected[] = {ap_view.title, ap_view.subtitle, ap_steps[0].label,
+                                  ap_steps[0].detail, ap_steps[1].label, ap_steps[1].detail};
+        unsigned i = 0;
+        while (i < 6 && strcmp(text, expected[i])) ++i;
+        CHECK(i < 6 && !(*seen & (1U << i)));
+        *seen |= 1U << i;
+        lv_obj_get_content_coords(obj, &boxes[i]);
+        lv_point_t size;
+        const lv_font_t *font = lv_obj_get_style_text_font(obj, 0);
+        CHECK(lv_font_get_line_height(font) >= 18);
+        lv_text_get_size(&size, text, font, lv_obj_get_style_text_letter_space(obj, 0),
+                         lv_obj_get_style_text_line_space(obj, 0), LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        CHECK(size.x <= lv_area_get_width(&boxes[i]) && size.y <= lv_area_get_height(&boxes[i]));
+        for (lv_obj_t *p = lv_obj_get_parent(obj); p; p = lv_obj_get_parent(p)) {
+            lv_area_t bounds;
+            lv_obj_get_coords(p, &bounds);
+            CHECK(area_inside(&boxes[i], &bounds));
+        }
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); ++i)
+        check_ap_labels(lv_obj_get_child(obj, i), boxes, seen);
+}
+
+static bool check_ap_geometry(unsigned height)
+{
+    lv_area_t boxes[6];
+    unsigned seen = 0;
+    check_ap_labels(lv_screen_active(), boxes, &seen);
+    if (!seen) return false; /* The initial empty screen can still be flushing. */
+    CHECK(seen == 0x3f);
+    for (unsigned i = 1; i < 6; ++i) CHECK(boxes[i].y1 > boxes[i - 1].y2);
+    CHECK(boxes[1].y1 - boxes[0].y2 < (int32_t)height / 6);
+    return true;
+}
+
 static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
                         const xiaotai_ui_surface_buffer_t *src)
 {
@@ -292,6 +353,8 @@ static int surf_present(void *ctx, const xiaotai_ui_surface_rect_t *rect,
         return XIAOTAI_UI_SURFACE_ERR_INVALID_ARG;
     }
 
+    if (atomic_load(&s->check_ap) && check_ap_geometry(s->height))
+        atomic_store(&s->check_ap, false);
     if (s->width == 300 && s->height == 300) check_compact_geometry(s, lv_screen_active());
     if (atomic_exchange(&s->watch_ring, false))
         lv_display_add_event_cb(lv_display_get_default(), slow_frame, LV_EVENT_RENDER_START, s);
@@ -618,6 +681,11 @@ static void verify_resolution(uint16_t width, uint16_t height,
     assert(info.ready && info.width == width && info.height == height);
     assert(!strcmp(info.theme, expected_theme));
     if (!lcd_fallback) check_theme_routes();
+    if (lvgl_theme && !lcd_fallback) {
+        atomic_store(&surf.check_ap, true);
+        show_and_settle(&surf, &ap_view, true);
+        CHECK(!atomic_load(&surf.check_ap));
+    }
 
     static const xiaotai_view_indicator_t inds[] = {
         {.icon = XIAOTAI_ICON_WIFI, .level = 3},
@@ -1087,6 +1155,30 @@ static void test_host_preview_concurrent_lifecycle(void)
     fflush(stdout);
 }
 
+/* Production routes 320x240 to lcd320. Also exercise the compact page
+ * directly at this size without changing the theme selection contract. */
+static void test_compact_ap(void)
+{
+    LV_FONT_DECLARE(ui_font_cn_18)
+    LV_FONT_DECLARE(lcd_font_cn_26)
+    lv_init();
+    lv_display_t *display = lv_display_create(320, 240);
+    cp_state_t state = {.width = 320, .height = 240, .unit = 240 * 256 / 448,
+                        .text = &lcd_font_cn_26, .small = &ui_font_cn_18};
+    cp_styles_init(&state);
+    cp_layer_t page = {.s = &state, .root = lv_screen_active()};
+    xiaotai_ui_layer_t layer = {.view = ap_view, .changed = UINT32_MAX};
+    cp_build(&page, &layer);
+    cp_update(&page, &layer, &(xiaotai_ui_scene_t){0});
+    lv_obj_update_layout(page.root);
+    CHECK(check_ap_geometry(state.height));
+    lv_display_delete(display);
+    for (size_t i = 0; i < page.item_count; ++i) cp_ctl_free(&page.item[i]);
+    xiaotai_mem_free(page.item);
+    cp_styles_reset(&state);
+    lv_deinit();
+}
+
 static void test_caption_backplate(void)
 {
     lv_init();
@@ -1124,6 +1216,7 @@ static void test_caption_arguments(void)
 int main(void)
 {
     test_caption_backplate();
+    test_compact_ap();
     test_caption_arguments();
     static const char *const servers[] = {"clock.fixture.invalid"};
     CHECK(xiaotai_clock_init(&(xiaotai_clock_config_t){.servers = servers, .server_count = 1}) == XIAOTAI_OK);

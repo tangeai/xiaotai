@@ -47,6 +47,17 @@ static int spot(const xiaotai_view_t *v, const xiaotai_view_action_t *a, uint8_t
     return SPOT_FOOTER;
 }
 
+/* Passive instructions without a code use wrapping labels, not list rows
+ * that shorten the text to one line. */
+static bool code_steps(const xiaotai_view_t *v)
+{
+    if (v->kind != XIAOTAI_VIEW_CODE || cp_some(v->text) || cp_some(v->image) ||
+        (v->flags & XIAOTAI_VIEW_QR) || !v->item_count || v->timer_mode) return false;
+    for (size_t i = 0; i < v->item_count; ++i)
+        if (v->items[i].intent || v->items[i].icon || !cp_some(v->items[i].detail)) return false;
+    return true;
+}
+
 /* What the widgets of a view depend on; another value rebuilds the layer
  * (keeping its scroll position), the same updates it in place. */
 uint32_t cp_shape(const xiaotai_view_t *v, uint8_t layer)
@@ -68,6 +79,7 @@ uint32_t cp_shape(const xiaotai_view_t *v, uint8_t layer)
             MIX(v->actions[i].role == XIAOTAI_ROLE_PRIMARY);
     }
     MIX(v->item_count);
+    if (v->kind == XIAOTAI_VIEW_CODE) MIX(code_steps(v));
     MIX(v->field_count);
     for (size_t i = 0; i < v->field_count; ++i) MIX(v->fields[i].kind);
     MIX(v->indicator_count);
@@ -764,6 +776,22 @@ static void code_build(cp_layer_t *l, const xiaotai_view_t *v)
     cp_state_t *s = l->s;
     lv_obj_set_style_flex_cross_place(l->body, LV_FLEX_ALIGN_CENTER, 0);
     lv_obj_set_style_pad_row(l->body, cp_px(s, 10), 0);
+    if (code_steps(v)) {
+        l->note = cp_label(l->body, &s->st.muted);
+        lv_obj_set_width(l->note, lv_pct(100));
+        l->text = cp_obj(l->body, &s->st.box);
+        lv_obj_set_height(l->text, LV_SIZE_CONTENT);
+        for (size_t i = 0; i < v->item_count; ++i) {
+            lv_obj_t *label = cp_label(l->text, &s->st.title);
+            lv_obj_set_style_text_font(label, s->small, 0);
+            lv_obj_set_width(label, lv_pct(100));
+            if (i) lv_obj_set_style_pad_top(label, cp_px(s, 12), 0);
+            lv_obj_t *detail = cp_label(l->text, &s->st.muted);
+            lv_obj_set_style_text_color(detail, lv_color_hex(CP_ACCENT), 0);
+            lv_obj_set_width(detail, lv_pct(100));
+        }
+        return;
+    }
     l->plate = cp_obj(l->body, &s->st.card);
     lv_obj_set_style_bg_color(l->plate, lv_color_hex(CP_TEXT), 0);
     lv_obj_set_style_pad_all(l->plate, 0, 0);
@@ -786,6 +814,20 @@ static void code_update(cp_layer_t *l, const xiaotai_ui_layer_t *layer)
 {
     cp_state_t *s = l->s;
     const xiaotai_view_t *v = &layer->view;
+    if (code_steps(v)) {
+        cp_text(l->note, v->subtitle);
+        cp_show(l->note, cp_some(v->subtitle));
+        for (size_t i = 0; i < v->item_count; ++i) {
+            const xiaotai_view_item_t *item = &v->items[i];
+            lv_obj_t *label = lv_obj_get_child(l->text, 2 * i);
+            lv_obj_t *detail = lv_obj_get_child(l->text, 2 * i + 1);
+            cp_text(label, item->label);
+            cp_text(detail, item->detail);
+            cp_show(label, !(item->state & XIAOTAI_STATE_HIDDEN));
+            cp_show(detail, !(item->state & XIAOTAI_STATE_HIDDEN));
+        }
+        return;
+    }
     if (layer->changed & (XIAOTAI_CHANGED_TEXT | XIAOTAI_CHANGED_IMAGE | XIAOTAI_CHANGED_FLAGS | XIAOTAI_CHANGED_ACTIONS)) {
         const char *value = v->text ? v->text : "";
         /* Room for the code: what the header, the rows and the buttons leave. */
