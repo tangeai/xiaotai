@@ -751,6 +751,45 @@ static void test_incoming_duplex(void)
     closed_event(g_cloud.last_rtc_gen);
 }
 
+/* The key poll still sees idle, but the incoming signal is already ahead
+ * of the UI queue drain on the owner. Keep both jobs behind this turn. */
+static void queue_idle_start(void *ctx)
+{
+    xiaotai_cloud_service_voip_signal *events = ctx;
+    assert(!xiaotai_run(wx_job, &events[0]));
+    if (events[1].kind) assert(!xiaotai_run(wx_job, &events[1]));
+    const xiaotai_ui_request_t start = make_req(XIAOTAI_UI_AI_START, 0);
+    assert(xiaotai_ui_post(&start) == XIAOTAI_OK);
+}
+
+static void test_idle_start_crosses_invitation(bool cancelled)
+{
+    boot_env(30000, 15000);
+    install_extensions(&g_cloud);
+    g_cloud.defer_rtc_connect = true;
+    valid_invite = 33;
+    xiaotai_cloud_service_voip_signal events[2] = {
+        {.online_gen = 1, .kind = XIAOTAI_CLOUD_SERVICE_VOIP_INCOMING, .ref = {{1, 33}}},
+    };
+    if (cancelled) {
+        events[1] = events[0];
+        events[1].kind = XIAOTAI_CLOUD_SERVICE_VOIP_CANCELLED;
+    }
+    assert(!xiaotai_run(queue_idle_start, events));
+    settle();
+    const xiaotai_ui_snapshot_t after = snap_now();
+    assert(after.ai.state == XIAOTAI_UI_SESSION_IDLE && !g_cloud.rtc_start_calls);
+    if (cancelled) {
+        assert(after.call.state == XIAOTAI_UI_CALL_IDLE);
+        view_post(XIAOTAI_UI_AI_START, 0);
+        assert(snap_now().ai.state == XIAOTAI_UI_SESSION_CONNECTING);
+    } else {
+        assert(after.call.state == XIAOTAI_UI_CALL_RINGING && after.call.ringing);
+        view_post(XIAOTAI_UI_ANSWER, after.call.generation);
+        assert(snap_now().call.state == XIAOTAI_UI_CALL_CONNECTING);
+    }
+}
+
 static void test_reset_ringing_with_ai_before_ready(void)
 {
     boot_env(5000, 500);

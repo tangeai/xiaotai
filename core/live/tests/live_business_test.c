@@ -4181,6 +4181,8 @@ int main(int argc, char **argv)
         test_fast_video_answer(AI_QUEUED, FAILED_DIAL);
         test_failed_handoff_signal(XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED);
         test_failed_handoff_signal(XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL);
+        test_idle_start_crosses_invitation(false);
+        test_idle_start_crosses_invitation(true);
         test_answer_first_stop();
         test_device_terminals();
         test_early_device_terminal();
