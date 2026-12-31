@@ -301,8 +301,8 @@
 ### 6.2 多形态入口边界
 
 - **有屏有触摸（`full`）**：可开放本机创建、输入房号加入、成员分页浏览、触摸/按键 PTT 与退出确认；若板卡同时声明物理按键，按键在页内外均按产品映射生效。
-- **有屏无触摸（`status` / `eyes` / `custom`）**：不开放本机复杂触摸创建表单；支持 Web 指派、按键加入预分配/最近房间及协议对齐后的语音报号加入。
-- **无屏（`none`）**：通过提示音、语音与可选 LED 反馈状态；有按键可发言与退房，无触摸且无按键时入房仅收听并由 Web 端管理退出。
+- **有屏无触摸（`status` / `eyes` / `custom`）**：不开放本机复杂触摸创建表单；支持 Web 指派、协议对齐后的语音报号加入（若产品清单允许 `room_join`），以及**可选的**物理按键入房（仅当产品在 `product.json` 中显式将某按键映射到入房意图时生效，非框架默认映射）。
+- **无屏（`none`）**：通过提示音、语音与可选 LED 反馈状态；按键发言、入房或退房均取决于产品 `product.json` 的显式映射（未映射按键不响应），无触摸且无可用按键时入房仅收听并由 Web 端管理退出。
 
 #### 6.2.1 未分配房间的按钮与输入规范
 
@@ -317,7 +317,7 @@
 ### 6.3 PTT 时序
 
 1. 已在房间收听时：触摸按住或独立 `ptt` 键按下可零延迟开始上行，松开立即停止并保持收听；与双击功能共用的按键按住达消歧阈值（默认 ≥ 250 ms）并播短提示音后开麦，松开即停。
-2. 未连接时通过按键触发入房，先执行一次显式房间分配查询并建立连接。
+2. 若产品在 `product.json` 中显式映射了物理按键入房动作（属于可映射能力，非框架默认映射），未连接时触发该按键会先执行一次显式房间分配查询并建立连接。
 3. 仅在运行时给出「可以说话」反馈后才开始上行音频；连接完成前松开 PTT 取消本次发言意图。
 4. 触控控制器在按住期间发生真实硬件读取失败时，驱动必须合成且只合成一次抬起事件以停止上行并恢复后续触摸；空事件队列不得误判为读取失败。
 
@@ -327,9 +327,9 @@
 
 1. 收到 MQTT `room_assignment_changed`；
 2. 完整触摸界面（过渡期 `touch-full`）打开多人对讲页；
-3. 任意具备已声明物理按键的设备（含叠加按键的触摸设备及无触摸形态 `display-key` / `headless-key`，无论当前所在页面）在未连接房间时通过产品映射的入房按键触发入房。
+3. 具备已声明物理按键的设备（含叠加按键的触摸设备及无触摸形态 `display-key` / `headless-key`，无论当前所在页面），在**产品于 `product.json` 显式配置了物理入房按键映射**的前提下，未连接房间时触发该已映射入房按键。
 
-> 说明：端云工具调用协议对齐后，用户主动通过 AI 语音报号加入房间属于显式加入请求，按加入房间协议直连目标房间，不额外引入后台轮询。
+> 说明：物理按键入房是框架提供的**可映射能力**而非默认映射。例如官方默认参考产品「小钛」（`products/companion/product.json`）将 `idle.main.double` 映射为语音呼叫首位有效联系人（`call_first_audio`）、将 `idle.ptt.short` 设为 `null`，默认未绑定物理入房按键；`products/voice-companion/product.json` 亦未绑定房间按键。端云工具调用协议对齐后，用户在允许 `room_join` 的产品上通过 AI 语音报号加入房间属于显式加入请求，按加入房间协议直连目标房间，不额外引入后台轮询。
 
 不在启动、MQTT 重连、Token 刷新、媒体焦点释放或定时器中查询，不设置 HTTP 失败后的周期兜底。设备离线期间错过 MQTT 后，用户下次打开多人对讲页或通过按键触发入房即可恢复。已连接房间的 presence 租约续期是房间存活协议，不属于 assignment 刷新，必须保留。
 
@@ -352,8 +352,15 @@
 
 本指南确立的 **4 + 1 独立维度解耦模型、三通道正交模型、`board.json` 硬件事实声明与 `product.json` 产品策略配置** 为 3.0 框架演进契约。当前仓库处于平滑过渡期：
 
-- [`product/interaction/profiles.json`](../../product/interaction/profiles.json) 保持 3 档过渡期交互形态：`touch-full`（有屏 + 有触摸）、`display-key`（有屏 + 无触摸）、`headless-key`（无屏），布局沿用 `compact` / `large` / `none`。双眼动画仅属于 UI 层 `display_content` 选择，不再作为交互档名。
-- 产品清单校验同时兼容 `schema_version: 2` 与 `schema_version: 3`；第 4 节定义的通话、仲裁、交互、绑定、升级与品牌本地化策略字段已在 `schema_version: 3` 中启用，仓库内 `companion`、`doorbell` 与 `elderly-care` 三套参考产品均已使用 `schema_version: 3` 清单。
+- [`product/interaction/profiles.json`](../../product/interaction/profiles.json) 保持 3 档过渡期交互形态：`touch-full`（有屏 + 有触摸）、`display-key`（有屏 + 无触摸）、`headless-key`（无屏），布局沿用 `compact` / `large` / `none`。双眼动画仅属于 UI 层 `display_content` 选择，不再作为交互档名。注意区分：`headless-key` 是交互档位名，`headless_key` 是无屏按键应用名（见 `app/headless_key/`）。
+- 产品清单校验同时兼容 `schema_version: 2` 与 `schema_version: 3`；第 4 节定义的通话、仲裁、交互、绑定、升级与品牌本地化策略字段已在 `schema_version: 3` 中启用。仓库内四套正式参考产品均已使用 `schema_version: 3` 清单（注意：清单中的 `voice.allowed_intents` 仅声明策略允许，不代表具体开发板上离线语音识别已就绪或已实板验证）：
+
+| 产品 ID | 应用 / 首页 | 过渡期档位与布局 | 核心策略摘要 |
+|---|---|---|---|
+| [`companion`](../../products/companion/product.json) | `companion` | `touch-full` / `large` | 手动接听、遇忙拒接、30 s 响铃、视频不匹配退语音、挂后不自动回房、`phone` 仲裁；待机/AI 中 `main` 双击为 `call_first_audio`，不绑定待机入房或房内退房键；语音禁挂断与 `room_leave` |
+| [`doorbell`](../../products/doorbell/product.json) | `doorbell` | `touch-full` / `compact` | 全部自动接听、自动开摄、60 s 响铃、按优先级抢占、`doorbell` 仲裁；`aux1`/`aux2` 绑定门锁/告警；关闭语音控制 |
+| [`elderly-care`](../../products/elderly-care/product.json) | `elderly-care` | `touch-full` / `large` | 白名单延时 3 s 自动接听与开摄、45 s 响铃、`care` 仲裁；关闭单键救援键防误触；允许 `call_hangup` 与 `volume` 语音意图；无屏最小播报音量 90%、空闲自动升级 |
+| [`voice-companion`](../../products/voice-companion/product.json) | `headless_key` | `headless-key` / `none`（`display_content: "none"`） | 必需 `ai_talk`/`call`/`wechat`；手动接听、遇忙拒接、视频不匹配拒接（`reject`）、45 s 响铃、`phone` 仲裁；关闭救援键；单键 `main` 控 AI 启停与通话接/拒/挂，待机双击为 `null`；语音仅允许 `ai_talk` |
 
 过渡期 3 档 `profile` 与 4 + 1 模型的对应关系：
 
