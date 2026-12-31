@@ -17,9 +17,11 @@ static const ili9341_config_t panel = {
     .light = (void *)&handles[3], .width = 320, .height = 240,
     .bgr = true, .invert = true, .rotation = 90};
 static bool opened, selected, dc, lit, allow_light, race;
-static bool device_removed;
+static bool device_removed, reset_asserted, fail_reset_release_once;
 static unsigned transfers, releases, release_failures;
 static unsigned calls, fail_at, stall_at, n, limit = 5, cmd;
+static uint32_t slow_open_ms, slow_transfer_ms;
+static uint32_t last_reset_release_ms, last_deselect_ms;
 static int64_t now, selected_at, last_clock, reset_low, reset_high, stamp[256];
 static uint16_t wire[320 * 240 * 2 + 128]; // bit 8 is D/C
 static const uint8_t pixels[] = {0xf8, 0, 7, 0xe0, 0, 31};
@@ -47,6 +49,10 @@ static int acquire(uint32_t controller, uint32_t cs, uint32_t mode, uint32_t hz,
     assert(!opened && !lit && controller == cfg.controller && cs == cfg.cs && !mode);
     assert(hz == (cfg.spi_hz ? cfg.spi_hz : 10000000));
     *out = bus; // output is not owned unless open succeeds
+    if (slow_open_ms) {
+        now += 1000LL * slow_open_ms;
+        slow_open_ms = 0;
+    }
     int e = event();
     if (!e) {
         opened = true;
@@ -71,20 +77,30 @@ static int release(xiaotai_spi_t *b)
 }
 static int pin(xiaotai_gpio_t *p, uint32_t level, uint32_t ms)
 {
-    assert(p && level <= 1);
+    assert(p && level <= 1 && ms != 0);
     if (p == cfg.dc) dc = level;
     else if (p == cfg.reset) {
-        if (!level) reset_low = now;
-        else {
+        if (!level) {
+            reset_low = now;
+            reset_asserted = true;
+        } else {
             assert(now - reset_low >= 10000);
+            last_reset_release_ms = ms;
+            if (fail_reset_release_once) {
+                fail_reset_release_once = false;
+                (void)event();
+                return XIAOTAI_FAIL; // failed before pin rose; cleanup retry must release RESX
+            }
             reset_high = now;
+            reset_asserted = false;
         }
     } else if (p == cfg.external_cs) {
         assert(opened);
-        // An expander may require a blocking bus transaction to release CS.
-        if (level && !ms) return XIAOTAI_ERR_TIMEOUT;
         if (!level) selected_at = now;
-        else if (selected && last_clock >= selected_at) assert(now > last_clock);
+        else {
+            last_deselect_ms = ms;
+            if (selected && last_clock >= selected_at) assert(now > last_clock);
+        }
         selected = !level;
     } else {
         assert(p == cfg.light);
@@ -105,7 +121,7 @@ static int duty(xiaotai_pwm_t *p, uint32_t hz, uint32_t ppm, uint32_t *a, uint32
 }
 static int transfer(xiaotai_spi_t *b, const xiaotai_spi_segment_t *s, uint32_t count, uint32_t ms)
 {
-    (void)ms;
+    assert(ms != 0);
     assert(opened && b == bus && count == 1 && !s->rx && s->tx && !s->pulse_cs);
     ++transfers;
     if (device_removed) return XIAOTAI_ERR_INVALID_STATE;
@@ -117,6 +133,10 @@ static int transfer(xiaotai_spi_t *b, const xiaotai_spi_segment_t *s, uint32_t c
         stamp[cmd] = now;
     } else if (cmd == 0x2c) assert(!(s->bytes & 1));
     for (unsigned i = 0; i < s->bytes; i++) wire[n++] = s->tx[i] + 256 * dc;
+    if (slow_transfer_ms) {
+        now += 1000LL * slow_transfer_ms;
+        slow_transfer_ms = 0;
+    }
     last_clock = now;
     if (race) {
         pthread_t thread;
@@ -363,11 +383,11 @@ static void faults(bool external)
             stall_at = late ? i : 0;
             CHECK(cycle(), (late ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_FAIL));
             fail_at = stall_at = 0;
-            assert(!selected && !lit);
+            assert(!selected && !lit && !reset_asserted);
             CHECK(ili9341_frame_ready(&d, 0), XIAOTAI_ERR_INVALID_STATE);
             CHECK(ili9341_power(&d, true, 1000), XIAOTAI_ERR_INVALID_STATE);
             CHECK(ili9341_close(&d, 1000), 0);
-            assert(!opened && !selected && !lit);
+            assert(!opened && !selected && !lit && !reset_asserted);
         }
     }
     CHECK(start(), 0);
@@ -436,6 +456,185 @@ static void recovery(void)
         assert(calls == before && d.state == ILI9341_CLOSED);
     }
 }
+static void rollback_and_budget_guards(void)
+{
+    /* 1. open_panel() mandatory-wait preflight (with & without RESX) and ms == 0. */
+    cfg = panel;
+    unsigned before_calls = calls;
+    int64_t before_now = now;
+    CHECK(ili9341_driver.open(&d, query, &cfg, 0), XIAOTAI_ERR_TIMEOUT);
+    CHECK(ili9341_driver.open(&d, query, &cfg, 250), XIAOTAI_ERR_TIMEOUT);
+    CHECK(ili9341_driver.open(&d, query, &cfg, 390), XIAOTAI_ERR_TIMEOUT);
+    assert(calls == before_calls && now == before_now && !opened && !reset_asserted);
+    assert(d.state == ILI9341_CLOSED);
+    n = 0;
+    CHECK(ili9341_driver.open(&d, query, &cfg, 391), 0);
+    assert(opened && d.state == ILI9341_ACTIVE && !reset_asserted);
+    CHECK(ili9341_close(&d, 500), 0);
+    assert(!opened && d.state == ILI9341_CLOSED);
+
+    cfg = panel;
+    cfg.reset = NULL;
+    before_calls = calls;
+    before_now = now;
+    CHECK(ili9341_driver.open(&d, query, &cfg, 0), XIAOTAI_ERR_TIMEOUT);
+    CHECK(ili9341_driver.open(&d, query, &cfg, 260), XIAOTAI_ERR_TIMEOUT);
+    assert(calls == before_calls && now == before_now && !opened);
+    assert(d.state == ILI9341_CLOSED);
+    n = 0;
+    CHECK(ili9341_driver.open(&d, query, &cfg, 261), 0);
+    assert(opened && d.state == ILI9341_ACTIVE);
+    CHECK(ili9341_close(&d, 500), 0);
+    assert(!opened && d.state == ILI9341_CLOSED);
+
+    /* 2. reset() mandatory-wait preflight after slow spi->open (250u with reset / 120u without). */
+    cfg = panel;
+    slow_open_ms = 200;
+    int64_t before_reset_low = reset_low;
+    before_now = now;
+    unsigned before_transfers = transfers;
+    CHECK(ili9341_driver.open(&d, query, &cfg, 450), XIAOTAI_ERR_TIMEOUT);
+    assert(now == before_now + 200000 && reset_low == before_reset_low && !reset_asserted);
+    assert(transfers == before_transfers && d.state == ILI9341_CLOSE_ONLY && opened);
+    CHECK(ili9341_close(&d, 1000), 0);
+    assert(!opened && !reset_asserted && d.state == ILI9341_CLOSED);
+
+    cfg = panel;
+    cfg.reset = NULL;
+    slow_open_ms = 180;
+    before_now = now;
+    before_transfers = transfers;
+    CHECK(ili9341_driver.open(&d, query, &cfg, 300), XIAOTAI_ERR_TIMEOUT);
+    assert(now == before_now + 180000 && transfers == before_transfers);
+    assert(d.state == ILI9341_CLOSE_ONLY && opened);
+    CHECK(ili9341_close(&d, 1000), 0);
+    assert(!opened && d.state == ILI9341_CLOSED);
+
+    /* 3. close(CLOSE_ONLY, 125U) & exact 370U/371U (with reset) and 240U/241U (without reset). */
+    cfg = panel;
+    CHECK(start(), 0);
+    fail_at = calls + 1;
+    CHECK(ili9341_write(&d, 0, 0, 1, 1, pixels, 2, 100), XIAOTAI_FAIL);
+    fail_at = 0;
+    assert(d.state == ILI9341_CLOSE_ONLY && opened && !reset_asserted);
+    before_now = now;
+    before_transfers = transfers;
+    before_reset_low = reset_low;
+    CHECK(ili9341_close(&d, 125U), XIAOTAI_ERR_TIMEOUT);
+    assert(now == before_now && transfers == before_transfers && reset_low == before_reset_low);
+    assert(!reset_asserted && d.state == ILI9341_CLOSE_ONLY && opened);
+    CHECK(ili9341_close(&d, 370U), XIAOTAI_ERR_TIMEOUT);
+    assert(now == before_now && transfers == before_transfers && reset_low == before_reset_low);
+    assert(!reset_asserted && d.state == ILI9341_CLOSE_ONLY && opened);
+    CHECK(ili9341_close(&d, 371U), 0);
+    assert(!opened && !reset_asserted && d.state == ILI9341_CLOSED);
+
+    cfg = panel;
+    cfg.reset = NULL;
+    CHECK(start(), 0);
+    fail_at = calls + 1;
+    CHECK(ili9341_write(&d, 0, 0, 1, 1, pixels, 2, 100), XIAOTAI_FAIL);
+    fail_at = 0;
+    assert(d.state == ILI9341_CLOSE_ONLY && opened);
+    before_now = now;
+    before_transfers = transfers;
+    CHECK(ili9341_close(&d, 125U), XIAOTAI_ERR_TIMEOUT);
+    assert(now == before_now && transfers == before_transfers && d.state == ILI9341_CLOSE_ONLY);
+    CHECK(ili9341_close(&d, 240U), XIAOTAI_ERR_TIMEOUT);
+    assert(now == before_now && transfers == before_transfers && d.state == ILI9341_CLOSE_ONLY);
+    CHECK(ili9341_close(&d, 241U), 0);
+    assert(!opened && d.state == ILI9341_CLOSED);
+
+    /* 4. RESX abort/failure cleanup: must release RESX high (RESX != 0) with bounded 10U ms budget. */
+    cfg = panel;
+    last_reset_release_ms = 0;
+    stall_at = calls + 3; // light(false) = +1, spi->open = +2, pin(reset, false) = +3
+    CHECK(start(), XIAOTAI_ERR_TIMEOUT);
+    stall_at = 0;
+    assert(!reset_asserted && last_reset_release_ms == 10U && d.state == ILI9341_CLOSE_ONLY);
+    CHECK(ili9341_close(&d, 1000), 0);
+    assert(!opened && !reset_asserted);
+
+    last_reset_release_ms = 0;
+    fail_at = calls + 3; // pin(reset, false) fails after potentially pulling RESX low
+    CHECK(start(), XIAOTAI_FAIL);
+    fail_at = 0;
+    assert(!reset_asserted && last_reset_release_ms == 10U && now - reset_low >= 10000);
+    assert(d.state == ILI9341_CLOSE_ONLY);
+    CHECK(ili9341_close(&d, 1000), 0);
+    assert(!opened && !reset_asserted);
+
+    last_reset_release_ms = 0;
+    fail_reset_release_once = true; // pin(reset, true) fails before raising RESX; retry must raise it
+    CHECK(start(), XIAOTAI_FAIL);
+    assert(!fail_reset_release_once && !reset_asserted && last_reset_release_ms == 10U);
+    assert(d.state == ILI9341_CLOSE_ONLY);
+    CHECK(ili9341_close(&d, 1000), 0);
+    assert(!opened && !reset_asserted);
+
+    /* 5. ms == 0 rejected across timed operations (pin/transfer assert(ms != 0) enforces no 0U passthrough). */
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        cfg = panel;
+        if (mode == 1) {
+            cfg.pwm = (void *)cfg.light;
+            cfg.light = NULL;
+            cfg.active_low = true;
+            cfg.hz = 5000;
+            cfg.brightness_ppm = 300000;
+        }
+        CHECK(start(), 0);
+        before_transfers = transfers;
+        CHECK(ili9341_frame_ready(&d, 0), XIAOTAI_ERR_TIMEOUT);
+        assert(!lit && transfers == before_transfers && d.state == ILI9341_CLOSE_ONLY);
+        CHECK(ili9341_close(&d, 0), XIAOTAI_ERR_TIMEOUT);
+        assert(!lit && transfers == before_transfers && !reset_asserted && d.state == ILI9341_CLOSE_ONLY);
+        CHECK(ili9341_close(&d, 1000), 0);
+
+        CHECK(start(), 0);
+        before_transfers = transfers;
+        CHECK(ili9341_invert(&d, !cfg.invert, 0), XIAOTAI_ERR_TIMEOUT);
+        assert(transfers == before_transfers && d.state == ILI9341_CLOSE_ONLY);
+        CHECK(ili9341_close(&d, 1000), 0);
+
+        CHECK(start(), 0);
+        before_transfers = transfers;
+        CHECK(ili9341_write(&d, 0, 0, 1, 1, pixels, 2, 0), XIAOTAI_ERR_TIMEOUT);
+        assert(transfers == before_transfers && d.state == ILI9341_CLOSE_ONLY);
+        CHECK(ili9341_close(&d, 1000), 0);
+
+        CHECK(start(), 0);
+        before_transfers = transfers;
+        CHECK(ili9341_power(&d, false, 0), XIAOTAI_ERR_TIMEOUT);
+        assert(transfers == before_transfers && d.state == ILI9341_CLOSE_ONLY);
+        CHECK(ili9341_close(&d, 1000), 0);
+
+        CHECK(start(), 0);
+        CHECK(ili9341_power(&d, false, 500), 0);
+        before_transfers = transfers;
+        CHECK(ili9341_power(&d, true, 0), XIAOTAI_ERR_TIMEOUT);
+        assert(transfers == before_transfers && d.state == ILI9341_CLOSE_ONLY);
+        CHECK(ili9341_close(&d, 1000), 0);
+
+        CHECK(start(), 0);
+        before_transfers = transfers;
+        CHECK(ili9341_close(&d, 0), XIAOTAI_ERR_TIMEOUT);
+        assert(transfers == before_transfers && d.state == ILI9341_CLOSE_ONLY);
+        CHECK(ili9341_close(&d, 1000), 0);
+    }
+
+    /* 6. deselect() zero-budget guard after xiaotai_delay_ms(1): never passes 0U, falls back to 10 ms cleanup. */
+    cfg = panel;
+    cfg.cs = XIAOTAI_SPI_CS_EXTERNAL;
+    cfg.external_cs = (void *)&handles[4];
+    CHECK(start(), 0);
+    last_deselect_ms = 0;
+    slow_transfer_ms = 8; // budget=10ms -> external_cs delay(1) + slow_transfer(8) => left=1ms -> deselect delay(1) => left=0
+    n = 0;
+    CHECK(ili9341_invert(&d, !cfg.invert, 10), XIAOTAI_ERR_TIMEOUT);
+    assert(!selected && last_deselect_ms > 0 && last_deselect_ms <= 10U && d.state == ILI9341_CLOSE_ONLY);
+    CHECK(ili9341_close(&d, 1000), 0);
+    assert(!opened && !selected && !reset_asserted);
+}
 int main(void)
 {
     rejection();
@@ -444,6 +643,7 @@ int main(void)
     geometry();
     faults(false);
     faults(true);
+    rollback_and_budget_guards();
     assert(!strcmp(ili9341_driver.model, "ILI9341"));
     return 0;
 }

@@ -251,11 +251,103 @@ static void faults(unsigned total)
     CHECK(CLOSE(), 0);
 }
 
+static void budget_guards(void)
+{
+    /* 1. open_panel() 240 ms & ms == 0 preflight boundary (0 hardware calls, 0 delay). */
+    unsigned before_calls = calls, before_n = n;
+    int64_t before_now = now;
+    CHECK(st7735_driver.open(&d, query, &cfg, 0), XIAOTAI_ERR_TIMEOUT);
+    CHECK(st7735_driver.open(&d, query, &cfg, 240), XIAOTAI_ERR_TIMEOUT);
+    assert(calls == before_calls && n == before_n && now == before_now && !opened && d.state == ST7735_CLOSED);
+    n = 0;
+    CHECK(st7735_driver.open(&d, query, &cfg, 241), 0);
+    assert(opened && d.state == ST7735_ACTIVE);
+    CHECK(CLOSE(), 0);
+    assert(!opened && d.state == ST7735_CLOSED);
+
+    /* 2. ms == 0 rejected in write/invert/power/close without forwarding 0U to pin/transfer. */
+    n = 0;
+    CHECK(OPEN(), 0);
+    before_calls = calls;
+    before_n = n;
+    before_now = now;
+    CHECK(st7735_write(&d, 0, 0, 1, 1, pixels, 2, 0), XIAOTAI_ERR_TIMEOUT);
+    assert(calls == before_calls && n == before_n && now == before_now && d.state == ST7735_CLOSE_ONLY);
+    CHECK(CLOSE(), 0);
+
+    n = 0;
+    CHECK(OPEN(), 0);
+    before_calls = calls;
+    before_n = n;
+    before_now = now;
+    CHECK(st7735_invert(&d, true, 0), XIAOTAI_ERR_TIMEOUT);
+    assert(calls == before_calls && n == before_n && now == before_now && d.state == ST7735_CLOSE_ONLY);
+    CHECK(CLOSE(), 0);
+
+    n = 0;
+    CHECK(OPEN(), 0);
+    before_calls = calls;
+    before_n = n;
+    before_now = now;
+    CHECK(st7735_power(&d, false, 0), XIAOTAI_ERR_TIMEOUT);
+    assert(calls == before_calls && n == before_n && now == before_now && d.state == ST7735_CLOSE_ONLY);
+    CHECK(CLOSE(), 0);
+
+    n = 0;
+    CHECK(OPEN(), 0);
+    CHECK(st7735_power(&d, false, 500), 0);
+    before_calls = calls;
+    before_n = n;
+    before_now = now;
+    CHECK(st7735_power(&d, true, 0), XIAOTAI_ERR_TIMEOUT);
+    assert(calls == before_calls && n == before_n && now == before_now && d.state == ST7735_CLOSE_ONLY);
+    CHECK(CLOSE(), 0);
+
+    n = 0;
+    CHECK(OPEN(), 0);
+    before_calls = calls;
+    before_n = n;
+    before_now = now;
+    CHECK(st7735_close(&d, 0), XIAOTAI_ERR_TIMEOUT);
+    assert(calls == before_calls && n == before_n && now == before_now && d.state == ST7735_CLOSE_ONLY && opened);
+    CHECK(CLOSE(), 0);
+
+    /* Mid-transfer deadline exhaustion between pin(dc) and spi->transfer must not forward 0U. */
+    n = 0;
+    CHECK(OPEN(), 0);
+    before_n = n;
+    stall_at = calls + 1; // stalls during dc pin write inside st7735_invert
+    CHECK(st7735_invert(&d, true, 10), XIAOTAI_ERR_TIMEOUT);
+    stall_at = 0;
+    assert(n == before_n && d.state == ST7735_CLOSE_ONLY);
+    CHECK(CLOSE(), 0);
+
+    /* 3. shutdown_panel() ST7735_CLOSE_ONLY && d->gpio 240 ms mandatory-wait preflight. */
+    n = 0;
+    CHECK(OPEN(), 0);
+    fail_at = calls + 1;
+    CHECK(st7735_write(&d, 0, 0, 1, 1, pixels, 2, 10), XIAOTAI_FAIL);
+    fail_at = 0;
+    assert(d.state == ST7735_CLOSE_ONLY && opened);
+    before_calls = calls;
+    before_n = n;
+    before_now = now;
+    CHECK(st7735_close(&d, 0), XIAOTAI_ERR_TIMEOUT);
+    assert(calls == before_calls && n == before_n && now == before_now && d.state == ST7735_CLOSE_ONLY && opened);
+    CHECK(st7735_close(&d, 150), XIAOTAI_ERR_TIMEOUT);
+    assert(calls == before_calls && n == before_n && now == before_now && d.state == ST7735_CLOSE_ONLY && opened);
+    CHECK(st7735_close(&d, 240), XIAOTAI_ERR_TIMEOUT);
+    assert(calls == before_calls && n == before_n && now == before_now && d.state == ST7735_CLOSE_ONLY && opened);
+    CHECK(st7735_close(&d, 241), 0);
+    assert(!opened && d.state == ST7735_CLOSED);
+}
+
 int main(void)
 {
     preflight();
     unsigned total = sequence();
     faults(total);
+    budget_guards();
     cfg.bgr = false;
     cfg.invert = true;
     cfg.spi_hz = 5000000;
