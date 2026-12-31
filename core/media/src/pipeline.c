@@ -841,8 +841,12 @@ xiaotai_frame_result_t xiaotai_media_submit(uint64_t g, const xiaotai_media_fram
         if ((!s->policy && s->count == PLAY_DEPTH) || f->size > s->capacity - s->queued)
 #endif
             return finish(XIAOTAI_FRAME_AGAIN);
-        if (!s->prime_deadline && s->policy == XIAOTAI_PLAYBACK_CONTINUOUS)
-            s->prime_deadline = xiaotai_time_us() + 320000;
+        if (!s->prime_deadline) {
+            if (s->policy == XIAOTAI_PLAYBACK_CONTINUOUS)
+                s->prime_deadline = xiaotai_time_us() + 320000;
+            else if (s->policy == XIAOTAI_PLAYBACK_BURST)
+                s->prime_deadline = xiaotai_time_us() + BURST_PRIME_TIMEOUT_US;
+        }
         unsigned tail = (s->head + s->queued) % s->capacity;
 #if XIAOTAI_DEVICE_PLAYOUT
         const uint32_t clocks[] = {f->timestamp_ms, (uint32_t)(xiaotai_time_us() / 1000)};

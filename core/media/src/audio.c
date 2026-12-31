@@ -679,8 +679,10 @@ static void playback(void *arg)
     playout_reset(p);
     while (s->phase == RUNNING || s->count || p->jitter.count || p->filled) {
 #else
+    const bool burst = s->policy == XIAOTAI_PLAYBACK_BURST;
     bool primed = false;
     bool padded = false;
+    unsigned fade_pos = 0;
     while (s->phase == RUNNING || s->count) {
 #endif
         if (s->flush_pending) {
@@ -693,6 +695,7 @@ static void playback(void *arg)
 #else
             primed = false;
             padded = false;
+            fade_pos = 0;
 #endif
             s->flush_pending = false;
             media_wake(MEDIA_CONTROL);
@@ -711,20 +714,31 @@ static void playback(void *arg)
                 if (++s->head == s->capacity) s->head = 0;
             }
 #else
-        if (continuous && !primed && s->count)
-            primed = s->queued >= PRIME_BYTES || xiaotai_time_us() >= s->prime_deadline;
-        /* Draining bypasses priming. An empty primed queue emits silence only while running. */
-        if (s->park_output || (s->phase == RUNNING && !s->mix.mixing && (continuous ? !primed : !s->count))) {
+        if ((continuous || burst) && !primed && s->count) {
+            const unsigned need = continuous ? PRIME_BYTES : BURST_PRIME_BYTES;
+            primed = s->queued >= need || (s->prime_deadline && xiaotai_time_us() >= s->prime_deadline);
+        }
+        /* Draining bypasses priming. Continuous emits silence when an active queue empties;
+         * burst returns to idle, clears the upsampler delay line and re-arms priming/fade-in. */
+        if (s->park_output ||
+            (s->phase == RUNNING && !s->mix.mixing && (continuous ? !primed : (!s->count || (burst && !primed))))) {
             uint32_t wait = XIAOTAI_WAIT_FOREVER;
-            if (!s->park_output && continuous && s->count) {
-                int64_t left = s->prime_deadline - xiaotai_time_us();
-                if (left <= 0) continue;
-                wait = (uint32_t)((left + 999) / 1000);
+            if (!s->park_output) {
+                if (burst && !s->count && primed) {
+                    memset(bridge.up.history, 0, sizeof bridge.up.history);
+                    primed = false;
+                    s->prime_deadline = 0;
+                    fade_pos = 0;
+                } else if ((continuous || burst) && s->count) {
+                    int64_t left = s->prime_deadline - xiaotai_time_us();
+                    if (left <= 0) continue;
+                    wait = (uint32_t)((left + 999) / 1000);
+                }
             }
             media_wait_locked(MEDIA_OUTPUT, wait);
             continue;
         }
-        if (s->count && (!continuous || primed || s->phase != RUNNING)) {
+        if (s->count && (!(continuous || burst) || primed || s->phase != RUNNING)) {
 #endif
             uint16_t sample;
             do {
@@ -773,10 +787,11 @@ static void playback(void *arg)
         if (!packet.size) {
             if (s->speaker && s->speaker_open && s->enabled) {
                 bool wrote = write_samples(s, NULL, XIAOTAI_MEDIA_BOARD_FRAME, false);
-                if (continuous && wrote && !padded) {
+                if ((continuous || burst) && wrote && !padded) {
                     /* Silence bypasses up2. Clear only its delay line, not clipping or priming. */
                     memset(bridge.up.history, 0, sizeof bridge.up.history);
                     padded = true;
+                    if (burst) fade_pos = 0;
                 }
             }
             media_lock();
@@ -788,6 +803,13 @@ static void playback(void *arg)
         int16_t pcm[2 * XIAOTAI_PCMA_DOWN_MAX];
         size_t n = 0;
         xiaotai_media_bridge_downlink(&bridge, packet.data, packet.size, pcm, 2 * XIAOTAI_PCMA_DOWN_MAX, &n);
+        if (burst && fade_pos < BURST_FADE_SAMPLES) {
+            size_t limit = BURST_FADE_SAMPLES - fade_pos;
+            if (limit > n) limit = n;
+            for (size_t i = 0; i < limit; ++i)
+                pcm[i] = (int16_t)(((int32_t)pcm[i] * (int32_t)(fade_pos + i)) / (int32_t)BURST_FADE_SAMPLES);
+            fade_pos += (unsigned)limit;
+        }
         padded = false;
 #endif
         /* Concealment keeps the DAC running without reporting received audio. */
