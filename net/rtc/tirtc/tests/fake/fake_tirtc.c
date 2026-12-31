@@ -142,7 +142,7 @@ int TiRtcServiceRequest(const char *path, const char *json, const char *token,
     snprintf(fake_tirtc.token, sizeof fake_tirtc.token, "%s", token ? token : "");
     fake_tirtc.reply = cb;
     fake_tirtc.reply_ctx = ctx;
-    if (fake_tirtc.inline_body) cb(fake_tirtc.inline_body, ctx);
+    if (fake_tirtc.inline_body || fake_tirtc.inline_null) cb(fake_tirtc.inline_body, ctx);
     return fake_tirtc.request_result;
 }
 

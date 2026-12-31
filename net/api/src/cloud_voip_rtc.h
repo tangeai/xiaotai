@@ -8,6 +8,7 @@ static xiaotai_err_t wait_control(Run *r);
 enum { REJECT_BODY_BYTES = 2304 };
 typedef struct RejectReply {
     atomic_bool ready;
+    bool detached; /* Owner only. The control slot has already been released. */
     xiaotai_err_t result;
     int detail;
     char *body;
@@ -29,6 +30,10 @@ static void reject_reply(void *ctx, xiaotai_err_t result, int detail, const char
 
 static xiaotai_err_t reject_result(RejectReply *reply)
 {
+    /* Completion means admission succeeded. Even a transport-side BUSY
+     * here must not invite a second submission of this notification. */
+    if (reply->result == XIAOTAI_ERR_BUSY) return XIAOTAI_FAIL;
+    if (!reply->body[0]) return reply->result;
     int64_t code = 0;
     const bool valid = !xiaotai_api_code(reply->body, strlen(reply->body), &code);
     if (reply->result == XIAOTAI_ERR_INVALID_RESPONSE && reply->detail == 410 &&
@@ -68,6 +73,14 @@ static xiaotai_err_t submit_rejection(xiaotai_rtc_backend_t b, const char *body,
 }
 
 #if XIAOTAI_CLOUD_TIRTC
+/* A notification shares admission with call setup. Bound the wait for
+ * a missing reply independently of the ordinary HTTP budget. */
+static int64_t rejection_deadline(Session *s)
+{
+    const uint32_t ms = s->data->opts.http_ms;
+    return after_ms(ms < 1000U ? ms : 1000U);
+}
+
 typedef struct { bool started, stopped; } IdleStack;
 
 static void idle_system(void *ctx, xiaotai_rtc_system_t event, int detail)
@@ -91,7 +104,7 @@ static xiaotai_err_t idle_rejection(Session *s, const char *body)
     IdleStack stack = {0};
     const xiaotai_rtc_upcalls_t up = {.ctx = &stack, .on_system = idle_system};
     const xiaotai_rtc_start_t options = start_options(s);
-    const int64_t deadline = after_ms(s->data->opts.http_ms);
+    const int64_t deadline = rejection_deadline(s);
     int detail = 0;
     xiaotai_err_t e = b.ops->start(b.self, &options, &up, &detail);
     if (e) {
@@ -146,7 +159,7 @@ xiaotai_err_t cloud_reject_invite(Session *s, const char *body)
     q->rejection_size = n;
     memcpy(q->rejection, body, n);
     q->op = REJECT_INVITE;
-    q->deadline = after_ms(s->data->opts.http_ms);
+    q->deadline = rejection_deadline(s);
     req_state_set(r, QUEUED);
     return wait_control(r);
 #else
@@ -191,12 +204,20 @@ static void hangup_voip(Run *r, xiaotai_rtc_backend_t b)
 static bool collect_rejection(Run *r)
 {
     if (!r->reply) return false;
+    Request *q = &r->control;
     if (atomic_load_explicit(&r->reply->ready, memory_order_acquire)) {
-        Request *q = &r->control;
-        xiaotai_err_t result = left_ms(q->deadline) ? reject_result(r->reply) : XIAOTAI_ERR_TIMEOUT;
-        release_reply(r->reply);
+        RejectReply *reply = r->reply;
         r->reply = NULL;
-        complete(r, q, result);
+        if (!reply->detached)
+            complete(r, q, left_ms(q->deadline) ? reject_result(reply) : XIAOTAI_ERR_TIMEOUT);
+        release_reply(reply);
+    } else if (!r->reply->detached) {
+        /* A timed-out waiter has relinquished this slot. Retain only the
+         * callback mailbox, so unrelated commands can run immediately. */
+        if (!req_state_cas(r, ABANDONED, BUILDING)) return true;
+        r->reply->detached = true;
+        release_request(r, q);
+        req_state_set(r, FREE);
     }
-    return true;
+    return false;
 }

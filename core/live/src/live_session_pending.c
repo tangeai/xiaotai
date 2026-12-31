@@ -82,20 +82,27 @@ static bool tell_next_notice(unsigned lane)
     return true;
 }
 
-static void live_sess_send_voip_rejections_worker(void)
+static void live_sess_send_voip_rejections_worker(uint32_t *backoff_ms)
 {
     bool busy = false;
     for (unsigned i = 0; i < LIVE_REJECT_CAP; ++i)
         if (live_sess_retry_rejection_worker(i)) busy = true;
-    /* A coalesced progress signal cannot guarantee a minimum backoff. */
-    if (busy) xiaotai_delay_ms(20U);
+    /* Only an unadmitted invitation can return BUSY. Keep the original
+     * deadline, but don't resubmit at the media polling cadence. */
+    if (busy) {
+        xiaotai_delay_ms(*backoff_ms);
+        if (*backoff_ms < 400U) *backoff_ms *= 2U;
+    } else {
+        *backoff_ms = 100U;
+    }
 }
 
 static void call_notice_thread(void *arg)
 {
     const unsigned lane = (unsigned)(uintptr_t)arg;
+    uint32_t backoff_ms = 100U;
     do {
-        if (lane == LIVE_NOTICE_REJECT) live_sess_send_voip_rejections_worker();
+        if (lane == LIVE_NOTICE_REJECT) live_sess_send_voip_rejections_worker(&backoff_ms);
     } while (tell_next_notice(lane));
     xiaotai_task_exit();
 }

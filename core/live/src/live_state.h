@@ -245,7 +245,7 @@ typedef struct {
     uint8_t down, orig_video_dir;
     bool contact_index_valid;
     uint16_t contact_index;
-    xiaotai_cloud_service_voip_ref voip_ref, last_incoming;
+    xiaotai_cloud_service_voip_ref voip_ref, last_incoming[3];
     uint64_t online;
     char peer_id[65];
     live_dial_end_t dial_ends[LIVE_DIAL_END_CAP];

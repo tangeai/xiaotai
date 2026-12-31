@@ -133,9 +133,12 @@ static void stale_ring(xiaotai_mqtt_t *client)
     }
 }
 xiaotai_mqtt_t *online_client;
-static xiaotai_err_t reject_fault;
+static xiaotai_err_t reject_fault, reject_completion;
 static int reject_status = 200;
 static unsigned reject_posts;
+#define ASSERT_VOIP(expr) do { \
+    if (!(expr)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); abort(); } \
+} while (0)
 static bool replace_invitation;
 static void http(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_http_host_reply_t *r)
 {
@@ -245,6 +248,7 @@ static pthread_t owner;
 static bool pending_stop, polling;
 static bool idle_start;
 static xiaotai_rtc_service_callback_t pending_reply;
+static atomic_bool hold_reply;
 static void *reply_ctx;
 static atomic_bool pin, closed_lost;
 static _Thread_local bool owner_thread, yielded;
@@ -569,12 +573,13 @@ static unsigned poll_backend(void *self)
     (void)self;
     assert(!polling && pthread_equal(owner, pthread_self()));
     if (!cfg.wake_ctx) {
+        if (pending_reply) return 0; /* Accepted, no response yet. */
         assert(idle_start != pending_stop);
         up.on_system(up.ctx, idle_start ? XIAOTAI_RTC_SYSTEM_STARTED : XIAOTAI_RTC_SYSTEM_STOPPED, 0);
         idle_start = pending_stop = false;
         return 1;
     }
-    if (pending_reply) {
+    if (pending_reply && !hold_reply) {
         pending_reply(reply_ctx, XIAOTAI_OK, 0, "{\"code\":200}");
         pending_reply = NULL;
         reply_ctx = NULL;
@@ -717,6 +722,11 @@ static xiaotai_err_t stop(void *self, int *detail)
     (void)detail;
     assert(!polling && !pending_stop && pthread_equal(owner, pthread_self()));
     if (!cfg.wake_ctx) {
+        if (pending_reply) {
+            pending_reply(reply_ctx, XIAOTAI_ERR_INVALID_STATE, 0, NULL);
+            pending_reply = NULL;
+            reply_ctx = NULL;
+        }
         pending_stop = true;
         return XIAOTAI_OK;
     }
@@ -824,8 +834,8 @@ static xiaotai_err_t disconnect_peer(void *self, xiaotai_rtc_conn_t conn, int *d
     (void)detail;
     assert(!polling && pthread_equal(owner, pthread_self()));
     if (hangup_sink) {
-        assert(conn == 7 && hangups == 1);
-        assert(__real_xiaotai_time_us() - hangup_at >= 100000);
+        ASSERT_VOIP(conn == 7 && hangups == 1);
+        ASSERT_VOIP(__real_xiaotai_time_us() - hangup_at >= 100000);
     }
     atomic_store(&last_disconnected_conn, (uint64_t)conn);
     disconnects++;
@@ -878,9 +888,9 @@ static xiaotai_err_t command(void *self, xiaotai_rtc_conn_t c, uint32_t word, co
     (void)d;
     if (word == 0x2001) {
         static const char expected[] = "{\"reason\":0}";
-        assert(hangup_sink && c == 7 && !hangups && pthread_equal(owner, pthread_self()));
-        assert(n == sizeof expected - 1 && !memcmp(data, expected, n));
-        assert(hangup_sink(41, &voice_frame) == XIAOTAI_FRAME_INACTIVE);
+        ASSERT_VOIP(hangup_sink && c == 7 && !hangups && pthread_equal(owner, pthread_self()));
+        ASSERT_VOIP(n == sizeof expected - 1 && !memcmp(data, expected, n));
+        ASSERT_VOIP(hangup_sink(41, &voice_frame) == XIAOTAI_FRAME_INACTIVE);
         hangup_at = __real_xiaotai_time_us();
         ++hangups;
         return XIAOTAI_OK;
@@ -1090,12 +1100,12 @@ static xiaotai_err_t reject_invite(void *self, const char *path, const char *bod
                                      xiaotai_rtc_service_callback_t cb, void *ctx, int *detail)
 {
     (void)self;
-    assert(pthread_equal(owner, pthread_self()));
-    assert(!strcmp(path, "/v1/wxvoip/reject") && !token && cb && detail);
-    assert(strstr(body, "wx_room_id") && !strstr(body, "secret"));
-    assert(strstr(body, strstr(body, "busy-room-bare") ? "\"hangup_reason\":5" : "\"hangup_reason\":7"));
+    ASSERT_VOIP(pthread_equal(owner, pthread_self()));
+    ASSERT_VOIP(!strcmp(path, "/v1/wxvoip/reject") && !token && cb && detail);
+    ASSERT_VOIP(strstr(body, "wx_room_id") && !strstr(body, "secret"));
+    ASSERT_VOIP(strstr(body, strstr(body, "busy-room-bare") ? "\"hangup_reason\":5" : "\"hangup_reason\":7"));
     if (strstr(body, "busy-room-2")) {
-        assert(cfg.wake_ctx && !pending_reply);
+        ASSERT_VOIP(cfg.wake_ctx && !pending_reply);
         pending_reply = cb;
         reply_ctx = ctx;
         *detail = 0;
@@ -1111,9 +1121,16 @@ static xiaotai_err_t reject_invite(void *self, const char *path, const char *bod
     bool domain = strstr(body, "domain-") != NULL;
     if (domain) {
         ++reject_posts;
+        if (strstr(body, "domain-timeout")) {
+            ASSERT_VOIP(!cfg.wake_ctx && !pending_reply);
+            pending_reply = cb;
+            reply_ctx = ctx;
+            *detail = 0;
+            return XIAOTAI_OK;
+        }
         if (strstr(body, "domain-log")) {
-            assert(strstr(body, "\"wx_app_id\":\"app\"") && strstr(body, "\"wx_model_id\":\"model\""));
-            assert(strstr(body, "\"wx_session_token\":\"server\"") && strstr(body, "\"wx_payload\":\"payload\""));
+            ASSERT_VOIP(strstr(body, "\"wx_app_id\":\"app\"") && strstr(body, "\"wx_model_id\":\"model\""));
+            ASSERT_VOIP(strstr(body, "\"wx_session_token\":\"server\"") && strstr(body, "\"wx_payload\":\"payload\""));
         }
         if (replace_invitation) {
             replace_invitation = false;
@@ -1126,6 +1143,10 @@ static xiaotai_err_t reject_invite(void *self, const char *path, const char *bod
         if (reject_fault) return reject_fault;
     }
     *detail = 0;
+    if (reject_completion) {
+        cb(ctx, reject_completion, 0, NULL); /* Accepted. Cannot retry this ticket. */
+        return XIAOTAI_OK;
+    }
     cb(ctx, reject_status == 200 ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_RESPONSE,
        reject_status == 200 ? 0 : reject_status, domain ? response : "{\"code\":200}");
     return XIAOTAI_OK;
@@ -1847,13 +1868,31 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
                 "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"busy-room-2\","
                 "\"peer_id\":\"third\",\"token\":\"secret\"}}");
         wait_count(&wx_count, 6);
-        assert(!CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY));
-        assert(!CS(voip_access)(s, primary, &access));
+        ASSERT_VOIP(!CS(voip_reject)(s, wx.ref, XIAOTAI_CLOUD_SERVICE_VOIP_BUSY));
+        ASSERT_VOIP(!CS(voip_access)(s, primary, &access));
+        /* A timed-out secondary decline must leave the primary control
+         * slot usable even before the delayed callback arrives. */
+        message(one, false,
+                "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"busy-room-2-late\","
+                "\"peer_id\":\"third\",\"token\":\"secret\"}}");
+        wait_count(&wx_count, 7);
+        hold_reply = true;
+        ASSERT_VOIP(CS(voip_reject)(s, wx.ref, VOIP(BUSY)) == XIAOTAI_ERR_TIMEOUT);
+        ASSERT_VOIP(!CS(voip_access)(s, primary, &access));
+        /* The first poll may already have begun at timeout. */
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            poll_barrier = true;
+            cfg.wake(cfg.wake_ctx);
+            ASSERT_VOIP(xiaotai_signal_take(&dialing, 3000));
+        }
+        ASSERT_VOIP(!CS(rtc_subscribe_audio)(s, 41, 3, true));
+        hold_reply = false;
+        ASSERT_VOIP(!CS(rtc_subscribe_audio)(s, 41, 3, true));
         xiaotai_cloud_media_bridge_options bridge = {.audio_stream = 3};
-        assert(!xiaotai_cloud_media_bridge_bind(s, 41, &bridge, &hangup_sink));
-        assert(hangup_sink(41, &voice_frame) == XIAOTAI_FRAME_OK);
+        ASSERT_VOIP(!xiaotai_cloud_media_bridge_bind(s, 41, &bridge, &hangup_sink));
+        ASSERT_VOIP(hangup_sink(41, &voice_frame) == XIAOTAI_FRAME_OK);
         finish(s, 41);
-        assert(!CS(rtc_start)(s, RTC(IDLE), 41) && hangups == 1);
+        ASSERT_VOIP(!CS(rtc_start)(s, RTC(IDLE), 41) && hangups == 1);
         hangup_sink = NULL;
         expected_id = NULL;
     }
@@ -1861,7 +1900,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
             "{\"type\":\"call_incoming\",\"payload\":{\"channel\":\"wechat\",\"wx_room_id\":\"in\","
             "\"peer_id\":\"secret\",\"token\":\"secret\",\"wx_user_remark\":\"Alice\",\"wx_app_id\":\"app\",\"wx_model_"
             "id\":\"m\"}}");
-    wait_count(&wx_count, full ? 7 : 4);
+    wait_count(&wx_count, full ? 8 : 4);
     assert(!wx.attempt && !strcmp(wx.name, "Alice"));
     /* A v1.0 backend must not trigger an HTTP fallback. */
     transport_only = true;
@@ -2293,6 +2332,9 @@ static void reject_log_cases(Session *s, unsigned *arrivals)
         {503, "{\"code\":0,\"message\":\"secret\"}", XIAOTAI_ERR_INVALID_RESPONSE, 0},
         {410, "{\"code\":6006}", XIAOTAI_CLOUD_SERVICE_ERR_UNBOUND, 0},
         {40100, NULL, XIAOTAI_ERR_INVALID_RESPONSE, 0},
+        {200, NULL, XIAOTAI_OK, 0},
+        {200, "", XIAOTAI_OK, 0},
+        {200, NULL, XIAOTAI_FAIL, XIAOTAI_ERR_BUSY},
         {200, "{}", XIAOTAI_ERR_INVALID_RESPONSE, 0},
         {200, "{}", XIAOTAI_ERR_INVALID_RESPONSE, XIAOTAI_ERR_INVALID_SIZE},
         {200, "{}", XIAOTAI_ERR_NO_MEM, XIAOTAI_ERR_NO_MEM},
@@ -2308,24 +2350,34 @@ static void reject_log_cases(Session *s, unsigned *arrivals)
         wait_count(&wx_count, ++*arrivals);
         const CS(reject_request) q = {wx.ref, VOIP(DECLINED)};
         reject_status = cases[i].status;
-        reject_fault = cases[i].transport;
+        reject_completion = cases[i].transport == XIAOTAI_ERR_BUSY ? XIAOTAI_ERR_BUSY : XIAOTAI_OK;
+        reject_fault = reject_completion ? XIAOTAI_OK : cases[i].transport;
         response = cases[i].body;
         FILE *log = tmpfile();
         int saved = dup(STDERR_FILENO);
-        assert(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+        ASSERT_VOIP(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+        const unsigned before = reject_posts;
+        ASSERT_VOIP(!cloud_enter(s, BUSINESS));
+        for (unsigned retry = 0; retry < 13; ++retry)
+            ASSERT_VOIP(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_BUSY);
+        ASSERT_VOIP(!cloud_leave(s, BUSINESS, XIAOTAI_OK) && reject_posts == before);
         xiaotai_err_t err = CS(reject_invitation)(s, &q);
         fflush(stderr);
-        assert(dup2(saved, STDERR_FILENO) >= 0);
+        ASSERT_VOIP(dup2(saved, STDERR_FILENO) >= 0);
         close(saved);
-        assert(err == cases[i].error);
+        ASSERT_VOIP(err == cases[i].error && reject_posts == before + 1);
+        ASSERT_VOIP(!(atomic_load(&s->gate) & BUSINESS));
         rewind(log);
+        unsigned diagnostics = 0;
         char line[512];
         while (fgets(line, sizeof line, log)) {
-            assert(!strstr(line, "secret") && !strstr(line, "server") && !strstr(line, "payload"));
-            assert(!strstr(line, "forbidden") && !strstr(line, "invalid parameter"));
+            ASSERT_VOIP(!strstr(line, "secret") && !strstr(line, "server") && !strstr(line, "payload"));
+            if (strstr(line, CLOUD_REJECT_PATH)) ++diagnostics;
+            ASSERT_VOIP(!strstr(line, "forbidden") && !strstr(line, "invalid parameter"));
         }
         fclose(log);
-        assert(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_INVALID_STATE);
+        ASSERT_VOIP(diagnostics <= (err ? 1U : 0U));
+        ASSERT_VOIP(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_INVALID_STATE && reject_posts == before + 1);
     }
     reject_status = 200;
     reject_fault = 0;
@@ -2391,6 +2443,20 @@ static void reject_cases(Session *s, unsigned *arrivals)
     assert(CS(voip_access)(s, q.invitation, &access) == XIAOTAI_ERR_INVALID_STATE);
     assert(reject_posts == 8);
     reject_log_cases(s, arrivals);
+
+    /* An admitted, silent backend must time out before the next answer
+     * budget. Its cancellation callback drains before the mailbox is freed. */
+    message(online_client, false,
+            "{\"channel\":\"wx\",\"type\":\"call_incoming\",\"payload\":{\"wx_room_id\":\"domain-timeout\","
+            "\"peer_id\":\"agent\",\"token\":\"secret\"}}");
+    wait_count(&wx_count, ++*arrivals);
+    q.invitation = wx.ref;
+    const unsigned before = reject_posts;
+    const int64_t start_us = __real_xiaotai_time_us();
+    ASSERT_VOIP(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_TIMEOUT);
+    ASSERT_VOIP(__real_xiaotai_time_us() - start_us < 3000000);
+    ASSERT_VOIP(!pending_reply && !reply_ctx && !(atomic_load(&s->gate) & BUSINESS));
+    ASSERT_VOIP(CS(reject_invitation)(s, &q) == XIAOTAI_ERR_INVALID_STATE && reject_posts == before + 1);
 }
 
 static void room_roster_cases(Session *s, uint64_t revision)

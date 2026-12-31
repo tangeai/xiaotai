@@ -118,6 +118,10 @@ static xiaotai_err_t op_service_request(void *self, const char *path, const char
     submitting.received = submitting.oversized = false;
     xiaotai_critical_exit(&s.lock);
 
+    /* SDK 2.6.3 returns the final status but only calls back for data.
+     * A device decline needs no response body. Keep waiting for services
+     * that do require a reply, including asynchronous POSTs. */
+    const bool status_only = json && !token && !strcmp(path, "/v1/wxvoip/reject");
     const int code = TiRtcServiceRequest(path, json, token, service_reply, (void *)id);
     const int64_t expires = xiaotai_time_us() + 30000000;
     const bool remote = code > 0 && (code < 200 || code >= 300);
@@ -125,7 +129,7 @@ static xiaotai_err_t op_service_request(void *self, const char *path, const char
     submitting.id = 0;
     submitting.body = NULL;
     const bool cancelled = !(s.admission & GATE_OPEN);
-    const bool pending = !code && !submitting.received && !cancelled;
+    const bool pending = !code && !status_only && !submitting.received && !cancelled;
     if (pending) {
         services[i] = (service_t){id, callback, ctx, expires};
         if (!next_expiry) next_expiry = expires;

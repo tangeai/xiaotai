@@ -203,8 +203,7 @@ bool live_sess_has_voip_rejection_locked(void)
 
 static bool same_rejection(const live_sess_voip_rejection_t *a, const live_sess_voip_rejection_t *b)
 {
-    return a->session == b->session && a->reason == b->reason &&
-           !memcmp(&a->ref, &b->ref, sizeof a->ref);
+    return a->session == b->session && !memcmp(&a->ref, &b->ref, sizeof a->ref);
 }
 
 void live_sess_expire_rejections_locked(void)
