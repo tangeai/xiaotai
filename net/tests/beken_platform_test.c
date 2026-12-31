@@ -4,6 +4,7 @@
 #include "xiaotai/port/os.h"
 #include <arpa/inet.h>
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -33,6 +34,7 @@ void net_trace_socket(const uint8_t from[4], size_t received)
 static void handle(const net_request_t *r, net_exchange_t *x, void *ctx)
 {
     if (!strcmp(r->path, "/timeout")) {
+        assert(!r->host);
         uint8_t byte;
         size_t size = 1;
         assert(net_platform_body_read(x, &byte, 1, &size) == XIAOTAI_ERR_TIMEOUT && size == 0);
@@ -41,6 +43,7 @@ static void handle(const net_request_t *r, net_exchange_t *x, void *ctx)
         return;
     }
     assert(ctx && r->local_is_ap && !strcmp(r->method, "POST") && !strcmp(r->path, "/join"));
+    assert(r->host && !strcmp(r->host, "192.168.6.1:80"));
     assert(r->origin && !strcmp(r->origin, "http://localhost") && r->content_length == 3);
     uint8_t buf[8];
     size_t n = 0, total = 0;
@@ -77,7 +80,8 @@ static void request(const char *wire, bool valid)
     } else if (strstr(wire, "/timeout"))
         assert(strstr(response, "HTTP/1.1 408 "));
     else
-        assert(!strstr(response, "200 "));
+        assert(strstr(response, "HTTP/1.1 400 ") && strstr(response, "Connection: close\r\n") &&
+               !strstr(response, "example.com"));
 }
 
 int main(void)
@@ -105,7 +109,14 @@ int main(void)
     assert(net_platform_udp_receive(-1, bytes, sizeof bytes, &peer) < 0);
     assert(net_platform_server_start(ip, 65536, handle, &ip) == XIAOTAI_OK);
     assert(portal_task_creates == 1 && portal_task_stack == XIAOTAI_MEM_BULK && portal_task_stack_bytes == 65536);
-    request("POST /join?a HTTP/1.1\r\noRiGin: http://localhost\r\nContent-Length: 3\r\n\r\nabc", true);
+    request("POST /join?a HTTP/1.1\r\nhOsT:\t 192.168.6.1:80 \t\r\noRiGin: http://localhost\r\n"
+            "Content-Length: 3\r\n\r\nabc", true);
+    request("GET / HTTP/1.1\r\nHost: example.com\r\nhost: 192.168.6.1\r\n\r\n", false);
+    request("GET / HTTP/1.1\r\nHost:\r\n\r\n", false);
+    request("GET / HTTP/1.1\r\nHost: \t \r\n\r\n", false);
+    char oversized[320];
+    snprintf(oversized, sizeof oversized, "GET / HTTP/1.1\r\nHost: %0256d\r\n\r\n", 1);
+    request(oversized, false);
     request("POST / HTTP/1.1\r\nContent-Length: 9999999999999999999999999\r\n\r\n", false);
     request("GET / HTTP/1.1\r\nOrigin: a\r\nOrigin: b\r\n\r\n", false);
     request("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", false);

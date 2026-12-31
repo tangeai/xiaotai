@@ -60,6 +60,18 @@ static esp_err_t accept_connection(httpd_handle_t server, int fd)
     return socket_allowed(fd) ? ESP_OK : ESP_FAIL;
 }
 
+/* Length zero alone cannot distinguish an empty field from an absent one.
+ * Only a confirmed absence may bypass the corresponding portal check. */
+static const char *request_header(httpd_req_t *request, const char *name, char *value, size_t capacity)
+{
+    const size_t len = httpd_req_get_hdr_value_len(request, name);
+    if (len >= capacity) return "";
+    const esp_err_t err = httpd_req_get_hdr_value_str(request, name, value, capacity);
+    if (err == ESP_ERR_NOT_FOUND && !len) return NULL;
+    if (err != ESP_OK || memchr(value, '\0', capacity) != value + len) return "";
+    return value;
+}
+
 static esp_err_t dispatch(httpd_req_t *request)
 {
     const char *method = request->method == HTTP_GET ? "GET" : request->method == HTTP_POST ? "POST" : NULL;
@@ -76,19 +88,14 @@ static esp_err_t dispatch(httpd_req_t *request)
             path = copied_path;
         }
     }
-    /* Only the exact AP origin can be accepted. Never turn a present but
-     * truncated/empty/unreadable Origin into an absent one. */
     char origin[sizeof(XIAOTAI_NET_AP_URL)] = {0};
-    const size_t origin_len = httpd_req_get_hdr_value_len(request, "Origin");
-    const char *origin_value = "";
-    if (origin_len < sizeof(origin)) {
-        const esp_err_t got_origin = httpd_req_get_hdr_value_str(request, "Origin", origin, sizeof(origin));
-        if (got_origin == ESP_OK && strlen(origin) == origin_len) origin_value = origin;
-        else if (got_origin == ESP_ERR_NOT_FOUND && !origin_len) origin_value = NULL;
-    }
+    char host[NET_PORTAL_HOST_BYTES] = {0};
+    const char *host_value = request_header(request, "Host", host, sizeof(host));
+    if (host_value && strpbrk(host_value, " \t\r\n/\\@?#")) host_value = "";
     net_exchange_t exchange = {.request = request, .body_left = request->content_len};
     const net_request_t translated = {
-        .method = method, .path = path, .origin = origin_value, .content_length = request->content_len,
+        .method = method, .path = path, .host = host_value, .content_length = request->content_len,
+        .origin = request_header(request, "Origin", origin, sizeof(origin)),
         .local_is_ap = socket_allowed(httpd_req_to_sockfd(request)),
     };
     s_handler(&translated, &exchange, s_context);

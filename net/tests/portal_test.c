@@ -157,7 +157,7 @@ xiaotai_err_t net_platform_reply_begin(net_exchange_t *x, int status, const char
         if (!strcmp(headers[i], "Cache-Control: no-store")) x->no_store = true;
         else if (!strcmp(headers[i], "X-Content-Type-Options: nosniff")) x->nosniff = true;
         else if (!strcmp(headers[i], "Allow: GET")) x->allow_get = true;
-        else if (!strcmp(headers[i], "Location: " XIAOTAI_NET_AP_URL)) x->redirected = true;
+        else if (!strcmp(headers[i], "Location: " XIAOTAI_NET_AP_URL "/")) x->redirected = true;
         else assert(false);
     }
     return XIAOTAI_OK;
@@ -279,6 +279,81 @@ static uint32_t driver_token(xiaotai_net_host_call_t method)
     }
     assert(token);
     return token;
+}
+
+static void host_routes(void)
+{
+    static const char *const hosts[] = {
+        "captive.apple.com", "example.com", "192.168.6.1:8080", "192.168.6.1.evil.com",
+        "192.168.6.1:80foo", " 192.168.6.1", "192.168.6.1:80\t", "",
+    };
+    static const char *const paths[] = {
+        "/", "/index.html", "/generate_204", "/hotspot-detect.html", "/connecttest.txt",
+        "/api/branding", "/api/wifi/networks", "/api/wifi/status", "/api/wifi", "/api/status",
+    };
+    static const char *const allowed[] = {NULL, "192.168.6.1", "192.168.6.1:80"};
+    static const char *const origins[] = {NULL, XIAOTAI_NET_AP_URL};
+    static const char credentials[] = "{\"ssid\":\"fixture\",\"password\":\"\"}";
+    boot("nw7-host", false);
+    net_request_t r = {.method = "GET", .path = "/", .local_is_ap = true};
+    net_exchange_t x;
+    for (size_t i = 0; i < sizeof allowed / sizeof *allowed; ++i) {
+        r.host = allowed[i];
+        x = (net_exchange_t){0};
+        run(&x, &r);
+        assert(x.code == 200 && x.ended && !x.redirected && x.response[0] &&
+               !strcmp(x.content_type, "text/html; charset=utf-8"));
+    }
+    for (size_t i = 0; i < sizeof hosts / sizeof *hosts; ++i) {
+        r = (net_request_t){.method = "GET", .host = hosts[i], .local_is_ap = true};
+        for (size_t j = 0; j < sizeof paths / sizeof *paths; ++j) {
+            r.path = paths[j];
+            x = (net_exchange_t){0};
+            run(&x, &r);
+            assert(x.code == 303 && x.redirected && x.no_store && x.nosniff && x.ended);
+            assert(!strcmp(x.content_type, "text/html; charset=utf-8") &&
+                   strstr(x.response, "url=http://192.168.6.1/\"") && !strchr(x.response, '{'));
+        }
+        r.method = "POST";
+        for (size_t j = 0; j < sizeof origins / sizeof *origins; ++j) {
+            r.origin = origins[j];
+            r.path = "/api/wifi";
+            r.content_length = sizeof credentials - 1;
+            x = (net_exchange_t){.request = credentials, .size = r.content_length};
+            run(&x, &r);
+            assert(x.code == 403 && x.ended && !x.redirected && !x.received);
+            r.path = "/api/wifi/scan";
+            r.content_length = 0;
+            x = (net_exchange_t){0};
+            run(&x, &r);
+            assert(x.code == 403 && x.ended && !x.redirected);
+        }
+    }
+    sync();
+    xiaotai_net_host_record_t records[16];
+    const size_t count = xiaotai_net_host_records(records, sizeof records / sizeof *records);
+    for (size_t i = 0; i < count; ++i)
+        assert(records[i].call != XIAOTAI_NET_HOST_JOIN && records[i].call != XIAOTAI_NET_HOST_SCAN);
+
+    r = (net_request_t){.method = "POST", .path = "/api/wifi/scan", .local_is_ap = true,
+                        .host = "192.168.6.1:80", .origin = "http://example.com"};
+    x = (net_exchange_t){0};
+    run(&x, &r);
+    assert(x.code == 403 && !x.redirected && !strcmp(x.response, "invalid origin"));
+    r = (net_request_t){.method = "GET", .path = "/", .host = "example.com"};
+    x = (net_exchange_t){0};
+    run(&x, &r);
+    assert(x.code == 403 && !x.redirected && !strcmp(x.response, "provisioning closed"));
+    /* Replay a request already accepted when the portal was withdrawn. */
+    net_request_fn_t handler = s_handler;
+    void *ctx = s_context;
+    assert(xiaotai_net_provision_close() == XIAOTAI_OK);
+    sync();
+    r.local_is_ap = true;
+    x = (net_exchange_t){0};
+    handler(&r, &x, ctx);
+    assert(x.code == 403 && !x.redirected && !strcmp(x.response, "provisioning closed"));
+    stop();
 }
 
 static void routes(void)
@@ -813,6 +888,7 @@ int main(int argc, char **argv)
         return 0;
     }
     assert(argc == 1);
+    host_routes();
     routes();
     close_during_body();
     close_during_submit();
