@@ -21,22 +21,32 @@ static void room_wire_failed(void *ctx)
     if ((uintptr_t)rtc == (uintptr_t)ctx) live_sess_fail_room_owner(rtc, "command", XIAOTAI_FAIL);
 }
 
+static bool room_wire_current_locked(const live_ai_io_op_t *op)
+{
+    return !g_live.ai.io_stopping &&
+           g_live.fg_rtc_gen == op->rtc_gen &&
+           live_snap_locked()->room.generation == op->biz_gen;
+}
+
 static bool room_wire_current(const live_ai_io_op_t *op)
 {
     live_lock_acquire();
-    bool match = !g_live.ai.io_stopping &&
-                 g_live.fg_rtc_gen == op->rtc_gen &&
-                 live_snap_locked()->room.generation == op->biz_gen;
+    const bool match = room_wire_current_locked(op);
     live_lock_release();
     return match;
+}
+
+static bool room_command_current_locked(const live_ai_io_op_t *op)
+{
+    return g_live.room.phase != ROOM_LEAVING && room_wire_current_locked(op);
 }
 
 static bool room_command_current(const live_ai_io_op_t *op)
 {
     live_lock_acquire();
-    const bool leaving = g_live.room.phase == ROOM_LEAVING;
+    const bool match = room_command_current_locked(op);
     live_lock_release();
-    return !leaving && room_wire_current(op);
+    return match;
 }
 
 /* Presses made while this command waits do not queue more: it goes out with the
@@ -70,10 +80,22 @@ void live_sess_room_exec_io_op(live_ai_io_op_t *op)
             e = op->cops.rtc_send ? op->cops.rtc_send(op->cs, &op->request) : XIAOTAI_ERR_NOT_SUPPORTED;
     } while (live_sess_busy_again(&wait, e, op, room_command_current));
     if (op->kind == LIVE_ROOM_LEAVE) {
-        if (room_wire_current(op)) (void)xiaotai_run(room_left, (void *)(uintptr_t)op->rtc_gen);
-    } else if (e && (e == XIAOTAI_ERR_BUSY ? room_command_current(op) : room_wire_current(op))) {
-        XIAOTAI_LOGW(LIVE_TAG, "room action=%u err=%d", (unsigned)op->request.action, (int)e);
-        (void)xiaotai_run(room_wire_failed, (void *)(uintptr_t)op->rtc_gen);
+        if (room_wire_current(op)) {
+            (void)live_sess_post_until(room_left, (void *)(uintptr_t)op->rtc_gen, 0,
+                                       room_wire_current_locked, op);
+        }
+    } else if (e) {
+        const live_post_keep_fn keep = (e == XIAOTAI_ERR_BUSY) ? room_command_current_locked
+                                                               : room_wire_current_locked;
+        live_lock_acquire();
+        const bool current = keep(op);
+        const int64_t deadline = g_live.room.deadline_us;
+        live_lock_release();
+        if (current) {
+            XIAOTAI_LOGW(LIVE_TAG, "room action=%u err=%d", (unsigned)op->request.action, (int)e);
+            (void)live_sess_post_until(room_wire_failed, (void *)(uintptr_t)op->rtc_gen,
+                                       deadline, keep, op);
+        }
     }
     if (!room_wire_current(op)) {
         live_sess_post_wire_drain_if_needed();

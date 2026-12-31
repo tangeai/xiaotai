@@ -64,6 +64,8 @@ if(TEST desk_live_business)
     set_tests_properties(desk_live_business_call_http PROPERTIES LABELS live TIMEOUT 30)
     add_test(NAME desk_live_business_busy COMMAND desk_live_business busy)
     set_tests_properties(desk_live_business_busy PROPERTIES LABELS live TIMEOUT 30)
+    add_test(NAME live_drain_handover COMMAND desk_live_business drain_handover)
+    set_tests_properties(live_drain_handover PROPERTIES LABELS live TIMEOUT 30)
 
     # Recompile the signal gate without video, reusing the desk and its owner-thread doubles.
     add_executable(live_audio_only_signals ${live_business_sources} ../src/call_signal.c)

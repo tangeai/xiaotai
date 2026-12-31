@@ -303,10 +303,16 @@ static void call_subscribed(void *ctx)
     live_sess_leave_operation();
 }
 
+static bool call_wire_current_locked(const live_ai_io_op_t *op)
+{
+    return !g_live.ai.io_stopping && g_live.call.rtc_gen == op->rtc_gen &&
+           g_live.call.subscription == CALL_SUB_PENDING;
+}
+
 static bool call_wire_current(const live_ai_io_op_t *op)
 {
     live_lock_acquire();
-    bool match = !g_live.ai.io_stopping && g_live.call.rtc_gen == op->rtc_gen && g_live.call.subscription == CALL_SUB_PENDING;
+    const bool match = call_wire_current_locked(op);
     live_lock_release();
     return match;
 }
@@ -341,9 +347,14 @@ void live_sess_call_exec_io_op(live_ai_io_op_t *op)
             e = op->cops.rtc_send ? op->cops.rtc_send(op->cs, &op->request) : XIAOTAI_ERR_NOT_SUPPORTED;
         } while (live_sess_busy_again(&wait, e, op, call_wire_current));
     }
-    if (call_wire_current(op)) {
+    live_lock_acquire();
+    const bool current = call_wire_current_locked(op);
+    const int64_t deadline = g_live.call.answer_deadline_us;
+    live_lock_release();
+    if (current) {
         if (e) XIAOTAI_LOGW(LIVE_TAG, "call action=%u err=%d", (unsigned)op->request.action, (int)e);
-        (void)xiaotai_run(e ? call_wire_failed : call_subscribed, (void *)(uintptr_t)op->rtc_gen);
+        (void)live_sess_post_until(e ? call_wire_failed : call_subscribed, (void *)(uintptr_t)op->rtc_gen,
+                                   deadline, call_wire_current_locked, op);
     }
     if (!call_wire_current(op)) {
         live_sess_post_wire_drain_if_needed();
