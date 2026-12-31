@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "declared": {
+    "vendor": "Waveshare",
+    "model": "ESP32-P4-WIFI6-Touch-LCD-3.5",
+    "hardware_revision": "rev3"
+  },
+  "observed": {
+    "target": "esp32p4",
+    "module": "ESP32-P4 rev3.2 (rev3.1-3.99, 400 MHz; 16 MiB QIO Flash, 32 MiB Hex PSRAM @ 200 MHz)",
+    "flash_mb": 16,
+    "psram_mb": 32,
+    "components": [
+      {
+        "kind": "usb_uart",
+        "model": "CH343 USB-to-UART bridge (UART0, 115200 8N1; USB VID/PID pending host probe)"
+      },
+      {
+        "kind": "display",
+        "model": "ST7796 (480x320, SPI2 @ 80 MHz, PWM backlight GPIO28)"
+      },
+      {
+        "kind": "touch",
+        "model": "FT5x06 (I2C1 0x38, chip 0x64 vendor 0x11, reset GPIO29)"
+      },
+      {
+        "kind": "audio_codec",
+        "model": "ES8311 (I2C1 0x18 @ 100 kHz, I2S1 16 kHz duplex, PA GPIO53 active-high)"
+      },
+      {
+        "kind": "camera",
+        "model": "OV5647 (MIPI CSI 2-lane RAW10 1280x960 @ 45 fps, I2C1/SCCB 0x36, sensor ID 0x5647)"
+      },
+      {
+        "kind": "wifi_coprocessor",
+        "model": "ESP32-C6 (SDIO 4-bit 40 MHz streaming, reset GPIO54 active-low, ESP-Hosted 3.0.7 / eh_cp_wifi_sta)"
+      },
+      {
+        "kind": "button",
+        "model": "main user button (GPIO35, active-low, internal pull-up)"
+      }
+    ],
+    "probes": [
+      {
+        "method": "boot_log",
+        "result": "ESP32-P4 rev3.2, 32 MB PSRAM, I2C1 4 devices incl. FT5x06 (0x38, chip 0x64 vendor 0x11), ES8311 (0x18), OV5647 (0x36, ID 0x5647), ESP32-C6 eh_cp_wifi_sta 3.0.7 (protocol 3.0.7); USB VID/PID and Flash JEDEC ID pending dedicated probe"
+      }
+    ]
+  }
+}

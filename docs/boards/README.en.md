@@ -12,7 +12,7 @@ The LCKFB S3 has two projects for one board. Use [`lckfb-esp32s3`](lckfb-esp32s3
 |---|---|---|---|---|
 | [LCKFB S3](lckfb-szpi-esp32s3/README.en.md) | PCB V1.0.1 · ST7789 · 16 MB Flash / 8 MB PSRAM | [2.x](../downloads.en.md#lckfb-esp32s3) | `lckfb-szpi-esp32s3` | esptool `_merged.bin` @ `0x0` |
 | [M5Stack CoreS3-Lite](m5stack-cores3-lite/README.en.md) | K128-Lite · ILI9342C · 16 MB Flash / 8 MB PSRAM | [2.x](../downloads.en.md#m5stack-cores3-lite) | `m5stack-cores3-lite` | esptool `_merged.bin` @ `0x0` |
-| [Waveshare P4 3.5″ (Chinese)](waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md) | rev3 · ST7796 · 16 MB Flash / 32 MB PSRAM | — | `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | esptool `_merged.bin` @ `0x0` |
+| [Waveshare P4 3.5″](waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.en.md) | rev3 · ST7796 · 16 MB Flash / 32 MB PSRAM | — | `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | esptool `_merged.bin` @ `0x0` |
 | [Waveshare P4 4.3C](waveshare-esp32p4-touch-lcd-43c-v10/README.en.md) | PCB V1.0 · ST7701 · 32 MB Flash / 32 MB PSRAM | [2.x](../downloads.en.md#waveshare-esp32p4-touch-lcd-43c-v10) | `waveshare-esp32p4-touch-lcd-43c-v10` | esptool `_merged.bin` @ `0x0` |
 | [Waveshare C6 1.8″ (Chinese)](waveshare-esp32-c6-touch-amoled-1-8-v2/README.md) | V2 · CST820 · 16 MB Flash / no PSRAM | — | `waveshare-esp32-c6-touch-amoled-1-8-v2` | esptool `_merged.bin` @ `0x0` |
 | [Xmini C3 V3 (Chinese)](xmini-c3-v3/README.md) | SSD1306 · 16 MB Flash / no PSRAM | — | `xmini-c3-v3` | esptool `_merged.bin` @ `0x0` |
