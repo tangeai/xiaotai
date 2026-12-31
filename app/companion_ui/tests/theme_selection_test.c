@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/ui_live.h"
 #include "xiaotai/ui_theme.h"
+#undef NDEBUG
 #include <assert.h>
 #if XIAOTAI_UI_LVGL && !defined(TEST_NO_THEMES)
 #include "theme_routes.h"

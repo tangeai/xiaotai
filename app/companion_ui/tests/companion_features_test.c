@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "companion_ui_internal.h"
 #include "xiaotai/port/os.h"
+#undef NDEBUG
 #include <assert.h>
 #include <string.h>
 

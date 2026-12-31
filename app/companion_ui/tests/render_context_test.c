@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "render_context.h"
 #include "xiaotai_mem_host.h"
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 
