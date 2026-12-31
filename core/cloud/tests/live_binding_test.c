@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#undef NDEBUG
 /* Production first-binding regression test (#152, #311) exercising
  * xiaotai_live_first_bind_start() with the real cloud_service.h + first_bind.c
  * + core/identity first_identity storage hooks:
@@ -35,7 +36,15 @@ static atomic_bool g_drop_puback, g_reject_commit, g_bad_readback, g_send_grant,
 static atomic_bool g_hold_bind_close_busy;
 static atomic_uint g_bind_close_calls;
 static _Thread_local bool closing;
+static _Thread_local bool t_track_sync;
+static atomic_uint g_sync_mutex_inits, g_sync_mutex_deinits, g_sync_sig_inits, g_sync_sig_deinits;
+static atomic_int g_sync_fail_mutex_on, g_sync_fail_sig_on;
+static atomic_bool g_sync_hold_mutex_init;
+static xiaotai_signal_t g_sync_init_entered, g_sync_init_release;
 static atomic_bool stretch_close;
+static atomic_bool g_pause_close_backoff, g_pause_worker_idle;
+static xiaotai_signal_t g_close_backoff_entered, g_close_backoff_release;
+static xiaotai_signal_t g_worker_idle_entered, g_worker_idle_release;
 static xiaotai_signal_t backoff;
 void __real_xiaotai_delay_ms(uint32_t);
 void __wrap_xiaotai_delay_ms(uint32_t ms)
@@ -47,6 +56,16 @@ void __wrap_xiaotai_delay_ms(uint32_t ms)
 bool __real_xiaotai_signal_take(xiaotai_signal_t *, uint32_t);
 bool __wrap_xiaotai_signal_take(xiaotai_signal_t *sig, uint32_t ms)
 {
+    if (closing && ms == 20U && atomic_exchange(&g_pause_close_backoff, false)) {
+        xiaotai_signal_give(&g_close_backoff_entered);
+        assert(__real_xiaotai_signal_take(&g_close_backoff_release, 3000U));
+        return __real_xiaotai_signal_take(sig, 0U);
+    }
+    if (ms == 50U && atomic_exchange(&g_pause_worker_idle, false)) {
+        xiaotai_signal_give(&g_worker_idle_entered);
+        assert(__real_xiaotai_signal_take(&g_worker_idle_release, 3000U));
+        return __real_xiaotai_signal_take(sig, 0U);
+    }
     if (closing && atomic_exchange(&stretch_close, false)) {
         (void)__real_xiaotai_signal_take(sig, 0);
         xiaotai_signal_give(&backoff);
@@ -57,7 +76,14 @@ bool __wrap_xiaotai_signal_take(xiaotai_signal_t *sig, uint32_t ms)
 }
 static atomic_int g_publish_err;
 static atomic_bool g_saw_pending_confirm, g_saw_saving;
+static atomic_uint g_last_bind_reason, g_state_events, g_expiry_events;
 static xiaotai_signal_t g_settled, g_report_entered, g_report_release;
+static xiaotai_signal_t g_login_entered, g_login_release;
+static xiaotai_signal_t g_load_entered, g_load_release;
+static atomic_int g_spy_load_mode;
+static atomic_bool g_spy_load_block;
+static atomic_uint g_spy_login_calls;
+static atomic_bool g_spy_login_block, g_spy_login_fake_ok;
 static const char k_grant[] =
     "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"live-dev-01\",\"device_key\":\"live-secret-01\"}}";
 
@@ -65,7 +91,16 @@ static void observe_bind_state(const xiaotai_ui_binding_t *binding, void *ctx)
 {
     (void)ctx;
     if (!binding) return;
+    atomic_fetch_add(&g_state_events, 1U);
     if (binding->state == XIAOTAI_UI_BIND_PENDING_CONFIRM) atomic_store(&g_saw_pending_confirm, true);
+}
+
+static void observe_bind_expiry(const xiaotai_cloud_service_expiry *expiry, uint8_t bind_reason, void *ctx)
+{
+    (void)expiry;
+    (void)ctx;
+    atomic_store(&g_last_bind_reason, bind_reason);
+    atomic_fetch_add(&g_expiry_events, 1U);
 }
 
 bool __wrap_xiaotai_clock_synced(void) { return true; }
@@ -102,11 +137,47 @@ void __wrap_xiaotai_mem_free(void *p)
     __real_xiaotai_mem_free(p);
 }
 
+xiaotai_err_t __real_xiaotai_mutex_init(xiaotai_mutex_t *);
+xiaotai_err_t __wrap_xiaotai_mutex_init(xiaotai_mutex_t *mu)
+{
+    if (t_track_sync) {
+        const unsigned n = atomic_fetch_add(&g_sync_mutex_inits, 1U) + 1U;
+        if (atomic_exchange(&g_sync_hold_mutex_init, false)) {
+            xiaotai_signal_give(&g_sync_init_entered);
+            (void)__real_xiaotai_signal_take(&g_sync_init_release, 3000U);
+        }
+        if (atomic_load(&g_sync_fail_mutex_on) == (int)n) {
+            return XIAOTAI_ERR_NO_MEM;
+        }
+    }
+    return __real_xiaotai_mutex_init(mu);
+}
+
+void __real_xiaotai_mutex_deinit(xiaotai_mutex_t *);
+void __wrap_xiaotai_mutex_deinit(xiaotai_mutex_t *mu)
+{
+    if (t_track_sync) atomic_fetch_add(&g_sync_mutex_deinits, 1U);
+    __real_xiaotai_mutex_deinit(mu);
+}
+
 xiaotai_err_t __real_xiaotai_signal_init(xiaotai_signal_t *);
 xiaotai_err_t __wrap_xiaotai_signal_init(xiaotai_signal_t *sig)
 {
     assert((uintptr_t)sig < bulk_start || (uintptr_t)sig >= bulk_end);
+    if (t_track_sync) {
+        const unsigned n = atomic_fetch_add(&g_sync_sig_inits, 1U) + 1U;
+        if (atomic_load(&g_sync_fail_sig_on) == (int)n) {
+            return XIAOTAI_ERR_NO_MEM;
+        }
+    }
     return __real_xiaotai_signal_init(sig);
+}
+
+void __real_xiaotai_signal_deinit(xiaotai_signal_t *);
+void __wrap_xiaotai_signal_deinit(xiaotai_signal_t *sig)
+{
+    if (t_track_sync) atomic_fetch_add(&g_sync_sig_deinits, 1U);
+    __real_xiaotai_signal_deinit(sig);
 }
 static atomic_uint g_bulk_large_callocs;
 static atomic_uint g_internal_header_callocs;
@@ -264,6 +335,70 @@ static xiaotai_err_t run_on_owner(xiaotai_err_t (*fn)(void *), void *arg)
     assert(xiaotai_signal_take(&c.done, 5000U));
     xiaotai_signal_deinit(&c.done);
     return c.result;
+}
+
+static void start_on_owner_async(owner_call_t *c, xiaotai_err_t (*fn)(void *), void *arg)
+{
+    c->fn = fn;
+    c->arg = arg;
+    c->result = XIAOTAI_FAIL;
+    assert(xiaotai_signal_init(&c->done) == XIAOTAI_OK);
+    assert(xiaotai_run(owner_trampoline, c) == XIAOTAI_OK);
+}
+
+static xiaotai_err_t wait_on_owner_async(owner_call_t *c)
+{
+    assert(xiaotai_signal_take(&c->done, 5000U));
+    xiaotai_signal_deinit(&c->done);
+    return c->result;
+}
+
+static xiaotai_err_t spy_load(char *id, size_t id_cap, char *key, size_t key_cap)
+{
+    if (atomic_exchange(&g_spy_load_block, false)) {
+        xiaotai_signal_give(&g_load_entered);
+        assert(xiaotai_signal_take(&g_load_release, 5000U));
+    }
+    const int mode = atomic_load(&g_spy_load_mode);
+    if (mode == 1) {
+        if (id_cap < sizeof("live-dev-01") || key_cap < sizeof("live-secret-01")) return XIAOTAI_ERR_INVALID_SIZE;
+        memcpy(id, "live-dev-01", sizeof("live-dev-01"));
+        memcpy(key, "live-secret-01", sizeof("live-secret-01"));
+        return XIAOTAI_OK;
+    }
+    if (mode == 2) return XIAOTAI_ERR_NOT_FOUND;
+    return identity_binding_fixture.read(id, id_cap, key, key_cap);
+}
+
+static xiaotai_err_t spy_service_login(first_session_t *session,
+                                       const xiaotai_cloud_service_login_fields *fields,
+                                       uint32_t ms)
+{
+    atomic_fetch_add(&g_spy_login_calls, 1U);
+    if (atomic_exchange(&g_spy_login_block, false)) {
+        xiaotai_signal_give(&g_login_entered);
+        assert(xiaotai_signal_take(&g_login_release, 5000U));
+    }
+    if (atomic_load(&g_spy_login_fake_ok)) return XIAOTAI_OK;
+    return first_service_production()->login(session, fields, ms);
+}
+
+static const first_service_t *make_spy_service(void)
+{
+    static first_service_t svc;
+    svc = *first_service_production();
+    svc.login = spy_service_login;
+    return &svc;
+}
+
+static uint32_t rebind_gen_one(void) { return 1U; }
+static xiaotai_err_t dummy_recover_ok(void) { return XIAOTAI_OK; }
+static xiaotai_err_t dummy_replace_ok(uint32_t gen, const char *id, const char *key)
+{
+    (void)gen;
+    (void)id;
+    (void)key;
+    return XIAOTAI_OK;
 }
 
 static xiaotai_err_t start_cb(void *arg) { return xiaotai_live_first_bind_start(*(const uint64_t *)arg); }
@@ -1003,11 +1138,684 @@ static void test_c5_2_close_bound_busy_over_1s_never_abandons(void)
     puts("  [pass] live_binding c5_2_close_bound_busy_over_1s_never_abandons");
 }
 
-int main(void)
+typedef struct {
+    xiaotai_signal_t go;
+    xiaotai_signal_t done;
+    xiaotai_err_t result;
+} sync_race_worker_t;
+
+static void sync_race_entry(void *arg)
+{
+    sync_race_worker_t *w = arg;
+    assert(xiaotai_signal_take(&w->go, 3000U));
+    xiaotai_ui_binding_t b = {0};
+    t_track_sync = true;
+    w->result = xiaotai_live_binding_state(&b);
+    t_track_sync = false;
+    xiaotai_signal_give(&w->done);
+    xiaotai_task_exit();
+}
+
+/* Item 3a: partial init failure in ensure_sync() must clean up created handles and stay retryable. */
+static void test_item3a_ensure_sync_partial_init_rollback(void)
+{
+    xiaotai_ui_binding_t b = {0};
+    atomic_store(&g_sync_mutex_inits, 0U);
+    atomic_store(&g_sync_mutex_deinits, 0U);
+    atomic_store(&g_sync_sig_inits, 0U);
+    atomic_store(&g_sync_sig_deinits, 0U);
+    atomic_store(&g_sync_hold_mutex_init, false);
+
+    /* Fail mutex_init -> NO_MEM, zero deinits. */
+    atomic_store(&g_sync_fail_mutex_on, 1);
+    atomic_store(&g_sync_fail_sig_on, 0);
+    t_track_sync = true;
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_ERR_NO_MEM);
+    t_track_sync = false;
+    assert(atomic_load(&g_sync_mutex_inits) == 1U && atomic_load(&g_sync_mutex_deinits) == 0U);
+    assert(atomic_load(&g_sync_sig_inits) == 0U && atomic_load(&g_sync_sig_deinits) == 0U);
+
+    /* Fail 1st signal_init (idle_sig) -> NO_MEM, mutex destroyed (no leak). */
+    atomic_store(&g_sync_fail_mutex_on, 0);
+    atomic_store(&g_sync_fail_sig_on, 1);
+    t_track_sync = true;
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_ERR_NO_MEM);
+    t_track_sync = false;
+    assert(atomic_load(&g_sync_mutex_inits) == 2U && atomic_load(&g_sync_mutex_deinits) == 1U);
+    assert(atomic_load(&g_sync_sig_inits) == 1U && atomic_load(&g_sync_sig_deinits) == 0U);
+
+    /* Fail 2nd signal_init (workers_idle, tracked call #3) -> NO_MEM, idle_sig & mutex both destroyed. */
+    atomic_store(&g_sync_fail_sig_on, 3);
+    t_track_sync = true;
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_ERR_NO_MEM);
+    t_track_sync = false;
+    assert(atomic_load(&g_sync_mutex_inits) == 3U && atomic_load(&g_sync_mutex_deinits) == 2U);
+    assert(atomic_load(&g_sync_sig_inits) == 3U && atomic_load(&g_sync_sig_deinits) == 1U);
+    atomic_store(&g_sync_fail_sig_on, 0);
+    puts("  [pass] live_binding item3a_ensure_sync_partial_init_rollback");
+}
+
+/* Item 3b: concurrent cold start in ensure_sync() must initialize mutex/signals exactly once. */
+static void test_item3b_ensure_sync_cold_start_race(void)
+{
+    enum { CONTENDERS = 6 };
+    sync_race_worker_t winner = {0};
+    sync_race_worker_t contenders[CONTENDERS];
+    memset(contenders, 0, sizeof contenders);
+    assert(xiaotai_signal_init(&winner.go) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&winner.done) == XIAOTAI_OK);
+    for (unsigned i = 0; i < CONTENDERS; ++i) {
+        assert(xiaotai_signal_init(&contenders[i].go) == XIAOTAI_OK);
+        assert(xiaotai_signal_init(&contenders[i].done) == XIAOTAI_OK);
+    }
+
+    atomic_store(&g_sync_mutex_inits, 0U);
+    atomic_store(&g_sync_mutex_deinits, 0U);
+    atomic_store(&g_sync_sig_inits, 0U);
+    atomic_store(&g_sync_sig_deinits, 0U);
+    atomic_store(&g_sync_fail_mutex_on, 0);
+    atomic_store(&g_sync_fail_sig_on, 0);
+    atomic_store(&g_sync_hold_mutex_init, true);
+
+    xiaotai_task_t task;
+    const xiaotai_task_config_t wcfg = {
+        .name = "sync_win", .entry = sync_race_entry, .arg = &winner,
+        .stack_bytes = 8192U, .stack = XIAOTAI_MEM_INTERNAL, .priority = 4U, .core = XIAOTAI_CORE_ANY,
+    };
+    assert(xiaotai_task_create(&wcfg, &task) == XIAOTAI_OK);
+    xiaotai_signal_give(&winner.go);
+    assert(xiaotai_signal_take(&g_sync_init_entered, 3000U));
+
+    for (unsigned i = 0; i < CONTENDERS; ++i) {
+        const xiaotai_task_config_t ccfg = {
+            .name = "sync_race", .entry = sync_race_entry, .arg = &contenders[i],
+            .stack_bytes = 8192U, .stack = XIAOTAI_MEM_INTERNAL, .priority = 4U, .core = XIAOTAI_CORE_ANY,
+        };
+        assert(xiaotai_task_create(&ccfg, &task) == XIAOTAI_OK);
+        xiaotai_signal_give(&contenders[i].go);
+    }
+    for (unsigned i = 0; i < CONTENDERS; ++i) {
+        assert(xiaotai_signal_take(&contenders[i].done, 3000U));
+        assert(contenders[i].result == XIAOTAI_ERR_BUSY);
+    }
+    /* No contender may enter mutex_init or signal_init while winner is in SYNC_INITING. */
+    assert(atomic_load(&g_sync_mutex_inits) == 1U);
+    assert(atomic_load(&g_sync_sig_inits) == 0U);
+
+    xiaotai_signal_give(&g_sync_init_release);
+    assert(xiaotai_signal_take(&winner.done, 3000U));
+    assert(winner.result == XIAOTAI_OK);
+    assert(atomic_load(&g_sync_mutex_inits) == 1U && atomic_load(&g_sync_mutex_deinits) == 0U);
+    assert(atomic_load(&g_sync_sig_inits) == 2U && atomic_load(&g_sync_sig_deinits) == 0U);
+
+    /* Subsequent concurrent calls all succeed without reinitializing. */
+    for (unsigned i = 0; i < CONTENDERS; ++i) {
+        const xiaotai_task_config_t ccfg = {
+            .name = "sync_post", .entry = sync_race_entry, .arg = &contenders[i],
+            .stack_bytes = 8192U, .stack = XIAOTAI_MEM_INTERNAL, .priority = 4U, .core = XIAOTAI_CORE_ANY,
+        };
+        assert(xiaotai_task_create(&ccfg, &task) == XIAOTAI_OK);
+        xiaotai_signal_give(&contenders[i].go);
+    }
+    for (unsigned i = 0; i < CONTENDERS; ++i) {
+        assert(xiaotai_signal_take(&contenders[i].done, 3000U));
+        assert(contenders[i].result == XIAOTAI_OK);
+    }
+    assert(atomic_load(&g_sync_mutex_inits) == 1U && atomic_load(&g_sync_sig_inits) == 2U);
+
+    for (unsigned i = 0; i < CONTENDERS; ++i) {
+        xiaotai_signal_deinit(&contenders[i].done);
+        xiaotai_signal_deinit(&contenders[i].go);
+    }
+    xiaotai_signal_deinit(&winner.done);
+    xiaotai_signal_deinit(&winner.go);
+    puts("  [pass] live_binding item3b_ensure_sync_cold_start_race");
+}
+
+/* Item 1: recover_login rejects close_pending/active session, holds busy during first_bind_login,
+ * rechecks configured/epoch after re-lock, and clears stale bind_reason. */
+static void test_item1_recover_login_concurrency_and_close_pending(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_publishes, 0U);
+    atomic_store(&g_logins, 0U);
+    atomic_store(&g_drop_puback, true);
+    atomic_store(&g_publish_err, 0);
+    atomic_store(&g_reject_commit, false);
+    atomic_store(&g_bad_readback, false);
+    atomic_store(&g_send_grant, true);
+    atomic_store(&g_hold_bind_close_busy, false);
+    atomic_store(&g_bind_close_calls, 0U);
+    atomic_store(&g_spy_load_mode, 0);
+    atomic_store(&g_spy_load_block, false);
+    atomic_store(&g_spy_login_calls, 0U);
+    atomic_store(&g_spy_login_block, false);
+    atomic_store(&g_spy_login_fake_ok, false);
+
+    /* Part A: open session (receipt_retryable) & WORK_CLOSE_BOUND backoff (close_pending && !busy). */
+    boot(true, false, true, &s);
+    xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
+        s, "AA:BB:CC:DD:EE:FF", 400U, 20U,
+        identity_binding_fixture.read, identity_binding_fixture.install,
+        identity_binding_fixture.hold, identity_binding_fixture.release,
+        observe_bind_state, NULL);
+    env.require_local_confirm = true;
+    env.service = make_spy_service();
+    env.on_expiry = observe_bind_expiry;
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+
+    uint64_t g1 = 60U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+    xiaotai_ui_binding_t b = wait_for_state(XIAOTAI_UI_BIND_PENDING_CONFIRM, 3000U);
+    assert(b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM);
+    action_arg_t loc = {.action = XIAOTAI_UI_BIND_CONFIRM, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &loc) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_UNKNOWN);
+
+    /* While worker holds active unclosed session (receipt_retryable), recover_login must refuse BUSY without calling login. */
+    assert(run_on_owner(recover_cb, NULL) == XIAOTAI_ERR_BUSY);
+    assert(atomic_load(&g_spy_login_calls) == 0U);
+
+    /* Enter WORK_CLOSE_BOUND backoff: busy == false, close_pending == true, worker still owns w->fb.session. */
+    atomic_store(&g_hold_bind_close_busy, true);
+    atomic_store(&g_pause_close_backoff, true);
+    assert(xiaotai_live_binding_close_bound() == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_close_backoff_entered, 3000U));
+    assert(xiaotai_live_binding_wait_idle(0U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_close_pending());
+    assert(run_on_owner(recover_cb, NULL) == XIAOTAI_ERR_BUSY);
+    assert(atomic_load(&g_spy_login_calls) == 0U);
+
+    /* Release backoff and finish closing cleanly. */
+    atomic_store(&g_hold_bind_close_busy, false);
+    xiaotai_signal_give(&g_close_backoff_release);
+    const int64_t dl = xiaotai_time_us() + 3000000LL;
+    while (xiaotai_live_binding_close_pending() && xiaotai_time_us() < dl) xiaotai_delay_ms(5U);
+    assert(!xiaotai_live_binding_close_pending());
+    assert(xiaotai_live_binding_wait_idle(3000U) == XIAOTAI_OK);
+
+    /* Part B: recover_login holds s_bind.busy == true during first_bind_login, clears on exit,
+     * and rejects publishing BOUND if reset() or reset()+configure() raced while unlocked. */
+    boot(false, true, false, &s);
+    env = xiaotai_live_binding_env_production(
+        s, "AA:BB:CC:DD:EE:FF", 400U, 20U,
+        identity_binding_fixture.read, identity_binding_fixture.install,
+        identity_binding_fixture.hold, identity_binding_fixture.release,
+        observe_bind_state, NULL);
+    env.service = make_spy_service();
+    env.on_expiry = observe_bind_expiry;
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+
+    /* B1: busy is true during login, configure/mark_unbound/wait_idle(0) observe busy; exit clears busy. */
+    atomic_store(&g_spy_login_fake_ok, true);
+    atomic_store(&g_spy_login_block, true);
+    owner_call_t rec = {0};
+    start_on_owner_async(&rec, recover_cb, NULL);
+    assert(xiaotai_signal_take(&g_login_entered, 3000U));
+    assert(xiaotai_live_binding_wait_idle(0U) == XIAOTAI_ERR_TIMEOUT);
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_ERR_BUSY);
+    assert(xiaotai_live_binding_mark_unbound() == XIAOTAI_ERR_BUSY);
+    xiaotai_signal_give(&g_login_release);
+    assert(wait_on_owner_async(&rec) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(1000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_BOUND && b.generation == 1U);
+
+    /* B2: concurrent reset_timeout(0) during first_bind_login must NOT bump generation or publish BOUND. */
+    xiaotai_live_binding_reset();
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+    atomic_store(&g_spy_login_block, true);
+    start_on_owner_async(&rec, recover_cb, NULL);
+    assert(xiaotai_signal_take(&g_login_entered, 3000U));
+    xiaotai_live_binding_reset_timeout(0U);
+    xiaotai_signal_give(&g_login_release);
+    assert(wait_on_owner_async(&rec) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_live_binding_wait_workers_idle(3000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_UNBOUND && b.generation == 0U);
+    assert(xiaotai_live_binding_last_generation() == 0U);
+
+    /* B3: concurrent reset_timeout(0) + configure() during first_bind_login must NOT publish into new epoch. */
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+    atomic_store(&g_spy_login_block, true);
+    start_on_owner_async(&rec, recover_cb, NULL);
+    assert(xiaotai_signal_take(&g_login_entered, 3000U));
+    xiaotai_live_binding_reset_timeout(0U);
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+    xiaotai_signal_give(&g_login_release);
+    assert(wait_on_owner_async(&rec) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_live_binding_wait_workers_idle(3000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_UNBOUND && b.generation == 0U);
+
+    atomic_store(&g_spy_login_fake_ok, false);
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding item1_recover_login_concurrency_and_close_pending");
+}
+
+/* Item 2: XIAOTAI_UI_BIND_RETRY must recheck configured/epoch/generation/busy after check_login_identity unlock. */
+static void test_item2_bind_retry_recheck_after_unlock(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_publishes, 0U);
+    atomic_store(&g_drop_puback, false);
+    atomic_store(&g_reject_commit, true);
+    atomic_store(&g_bad_readback, false);
+    atomic_store(&g_send_grant, true);
+    atomic_store(&g_publish_err, 0);
+    atomic_store(&g_spy_load_mode, 0);
+    atomic_store(&g_spy_load_block, false);
+
+    boot(true, false, false, &s);
+    xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
+        s, "AA:BB:CC:DD:EE:FF", 400U, 20U,
+        spy_load, identity_binding_fixture.install,
+        identity_binding_fixture.hold, identity_binding_fixture.release,
+        observe_bind_state, NULL);
+    env.on_expiry = observe_bind_expiry;
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+
+    /* Case 2a: concurrent reset_timeout(0) while BIND_RETRY is unlocked in check_login_identity() returning OK. */
+    uint64_t g1 = 70U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
+    xiaotai_ui_binding_t b = {0};
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_BIND_SAVE_FAILED);
+
+    atomic_store(&g_spy_load_mode, 1);
+    atomic_store(&g_spy_load_block, true);
+    action_arg_t ret = {.action = XIAOTAI_UI_BIND_RETRY, .generation = g1, .external = false};
+    owner_call_t act = {0};
+    start_on_owner_async(&act, action_cb, &ret);
+    assert(xiaotai_signal_take(&g_load_entered, 3000U));
+    xiaotai_live_binding_reset_timeout(0U);
+    xiaotai_signal_give(&g_load_release);
+    assert(wait_on_owner_async(&act) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_UNBOUND && b.generation == 0U);
+
+    /* Case 2b: concurrent reset_timeout(0) + configure() while BIND_RETRY is unlocked in check_login_identity(). */
+    atomic_store(&g_spy_load_mode, 0);
+    assert(xiaotai_live_binding_wait_workers_idle(3000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+    uint64_t g2 = 71U;
+    assert(run_on_owner(start_cb, &g2) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_BIND_SAVE_FAILED);
+
+    atomic_store(&g_spy_load_mode, 1);
+    atomic_store(&g_spy_load_block, true);
+    ret.generation = g2;
+    start_on_owner_async(&act, action_cb, &ret);
+    assert(xiaotai_signal_take(&g_load_entered, 3000U));
+    xiaotai_live_binding_reset_timeout(0U);
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+    xiaotai_signal_give(&g_load_release);
+    assert(wait_on_owner_async(&act) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_UNBOUND && b.generation == 0U);
+
+    atomic_store(&g_spy_load_mode, 0);
+    atomic_store(&g_reject_commit, false);
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding item2_bind_retry_recheck_after_unlock");
+}
+
+/* Item 4: xiaotai_live_binding_configure rejects close_pending and active unclosed session. */
+static void test_item4_configure_rejects_close_pending_and_active_session(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_publishes, 0U);
+    atomic_store(&g_drop_puback, true);
+    atomic_store(&g_publish_err, 0);
+    atomic_store(&g_reject_commit, false);
+    atomic_store(&g_bad_readback, false);
+    atomic_store(&g_send_grant, true);
+    atomic_store(&g_hold_bind_close_busy, false);
+
+    boot(true, false, true, &s);
+    uint64_t g1 = 80U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+    xiaotai_ui_binding_t b = wait_for_state(XIAOTAI_UI_BIND_PENDING_CONFIRM, 3000U);
+    assert(b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM);
+    action_arg_t loc = {.action = XIAOTAI_UI_BIND_CONFIRM, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &loc) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+
+    xiaotai_live_binding_env_t env2 = xiaotai_live_binding_env_production(
+        s, "11:22:33:44:55:66", 400U, 20U,
+        identity_binding_fixture.read, identity_binding_fixture.install,
+        identity_binding_fixture.hold, identity_binding_fixture.release,
+        observe_bind_state, NULL);
+    /* Active unclosed guest session (receipt_retryable == true) must reject configure with BUSY. */
+    assert(xiaotai_live_binding_configure(&env2) == XIAOTAI_ERR_BUSY);
+
+    /* During WORK_CLOSE_BOUND backoff (busy == false, close_pending == true), configure must reject with BUSY. */
+    atomic_store(&g_hold_bind_close_busy, true);
+    atomic_store(&g_pause_close_backoff, true);
+    assert(xiaotai_live_binding_close_bound() == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_close_backoff_entered, 3000U));
+    assert(xiaotai_live_binding_wait_idle(0U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_close_pending());
+    assert(xiaotai_live_binding_configure(&env2) == XIAOTAI_ERR_BUSY);
+
+    atomic_store(&g_hold_bind_close_busy, false);
+    xiaotai_signal_give(&g_close_backoff_release);
+    const int64_t dl = xiaotai_time_us() + 3000000LL;
+    while (xiaotai_live_binding_close_pending() && xiaotai_time_us() < dl) xiaotai_delay_ms(5U);
+    assert(!xiaotai_live_binding_close_pending());
+    assert(xiaotai_live_binding_wait_idle(3000U) == XIAOTAI_OK);
+
+    /* Once closed and idle, configure succeeds cleanly. */
+    assert(xiaotai_live_binding_configure(&env2) == XIAOTAI_OK);
+
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding item4_configure_rejects_close_pending_and_active_session");
+}
+
+/* Item 5: mark_unbound from BOUND with receipt_retryable == true must close worker's active session. */
+static void test_item5_mark_unbound_closes_active_session(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_publishes, 0U);
+    atomic_store(&g_logins, 0U);
+    atomic_store(&g_drop_puback, true);
+    atomic_store(&g_publish_err, 0);
+    atomic_store(&g_reject_commit, false);
+    atomic_store(&g_bad_readback, false);
+    atomic_store(&g_send_grant, true);
+    atomic_store(&g_hold_bind_close_busy, false);
+    atomic_store(&g_bind_close_calls, 0U);
+    atomic_store(&g_spy_load_mode, 0);
+    atomic_store(&g_spy_load_block, false);
+
+    boot(true, false, true, &s);
+    xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
+        s, "AA:BB:CC:DD:EE:FF", 400U, 20U,
+        spy_load, identity_binding_fixture.install,
+        identity_binding_fixture.hold, identity_binding_fixture.release,
+        observe_bind_state, NULL);
+    env.require_local_confirm = true;
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+
+    uint64_t g1 = 90U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+    xiaotai_ui_binding_t b = wait_for_state(XIAOTAI_UI_BIND_PENDING_CONFIRM, 3000U);
+    assert(b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM);
+    action_arg_t loc = {.action = XIAOTAI_UI_BIND_CONFIRM, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &loc) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_UNKNOWN);
+
+    /* Confirm guest binding session is currently open on s (login returns BUSY). */
+    xiaotai_cloud_service_login_fields login = {
+        .identity = {.device_id = "live-dev-01", .device_key = "live-secret-01"},
+        .fingerprint = "AA:BB:CC:DD:EE:FF",
+    };
+    assert(xiaotai_cloud_service_session_login(s, &login, 500U) == XIAOTAI_ERR_BUSY);
+
+    /* Simulate identity invalidation -> mark_unbound() must schedule close of worker's open session. */
+    atomic_store(&g_bind_close_calls, 0U);
+    atomic_store(&g_spy_load_mode, 2);
+    assert(xiaotai_live_binding_mark_unbound() == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(3000U) == XIAOTAI_OK);
+    assert(!xiaotai_live_binding_close_pending());
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_UNBOUND && b.generation == 0U);
+    assert(atomic_load(&g_bind_close_calls) > 0U);
+
+    /* Guest binding session must now be genuinely closed so session_login succeeds (not stranded BUSY). */
+    assert(xiaotai_cloud_service_session_login(s, &login, 1000U) == XIAOTAI_OK);
+    assert(atomic_load(&g_logins) == 1U);
+
+    atomic_store(&g_spy_load_mode, 0);
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding item5_mark_unbound_closes_active_session");
+}
+
+/* Item 6: WORK_CLOSE_BOUND backoff must NOT restore receipt_retryable after first_bind_close() ran. */
+static void test_item6_close_bound_backoff_clears_receipt_retryable(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_publishes, 0U);
+    atomic_store(&g_logins, 0U);
+    atomic_store(&g_drop_puback, true);
+    atomic_store(&g_publish_err, 0);
+    atomic_store(&g_reject_commit, false);
+    atomic_store(&g_bad_readback, false);
+    atomic_store(&g_send_grant, true);
+    atomic_store(&g_hold_bind_close_busy, false);
+    atomic_store(&g_bind_close_calls, 0U);
+
+    boot(true, false, true, &s);
+    uint64_t g1 = 100U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+    xiaotai_ui_binding_t b = wait_for_state(XIAOTAI_UI_BIND_PENDING_CONFIRM, 3000U);
+    assert(b.state == XIAOTAI_UI_BIND_PENDING_CONFIRM);
+    action_arg_t loc = {.action = XIAOTAI_UI_BIND_CONFIRM, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &loc) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_UNKNOWN);
+
+    /* Hold bind_close in BUSY and pause WORK_CLOSE_BOUND during its 20ms backoff. */
+    atomic_store(&g_hold_bind_close_busy, true);
+    atomic_store(&g_pause_close_backoff, true);
+    assert(xiaotai_live_binding_close_bound() == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_close_backoff_entered, 3000U));
+    assert(atomic_load(&g_bind_close_calls) > 0U);
+    assert(xiaotai_live_binding_wait_idle(0U) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_close_pending());
+
+    /* first_bind_close() already moved fb to FIRST_STOPPED & cleared ref: BIND_RETRY MUST fail INVALID_STATE
+     * and MUST NOT clear close_pending. */
+    action_arg_t ret = {.action = XIAOTAI_UI_BIND_RETRY, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &ret) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_live_binding_close_pending());
+
+    atomic_store(&g_hold_bind_close_busy, false);
+    xiaotai_signal_give(&g_close_backoff_release);
+    const int64_t dl = xiaotai_time_us() + 3000000LL;
+    while (xiaotai_live_binding_close_pending() && xiaotai_time_us() < dl) xiaotai_delay_ms(5U);
+    assert(!xiaotai_live_binding_close_pending());
+    assert(xiaotai_live_binding_wait_idle(3000U) == XIAOTAI_OK);
+
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding item6_close_bound_backoff_clears_receipt_retryable");
+}
+
+/* Item 7: direct publish_state_locked normal transitions reset stale bind_reason (while keeping REMOTE_UNBIND on entering). */
+static void test_item7_publish_normal_state_resets_stale_bind_reason(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_publishes, 0U);
+    atomic_store(&g_drop_puback, false);
+    atomic_store(&g_reject_commit, true);
+    atomic_store(&g_bad_readback, false);
+    atomic_store(&g_send_grant, true);
+    atomic_store(&g_publish_err, 0);
+    atomic_store(&g_block_report, false);
+    atomic_store(&g_spy_load_mode, 0);
+    atomic_store(&g_spy_load_block, false);
+    atomic_store(&g_spy_login_block, false);
+    atomic_store(&g_spy_login_fake_ok, true);
+
+    boot(true, false, false, &s);
+    xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
+        s, "AA:BB:CC:DD:EE:FF", 400U, 20U,
+        spy_load, identity_binding_fixture.install,
+        identity_binding_fixture.hold, identity_binding_fixture.release,
+        observe_bind_state, NULL);
+    env.service = make_spy_service();
+    env.on_expiry = observe_bind_expiry;
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+
+    /* Part A: xiaotai_live_first_bind_start() resets stale failure bind_reason to NONE. */
+    uint64_t g1 = 110U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
+    settle();
+    assert(atomic_load(&g_last_bind_reason) == XIAOTAI_UI_BIND_REASON_NETWORK);
+
+    atomic_store(&g_block_report, true);
+    uint64_t g2 = 111U;
+    assert(run_on_owner(start_cb, &g2) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_report_entered, 3000U));
+    settle();
+    assert(atomic_load(&g_last_bind_reason) == XIAOTAI_UI_BIND_REASON_NONE);
+    atomic_store(&g_block_report, false);
+    xiaotai_signal_give(&g_report_release);
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
+    settle();
+    /* Still SAVE_FAILED because g_bad_readback is true -> stale reason is NETWORK again. */
+    assert(atomic_load(&g_last_bind_reason) == XIAOTAI_UI_BIND_REASON_NETWORK);
+
+    /* Part B: XIAOTAI_UI_BIND_RETRY transitioning directly to BOUND resets stale bind_reason to NONE. */
+    atomic_store(&g_spy_load_mode, 1);
+    action_arg_t ret = {.action = XIAOTAI_UI_BIND_RETRY, .generation = g2, .external = false};
+    assert(run_on_owner(action_cb, &ret) == XIAOTAI_OK);
+    settle();
+    xiaotai_ui_binding_t b = {0};
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_BOUND);
+    assert(atomic_load(&g_last_bind_reason) == XIAOTAI_UI_BIND_REASON_NONE);
+
+    /* Part C: xiaotai_live_binding_recover_login() resets stale bind_reason to NONE. */
+    atomic_store(&g_spy_load_mode, 2);
+    assert(xiaotai_live_binding_mark_unbound() == XIAOTAI_OK);
+    atomic_store(&g_spy_load_mode, 0);
+    uint64_t g3 = 112U;
+    assert(run_on_owner(start_cb, &g3) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
+    settle();
+    assert(atomic_load(&g_last_bind_reason) == XIAOTAI_UI_BIND_REASON_NETWORK);
+
+    atomic_store(&g_spy_load_mode, 1);
+    assert(run_on_owner(recover_cb, NULL) == XIAOTAI_OK);
+    settle();
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_BOUND);
+    assert(atomic_load(&g_last_bind_reason) == XIAOTAI_UI_BIND_REASON_NONE);
+
+    /* Part D: entering remote-unbind flow still preserves XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND
+     * (suppressing empty-code WAITING callback in notify_state_owner). */
+    xiaotai_live_binding_reset();
+    env.rebind_generation = rebind_gen_one;
+    env.identity_generation = rebind_gen_one;
+    env.replace = dummy_replace_ok;
+    env.recover = dummy_recover_ok;
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+    atomic_store(&g_spy_load_mode, 1);
+    atomic_store(&g_state_events, 0U);
+    atomic_store(&g_expiry_events, 0U);
+    atomic_store(&g_block_report, true);
+    uint64_t g4 = 1U;
+    assert(run_on_owner(start_cb, &g4) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_report_entered, 3000U));
+    settle();
+    assert(atomic_load(&g_state_events) == 0U && atomic_load(&g_expiry_events) == 0U);
+    atomic_store(&g_block_report, false);
+    xiaotai_signal_give(&g_report_release);
+    xiaotai_live_binding_reset();
+
+    atomic_store(&g_spy_load_mode, 0);
+    atomic_store(&g_spy_login_fake_ok, false);
+    atomic_store(&g_reject_commit, false);
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding item7_publish_normal_state_resets_stale_bind_reason");
+}
+
+/* Item 8: cancel before bind_worker runs first_bind_start() must skip network /report & MQTT open. */
+static void test_item8_cancel_before_first_bind_start_skips_network(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_opens, 0U);
+    atomic_store(&g_reports, 0U);
+    atomic_store(&g_publishes, 0U);
+    atomic_store(&g_send_grant, false);
+    atomic_store(&g_bad_readback, true);
+    atomic_store(&g_block_report, false);
+
+    boot(true, false, false, &s);
+    xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
+        s, "AA:BB:CC:DD:EE:FF", 400U, 5000U,
+        identity_binding_fixture.read, identity_binding_fixture.install,
+        identity_binding_fixture.hold, identity_binding_fixture.release,
+        observe_bind_state, NULL);
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+
+    /* Start and cancel one quick attempt so bind_worker thread exists and enters its idle wait (ms == 50U). */
+    uint64_t g1 = 120U;
+    start_and_wait_for_code(g1);
+    action_arg_t cancel1 = {.action = XIAOTAI_UI_BIND_CANCEL, .generation = g1, .external = false};
+    assert(run_on_owner(action_cb, &cancel1) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(3000U) == XIAOTAI_OK);
+
+    /* Pause bind_worker in its idle wait before queuing WORK_START + immediate BIND_CANCEL. */
+    atomic_store(&g_pause_worker_idle, true);
+    assert(xiaotai_signal_take(&g_worker_idle_entered, 3000U));
+
+    const unsigned reports_before = atomic_load(&g_reports);
+    const unsigned opens_before = atomic_load(&g_opens);
+    uint64_t g2 = 121U;
+    assert(run_on_owner(start_cb, &g2) == XIAOTAI_OK);
+    action_arg_t cancel2 = {.action = XIAOTAI_UI_BIND_CANCEL, .generation = g2, .external = false};
+    assert(run_on_owner(action_cb, &cancel2) == XIAOTAI_OK);
+
+    /* Unpause bind_worker: it dequeues WORK_START, sees cancel_requested, and publishes UNBOUND with 0 network calls. */
+    xiaotai_signal_give(&g_worker_idle_release);
+    assert(xiaotai_live_binding_wait_idle(3000U) == XIAOTAI_OK);
+    xiaotai_ui_binding_t b = {0};
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK && b.state == XIAOTAI_UI_UNBOUND && !b.code[0]);
+    assert(atomic_load(&g_reports) == reports_before);
+    assert(atomic_load(&g_opens) == opens_before);
+
+    atomic_store(&g_bad_readback, false);
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding item8_cancel_before_first_bind_start_skips_network");
+}
+
+int main(int argc, char **argv)
 {
     assert(xiaotai_signal_init(&g_settled) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&g_report_entered) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&g_report_release) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_sync_init_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_sync_init_release) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_close_backoff_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_close_backoff_release) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_worker_idle_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_worker_idle_release) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_login_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_login_release) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_load_entered) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_load_release) == XIAOTAI_OK);
+
+    const char *only = argc == 2 ? argv[1] : NULL;
+    if (only) {
+        if (strcmp(only, "item3a") == 0) test_item3a_ensure_sync_partial_init_rollback();
+        else if (strcmp(only, "item3b") == 0) test_item3b_ensure_sync_cold_start_race();
+        else if (strcmp(only, "item1") == 0) test_item1_recover_login_concurrency_and_close_pending();
+        else if (strcmp(only, "item2") == 0) test_item2_bind_retry_recheck_after_unlock();
+        else if (strcmp(only, "item4") == 0) test_item4_configure_rejects_close_pending_and_active_session();
+        else if (strcmp(only, "item5") == 0) test_item5_mark_unbound_closes_active_session();
+        else if (strcmp(only, "item6") == 0) test_item6_close_bound_backoff_clears_receipt_retryable();
+        else if (strcmp(only, "item7") == 0) test_item7_publish_normal_state_resets_stale_bind_reason();
+        else if (strcmp(only, "item8") == 0) test_item8_cancel_before_first_bind_start_skips_network();
+        else {
+            fprintf(stderr, "unknown test case: %s\n", only);
+            return 2;
+        }
+        if (strcmp(only, "item3a") != 0) xiaotai_live_binding_reset();
+        xiaotai_framework_reset();
+        goto cleanup;
+    }
+
+    /* Item 3 cold-start tests MUST run before any other test initializes s_bind sync primitives. */
+    test_item3a_ensure_sync_partial_init_rollback();
+    test_item3b_ensure_sync_cold_start_race();
+
     atomic_store(&g_has_external_ram, false);
     test_default_auto_bind_without_local_confirm();
     test_default_auto_bind_save_failed_retry_and_waiting_cancel();
@@ -1025,6 +1833,13 @@ int main(void)
     test_p0_5_reset_timeout_while_worker_blocked_in_slow_call();
     test_p0_3_not_sent_receipt_retry_and_close();
     test_c5_2_close_bound_busy_over_1s_never_abandons();
+    test_item1_recover_login_concurrency_and_close_pending();
+    test_item2_bind_retry_recheck_after_unlock();
+    test_item4_configure_rejects_close_pending_and_active_session();
+    test_item5_mark_unbound_closes_active_session();
+    test_item6_close_bound_backoff_clears_receipt_retryable();
+    test_item7_publish_normal_state_resets_stale_bind_reason();
+    test_item8_cancel_before_first_bind_start_skips_network();
     assert(atomic_load(&g_live_bind_task_creates) > 0U);
     assert(atomic_load(&g_live_bind_noext_creates) > 0U);
     assert(atomic_load(&g_live_bind_ext_creates) > 0U);
@@ -1032,6 +1847,18 @@ int main(void)
     assert(atomic_load(&g_internal_header_callocs) > 0U);
     xiaotai_live_binding_reset();
     xiaotai_framework_reset();
+
+cleanup:
+    xiaotai_signal_deinit(&g_load_release);
+    xiaotai_signal_deinit(&g_load_entered);
+    xiaotai_signal_deinit(&g_login_release);
+    xiaotai_signal_deinit(&g_login_entered);
+    xiaotai_signal_deinit(&g_worker_idle_release);
+    xiaotai_signal_deinit(&g_worker_idle_entered);
+    xiaotai_signal_deinit(&g_close_backoff_release);
+    xiaotai_signal_deinit(&g_close_backoff_entered);
+    xiaotai_signal_deinit(&g_sync_init_release);
+    xiaotai_signal_deinit(&g_sync_init_entered);
     xiaotai_signal_deinit(&g_report_release);
     xiaotai_signal_deinit(&g_report_entered);
     xiaotai_signal_deinit(&g_settled);
