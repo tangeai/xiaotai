@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "pcf85063": {
+      "role": "rtc",
+      "models": ["PCF85063A", "PCF85063TP", "PCF85063ATL"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": [],
+      "optional_parameters": ["address", "cap_sel", "clkout", "soft_reset"],
+      "capabilities": ["calendar", "oscillator_stop_detect", "offset_calibration", "ram_byte", "clkout"],
+      "sdk_components": [],
+      "targets": ["esp32c6", "esp32p4", "esp32s3", "host"]
+    }
+  }
+}
