@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
+#include "bus_idf.h"
 #include "bus_internal.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_idf_version.h"
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 2, 0)
@@ -394,4 +396,116 @@ int bus_wave_stop(xiaotai_pwm_t *d)
     if (!e)
         pwm_pin_revoke(d->pin);
     return e;
+}
+
+static int map_esp_err(esp_err_t err)
+{
+    switch (err) {
+    case ESP_OK: return XIAOTAI_OK;
+    case ESP_ERR_NO_MEM: return XIAOTAI_ERR_NO_MEM;
+    case ESP_ERR_INVALID_ARG: return XIAOTAI_ERR_INVALID_ARG;
+    case ESP_ERR_INVALID_STATE: return XIAOTAI_ERR_INVALID_STATE;
+    case ESP_ERR_NOT_FOUND: return XIAOTAI_ERR_NOT_FOUND;
+    case ESP_ERR_NOT_SUPPORTED: return XIAOTAI_ERR_NOT_SUPPORTED;
+    default: return XIAOTAI_FAIL;
+    }
+}
+
+/* Reboot-safe backlight shutdown hook: drives the registered backlight pin to
+ * its inactive level and latches it with gpio_hold_en() inside esp_restart()
+ * before DPI/DMA teardown stops panel clocks. Next boot releases the hold via
+ * gpio_hold_dis() in bus_register_backlight_shutdown() before display init. */
+static struct {
+    atomic_int pin;
+    atomic_uint off_level;
+    atomic_bool armed;
+    bool handler_registered;
+} s_bl_shutdown = {
+    .pin = -1,
+    .off_level = 0u,
+    .armed = false,
+    .handler_registered = false,
+};
+
+static void backlight_shutdown_handler(void)
+{
+    if (!atomic_exchange_explicit(&s_bl_shutdown.armed, false, memory_order_acq_rel))
+        return;
+    const int pin = atomic_load_explicit(&s_bl_shutdown.pin, memory_order_relaxed);
+    const uint32_t off_level = atomic_load_explicit(&s_bl_shutdown.off_level, memory_order_relaxed);
+    if (pin < 0 || pin >= 64 || !GPIO_IS_VALID_OUTPUT_GPIO(pin))
+        return;
+
+    /* Lock-free and non-blocking: preload OFF latch, switch GPIO matrix away
+     * from any active LEDC channel directly to GPIO output, then latch pad
+     * across soft reboot until next boot calls gpio_hold_dis(). */
+    (void)gpio_set_level((gpio_num_t)pin, off_level);
+    pwm_pin_revoke((uint32_t)pin);
+    gpio_config_t cfg = {
+        .pin_bit_mask = UINT64_C(1) << (uint32_t)pin,
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    (void)gpio_config(&cfg);
+    (void)gpio_hold_dis((gpio_num_t)pin);
+    (void)gpio_hold_en((gpio_num_t)pin);
+}
+
+int bus_register_backlight_shutdown(int pin, bool active_low)
+{
+    if (pin < 0)
+        return XIAOTAI_OK;
+    if (pin >= 64 || !GPIO_IS_VALID_OUTPUT_GPIO(pin))
+        return XIAOTAI_ERR_INVALID_ARG;
+
+    const uint32_t off_level = active_low ? 1u : 0u;
+    int lock_err = bus_registry_lock();
+    if (lock_err)
+        return lock_err;
+
+    const bool same = atomic_load_explicit(&s_bl_shutdown.armed, memory_order_relaxed) &&
+                      atomic_load_explicit(&s_bl_shutdown.pin, memory_order_relaxed) == pin &&
+                      atomic_load_explicit(&s_bl_shutdown.off_level, memory_order_relaxed) == off_level;
+    if (same) {
+        bus_registry_unlock();
+        return XIAOTAI_OK;
+    }
+
+    /* Preload OFF level and configure GPIO output before releasing any pad
+     * hold from a previous soft reboot so the backlight stays dark without
+     * glitches, then revoke IDF's reservation so display GPIO/LEDC open sees
+     * zero duplicate-reserve warnings. */
+    gpio_config_t cfg = {
+        .pin_bit_mask = UINT64_C(1) << (uint32_t)pin,
+        .mode = GPIO_MODE_INPUT_OUTPUT,
+    };
+    pwm_pin_revoke((uint32_t)pin);
+    esp_err_t e = gpio_set_level((gpio_num_t)pin, off_level);
+    if (e == ESP_OK)
+        e = gpio_config(&cfg);
+    esp_err_t hold_err = gpio_hold_dis((gpio_num_t)pin);
+    pwm_pin_revoke((uint32_t)pin);
+    if (e != ESP_OK) {
+        bus_registry_unlock();
+        return map_esp_err(e);
+    }
+    if (hold_err != ESP_OK && hold_err != ESP_ERR_NOT_SUPPORTED) {
+        bus_registry_unlock();
+        return map_esp_err(hold_err);
+    }
+
+    atomic_store_explicit(&s_bl_shutdown.armed, false, memory_order_release);
+    atomic_store_explicit(&s_bl_shutdown.pin, pin, memory_order_relaxed);
+    atomic_store_explicit(&s_bl_shutdown.off_level, off_level, memory_order_relaxed);
+
+    if (!s_bl_shutdown.handler_registered) {
+        esp_err_t reg_err = esp_register_shutdown_handler(backlight_shutdown_handler);
+        if (reg_err != ESP_OK && reg_err != ESP_ERR_INVALID_STATE) {
+            bus_registry_unlock();
+            return map_esp_err(reg_err);
+        }
+        s_bl_shutdown.handler_registered = true;
+    }
+    atomic_store_explicit(&s_bl_shutdown.armed, true, memory_order_release);
+    bus_registry_unlock();
+    return XIAOTAI_OK;
 }

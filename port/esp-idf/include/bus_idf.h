@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "xiaotai/port/chip.h"
@@ -50,3 +51,12 @@ typedef struct {
 } bus_dsi_route_t;
 
 int bus_route_dsi(uint32_t endpoint, const bus_dsi_route_t *route);
+
+/* Register a GPIO/LEDC backlight pin for reboot-safe shutdown.
+ * At registration time, drives the pin to its inactive (OFF) level and calls
+ * gpio_hold_dis() so any cross-reboot pad hold from a prior esp_restart() is
+ * released cleanly before display bring-up. Inside esp_restart(), the
+ * registered shutdown handler disconnects LEDC, drives the OFF level, and
+ * calls gpio_hold_en() so the backlight stays dark across soft reboot.
+ * pin < 0 is a safe no-op returning XIAOTAI_OK. */
+int bus_register_backlight_shutdown(int pin, bool active_low);
