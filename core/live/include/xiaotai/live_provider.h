@@ -126,6 +126,14 @@ typedef struct {
     xiaotai_ui_network_view_t link;
 } live_station_t;
 #endif
+/* Local business requests, independent of media asset IDs and UI state. */
+typedef enum {
+    XIAOTAI_LIVE_GUIDE_NONE = 0, /* no request */
+    XIAOTAI_LIVE_GUIDE_WECHAT_AUTHORIZATION = 1,
+    XIAOTAI_LIVE_GUIDE_CANCEL = 2,
+    XIAOTAI_LIVE_GUIDE_AP_PROVISIONING = 3
+} xiaotai_live_guide_action_t;
+
 typedef struct {
 #if defined(XIAOTAI_LIVE_LOCAL_UI) && XIAOTAI_LIVE_LOCAL_UI
     xiaotai_err_t (*station_read)(live_station_t *);
@@ -137,6 +145,39 @@ typedef struct {
     xiaotai_err_t (*contacts_refresh)(void *ctx);
     xiaotai_err_t (*on_setting_changed)(xiaotai_ui_setting_key_t key, uint16_t value, void *ctx);
     void *ctx;
+
+    /* Optional, NULL disables requests and cancellations. Zero-initialize
+     * before installation. Rebuild both sides: the prefix is unchanged,
+     * but this table is copied by value and has no size negotiation.
+     *
+     * [owner] Invoke outside locks. Return promptly without blocking,
+     * waiting for playback or reentering live. action (above) and request_id
+     * are values. Borrow ctx only during the call. Copy any queued work.
+     *
+     * One WECHAT_AUTHORIZATION for each eligible explicit idle WeChat
+     * audio dial with a confirmed empty WeChat list. Never derive requests
+     * from snapshot revisions or guide transitions. No requests offline,
+     * while busy, during a session or for stale, partial or refreshing
+     * books. Each request has a fresh, strictly increasing nonzero ID.
+     * Do not reuse IDs across resets. No retries or implicit replays.
+     *
+     * AP_PROVISIONING is independent of WeChat eligibility and network
+     * connectivity. Only when enabled by product configuration, on devices
+     * with or without a display, the serialized business control path
+     * issues one request when the AP first becomes ready in each round.
+     * Never derive it from UI snapshot revisions. Immediately CANCEL the
+     * admitted request on credential submission or exit from provisioning.
+     *
+     * OK acknowledges admission only. BUSY, NOT_SUPPORTED (unavailable),
+     * NOT_ALLOWED (policy) and other errors drop the request. A repeated
+     * or older start returns INVALID_STATE without restarting. Zero ID,
+     * NONE or an unknown action returns INVALID_ARG.
+     *
+     * CANCEL names an admitted request by its original ID. Invalidate it
+     * before replacement, preemption or teardown. Repeated or stale
+     * cancellation returns OK. Neither cancellation nor late completion
+     * may affect a different request or another owner's output. */
+    xiaotai_err_t (*on_local_guide)(uint8_t action, uint64_t request_id, void *ctx);
 } xiaotai_live_system_hooks_t;
 
 /* The owner installs production tables before starting workers. Tables
