@@ -55,10 +55,16 @@ typedef struct {
 } dual_eye_labels_t;
 
 /* Keep the companion's main-key gestures and page IDs out of the renderer. */
-static dual_eye_labels_t eye_labels(const xiaotai_view_t *v)
+static dual_eye_labels_t eye_labels(xiaotai_view_t *v)
 {
     const char *id = v->id ? v->id : "";
     if (v->kind == XIAOTAI_VIEW_CALL) {
+        /* Only the local scene copy changes. Use the theme's two bounded
+         * notice labels instead of its call header and hangup gestures. */
+        if (!strcmp(id, "live.view")) {
+            v->kind = XIAOTAI_VIEW_NOTICE;
+            return (dual_eye_labels_t){"Live view", v->timer_mode ? "Streaming" : "Connecting"};
+        }
         if (v->emotion && !strcmp(v->emotion, XIAOTAI_EMOTION_RINGING))
             return (dual_eye_labels_t){"Key: answer", "Hold: reject"};
         return (dual_eye_labels_t){"Key: end", "Vol - / +"};
