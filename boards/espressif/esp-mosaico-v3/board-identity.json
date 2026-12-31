@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "declared": {
+    "vendor": "Espressif",
+    "model": "乐鑫 ESP-Mosaico",
+    "hardware_revision": "V1.0 / V1.2"
+  },
+  "observed": {
+    "target": "esp32s31",
+    "module": "ESP32-S31 rev v0.0 (320 MHz; 16 MiB QIO Flash, 16 MiB Octal PSRAM @ 200 MHz per sdkconfig.defaults; one V1.2 unit reported NRV32 / 32 MB PSRAM in esptool—Flash JEDEC ID and runtime PSRAM size pending dedicated probe)",
+    "flash_mb": 16,
+    "psram_mb": 16,
+    "components": [
+      {
+        "kind": "usb_otg_cdc",
+        "model": "ESP32-S31 native USB 2.0 OTG (TinyUSB CDC-ACM, custom PID 0x4001, product string 'XiaoTai Mosaico'; ROM download port USB VID/PID pending host probe; early boot logs on UART0 GPIO58/59)"
+      },
+      {
+        "kind": "display",
+        "model": "CO5300 (480x480 AMOLED, QSPI SPI2 @ 40 MHz, CS GPIO50, D0-D3 GPIO36/51/35/9; SCLK/RST GPIO44/42 on V1.0, GPIO42/44 on V1.2)"
+      },
+      {
+        "kind": "touch",
+        "model": "CST9217 (core board V1.0) or CST9220 (core board V1.2), I2C 0x5a @ 400 kHz"
+      },
+      {
+        "kind": "audio_codec",
+        "model": "ES8311 (I2C 0x19 @ 400 kHz, I2S0 16 kHz duplex with MCLK GPIO54 / BCLK GPIO37 / WS GPIO49 / DIN GPIO40 / DOUT GPIO52, PA GPIO45 enable delay 120 ms)"
+      },
+      {
+        "kind": "wifi",
+        "model": "ESP32-S31 native Wi-Fi radio (no coprocessor; read-only Vibe Mode sysmeta/shared fallback)"
+      },
+      {
+        "kind": "button",
+        "model": "Function main user button (GPIO7, active-low, internal pull-up, 30 ms debounce); POWER and BOOT not exposed to app"
+      },
+      {
+        "kind": "power_probe",
+        "model": "VCC_3V3 soft-start GPIO60 (active-low, 50 ms PWM ramp); V1.0/V1.2 auto-detect via I2C0 (GPIO0/1) probe at 0x69 (IMU) and 0x55 (fuel gauge); V1.0 codec rail GPIO56 (active-high), V1.2 I2C1 SDA GPIO56 / SCL GPIO3"
+      }
+    ],
+    "probes": [
+      {
+        "method": "esptool_chip_info",
+        "result": "ESP32-S31 (revision v0.0), USB-OTG mode; partition table readback at 0x8000 confirmed main_app (ota_0) @ 0x210000 (0x770000 slot before spiffs assets @ 0x980000); USB VID/PID and Flash JEDEC ID pending dedicated probe"
+      }
+    ]
+  }
+}
