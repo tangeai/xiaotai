@@ -33,6 +33,8 @@ static atomic_bool hold;
 static size_t pause_at;
 static bool fail_padding;
 static bool unpaced;
+static bool sim_dma_ring;
+static _Atomic int64_t dma_tail_us;
 static int16_t played[PLAYED_MAX], expected[PLAYED_MAX];
 static atomic_size_t played_count;
 static size_t expected_count;
@@ -61,6 +63,18 @@ static xiaotai_err_t play(void *p, void *data, size_t bytes)
             for (size_t i = 0; i < n; ++i) assert(!((int16_t *)data)[i]);
             return XIAOTAI_ERR_TIMEOUT;
         }
+    }
+    if (sim_dma_ring) {
+        enum { DMA_RING_US = 90000 }; /* 6 x 240 frames @ 16 kHz = 90 ms CoreS3-Lite I2S TX DMA ring */
+        const int64_t block_us = (int64_t)n * 1000000LL / XIAOTAI_MEDIA_BOARD_RATE;
+        int64_t now = xiaotai_time_us();
+        int64_t tail = atomic_load(&dma_tail_us);
+        if (tail < now) tail = now;
+        while (tail + block_us - now > DMA_RING_US) {
+            xiaotai_delay_ms(1);
+            now = xiaotai_time_us();
+        }
+        atomic_store(&dma_tail_us, tail + block_us);
     }
     assert(at + n <= PLAYED_MAX);
     memcpy(played + at, data, bytes);
@@ -195,17 +209,12 @@ static void burst(uint64_t generation, bool external, size_t capacity, size_t bl
         assert(submit(generation, index++, room) == XIAOTAI_FRAME_OK);
     }
     assert(submit(generation, index++, 1) == XIAOTAI_FRAME_AGAIN);
-    const size_t first_end = expected_count;
-    apply_burst_fade(expected, first_end);
     xiaotai_signal_give(&resume);
     wait_played();
-    /* Let the drained burst queue return to idle before the next utterance. */
-    xiaotai_delay_ms(20);
-    memset(reference.up.history, 0, sizeof reference.up.history);
 
-    /* A drained queue takes blocks again and re-applies burst fade-in. */
+    /* A drained queue takes blocks again continuously while DMA tail is active. */
     assert(submit(generation, index++, block) == XIAOTAI_FRAME_OK);
-    apply_burst_fade(expected + first_end, expected_count - first_end);
+    apply_burst_fade(expected, expected_count);
     wait_played();
     assert(xiaotai_media_stop(generation, 1000) == XIAOTAI_MEDIA_OK);
     assert(atomic_load(&played_count) == expected_count);
@@ -485,7 +494,8 @@ static void burst_idle_resets_up2_history(uint64_t g)
     const size_t first_end = expected_count;
     apply_burst_fade(expected, first_end);
     wait_played();
-    xiaotai_delay_ms(25); /* Allow playback worker to enter idle wait. */
+    /* Wait past 60 ms DMA tail + 20 ms idle grace so worker enters idle reset. */
+    xiaotai_delay_ms(105);
 
     /* Utterance 2: near-silence must re-prime and see zeroed up2.history. */
     memset(reference.up.history, 0, sizeof reference.up.history);
@@ -511,6 +521,164 @@ static void burst_idle_resets_up2_history(uint64_t g)
     assert(closed);
 }
 
+/* Wait up to max_ms for played_count to reach target (used to prove no mid-stream re-prime). */
+static void wait_played_bounded(size_t target, uint32_t max_ms)
+{
+    const int64_t deadline = xiaotai_time_us() + (int64_t)max_ms * 1000LL;
+    while (atomic_load(&played_count) < target) {
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(1);
+    }
+}
+
+/* PR #1251 R1 [P1-2]: Real ESP32-S3 boards use XIAOTAI_AUDIO_OUTPUT_PACED with a
+ * 90 ms non-blocking I2S TX DMA ring. When the first 3 packets (60 ms) drain into
+ * the DMA ring in < 1 ms, s->count drops to 0 while the audio is still playing in
+ * hardware. Mid-utterance packets 4..7 must NOT trigger a second prime, up2.history
+ * reset, or 5 ms fade-in dip; idle reset may occur only after DMA tail + grace, and
+ * flush_pending must immediately clear burst_tail_us and re-arm priming/fade-in. */
+static void burst_paced_dma_ring(uint64_t g)
+{
+    const uint8_t loud = xiaotai_media_alaw_encode_sample(24000);
+    const uint8_t quiet = xiaotai_media_alaw_encode_sample(0); /* 0xd5 */
+    atomic_store(&external_ram, true);
+    atomic_store(&played_count, 0);
+    expected_count = 0;
+    xiaotai_media_bridge_init(&reference);
+    xiaotai_err_t err = xiaotai_media_bridge_open(&reference);
+    assert(err == XIAOTAI_OK);
+    unpaced = false; /* XIAOTAI_AUDIO_OUTPUT_PACED */
+    sim_dma_ring = true;
+    atomic_store(&dma_tail_us, 0);
+    assert(queue_bytes(g, XIAOTAI_PLAYBACK_BURST) == BURST_EXTERNAL * sizeof(uint16_t));
+    xiaotai_media_status_t st = xiaotai_media_start(g);
+    assert(st == XIAOTAI_MEDIA_OK);
+
+    /* Utterance 1: 7 real-time packets (20 ms nominal + realistic jitter). */
+    xiaotai_frame_result_t fr = submit_filled(g, loud, PACKET);
+    assert(fr == XIAOTAI_FRAME_OK);
+    xiaotai_delay_ms(20);
+    assert(atomic_load(&played_count) == 0);
+
+    fr = submit_filled(g, loud, PACKET);
+    assert(fr == XIAOTAI_FRAME_OK);
+    xiaotai_delay_ms(20);
+    assert(atomic_load(&played_count) == 0);
+
+    /* Packet 3 hits 480 B: all 3 packets (60 ms) drain non-blocking into 90 ms DMA ring. */
+    fr = submit_filled(g, loud, PACKET);
+    assert(fr == XIAOTAI_FRAME_OK);
+    wait_played_bounded(3U * 2U * PACKET, 30);
+
+    /* Packets 4..7 arrive at 20 ms +/- 5 ms jitter: must play immediately without re-priming. */
+    const uint32_t gaps_ms[] = {20, 25, 15, 25};
+    for (size_t k = 0; k < sizeof gaps_ms / sizeof gaps_ms[0]; ++k) {
+        xiaotai_delay_ms(gaps_ms[k]);
+        fr = submit_filled(g, loud, PACKET);
+        assert(fr == XIAOTAI_FRAME_OK);
+        wait_played_bounded(expected_count, 25);
+    }
+    const size_t utt1_end = expected_count;
+    assert(utt1_end == 7U * 2U * PACKET);
+    apply_burst_fade(expected, utt1_end);
+    assert(played[0] == 0);
+    assert(!memcmp(played, expected, utt1_end * sizeof *played));
+
+    /* Wait past DMA tail + 20 ms idle grace so worker performs genuine idle reset. */
+    const int64_t idle_target = atomic_load(&dma_tail_us) + 45000LL;
+    while (xiaotai_time_us() < idle_target) xiaotai_delay_ms(2);
+
+    /* Utterance 2: near-silence must re-prime and start with zeroed up2.history. */
+    memset(reference.up.history, 0, sizeof reference.up.history);
+    fr = submit_filled(g, quiet, PACKET);
+    assert(fr == XIAOTAI_FRAME_OK);
+    xiaotai_delay_ms(20);
+    assert(atomic_load(&played_count) == utt1_end);
+    for (unsigned i = 0; i < 2; ++i) {
+        fr = submit_filled(g, quiet, PACKET);
+        assert(fr == XIAOTAI_FRAME_OK);
+    }
+    const size_t utt2_end = expected_count;
+    apply_burst_fade(expected + utt1_end, utt2_end - utt1_end);
+    wait_played_bounded(utt2_end, 40);
+    for (size_t i = utt1_end; i < utt1_end + 64; ++i) {
+        assert(played[i] >= -32 && played[i] <= 32);
+    }
+    assert(!memcmp(played, expected, utt2_end * sizeof *played));
+
+    /* Utterance 3: flush_playback immediately clears burst_tail_us even while
+     * Utterance 2's 60 ms audio is still live inside the DMA tail window. */
+    st = xiaotai_media_flush_playback(g);
+    assert(st == XIAOTAI_MEDIA_OK);
+    atomic_store(&dma_tail_us, 0);
+    bool closed = xiaotai_media_bridge_close(&reference);
+    assert(closed);
+    err = xiaotai_media_bridge_open(&reference);
+    assert(err == XIAOTAI_OK);
+
+    fr = submit_filled(g, loud, PACKET);
+    assert(fr == XIAOTAI_FRAME_OK);
+    xiaotai_delay_ms(20);
+    assert(atomic_load(&played_count) == utt2_end);
+    for (unsigned i = 0; i < 2; ++i) {
+        fr = submit_filled(g, loud, PACKET);
+        assert(fr == XIAOTAI_FRAME_OK);
+    }
+    apply_burst_fade(expected + utt2_end, expected_count - utt2_end);
+    wait_played_bounded(expected_count, 40);
+    assert(played[utt2_end] == 0);
+    assert(!memcmp(played, expected, expected_count * sizeof *played));
+
+    st = xiaotai_media_stop(g, 1000);
+    sim_dma_ring = false;
+    atomic_store(&dma_tail_us, 0);
+    assert(st == XIAOTAI_MEDIA_OK);
+    assert(atomic_load(&played_count) == expected_count);
+    closed = xiaotai_media_bridge_close(&reference);
+    assert(closed);
+}
+
+/* PR #1251 R1 [P2-2]: Two consecutive 20 B packets (40 + 40 samples @ 16 kHz)
+ * must advance fade_pos smoothly across the packet boundary from 0..39 to 40..79,
+ * with a third 20 B packet playing unscaled bit-exact from sample 80 onward. */
+static void burst_cross_packet_fade(uint64_t g)
+{
+    enum { FADE_SAMPLES = XIAOTAI_MEDIA_BOARD_RATE * 5 / 1000, SMALL_PKT = 20 };
+    const uint8_t tone = xiaotai_media_alaw_encode_sample(14000);
+    atomic_store(&external_ram, false);
+    atomic_store(&played_count, 0);
+    expected_count = 0;
+    xiaotai_media_bridge_init(&reference);
+    const xiaotai_err_t err = xiaotai_media_bridge_open(&reference);
+    assert(err == XIAOTAI_OK);
+    unpaced = false;
+    assert(queue_bytes(g, XIAOTAI_PLAYBACK_BURST) == BURST_INTERNAL * sizeof(uint16_t));
+    xiaotai_media_status_t st = xiaotai_media_start(g);
+    assert(st == XIAOTAI_MEDIA_OK);
+
+    for (unsigned i = 0; i < 3; ++i) {
+        const xiaotai_frame_result_t fr = submit_filled(g, tone, SMALL_PKT);
+        assert(fr == XIAOTAI_FRAME_OK);
+    }
+    wait_played();
+    st = xiaotai_media_stop(g, 1000);
+    assert(st == XIAOTAI_MEDIA_OK);
+    assert(atomic_load(&played_count) == expected_count);
+    assert(expected_count == 3U * 2U * SMALL_PKT);
+    assert(played[0] == 0);
+    assert(played[40] > played[39] || played[40] == played[39]);
+    assert(played[40] > 0);
+    for (size_t i = 0; i < FADE_SAMPLES; ++i) {
+        const int16_t want = (int16_t)(((int32_t)expected[i] * (int32_t)i) / (int32_t)FADE_SAMPLES);
+        assert(played[i] == want);
+        if (i > 0) assert(played[i] >= played[i - 1]);
+    }
+    assert(!memcmp(played + FADE_SAMPLES, expected + FADE_SAMPLES,
+                   (expected_count - FADE_SAMPLES) * sizeof *played));
+    const bool closed = xiaotai_media_bridge_close(&reference);
+    assert(closed);
+}
+
 int main(void)
 {
     assert(xiaotai_hal_init() == XIAOTAI_OK);
@@ -522,6 +690,8 @@ int main(void)
     assert(!xiaotai_media_start(generation));
     assert(xiaotai_media_flush_playback(generation) == XIAOTAI_MEDIA_STATE);
     assert(!xiaotai_media_stop(generation, 1000));
+    burst_paced_dma_ring(++generation);
+    burst_cross_packet_fade(++generation);
     burst_prime_fade_and_jitter(++generation);
     ++generation; /* burst_prime_fade_and_jitter uses g and g + 1 */
     burst_short_utterance_deadline(++generation);
