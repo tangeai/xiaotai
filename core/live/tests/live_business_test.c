@@ -116,6 +116,7 @@ xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaot
 }
 
 static atomic_uint s_delay_worker_run_ms;
+static atomic_uint s_worker_nomem_posts;
 static _Thread_local unsigned refuse_posts, post_attempts;
 static atomic_bool block_info_post;
 static xiaotai_signal_t info_posted;
@@ -132,6 +133,12 @@ xiaotai_err_t __wrap_xiaotai_run(void (*fn)(void *), void *ctx)
         --refuse_posts;
         ++post_attempts;
         return XIAOTAI_ERR_NO_MEM;
+    }
+    if (atomic_load(&s_worker_nomem_posts) > 0U && !xiaotai_on_owner() &&
+        !pthread_equal(pthread_self(), s_test_main_tid) && fn != on_settled) {
+        unsigned rem = atomic_load(&s_worker_nomem_posts);
+        while (rem > 0U && !atomic_compare_exchange_weak(&s_worker_nomem_posts, &rem, rem - 1U)) {}
+        if (rem > 0U) return XIAOTAI_ERR_NO_MEM;
     }
     if (atomic_load(&s_fail_worker_run) && !xiaotai_on_owner() &&
         !pthread_equal(pthread_self(), s_test_main_tid) && fn != on_settled) {
@@ -4065,6 +4072,8 @@ static void test_failed_handoff_signal(xiaotai_cloud_service_signal_kind kind)
     xiaotai_signal_deinit(&g_ai313_release);
 }
 
+#include "live_drain_handover.inc"
+
 #ifdef TEST_PRODUCT_POLICY
 #include "product_policy_test.inc"
 #include "policy_ai_ring.inc"
@@ -4298,6 +4307,13 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "wx_0x1105")) test_wechat_video_pull_and_voip_profile();
     if (!only || !strcmp(only, "duplex_mjpeg")) test_device_call_video_profiles();
     if (!only || !strcmp(only, "room_members")) test_room_member_storage();
+    if (!only || !strcmp(only, "drain_handover")) test_live_drain_handover_all();
+    if (only && !strcmp(only, "dh_1")) test_dh_1_closed_error_result_does_not_fail_handover();
+    if (only && !strcmp(only, "dh_2")) test_dh_2_ai_handoff_busy_drain_reset_race();
+    if (only && !strcmp(only, "dh_3")) test_dh_3_call_connect_concurrent_draining_rtc_arms_retry();
+    if (only && !strcmp(only, "dh_4")) test_dh_4_drain_closed_else_branch_probes_busy();
+    if (only && !strcmp(only, "dh_5")) test_dh_5_call_subscribe_owner_queue_full_retries();
+    if (only && !strcmp(only, "dh_6")) test_dh_6_room_mic_fail_owner_queue_full_retries();
     if (!only) {
         assert(atomic_load(&s_live_ai_io_task_creates) > 0U);
         assert(atomic_load(&s_live_ai_io_noext_creates) > 0U);

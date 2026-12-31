@@ -181,13 +181,9 @@ void live_call_connect_owner(uint64_t gen)
         live_sess_finish_call_owner(gen, XIAOTAI_UI_ANSWER_TIMEOUT, true);
         return;
     }
-    if (g_live.draining_rtc_gen != 0U) {
-        live_lock_release();
-        return;
-    }
-    if (live_sess_call_end_pending_locked()) {
-        /* The platform is still hearing about an earlier call. */
-        g_live.call.access_retry_gen = gen;
+    if (g_live.draining_rtc_gen != 0U || live_sess_call_end_pending_locked()) {
+        /* Previous RTC is still draining or the platform is still hearing about an earlier call. */
+        if (!g_live.ai.io_stopping) g_live.call.access_retry_gen = gen;
         live_lock_release();
         live_sess_arm_drain_retry_owner();
         return;
