@@ -2,6 +2,7 @@
 #include "panel_private.h"
 #include "companion_faces.h"
 #include "companion_room_input.h"
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <string.h>

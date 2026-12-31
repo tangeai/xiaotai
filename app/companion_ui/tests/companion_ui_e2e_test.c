@@ -22,6 +22,7 @@
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
+#undef NDEBUG
 #if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
 #include "theme_routes.h"
 #endif
@@ -35,7 +36,6 @@
 #include "live_internal.h"
 #include "companion_ui_internal.h"
 
-#undef NDEBUG
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>

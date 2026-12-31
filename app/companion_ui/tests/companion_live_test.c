@@ -3,6 +3,7 @@
 #include "xiaotai/ui_live.h"
 #include <pthread.h>
 #include "../src/companion_video.h"
+#undef NDEBUG
 #include <assert.h>
 #include <string.h>
 
