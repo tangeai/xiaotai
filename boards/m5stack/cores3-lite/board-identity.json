@@ -6,11 +6,49 @@
     "hardware_revision": null
   },
   "observed": {
-    "target": null,
-    "module": null,
-    "flash_mb": null,
-    "psram_mb": null,
-    "components": [],
-    "probes": []
+    "target": "esp32s3",
+    "module": "ESP32-S3 rev v0.2 (16MB Quad Flash, 8MB Quad PSRAM @ 80MHz)",
+    "flash_mb": 16,
+    "psram_mb": 8,
+    "components": [
+      {
+        "kind": "usb_serial_jtag",
+        "model": "USB 0x303a:0x1001 (ESP32-S3 native USB-Serial/JTAG; non-unique board ID)"
+      },
+      {
+        "kind": "display",
+        "model": "ILI9342C (320x240, SPI)"
+      },
+      {
+        "kind": "touch",
+        "model": "FT6336U (I2C 0x38, FT5x06 driver family)"
+      },
+      {
+        "kind": "camera",
+        "model": "GC0308 (DVP, 320x240)"
+      },
+      {
+        "kind": "audio_codec",
+        "model": "ES7210 (I2C 0x40, 4-slot TDM) + AW88298 (I2C 0x36, PA)"
+      },
+      {
+        "kind": "power_io",
+        "model": "AXP2101 (I2C 0x34) + AW9523B (I2C 0x58)"
+      }
+    ],
+    "probes": [
+      {
+        "method": "usb_enumeration",
+        "result": "USB 0x303a:0x1001 (ESP32-S3 native USB-Serial/JTAG)"
+      },
+      {
+        "method": "esptool_chip_flash_id",
+        "result": "ESP32-S3 rev v0.2, 16MB Quad Flash"
+      },
+      {
+        "method": "boot_log",
+        "result": "8MB Quad PSRAM (80MHz)"
+      }
+    ]
   }
 }
