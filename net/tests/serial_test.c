@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Replaces legacy: tests/xmini/test_command.c::command
+#undef NDEBUG
 #include "internal.h"
 #include "portal.h"
 #include "trace_internal.h"
@@ -82,6 +83,9 @@ static void unexpected_reply(void *ctx, const char *line)
 
 static void settle(void)
 {
+    /* Drain the framework owner first so XIAOTAI_EVENT_STARTED (and any other
+     * owner-dispatched work) reaches the net worker before syncing it. */
+    assert(xiaotai_run(give, &owner) == XIAOTAI_OK && xiaotai_signal_take(&owner, WAIT));
     assert(xiaotai_net_host_sync(WAIT) == XIAOTAI_OK);
     assert(xiaotai_net_host_sync(WAIT) == XIAOTAI_OK);
     assert(xiaotai_run(give, &owner) == XIAOTAI_OK && xiaotai_signal_take(&owner, WAIT));

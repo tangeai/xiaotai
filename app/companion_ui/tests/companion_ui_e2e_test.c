@@ -22,6 +22,7 @@
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
+#undef NDEBUG
 #if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
 #include "theme_routes.h"
 #endif
@@ -36,7 +37,6 @@
 #include "live_internal.h"
 #include "companion_ui_internal.h"
 
-#undef NDEBUG
 #include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -797,6 +797,18 @@ static xiaotai_ui_snapshot_t snapshot(void)
     return snap;
 }
 
+static void wait_ai_start_settled(void)
+{
+    owner_settle();
+    /* Worker idle does not fence the owner's queued start_session reply. */
+    const int64_t deadline = xiaotai_time_us() + 2000000LL;
+    while (snapshot().ai.state == XIAOTAI_UI_SESSION_CONNECTING &&
+           xiaotai_time_us() < deadline) {
+        xiaotai_delay_ms(1U);
+    }
+    owner_settle();
+}
+
 static void replace_before_dispatch(void *arg)
 {
     xiaotai_args_t *current = arg;
@@ -996,7 +1008,7 @@ static void test_ai_audio_shortcut(void)
         if (book != WECHAT) assert(!xiaotai_live_set_wechat_entries(NULL, 0));
         if (book == EMPTY) assert(!xiaotai_live_set_contacts(NULL, 0));
         assert(!xiaotai_intent_post("companion.ai.start", NULL));
-        owner_settle();
+        wait_ai_start_settled();
         assert(!xiaotai_run(owner_sync_cb, NULL));
         assert(xiaotai_signal_take(&s_owner_done, 5000U));
         const xiaotai_ui_snapshot_t before = snapshot();
@@ -1470,7 +1482,7 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
 
     /* Group 2: AI Chat (streaming caption, phase, level, emotion). */
     assert(xiaotai_intent_post("companion.ai.start", NULL) == XIAOTAI_OK);
-    owner_settle();
+    wait_ai_start_settled();
     assert(xiaotai_live_set_ai_caption("今天天气晴朗，微风习习。", "happy") == XIAOTAI_OK);
     assert(xiaotai_live_set_ai_state(XIAOTAI_UI_AI_SPEAKING, XIAOTAI_UI_SPEAKER_ASSISTANT, 2U, 2400U, true) == XIAOTAI_OK);
     sync_and_fence(&surf, lvgl_theme, "ai.talk");
