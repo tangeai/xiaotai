@@ -2,6 +2,7 @@
 /* Host regression tests for the L5 GT911 touch adapter (hal/adapters/touch_gt911.c)
  * reusing the pure C11 L6 driver (hal/drivers/gt911/gt911.c) over the L7
  * XIAOTAI_CHIP_I2C serialized bus. */
+#undef NDEBUG
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -44,6 +45,10 @@ typedef struct {
     unsigned rm_count;
     unsigned xfer_count;
     uint8_t last_xfer_addr;
+    const xiaotai_touch_t *reentrant_close_touch;
+    bool reentrant_close_done;
+    xiaotai_err_t reentrant_close_err;
+    xiaotai_err_t rm_err;
 } sim_gt911_t;
 
 static struct xiaotai_i2c_bus s_bus;
@@ -85,6 +90,11 @@ static int host_i2c_responder(uint32_t addr, const uint8_t *tx, uint32_t n, uint
     if (tx[1] == 0x4Eu) {
         assert(len == 1u);
         if (s_sim.fail_op == FAIL_STATUS) return XIAOTAI_FAIL;
+        if (s_sim.reentrant_close_touch && !s_sim.reentrant_close_done) {
+            s_sim.reentrant_close_done = true;
+            s_sim.reentrant_close_err =
+                s_sim.reentrant_close_touch->close(s_sim.reentrant_close_touch->self);
+        }
         *rx = s_sim.status;
         return XIAOTAI_OK;
     }
@@ -138,7 +148,7 @@ xiaotai_err_t xiaotai_i2c_bus_esp_rm_device(xiaotai_i2c_bus_t *bus, void *dev)
     assert(!bus->i2c_ops->base.close(d->handle));
     ++s_sim.rm_count;
     free(d);
-    return XIAOTAI_OK;
+    return s_sim.rm_err;
 }
 
 xiaotai_err_t xiaotai_i2c_bus_esp_transmit(xiaotai_i2c_bus_t *bus, void *dev, const uint8_t *tx, size_t tx_size,
@@ -590,6 +600,58 @@ static void test_landscape_primary_only(void)
     xiaotai_touch_gt911_test_reset();
 }
 
+static void test_close_error_and_reentry_guards(void)
+{
+    xiaotai_touch_gt911_test_reset();
+    sim_reset();
+    const xiaotai_touch_t *touch = NULL;
+    xiaotai_touch_gt911_config_t cfg = base_config();
+    assert(xiaotai_touch_gt911_create(&cfg, &touch) == XIAOTAI_OK);
+    assert(touch->open(touch->self) == XIAOTAI_OK);
+    assert(s_sim.add_count == 1u && s_sim.rm_count == 0u);
+
+    /* 1. If gt911_close() fails with BUSY during an active read(), part_close()
+     *    must NOT remove the I2C device token or clear open/bridge state, so
+     *    the in-flight read completes cleanly and a later close() succeeds. */
+    set_point(0u, 0u, 123u, 456u, 10u);
+    s_sim.status = 0x81u;
+    s_sim.reentrant_close_touch = touch;
+    s_sim.reentrant_close_done = false;
+    s_sim.reentrant_close_err = XIAOTAI_OK;
+
+    xiaotai_touch_point_t pt = {0};
+    size_t count = 0u;
+    assert(touch->read(touch->self, &pt, 1u, &count) == XIAOTAI_OK);
+    s_sim.reentrant_close_touch = NULL;
+    assert(s_sim.reentrant_close_done);
+    assert(s_sim.reentrant_close_err == XIAOTAI_ERR_BUSY);
+    assert(count == 1u && pt.x == 123u && pt.y == 456u && s_sim.status == 0u);
+    assert(s_sim.rm_count == 0u);
+
+    /* Retrying close() after read() exits closes gt911 and removes the token once. */
+    assert(touch->close(touch->self) == XIAOTAI_OK);
+    assert(s_sim.rm_count == 1u && s_sim.add_count == s_sim.rm_count);
+    assert(touch->read(touch->self, &pt, 1u, &count) == XIAOTAI_ERR_INVALID_STATE);
+
+    /* 2. Per i2c_bus_esp.h contract ("Removal consumes the token, including on
+     *    failure"), a failed xiaotai_i2c_bus_esp_rm_device() still propagates
+     *    the error, retires the local token without double-removing on a
+     *    subsequent close(), and allows clean reopen. */
+    assert(touch->open(touch->self) == XIAOTAI_OK);
+    assert(s_sim.add_count == 2u && s_sim.rm_count == 1u);
+    s_sim.rm_err = XIAOTAI_FAIL;
+    assert(touch->close(touch->self) == XIAOTAI_FAIL);
+    s_sim.rm_err = XIAOTAI_OK;
+    assert(s_sim.rm_count == 2u);
+    assert(touch->close(touch->self) == XIAOTAI_OK);
+    assert(s_sim.rm_count == 2u);
+    assert(touch->read(touch->self, &pt, 1u, &count) == XIAOTAI_ERR_INVALID_STATE);
+    assert(touch->open(touch->self) == XIAOTAI_OK);
+    assert(touch->close(touch->self) == XIAOTAI_OK);
+    assert(s_sim.add_count == 3u && s_sim.rm_count == 3u);
+    xiaotai_touch_gt911_test_reset();
+}
+
 int main(void)
 {
     const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_I2C);
@@ -606,6 +668,7 @@ int main(void)
     test_polling_errors_and_no_ghost_touch();
     test_rotations_and_transforms();
     test_landscape_primary_only();
+    test_close_error_and_reentry_guards();
 
     assert(s_bus.i2c_ops->base.close(s_bus.l7_bus) == XIAOTAI_OK);
     return 0;

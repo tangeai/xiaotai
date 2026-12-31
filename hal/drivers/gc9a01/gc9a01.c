@@ -88,10 +88,29 @@ static int command(transaction_t t, uint8_t cmd, const uint8_t *p, uint32_t len)
 // GalaxyCore GC9A01A, ch. 6: use RESX rather than assuming opcode 01h.
 static int reset(transaction_t t)
 {
-    int e = pin(t, t.d->cfg.reset, false);
+    uint32_t ms = left(t);
+    if (ms <= 130u) return XIAOTAI_ERR_TIMEOUT;
+    int e = t.d->gpio->write(t.d->cfg.reset, false, ms);
+    int64_t low_start = xiaotai_time_us();
     if (!e) e = delay(t, 10);
-    if (!e) e = pin(t, t.d->cfg.reset, true);
-    return e ? e : delay(t, 120);
+    bool high_ok = false;
+    if (!e) {
+        e = pin(t, t.d->cfg.reset, true);
+        high_ok = (e == 0);
+    }
+    if (!high_ok) {
+        // Even a failed low write may have driven RESX low. Honour the 10 ms
+        // reset pulse before releasing the borrowed line with a bounded
+        // cleanup budget, preserving the first error.
+        int64_t elapsed_us = xiaotai_time_us() - low_start;
+        if (elapsed_us < 0) elapsed_us = 0;
+        if (elapsed_us < 10000) {
+            xiaotai_delay_ms((uint32_t)((10000 - elapsed_us + 999) / 1000));
+        }
+        (void)pin((transaction_t){t.d, 10, xiaotai_time_us()}, t.d->cfg.reset, true);
+        return e;
+    }
+    return delay(t, 120);
 }
 static int configure(transaction_t t)
 {
@@ -120,6 +139,8 @@ static int wake(transaction_t t)
 }
 static int stop(transaction_t t)
 {
+    uint32_t need = 140u + (t.d->cfg.external_cs && !t.d->selected ? 1u : 0u);
+    if (left(t) <= need) return XIAOTAI_ERR_TIMEOUT;
     int e = light(t, false);
     if (!e) e = command(t, 0x28, NULL, 0);
     if (!e) e = delay(t, 20);
@@ -283,6 +304,7 @@ int gc9a01_close(gc9a01_t *d, uint32_t ms)
         // outstanding transition, then restore sleep-in/display-off defaults.
         e = light(t, false);
         if (!e) e = deselect(t);
+        if (!e && d->bus && left(t) <= 250u) e = XIAOTAI_ERR_TIMEOUT;
         if (!e && d->bus) e = delay(t, 120);
         if (!e && d->bus) e = reset(t);
     } else if (d->awake)

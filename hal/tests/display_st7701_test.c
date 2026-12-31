@@ -35,6 +35,8 @@ static struct {
     uint32_t last_ppm;
     uint32_t last_wait_ms;
     xiaotai_err_t disp_open_err;
+    xiaotai_err_t dsi_write_err;
+    unsigned dsi_close_fail_count;
     xiaotai_err_t submit_err;
     xiaotai_err_t wait_result;
     xiaotai_err_t bl_gpio_write_err;
@@ -59,11 +61,16 @@ static xiaotai_err_t m_dsi_write(xiaotai_dsi_t *b, uint8_t cmd, const uint8_t *p
 {
     (void)b; (void)cmd; (void)p; (void)n; (void)ms;
     ++g.dcs_count;
+    if (g.dsi_write_err != XIAOTAI_OK) return g.dsi_write_err;
     return XIAOTAI_OK;
 }
 static xiaotai_err_t m_dsi_close(xiaotai_dsi_t *b)
 {
     assert(b == (xiaotai_dsi_t *)&s_dsi_tok && g.dsi_live > 0 && g.disp_live == 0);
+    if (g.dsi_close_fail_count) {
+        --g.dsi_close_fail_count;
+        return XIAOTAI_FAIL;
+    }
     --g.dsi_live;
     return XIAOTAI_OK;
 }
@@ -443,6 +450,37 @@ int main(void)
     assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_NO_MEM);
     assert(g.dsi_live == 0 && g.disp_live == 0 && g.rst_live == 0 && g.bl_gpio_live == 0 && g.pwm_live == 0);
     assert(g.bl_pin_level != 0);
+    g.disp_open_err = XIAOTAI_OK;
+
+    /* Failed bring_up_panel() rollback (disp_ops->open fails AND st7701_close fails)
+     * must latch rollback_pending so subsequent open() retries release_panel()
+     * (returning BUSY while close still fails) instead of stranding handles forever. */
+    g.disp_open_err = XIAOTAI_ERR_NO_MEM;
+    g.dsi_close_fail_count = 2u;
+    assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_NO_MEM);
+    assert(g.dsi_live == 1 && g.disp_live == 0 && g.rst_live == 0 && g.bl_gpio_live == 0);
+    assert(g.dsi_close_fail_count == 1u);
+    g.disp_open_err = XIAOTAI_OK;
+    assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_BUSY);
+    assert(g.dsi_live == 1 && g.disp_live == 0 && g.dsi_close_fail_count == 0u);
+    /* Retry once close recovers: release_panel() cleans up retained DSI, then bring_up runs. */
+    g.disp_open_err = XIAOTAI_ERR_NO_MEM;
+    assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_NO_MEM);
+    assert(g.dsi_live == 0 && g.disp_live == 0 && g.rst_live == 0 && g.bl_gpio_live == 0);
+    g.disp_open_err = XIAOTAI_OK;
+
+    /* Failed st7701_driver.open() whose internal rollback also fails must likewise
+     * defer rollback retry via rollback_pending instead of returning INVALID_STATE. */
+    g.dsi_write_err = XIAOTAI_FAIL;
+    g.dsi_close_fail_count = 2u;
+    assert(disp->open(disp->self, NULL) == XIAOTAI_FAIL);
+    assert(g.dsi_live == 1 && g.disp_live == 0 && g.dsi_close_fail_count == 1u);
+    g.dsi_write_err = XIAOTAI_OK;
+    assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_BUSY);
+    assert(g.dsi_live == 1 && g.disp_live == 0 && g.dsi_close_fail_count == 0u);
+    g.disp_open_err = XIAOTAI_ERR_NO_MEM;
+    assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_NO_MEM);
+    assert(g.dsi_live == 0 && g.disp_live == 0 && g.rst_live == 0 && g.bl_gpio_live == 0);
     g.disp_open_err = XIAOTAI_OK;
 
     /* Successful open holds active-low backlight HIGH (OFF) via GPIO before first frame */

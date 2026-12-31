@@ -270,10 +270,12 @@ static xiaotai_err_t part_close(void *self)
     if (!p->open) return XIAOTAI_OK;
 
     xiaotai_err_t err = (xiaotai_err_t)gt911_close(&p->dev, GT911_CLOSE_TIMEOUT_MS);
+    if (err != XIAOTAI_OK) return err;
     if (p->bridge.dev) {
-        const xiaotai_err_t rm_err = xiaotai_i2c_bus_esp_rm_device(p->cfg.bus, p->bridge.dev);
+        /* Per i2c_bus_esp.h, removal consumes the token even on failure; the
+         * shared bus adapter owns retiring and retrying the underlying handle. */
+        err = xiaotai_i2c_bus_esp_rm_device(p->cfg.bus, p->bridge.dev);
         p->bridge.dev = NULL;
-        if (err == XIAOTAI_OK && rm_err != XIAOTAI_OK) err = rm_err;
     }
     p->bridge.address = 0u;
     clear_touch_state(p);
