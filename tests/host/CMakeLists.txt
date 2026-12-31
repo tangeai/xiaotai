@@ -183,6 +183,10 @@ if(XIAOTAI_HOST_LUA_UI AND XIAOTAI_HOST_TESTS AND XIAOTAI_HOST_SANITIZE)
         SOURCES
             companion_lua_host_test.c
             "${XIAOTAI_ROOT}/app/companion_ui/src/companion_lua_host.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_lua_ui.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_lua_samples.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_lua_saves.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_lua_at.c"
             "${XIAOTAI_ROOT}/app/companion_ui/src/companion_actions.c"
             "${XIAOTAI_ROOT}/app/companion_ui/src/companion_contacts.c"
             "${XIAOTAI_ROOT}/app/companion_ui/src/companion_ui.c"

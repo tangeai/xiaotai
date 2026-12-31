@@ -1281,7 +1281,7 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
     const xiaotai_ui_snapshot_t *snap = &st->snap;
 
 #if XIAOTAI_FEATURE_ROOM
-    if (ev->kind == XIAOTAI_KEY_GESTURE_HOLD_END) return release_ptt(st);
+    if (ev->kind == XIAOTAI_KEY_GESTURE_HOLD_END && st->ptt_generation) return release_ptt(st);
 #endif
     if (ev->kind == XIAOTAI_KEY_GESTURE_REPROVISION) {
         return companion_post_action(XIAOTAI_UI_REPROVISION, 0U, 0U, 0U, NULL) == XIAOTAI_OK;

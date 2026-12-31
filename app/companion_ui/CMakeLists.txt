@@ -66,7 +66,12 @@ if(ESP_PLATFORM)
     list(APPEND companion_ui_sources src/companion_start.c)
     set(lua_ui_deps "")
     if(XIAOTAI_ENABLE_LUA_UI)
-        list(APPEND companion_ui_sources src/companion_lua_host.c)
+        list(APPEND companion_ui_sources
+            src/companion_lua_host.c
+            src/companion_lua_ui.c
+            src/companion_lua_samples.c
+            src/companion_lua_saves.c
+            src/companion_lua_at.c)
         list(APPEND lua_ui_deps xiaotai_lua_ui xiaotai_at)
     endif()
     list(TRANSFORM companion_ui_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")

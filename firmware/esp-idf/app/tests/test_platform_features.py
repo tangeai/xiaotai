@@ -199,6 +199,75 @@ class PlatformFeatures(unittest.TestCase):
         self.configure("esp-idf", "111111", lua_ui_cmake="invalid", spiram=True,
                        expect_error="XIAOTAI_ENABLE_LUA_UI must be ON/OFF, TRUE/FALSE, or 1/0")
 
+    def test_lua_sdkconfig_staleness_and_toggle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            gen = work / "generated"
+            gen.mkdir()
+            (gen / "xiaotai_board_gen.c").touch()
+            config = [
+                "set(XIAOTAI_GENERATED_BOARD ON)",
+                "set(XIAOTAI_UI_STACK lvgl)",
+                "set(XIAOTAI_COMPONENTS " + " ".join("xiaotai_" + c for c in COMPONENTS) + ")",
+                'set(XIAOTAI_BOARD_ID "m5stack-cores3-lite")',
+            ]
+            for name in FEATURES:
+                config.append(f"set(XIAOTAI_FEATURE_{name} 1)")
+            (gen / "xiaotai_3_0.cmake").write_text("\n".join(config) + "\n")
+            shutil.copy(HERE.parent / "CMakeLists.txt", work)
+            project = work / "tools/cmake"
+            project.mkdir(parents=True)
+            shutil.copy(HERE / "project.cmake", project)
+            build = work / "build"
+            sdkconfig = work / "sdkconfig"
+
+            def run_cfg(lua_ui_val):
+                env = dict(os.environ, IDF_PATH=str(work), XIAOTAI_TIRTC_DIR="",
+                           XIAOTAI_DEVICE_PLAYOUT="0", XIAOTAI_ENABLE_LUA_UI=lua_ui_val)
+                cmd = [
+                    "cmake", "-S", work, "-B", build,
+                    f"-DXIAOTAI_ROOT={ROOT}", f"-DXIAOTAI_GENERATED_DIR={gen}",
+                    f"-DFETCHCONTENT_SOURCE_DIR_LVGL={work}", "-DEXPECTED_BITS=111111",
+                    "-DCONFIG_SPIRAM=y",
+                ]
+                res = subprocess.run(cmd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                self.assertEqual(res.returncode, 0, res.stdout)
+                return res.stdout
+
+            # 1. Realistic ESP-IDF sdkconfig using `# CONFIG_... is not set` must NOT be deleted on ON.
+            valid_lua_sdkconfig = "\n".join([
+                "CONFIG_LV_USE_FLOAT=y",
+                "CONFIG_LV_DRAW_SW_COMPLEX=y",
+                "CONFIG_LV_GRADIENT_MAX_STOPS=4",
+                "CONFIG_LV_FONT_MONTSERRAT_20=y",
+                "CONFIG_LV_FONT_MONTSERRAT_28=y",
+                "# CONFIG_LV_USE_ASSERT_MALLOC is not set",
+                "",
+            ])
+            sdkconfig.write_text(valid_lua_sdkconfig, encoding="utf-8")
+            run_cfg("ON")
+            self.assertTrue(sdkconfig.is_file(), "valid ESP-IDF sdkconfig must not be deleted")
+
+            # 2. Stale sdkconfig with CONFIG_LV_USE_ASSERT_MALLOC=y MUST be deleted on ON.
+            stale_sdkconfig = valid_lua_sdkconfig.replace(
+                "# CONFIG_LV_USE_ASSERT_MALLOC is not set", "CONFIG_LV_USE_ASSERT_MALLOC=y"
+            )
+            sdkconfig.write_text(stale_sdkconfig, encoding="utf-8")
+            run_cfg("ON")
+            self.assertFalse(sdkconfig.exists(), "stale sdkconfig with ASSERT_MALLOC=y must be removed")
+
+            # 3. Switching ON -> OFF must delete old Lua sdkconfig so Lua flags do not leak.
+            sdkconfig.write_text(valid_lua_sdkconfig, encoding="utf-8")
+            run_cfg("OFF")
+            self.assertFalse(sdkconfig.exists(), "ON -> OFF toggle must remove stale Lua sdkconfig")
+
+            # 4. Staying OFF -> OFF preserves sdkconfig; toggling OFF -> ON removes it.
+            sdkconfig.write_text("# non-lua sdkconfig\n", encoding="utf-8")
+            run_cfg("OFF")
+            self.assertTrue(sdkconfig.is_file(), "OFF -> OFF reconfigure must preserve sdkconfig")
+            run_cfg("ON")
+            self.assertFalse(sdkconfig.exists(), "OFF -> ON toggle must remove stale non-Lua sdkconfig")
+
     def test_platforms(self):
         for sdk in ("esp-idf", "beken"):
             for bits in ("111111", "001000", "111100", "100010", "101010",
