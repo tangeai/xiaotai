@@ -15,6 +15,8 @@ static es7210_t dev;
 static es7210_config_t c = {0x41, 16000, 4096000, 1024000, 16, ES7210_TDM_I2S, 15, {48, 66, 0, 75}};
 static int n, fail, again, trace[128];
 static uint8_t r[256];
+static bool reject_zero_ms, hang_io;
+static uint32_t min_budget, max_budget;
 // A preempted caller must not spend its timeout on another thread's mock I/O.
 static _Thread_local int64_t now;
 int64_t xiaotai_time_us(void) { return now; }
@@ -24,6 +26,16 @@ static int io(xiaotai_i2c_t *b, uint32_t a, const uint8_t *tx, uint32_t len, uin
 {
     assert(b == &bus && a == c.address && len + count == 2 && count == (rx != NULL) && ms <= 500);
     assert(es7210_close(&dev, 0) == XIAOTAI_ERR_BUSY);
+    if (ms < min_budget)
+        min_budget = ms;
+    if (ms > max_budget)
+        max_budget = ms;
+    if (reject_zero_ms && !ms)
+        return XIAOTAI_ERR_TIMEOUT;
+    if (hang_io) {
+        now += 1000LL * ms;
+        return XIAOTAI_ERR_TIMEOUT;
+    }
     now += 1000;
     int reg = *tx;
     trace[n++ % 128] = rx ? 0x10000 + reg : 256 * reg + tx[1];
@@ -147,5 +159,48 @@ int main(void)
     c.mask = 3;
     assert(!start() && r[18] == 0 && r[76] == 255);
     assert(!es7210_close(&dev, 500));
+    // Real I2C ports reject timeout_ms == 0. Isolation after deadline expiry must
+    // use a single short bounded non-zero cleanup budget while retaining the bus
+    // and preserving the original error.
+    c.format = ES7210_TDM_I2S;
+    c.sclk_hz = 1024000;
+    c.mask = 15;
+    reject_zero_ms = true;
+    assert(!start());
+    assert(!es7210_mute(&dev, false, 500) && !r[0x14] && !r[0x15] && !r[0x4b] && !r[0x4c]);
+    min_budget = UINT32_MAX;
+    max_budget = 0;
+    assert(es7210_gain(&dev, g, 2) == XIAOTAI_ERR_TIMEOUT && !dev.active && dev.bus);
+    assert(min_budget > 0 && max_budget <= 10);
+    assert(r[0x14] == 3 && r[0x15] == 3 && r[0x12] == 0x30 && r[0] == 0x32 &&
+           r[0x4b] == 255 && r[0x4c] == 255 && r[0x40] == 0xc0 && r[1] == 0x7f);
+    assert(es7210_mute(&dev, false, 500) == XIAOTAI_ERR_INVALID_STATE);
+    assert(!es7210_close(&dev, 500) && !dev.bus);
+    assert(!start());
+    assert(!es7210_mute(&dev, false, 500) && !r[0x14] && !r[0x15] && !r[0x4b] && !r[0x4c]);
+    min_budget = UINT32_MAX;
+    max_budget = 0;
+    assert(es7210_close(&dev, 2) == XIAOTAI_ERR_TIMEOUT && !dev.active && dev.bus);
+    assert(min_budget > 0 && max_budget <= 10);
+    assert(r[0x14] == 3 && r[0x15] == 3 && r[0x12] == 0x30 && r[0] == 0x32 &&
+           r[0x4b] == 255 && r[0x4c] == 255 && r[0x40] == 0xc0 && r[1] == 0x7f);
+    assert(!es7210_close(&dev, 500) && !dev.bus);
+    assert(!start());
+    assert(!es7210_mute(&dev, false, 500) && !r[0x14] && !r[0x15] && !r[0x4b] && !r[0x4c]);
+    min_budget = UINT32_MAX;
+    max_budget = 0;
+    assert(es7210_gain(&dev, g, 0) == XIAOTAI_ERR_TIMEOUT && !dev.active && dev.bus);
+    assert(max_budget == 10);
+    assert(r[0x14] == 3 && r[0x15] == 3 && r[0x12] == 0x30 && r[0] == 0x32 &&
+           r[0x4b] == 255 && r[0x4c] == 255 && r[0x40] == 0xc0 && r[1] == 0x7f);
+    assert(!es7210_close(&dev, 500) && !dev.bus);
+    assert(!start());
+    hang_io = true;
+    int64_t t0 = now;
+    assert(es7210_close(&dev, 2) == XIAOTAI_ERR_TIMEOUT && !dev.active && dev.bus);
+    assert(now - t0 == 12000LL);
+    hang_io = false;
+    assert(!es7210_close(&dev, 500) && !dev.bus);
+    reject_zero_ms = false;
     return 0;
 }

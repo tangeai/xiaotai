@@ -59,15 +59,16 @@ static int unlock(es8311_t *d, int e)
 }
 
 // Even an error may follow a committed write. Only close may recover.
-// Try both isolation paths within the original deadline.
+// Try both isolation paths; if the caller's deadline expired or lacks room
+// for a real I2C/virtual-GPIO transaction, grant a short bounded budget.
 static int finish(transaction_t t, int e)
 {
     if (e) {
+        static const uint32_t cleanup_ms = 10U;
         t.d->fault = true;
-        // After expiry only poll, never restart the waiting budget.
-        if (!left(t)) t.ms = 0;
+        if (left(t) < cleanup_ms) t = (transaction_t){t.d, cleanup_ms, xiaotai_time_us()};
         amplifier(t, false);
-        if (!left(t)) t.ms = 0;
+        if (left(t) < cleanup_ms) t = (transaction_t){t.d, cleanup_ms, xiaotai_time_us()};
         update(t, 0x31, 0x60, 0x60);
     }
     return unlock(t.d, e);

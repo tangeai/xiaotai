@@ -1,19 +1,32 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "../axp2101.h"
+#include <assert.h>
 #include <pthread.h>
 #include <string.h>
-#undef NDEBUG
-#include <assert.h>
 
 static axp2101_t d;
 static uint8_t regs[256], trace[32], reads[32];
 static unsigned calls, writes, fail_at, corrupt;
 static bool landed;
 static int transfer(xiaotai_i2c_t *bus, uint32_t addr, const uint8_t *tx, uint32_t n, uint8_t *rx,
+                    uint32_t m, uint32_t ms);
+static const xiaotai_i2c_ops_t i2c_ops = {.transfer = transfer};
+static xiaotai_chip_cap_t i2c_cap = {.struct_size = sizeof(i2c_cap),
+                                     .id = XIAOTAI_CHIP_I2C,
+                                     .major = 1,
+                                     .limit = 3,
+                                     .ops_size = sizeof(i2c_ops),
+                                     .ops = &i2c_ops};
+static int transfer(xiaotai_i2c_t *bus, uint32_t addr, const uint8_t *tx, uint32_t n, uint8_t *rx,
                     uint32_t m, uint32_t ms)
 {
     assert(bus == (void *)regs && addr == 0x34 && ms == 50);
     assert(axp2101_close(&d) == XIAOTAI_ERR_BUSY);
+    if ((!n && !m) || n + m > i2c_cap.limit)
+        return XIAOTAI_ERR_INVALID_SIZE;
     unsigned r = tx[0];
     reads[calls % 32] = m ? r : 0;
     calls++;
@@ -33,14 +46,7 @@ static int transfer(xiaotai_i2c_t *bus, uint32_t addr, const uint8_t *tx, uint32
 }
 static const xiaotai_chip_cap_t *query(uint32_t id)
 {
-    static const xiaotai_i2c_ops_t ops = {.transfer = transfer};
-    static const xiaotai_chip_cap_t cap = {.struct_size = sizeof(cap),
-                                           .id = XIAOTAI_CHIP_I2C,
-                                           .major = 1,
-                                           .limit = 2,
-                                           .ops_size = sizeof(ops),
-                                           .ops = &ops};
-    return id == cap.id ? &cap : NULL;
+    return id == i2c_cap.id ? &i2c_cap : NULL;
 }
 static axp2101_policy_t fixture = {.max_charge_ma = 1000, .dldo1_ldo_confirmed = true};
 static int start(const axp2101_policy_t *p)
@@ -196,6 +202,11 @@ int main(void)
         assert(!axp2101_close(&d));
         assert(!axp2101_close(&d));
     }
+    // AXP_VBAT_MV transfers 1 tx + 2 rx = 3 total bytes; cap.limit == 2 must be rejected.
+    i2c_cap.limit = 2;
+    calls = 0;
+    assert(start(&fixture) == XIAOTAI_ERR_NOT_SUPPORTED && !calls && !d.bus);
+    i2c_cap.limit = 3;
     assert(!start(&axp2101_cores3_lite));
     assert(axp2101_rail(&d, 0, 1900, true, 50) == INVALID);
     assert(axp2101_rail(&d, 0, 0, false, 50) == INVALID);

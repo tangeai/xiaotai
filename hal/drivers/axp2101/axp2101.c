@@ -104,7 +104,7 @@ static int open_device(axp2101_t *d, xiaotai_chip_query_t query, xiaotai_i2c_t *
         return finish(d, STATE);
     const xiaotai_chip_cap_t *c = query(XIAOTAI_CHIP_I2C);
     if (!c || c->struct_size < sizeof(*c) || c->id != XIAOTAI_CHIP_I2C || c->major != 1 ||
-        c->limit < 2 || c->ops_size < sizeof(*d->ops) || !c->ops ||
+        c->limit < 3 || c->ops_size < sizeof(*d->ops) || !c->ops ||
         !((const xiaotai_i2c_ops_t *)c->ops)->transfer)
         return finish(d, XIAOTAI_ERR_NOT_SUPPORTED);
     d->ops = c->ops;

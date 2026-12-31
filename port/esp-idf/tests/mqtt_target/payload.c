@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 /* Single-step stock dispatch: enqueue a burst each time the owner would sleep. */
 #include "mqtt_config.h"
 #include "mqtt_stop.h"
@@ -49,8 +52,8 @@ static void native_deleted(void *arg) { (void)arg; }
 #define xiaotai_mem_free release
 #define xiaotai_mutex_init(...) XIAOTAI_OK
 #define xiaotai_mutex_deinit(...)
-#define xiaotai_mutex_lock(...)
-#define xiaotai_mutex_unlock(...)
+#define xiaotai_mutex_lock(m, ...) ((void)(m))
+#define xiaotai_mutex_unlock(m) ((void)(m))
 #define xiaotai_signal_init(...) XIAOTAI_OK
 #define xiaotai_signal_deinit(...)
 #define xiaotai_signal_give(...)
@@ -65,11 +68,19 @@ static unsigned seen;
 static void receive(void *ctx, const xiaotai_mqtt_event_t *event)
 {
     (void)ctx;
-    static const int expected[] = {
+    static const xiaotai_mqtt_event_kind_t expected[] = {
         XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_SUBSCRIBED,
         XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_ERROR, XIAOTAI_MQTT_DISCONNECTED, XIAOTAI_MQTT_CONNECTED,
         XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA,
         XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_ERROR,
+        /* Case 4: gap + CONNECTED + SUBSCRIBED + DISCONNECTED (folded to final DISCONNECTED). */
+        XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA,
+        XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_ERROR, XIAOTAI_MQTT_DISCONNECTED,
+        XIAOTAI_MQTT_SUBSCRIBED,
+        /* Case 5: gap + CONNECTED + DISCONNECTED + CONNECTED (folded without stale replay). */
+        XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA,
+        XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_DATA, XIAOTAI_MQTT_ERROR, XIAOTAI_MQTT_DISCONNECTED,
+        XIAOTAI_MQTT_CONNECTED,
     };
     assert(seen < sizeof expected / sizeof *expected && event->kind == expected[seen]);
     if (event->kind == XIAOTAI_MQTT_DATA) {
@@ -118,7 +129,27 @@ static void drive(void)
         for (int i = 0; i < 7; ++i) fragment(0, 1024);
         assert(client.stock->count == 6);
         break;
+    case 4:
+        /* Gap active: CONNECTED followed by SUBSCRIBED and DISCONNECTED must fold
+         * link state instead of queuing stale CONNECTED behind gap_after. */
+        for (int i = 0; i < 7; ++i) fragment(0, 1024);
+        stock_event(&client, NULL, MQTT_EVENT_CONNECTED, NULL);
+        stock_event(&client, NULL, MQTT_EVENT_SUBSCRIBED, &(esp_mqtt_event_t){.data = "\1", .data_len = 1});
+        stock_event(&client, NULL, MQTT_EVENT_DISCONNECTED, NULL);
+        assert(client.stock->link_lost && !client.stock->link_up);
+        break;
+    case 5:
+        assert(!atomic_load(&client.connected) && !client.stock->link_up);
+        /* Symmetric gap folding: CONNECTED -> DISCONNECTED -> CONNECTED must not
+         * replay stale CONNECTED or flip c->connected false with stale DISCONNECTED. */
+        for (int i = 0; i < 7; ++i) fragment(0, 1024);
+        stock_event(&client, NULL, MQTT_EVENT_CONNECTED, NULL);
+        stock_event(&client, NULL, MQTT_EVENT_DISCONNECTED, NULL);
+        stock_event(&client, NULL, MQTT_EVENT_CONNECTED, NULL);
+        assert(client.stock->link_lost && client.stock->link_up);
+        break;
     default:
+        assert(atomic_load(&client.connected) && client.stock->link_up);
         fragment(0, 1024);
         fragment(0, 1024);
         client.stock->ending = true; /* Stop with pending copies: drain without delivery. */
@@ -127,13 +158,14 @@ static void drive(void)
 
 int main(void)
 {
+    (void)owner_current;
     client.config.value.rx_buffer_bytes = 1024;
     client.config.value.handler = receive;
     client.stop.phase = MQTT_STARTED;
     assert(stock_attach(&client) == XIAOTAI_OK);
     assert(!client.stock->payloads && bytes == 0);
     stock_owner(&client);
-    assert(!client.stock->count && !live_payloads && seen == 14 && client.messages == 7);
+    assert(!client.stock->count && !live_payloads && seen == 32 && client.messages == 19);
     pthread_key_delete(client.stock->exit_key);
     free(client.stock);
     client.stock = NULL;
