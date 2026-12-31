@@ -179,14 +179,21 @@ def check_board(board, slot, app_offset, app_size, protect_below=FIRST_PARTITION
     if app_size > size:
         raise PlanError(f"image does not fit: 0x{app_size:x} bytes into board slot {name} of 0x{size:x} "
                         f"(0x{app_size - size:x} bytes over)")
-    end = app_offset + (app_size + SECTOR - 1) // SECTOR * SECTOR
-    check_overlap(board, same[0], app_offset, end)
-    if end > offset + size:
-        raise PlanError(f"sector erase ends at 0x{end:x} beyond board slot {name}")
+    check_erase_bounds(board, same[0], app_offset, app_size, scope="board")
     return same[0]
 
 
-def check_overlap(board, target, start, end):
+def check_erase_bounds(table, slot, app_offset, app_size, scope="board"):
+    name, _, _, offset, size = slot
+    end = app_offset + (app_size + SECTOR - 1) // SECTOR * SECTOR
+    check_overlap(table, slot, app_offset, end, scope=scope)
+    if end > offset + size:
+        prefix = f"{scope} " if scope else ""
+        raise PlanError(f"sector erase ends at 0x{end:x} beyond {prefix}slot {name}")
+
+
+def check_overlap(board, target, start, end, scope="board"):
+    prefix = f"{scope} " if scope else ""
     for other in board:
         if other is target:
             continue
@@ -194,7 +201,7 @@ def check_overlap(board, target, start, end):
         if other[3] < end and start < other_end:
             overlap = min(end, other_end) - max(start, other[3])
             raise PlanError(f"overlap: writing 0x{start:x}..0x{end:x} would overwrite 0x{overlap:x} bytes of "
-                            f"board partition {other[0]} @0x{other[3]:x} (0x{other[4]:x})")
+                            f"{prefix}partition {other[0]} @0x{other[3]:x} (0x{other[4]:x})")
 
 
 def ota_slots(table):
@@ -251,6 +258,7 @@ def plan(build, project, port="PORT", protect_below=PROTECT_BELOW, before=None, 
     name, _, subtype, offset, size = slots[0]
     if app_size > size:
         raise PlanError(f"app is 0x{app_size:x} bytes, slot {name} holds 0x{size:x}")
+    check_erase_bounds(table, slots[0], app_offset, app_size, scope="")
     two_slots = len(ota_slots(table)) > 1
     if two_slots and (board_table is None or board_otadata is None):
         raise PlanError("this layout has two app slots, and overwriting the running one leaves nothing to fall back "

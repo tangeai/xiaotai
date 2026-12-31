@@ -196,6 +196,52 @@ class AppOnlyFlash(unittest.TestCase):
         with self.assertRaisesRegex(af.PlanError, "sector erase"):
             af.check_board([("factory", 0, 0, 0x10000, 0x1001)], "factory", 0x10000, 0x1001)
 
+    def test_plan_without_readback_refuses_unaligned_sector_erase(self):
+        rows = [("factory", af.TYPES["app"], af.SUBTYPES["app"]["factory"], 0x10000, 0x1001)]
+        with tempfile.TemporaryDirectory() as tmp:
+            build = self.build(tmp, rows, app_offset=0x10000, app_size=0x1001)
+            (build / "partitions.csv").write_text("factory,app,factory,0x10000,0x1001\n", encoding="utf-8")
+            with self.assertRaises(af.PlanError) as caught:
+                af.plan(build, build, protect_below=0x10000)
+        self.assertEqual(str(caught.exception), "sector erase ends at 0x12000 beyond slot factory")
+        with tempfile.TemporaryDirectory() as tmp:
+            build = self.build(tmp, rows, app_offset=0x10000, app_size=0x1000)
+            (build / "partitions.csv").write_text("factory,app,factory,0x10000,0x1001\n", encoding="utf-8")
+            self.assertEqual(af.plan(build, build, protect_below=0x10000)["slot"], "factory")
+
+    def test_plan_without_readback_refuses_sector_erase_overlap(self):
+        # Even without --board-partition-table, a 4 KiB sector-aligned erase must not
+        # reach into a neighbouring partition declared in partitions.csv.
+        rows = [
+            ("factory", af.TYPES["app"], af.SUBTYPES["app"]["factory"], 0x210000, 0x20000),
+            ("assets", af.TYPES["data"], af.SUBTYPES["data"]["spiffs"], 0x220000, 0x10000),
+        ]
+        csv_text = "factory,app,factory,0x210000,0x20000\nassets,data,spiffs,0x220000,0x10000\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            build = self.build(tmp, rows, app_offset=0x210000, app_size=0x10001)
+            (build / "partitions.csv").write_text(csv_text, encoding="utf-8")
+            with self.assertRaises(af.PlanError) as caught:
+                af.plan(build, build)
+        self.assertEqual(str(caught.exception), "overlap: writing 0x210000..0x221000 would overwrite 0x1000 bytes of "
+                                                "partition assets @0x220000 (0x10000)")
+        with tempfile.TemporaryDirectory() as tmp:
+            build = self.build(tmp, rows, app_offset=0x210000, app_size=0x10000)
+            (build / "partitions.csv").write_text(csv_text, encoding="utf-8")
+            self.assertEqual(af.plan(build, build)["slot"], "factory")
+        # Tail-sector erase past an unaligned slot into a following partition is reported as overlap.
+        unaligned_rows = [
+            ("factory", af.TYPES["app"], af.SUBTYPES["app"]["factory"], 0x210000, 0x1001),
+            ("assets", af.TYPES["data"], af.SUBTYPES["data"]["spiffs"], 0x211800, 0x10000),
+        ]
+        unaligned_csv = "factory,app,factory,0x210000,0x1001\nassets,data,spiffs,0x211800,0x10000\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            build = self.build(tmp, unaligned_rows, app_offset=0x210000, app_size=0x1001)
+            (build / "partitions.csv").write_text(unaligned_csv, encoding="utf-8")
+            with self.assertRaises(af.PlanError) as caught:
+                af.plan(build, build)
+        self.assertEqual(str(caught.exception), "overlap: writing 0x210000..0x212000 would overwrite 0x800 bytes of "
+                                                "partition assets @0x211800 (0x10000)")
+
     def test_trial_refuses_boot_unaligned_and_shared_otadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             build, project, table, otadata = self.two_slot_build(tmp)
