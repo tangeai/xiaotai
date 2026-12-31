@@ -62,7 +62,7 @@ typedef struct {
     uint32_t height;             /* Native visible height before rotation (even, 2..65536) */
     uint32_t col_offset;         /* Calibrated column origin after rotation (even) */
     uint32_t row_offset;         /* Calibrated row origin after rotation (even) */
-    uint32_t rotation;           /* Clockwise degrees: 0, 90, 180, or 270 */
+    uint32_t rotation;           /* Clockwise degrees: 0, 90, 180, or 270 (MADCTL.MV behavior varies by glass module; check module datasheet) */
     uint8_t brightness_percent;  /* Initial WRDISBV (0x51) brightness: 0..100% */
     bool bgr;                    /* MADCTL.BGR: false = RGB, true = BGR */
     bool invert;                 /* Color inversion: INVON (0x21) vs INVOFF (0x20) */
@@ -126,7 +126,9 @@ int co5300_set_brightness(co5300_t *dev, uint8_t percent, uint32_t timeout_ms);
 int co5300_invert(co5300_t *dev, bool invert, uint32_t timeout_ms);
 
 /* Updates MADCTL (0x36) rotation (0/90/180/270), mirror flags, and even-aligned
- * calibrated offsets in ACTIVE state. Error leaves configuration latched in FAULT. */
+ * calibrated offsets in ACTIVE state. Note: MADCTL.MV (90/270) behavior may vary
+ * across CO5300 glass modules; verify against the target module datasheet.
+ * Error leaves configuration latched in FAULT. */
 int co5300_set_rotation(co5300_t *dev, uint32_t rotation, uint32_t col_offset,
                         uint32_t row_offset, bool mirror_x, bool mirror_y, uint32_t timeout_ms);
 
@@ -148,6 +150,9 @@ int co5300_write(co5300_t *dev, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
 
 /* Shuts down an active panel (DISPOFF + SLPIN + 120 ms) or recovers a faulted
  * panel via reset, then detaches borrowed bus/reset handles without closing them.
+ * On real SPI ports, timeout_ms == 0 is a non-blocking poll attempt only; pass
+ * > 120 ms for a complete active blank/sleep shutdown, and > 280 ms (HW RESX) or
+ * > 240 ms (SWRESET) for fault recovery.
  * Idempotent when already CLOSED; returns any shutdown/timeout error. */
 int co5300_close(co5300_t *dev, uint32_t timeout_ms);
 

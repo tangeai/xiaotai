@@ -35,7 +35,9 @@ enum {
     MADCTL_MY = 0x80U,
     MADCTL_MX = 0x40U,
     MADCTL_MV = 0x20U,
-    MADCTL_BGR = 0x08U
+    MADCTL_BGR = 0x08U,
+
+    CLEANUP_TIMEOUT_MS = 10U
 };
 
 typedef struct {
@@ -130,14 +132,18 @@ static bool geometry_valid(uint32_t width, uint32_t height, uint32_t rotation,
     return col_offset <= CO5300_MAX_COORD - lw && row_offset <= CO5300_MAX_COORD - lh;
 }
 
-static int write_reset(co5300_tx_t t, bool high)
+static int write_reset(co5300_tx_t t, bool high, bool *written)
 {
     const uint32_t ms = left_ms(t);
     if (t.ms != 0U && ms == 0U)
         return XIAOTAI_ERR_TIMEOUT;
     const int err = t.dev->gpio->write(t.dev->cfg.reset, high ? 1U : 0U, ms);
-    if (err == XIAOTAI_OK && expired(t))
-        return XIAOTAI_ERR_TIMEOUT;
+    if (err == XIAOTAI_OK) {
+        if (written != NULL)
+            *written = true;
+        if (expired(t))
+            return XIAOTAI_ERR_TIMEOUT;
+    }
     return err;
 }
 
@@ -187,13 +193,21 @@ static int panel_reset(co5300_tx_t t)
 {
     int err = XIAOTAI_OK;
     if (t.dev->cfg.reset != NULL) {
-        err = write_reset(t, false);
+        bool pulled_low = false;
+        bool released = false;
+        err = write_reset(t, false, &pulled_low);
         if (err == XIAOTAI_OK)
             err = delay_ms(t, CO5300_RESET_HOLD_MS);
         if (err == XIAOTAI_OK)
-            err = write_reset(t, true);
+            err = write_reset(t, true, &released);
         if (err == XIAOTAI_OK)
             err = delay_ms(t, CO5300_HW_RESET_SETTLE_MS);
+        if (err != XIAOTAI_OK && pulled_low && !released) {
+            /* Never leave a borrowed active-low RESX pin stuck low on mid-reset
+             * timeout/error; attempt a bounded release and preserve err. */
+            const co5300_tx_t cleanup = { t.dev, CLEANUP_TIMEOUT_MS, xiaotai_time_us() };
+            (void)write_reset(cleanup, true, NULL);
+        }
     } else {
         err = select_user_page(t, true);
         if (err == XIAOTAI_OK)
@@ -415,10 +429,11 @@ static int open_panel(co5300_t *dev, xiaotai_chip_query_t query, xiaotai_spi_t *
 
     if (err != XIAOTAI_OK) {
         if (dispon_attempted) {
-            /* Best-effort non-blocking blank in case DISPON reached the panel
+            /* A zero-time poll short-circuits on real SPI ports. Give best-effort
+             * blanking a short bounded budget in case DISPON reached the panel
              * just before timeout/error; preserve the original error code. */
-            const co5300_tx_t poll = { dev, 0U, xiaotai_time_us() };
-            (void)send_frame(poll, CMD_DISPOFF, NULL, 0U);
+            const co5300_tx_t cleanup = { dev, CLEANUP_TIMEOUT_MS, xiaotai_time_us() };
+            (void)send_frame(cleanup, CMD_DISPOFF, NULL, 0U);
         }
         *dev = (co5300_t){ 0 };
         return err;
@@ -646,11 +661,20 @@ int co5300_close(co5300_t *dev, uint32_t timeout_ms)
             err = XIAOTAI_ERR_TIMEOUT;
     } else if (prev == CO5300_FAULT && dev->bus && dev->spi) {
         co5300_tx_t t = { dev, timeout_ms, xiaotai_time_us() };
-        err = delay_ms(t, CO5300_SLEEP_SETTLE_MS);
-        if (err == XIAOTAI_OK)
-            err = panel_reset(t);
-        if (err == XIAOTAI_OK && expired(t))
+        const uint32_t required =
+            CO5300_SLEEP_SETTLE_MS +
+            (dev->cfg.reset != NULL
+                 ? (CO5300_RESET_HOLD_MS + CO5300_HW_RESET_SETTLE_MS)
+                 : CO5300_SW_RESET_SETTLE_MS);
+        if (left_ms(t) <= required) {
             err = XIAOTAI_ERR_TIMEOUT;
+        } else {
+            err = delay_ms(t, CO5300_SLEEP_SETTLE_MS);
+            if (err == XIAOTAI_OK)
+                err = panel_reset(t);
+            if (err == XIAOTAI_OK && expired(t))
+                err = XIAOTAI_ERR_TIMEOUT;
+        }
     }
 
     *dev = (co5300_t){ 0 };

@@ -50,12 +50,15 @@ static int s_fail_code;
 static unsigned s_delay_calls;
 static uint32_t s_delay_total_ms;
 static uint32_t s_transfer_cost_ms;
+static uint32_t s_gpio_cost_ms;
+static uint32_t s_last_gpio_timeout_ms;
 static bool s_short_wakeup;
 static int64_t s_now_us;
 static int64_t s_reset_low_us;
 static int64_t s_reset_high_us;
 static unsigned s_reset_writes;
 static int s_reset_level;
+static bool s_check_reset_hold;
 static bool s_check_reenter;
 
 static const uint8_t s_sample_pixels[16] = {
@@ -137,10 +140,12 @@ static void assert_reentrancy_blocked(void)
 
 static int mock_gpio_write(xiaotai_gpio_t *pin, uint32_t level, uint32_t ms)
 {
-    (void)ms;
     assert(pin == s_reset && level <= 1U);
     assert_reentrancy_blocked();
     ++s_calls;
+    s_last_gpio_timeout_ms = ms;
+    if (s_gpio_cost_ms > 0U)
+        s_now_us += 1000LL * (int64_t)s_gpio_cost_ms;
     if (s_calls == s_fail_at)
         return s_fail_code;
     ++s_reset_writes;
@@ -148,7 +153,8 @@ static int mock_gpio_write(xiaotai_gpio_t *pin, uint32_t level, uint32_t ms)
     if (level == 0U) {
         s_reset_low_us = s_now_us;
     } else {
-        assert(s_now_us - s_reset_low_us >= (int64_t)CO5300_RESET_HOLD_MS * 1000LL);
+        if (s_check_reset_hold)
+            assert(s_now_us - s_reset_low_us >= (int64_t)CO5300_RESET_HOLD_MS * 1000LL);
         s_reset_high_us = s_now_us;
     }
     return XIAOTAI_OK;
@@ -239,13 +245,34 @@ static void reset_env(void)
     s_delay_calls = 0U;
     s_delay_total_ms = 0U;
     s_transfer_cost_ms = 0U;
+    s_gpio_cost_ms = 0U;
+    s_last_gpio_timeout_ms = 0U;
     s_short_wakeup = false;
     s_now_us = 1000000LL;
     s_reset_low_us = 0LL;
     s_reset_high_us = 0LL;
     s_reset_writes = 0U;
     s_reset_level = -1;
+    s_check_reset_hold = true;
     s_check_reenter = true;
+}
+
+static void enter_fault(bool with_hw_reset)
+{
+    reset_env();
+    s_cfg.reset = with_hw_reset ? s_reset : NULL;
+    CHECK(co5300_driver.open(&s_dev, mock_query, s_bus, &s_cfg, 1000U), XIAOTAI_OK);
+    s_fail_at = s_calls + 1U;
+    s_fail_code = XIAOTAI_FAIL;
+    CHECK(co5300_set_brightness(&s_dev, 50U, 0U), XIAOTAI_FAIL);
+    assert(s_dev.state == CO5300_FAULT);
+    s_fail_at = 0U;
+    s_delay_calls = 0U;
+    s_delay_total_ms = 0U;
+    s_calls = 0U;
+    s_frame_count = 0U;
+    s_reset_writes = 0U;
+    s_last_gpio_timeout_ms = 0U;
 }
 
 static void assert_frame0(unsigned idx, uint8_t cmd)
@@ -648,6 +675,18 @@ static void test_timeout_contract(void)
     assert(s_dev.state == CO5300_CLOSED && s_dev.bus == NULL);
     assert(s_delay_total_ms <= 120U);
 
+    /* 4b. Timeout exhausting budget on DISPON triggers bounded non-zero DISPOFF rollback. */
+    reset_env();
+    s_cfg.reset = NULL;
+    s_transfer_cost_ms = 1U; /* 14 pre-DISPON frames + 240 ms waits = 254 ms; DISPON hits 255 ms. */
+    CHECK(co5300_driver.open(&s_dev, mock_query, s_bus, &s_cfg, 255U), TIMEOUT);
+    assert(s_dev.state == CO5300_CLOSED && s_dev.bus == NULL);
+    assert(s_frame_count >= 2U);
+    assert(s_frames[s_frame_count - 2U].cmd == 0x29U);
+    assert(s_frames[s_frame_count - 1U].cmd == 0x28U);
+    assert(s_frames[s_frame_count - 1U].timeout_ms > 0U &&
+           s_frames[s_frame_count - 1U].timeout_ms <= 10U);
+
     /* 5. power(false, 0) & power(false, 120): 0 blocking, 0 SPI calls, state preserved.
      *    Exact boundary 121 ms succeeds with 120 ms wait. */
     reset_env();
@@ -674,6 +713,70 @@ static void test_timeout_contract(void)
     s_transfer_cost_ms = 0U;
     CHECK(co5300_close(&s_dev, 0U), TIMEOUT);
     assert(s_delay_calls == 0U && s_delay_total_ms == 0U);
+    assert(s_dev.state == CO5300_CLOSED && s_dev.bus == NULL);
+
+    /* 7b. close(FAULT) pre-checks mandatory wait budget (HW: 280 ms, SW: 240 ms)
+     *     with zero blocking and never pulls RESX low when budget is insufficient. */
+    enter_fault(true);
+    CHECK(co5300_close(&s_dev, 125U), TIMEOUT);
+    assert(s_delay_calls == 0U && s_delay_total_ms == 0U && s_calls == 0U && s_reset_writes == 0U);
+    assert(s_reset_level != 0);
+    assert(s_dev.state == CO5300_CLOSED && s_dev.bus == NULL);
+
+    enter_fault(true);
+    CHECK(co5300_close(&s_dev, 280U), TIMEOUT);
+    assert(s_delay_calls == 0U && s_delay_total_ms == 0U && s_calls == 0U && s_reset_writes == 0U);
+    assert(s_reset_level != 0);
+    assert(s_dev.state == CO5300_CLOSED && s_dev.bus == NULL);
+
+    enter_fault(true);
+    CHECK(co5300_close(&s_dev, 281U), XIAOTAI_OK);
+    assert(s_delay_total_ms ==
+           CO5300_SLEEP_SETTLE_MS + CO5300_RESET_HOLD_MS + CO5300_HW_RESET_SETTLE_MS);
+    assert(s_reset_writes == 2U && s_reset_level == 1);
+    assert(s_dev.state == CO5300_CLOSED && s_dev.bus == NULL);
+
+    enter_fault(false);
+    CHECK(co5300_close(&s_dev, 240U), TIMEOUT);
+    assert(s_delay_calls == 0U && s_delay_total_ms == 0U && s_calls == 0U && s_frame_count == 0U);
+    assert(s_dev.state == CO5300_CLOSED && s_dev.bus == NULL);
+
+    enter_fault(false);
+    CHECK(co5300_close(&s_dev, 241U), XIAOTAI_OK);
+    assert(s_delay_total_ms == CO5300_SLEEP_SETTLE_MS + CO5300_SW_RESET_SETTLE_MS);
+    assert(s_frame_count == 2U);
+    assert_frame1(0U, 0xFEU, 0x00U);
+    assert_frame0(1U, 0x01U);
+    assert(s_dev.state == CO5300_CLOSED && s_dev.bus == NULL);
+
+    /* 7c. panel_reset() mid-reset abort (timeout during hold, immediate expiry after
+     *     pull-low, or abort during fault close): releases borrowed RESX high using a
+     *     bounded non-zero cleanup budget without blocking or consuming timeout. */
+    reset_env();
+    s_gpio_cost_ms = 271U; /* Leaves 10 ms <= CO5300_RESET_HOLD_MS before delay_ms(10). */
+    s_check_reset_hold = false;
+    CHECK(co5300_driver.open(&s_dev, mock_query, s_bus, &s_cfg, 281U), TIMEOUT);
+    assert(s_delay_calls == 0U && s_delay_total_ms == 0U);
+    assert(s_reset_writes == 2U && s_reset_level == 1);
+    assert(s_last_gpio_timeout_ms > 0U && s_last_gpio_timeout_ms <= 10U);
+    assert(s_dev.state == CO5300_CLOSED && s_dev.bus == NULL);
+
+    reset_env();
+    s_gpio_cost_ms = 281U; /* Budget expires immediately on RESX pull-low write. */
+    s_check_reset_hold = false;
+    CHECK(co5300_driver.open(&s_dev, mock_query, s_bus, &s_cfg, 281U), TIMEOUT);
+    assert(s_delay_calls == 0U && s_delay_total_ms == 0U);
+    assert(s_reset_writes == 2U && s_reset_level == 1);
+    assert(s_last_gpio_timeout_ms > 0U && s_last_gpio_timeout_ms <= 10U);
+    assert(s_dev.state == CO5300_CLOSED && s_dev.bus == NULL);
+
+    enter_fault(true);
+    s_gpio_cost_ms = 151U; /* After 120 ms wait (161 ms left), leaves 10 ms before hold delay. */
+    s_check_reset_hold = false;
+    CHECK(co5300_close(&s_dev, 281U), TIMEOUT);
+    assert(s_delay_total_ms == CO5300_SLEEP_SETTLE_MS);
+    assert(s_reset_writes == 2U && s_reset_level == 1);
+    assert(s_last_gpio_timeout_ms > 0U && s_last_gpio_timeout_ms <= 10U);
     assert(s_dev.state == CO5300_CLOSED && s_dev.bus == NULL);
 
     /* 8. close(ACTIVE, 0) & close(ACTIVE, 120): non-blocking DISPOFF+SLPIN, 0 delay_ms blocking,
@@ -722,17 +825,25 @@ static void test_timeout_contract(void)
 
 static void test_fault_injection(unsigned open_steps)
 {
-    /* Fault every single step of open() -> exact error preserved, clean CLOSED rollback. */
+    /* Fault every single step of open() -> exact error preserved, clean CLOSED rollback,
+     * and borrowed RESX is never left stuck low. */
     for (unsigned step = 1U; step <= open_steps; ++step) {
         reset_env();
         s_fail_at = step;
         s_fail_code = (step % 2U == 0U) ? XIAOTAI_ERR_INVALID_RESPONSE : XIAOTAI_FAIL;
         CHECK(co5300_driver.open(&s_dev, mock_query, s_bus, &s_cfg, 1000U), s_fail_code);
         assert(s_dev.state == CO5300_CLOSED && s_dev.bus == NULL);
+        assert(s_reset_level != 0);
+        if (step == 2U) {
+            /* Failed RESX release write triggers bounded non-zero cleanup release. */
+            assert(s_reset_level == 1 && s_last_gpio_timeout_ms > 0U &&
+                   s_last_gpio_timeout_ms <= 10U);
+        }
         if (step == open_steps) {
-            /* Failed DISPON triggers non-blocking best-effort DISPOFF blanking. */
+            /* Failed DISPON triggers bounded non-zero best-effort DISPOFF blanking. */
             assert(s_frame_count > 0U && s_frames[s_frame_count - 1U].cmd == 0x28U &&
-                   s_frames[s_frame_count - 1U].timeout_ms == 0U);
+                   s_frames[s_frame_count - 1U].timeout_ms > 0U &&
+                   s_frames[s_frame_count - 1U].timeout_ms <= 10U);
         }
         CHECK(co5300_close(&s_dev, 0U), XIAOTAI_OK);
     }
