@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from test_s3_product_regressions import ROOT, function, run_c
@@ -73,6 +74,8 @@ file(WRITE "${CMAKE_BINARY_DIR}/result" "${src}\n${opts}")
             self.assertEqual("esp/thread_join.c" in src, enabled)
             self.assertEqual(JOIN_OPTIONS.intersection(opts.split(";")), JOIN_OPTIONS if enabled else set())
 
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cc"),
+                         "GNU ld --wrap and sem_init integration test requires Linux and cc")
     def test_join_across_linked_objects(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -144,9 +147,9 @@ extern sem_t waiting, exited[2];
 int main(void) {
     int a = 0, b = 1;
     pthread_t thread;
-    sem_init(&waiting, 0, 0);
-    sem_init(&exited[a], 0, 0);
-    sem_init(&exited[b], 0, 0);
+    assert(sem_init(&waiting, 0, 0) == 0);
+    assert(sem_init(&exited[a], 0, 0) == 0);
+    assert(sem_init(&exited[b], 0, 0) == 0);
     SA_platInit();
     SA_ThreadCloseHandle(&a);
     SA_ThreadCloseHandle(&b);
