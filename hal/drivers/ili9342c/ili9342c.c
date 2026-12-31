@@ -3,6 +3,8 @@
 #include "init.h"
 #include "xiaotai/port/os.h"
 
+enum { CLEANUP_TIMEOUT_MS = 10U };
+
 typedef struct {
     ili9342c_t *d;
     uint32_t ms;
@@ -12,8 +14,10 @@ typedef struct {
 static uint32_t left(transaction_t t)
 {
     if (!t.ms || t.ms == UINT32_MAX) return t.ms;
-    uint64_t elapsed = (xiaotai_time_us() - t.start) / 1000;
-    return elapsed >= t.ms ? 0 : t.ms - elapsed;
+    int64_t delta = xiaotai_time_us() - t.start;
+    if (delta <= 0) return t.ms;
+    uint64_t elapsed = (uint64_t)delta / 1000u;
+    return elapsed >= t.ms ? 0 : t.ms - (uint32_t)elapsed;
 }
 static bool expired(transaction_t t) { return t.ms && !left(t); }
 static int delay(transaction_t t, uint32_t ms)
@@ -54,8 +58,11 @@ static int deselect(transaction_t t)
 {
     ili9342c_t *d = t.d;
     if (!d->selected) return 0;
+    if (left(t) <= 1u) return XIAOTAI_ERR_TIMEOUT;
     xiaotai_delay_ms(1);
-    int e = d->gpio->write(d->cfg.external_cs, 1, left(t));
+    uint32_t ms = left(t);
+    if (!ms) return XIAOTAI_ERR_TIMEOUT;
+    int e = d->gpio->write(d->cfg.external_cs, 1, ms);
     if (!e) d->selected = false;
     return e;
 }
@@ -89,12 +96,28 @@ static int command(transaction_t t, uint8_t cmd, const uint8_t *p, uint32_t len)
 // Allow the complete 120 ms transition after either reset and sleep change.
 static int reset(transaction_t t)
 {
+    uint32_t waits = (t.d->cfg.reset ? 130u : 0u) + 120u +
+                     (t.d->cfg.external_cs ? (t.d->selected ? 1u : 2u) : 0u);
+    if (left(t) <= waits) return XIAOTAI_ERR_TIMEOUT;
     int e = 0;
     if (t.d->cfg.reset) {
+        bool pulled_low = false, released = false;
         e = pin(t, t.d->cfg.reset, false);
-        if (!e) e = delay(t, 10);
-        if (!e) e = pin(t, t.d->cfg.reset, true);
+        if (!e) {
+            pulled_low = true;
+            e = delay(t, 10);
+        }
+        if (!e) {
+            e = pin(t, t.d->cfg.reset, true);
+            if (!e) released = true;
+        }
         if (!e) e = delay(t, 120);
+        if (e && pulled_low && !released) {
+            // Never leave a borrowed active-low RESX pin stuck low on mid-reset
+            // timeout/error; attempt a bounded release and preserve the first error.
+            (void)pin((transaction_t){t.d, CLEANUP_TIMEOUT_MS, xiaotai_time_us()},
+                      t.d->cfg.reset, true);
+        }
     }
     if (!e) e = command(t, 0x01, NULL, 0);
     return e ? e : delay(t, 120);
@@ -109,6 +132,8 @@ static int configure(transaction_t t)
 }
 static int wake(transaction_t t)
 {
+    uint32_t waits = 120u + 20u + (t.d->cfg.external_cs ? (t.d->selected ? 1u : 2u) : 0u);
+    if (left(t) <= waits) return XIAOTAI_ERR_TIMEOUT;
     const ili9342c_config_t *c = &t.d->cfg;
     uint8_t madctl = (c->mirror_y << 7) | (c->mirror_x << 6) | (c->swap_xy << 5) | (c->bgr << 3);
     uint8_t format = 0x55;
@@ -123,6 +148,8 @@ static int wake(transaction_t t)
 }
 static int stop(transaction_t t)
 {
+    uint32_t waits = 20u + 120u + (t.d->cfg.external_cs ? (t.d->selected ? 1u : 2u) : 0u);
+    if (left(t) <= waits) return XIAOTAI_ERR_TIMEOUT;
     int e = light(t, false);
     if (!e) e = command(t, 0x28, NULL, 0);
     if (!e) e = delay(t, 20);
@@ -176,8 +203,8 @@ static int finish(transaction_t t, int e, bool awake, bool close)
     if (e) {
         // A zero-time poll cannot drive some virtual outputs. Give each
         // safety action a bounded cleanup attempt, preserving the first error.
-        if (release) deselect((transaction_t){d, 10, xiaotai_time_us()});
-        light((transaction_t){d, 10, xiaotai_time_us()}, false);
+        if (release) (void)deselect((transaction_t){d, CLEANUP_TIMEOUT_MS, xiaotai_time_us()});
+        (void)light((transaction_t){d, CLEANUP_TIMEOUT_MS, xiaotai_time_us()}, false);
         d->fault = true;
     } else {
         d->awake = awake;
@@ -215,12 +242,17 @@ static int open_panel(ili9342c_t *d, xiaotai_chip_query_t query, const ili9342c_
         !supports(g, XIAOTAI_CHIP_GPIO, sizeof(*d->gpio), 0) ||
         (c->pwm && !supports(p, XIAOTAI_CHIP_PWM, sizeof(*d->pwm), c->hz)))
         return leave(d, XIAOTAI_ERR_NOT_SUPPORTED);
-    d->spi = s->ops;
-    d->gpio = g->ops;
-    d->pwm = p ? p->ops : NULL;
-    if (!d->spi->open || !d->spi->close || !d->spi->transfer || !d->gpio->write ||
-        (p && !d->pwm->set))
+    const xiaotai_spi_ops_t *spi = s->ops;
+    const xiaotai_gpio_ops_t *gpio = g->ops;
+    const xiaotai_pwm_ops_t *pwm = p ? p->ops : NULL;
+    if (!spi->open || !spi->close || !spi->transfer || !gpio->write || (pwm && !pwm->set))
         return leave(d, XIAOTAI_ERR_NOT_SUPPORTED);
+    // Refuse before touching hardware if mandatory waits cannot fit.
+    uint32_t waits = (c->reset ? 130u : 0u) + 120u + 120u + 20u + (c->external_cs ? 2u : 0u);
+    if (left(t) <= waits) return leave(d, XIAOTAI_ERR_TIMEOUT);
+    d->spi = spi;
+    d->gpio = gpio;
+    d->pwm = pwm;
     d->chunk = s->limit & ~1u;
     d->cfg = *c;
     d->frame_ready = false;
@@ -254,6 +286,8 @@ int ili9342c_power(ili9342c_t *d, bool awake, uint32_t ms)
     if (!d->bus || d->fault) return leave(d, XIAOTAI_ERR_INVALID_STATE);
     if (d->awake == awake) return leave(d, 0);
     transaction_t t = {d, ms, xiaotai_time_us()};
+    uint32_t waits = 120u + 20u + (d->cfg.external_cs ? 2u : 0u);
+    if (left(t) <= waits) return leave(d, XIAOTAI_ERR_TIMEOUT);
     return finish(t, awake ? wake(t) : stop(t), awake, false);
 }
 int ili9342c_close(ili9342c_t *d, uint32_t ms)
@@ -266,12 +300,20 @@ int ili9342c_close(ili9342c_t *d, uint32_t ms)
     if (d->fault) {
         // Last sleep/reset command and RESX state unknown. Wait out any
         // outstanding transition, then restore sleep-in/display-off defaults.
+        uint32_t waits = (d->selected ? 1u : 0u) +
+                         (d->bus ? (120u + (d->cfg.reset ? 130u : 0u) + 120u +
+                                    (d->cfg.external_cs ? 2u : 0u))
+                                 : 0u);
+        if (waits && left(t) <= waits) return leave(d, XIAOTAI_ERR_TIMEOUT);
         e = light(t, false);
         if (!e) e = deselect(t);
         if (!e && d->bus) e = delay(t, 120);
         if (!e && d->bus) e = reset(t);
-    } else if (d->awake)
+    } else if (d->awake) {
+        uint32_t waits = 20u + 120u + (d->cfg.external_cs ? 2u : 0u);
+        if (left(t) <= waits) return leave(d, XIAOTAI_ERR_TIMEOUT);
         e = stop(t);
+    }
     return finish(t, e, false, true);
 }
 

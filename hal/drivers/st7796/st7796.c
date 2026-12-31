@@ -2,6 +2,8 @@
 #include "st7796.h"
 #include "xiaotai/port/os.h"
 
+enum { CLEANUP_TIMEOUT_MS = 10U };
+
 typedef struct {
     st7796_t *d;
     uint32_t ms;
@@ -11,8 +13,10 @@ typedef struct {
 static uint32_t left(transaction_t t)
 {
     if (!t.ms || t.ms == UINT32_MAX) return t.ms;
-    uint64_t elapsed = (xiaotai_time_us() - t.start) / 1000;
-    return elapsed >= t.ms ? 0 : t.ms - elapsed;
+    int64_t delta = xiaotai_time_us() - t.start;
+    if (delta <= 0) return t.ms;
+    uint64_t elapsed = (uint64_t)delta / 1000u;
+    return elapsed >= t.ms ? 0 : t.ms - (uint32_t)elapsed;
 }
 static bool expired(transaction_t t) { return t.ms && !left(t); }
 static int delay(transaction_t t, uint32_t ms)
@@ -54,12 +58,27 @@ static int command(transaction_t t, uint8_t cmd, const uint8_t *p, uint32_t len)
 }
 static int reset(transaction_t t)
 {
+    uint32_t waits = (t.d->cfg.reset ? 130u : 0u) + 120u;
+    if (left(t) <= waits) return XIAOTAI_ERR_TIMEOUT;
     int e = 0;
     if (t.d->cfg.reset) {
+        bool pulled_low = false, released = false;
         e = pin(t, t.d->cfg.reset, false);
-        if (!e) e = delay(t, 10);
-        if (!e) e = pin(t, t.d->cfg.reset, true);
+        if (!e) {
+            pulled_low = true;
+            e = delay(t, 10);
+        }
+        if (!e) {
+            e = pin(t, t.d->cfg.reset, true);
+            if (!e) released = true;
+        }
         if (!e) e = delay(t, 120);
+        if (e && pulled_low && !released) {
+            // Never leave a borrowed active-low RESX pin stuck low on mid-reset
+            // timeout/error; attempt a bounded release and preserve the first error.
+            (void)pin((transaction_t){t.d, CLEANUP_TIMEOUT_MS, xiaotai_time_us()},
+                      t.d->cfg.reset, true);
+        }
     }
     if (!e) e = command(t, 0x01, NULL, 0);
     return e ? e : delay(t, 120);
@@ -88,6 +107,7 @@ static int configure(transaction_t t)
 }
 static int wake(transaction_t t, bool initial)
 {
+    if (left(t) <= 140u) return XIAOTAI_ERR_TIMEOUT;
     static const uint8_t rotation[] = {0, 0x60, 0xc0, 0xa0};
     const st7796_config_t *c = &t.d->cfg;
     uint8_t madctl = rotation[c->rotation / 90] ^ (c->mirror_y << 7) ^ (c->mirror_x << 6) ^ (c->bgr << 3);
@@ -103,6 +123,7 @@ static int wake(transaction_t t, bool initial)
 }
 static int stop(transaction_t t)
 {
+    if (left(t) <= 140u) return XIAOTAI_ERR_TIMEOUT;
     int e = command(t, 0x28, NULL, 0);
     if (!e) e = delay(t, 20);
     if (!e) e = command(t, 0x10, NULL, 0);
@@ -134,9 +155,12 @@ static int shutdown(transaction_t t)
     st7796_t *d = t.d;
     int e = 0;
     if (d->state == ST7796_FAULT) {
+        uint32_t waits = 120u + (d->cfg.reset ? 130u : 0u) + 120u;
+        if (left(t) <= waits) return XIAOTAI_ERR_TIMEOUT;
         e = delay(t, 120);
         if (!e) e = reset(t);
     } else if (d->state == ST7796_ACTIVE) {
+        if (left(t) <= 140u) return XIAOTAI_ERR_TIMEOUT;
         e = stop(t);
     }
     if (e) {
