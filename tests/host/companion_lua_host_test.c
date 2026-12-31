@@ -29,7 +29,6 @@
 #include "xiaotai/live_types.h"
 #include "xiaotai/lua_ui.h"
 #include "xiaotai/port/atomic.h"
-#include "xiaotai/port/clock.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/theme_lcd320.h"
 #include "xiaotai/ui.h"

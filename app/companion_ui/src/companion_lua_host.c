@@ -15,17 +15,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "lvgl.h"
 #include "xiaotai/at_command.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/lua_ui.h"
 #include "xiaotai/port/atomic.h"
-#include "xiaotai/port/clock.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
-#include "xiaotai/port/sys.h"
 #include "xiaotai/ui.h"
 #include "xiaotai/ui_switch.h"
 #include "xiaotai/ui_theme.h"
@@ -414,6 +413,7 @@ static atomic_bool s_wanted;
 static atomic_bool s_covered;
 static atomic_bool s_rescue_pending;
 static atomic_uint s_rescue_seq;
+static atomic_uint s_seed_seq;
 
 /* Fallback LVGL face labels ([ui]-only). */
 static lv_obj_t *s_fb_title;
@@ -696,17 +696,50 @@ static uint64_t lua_host_now_us(void *ctx)
     return t > 0 ? (uint64_t)t : 0U;
 }
 
+/* Days since 1970-01-01 (Howard Hinnant civil-to-days). */
+static int64_t days_from_civil(int64_t y, unsigned m, unsigned d)
+{
+    y -= (m <= 2U);
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (153U * (m + (m > 2U ? (unsigned)-3 : 9U)) + 2U) / 5U + d - 1U;
+    const unsigned doe = yoe * 365U + yoe / 4U - yoe / 100U + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+
 static bool lua_host_clock(void *ctx, int64_t *local_s)
 {
     (void)ctx;
-    if (!local_s || !xiaotai_clock_synced()) return false;
-    const int64_t ms = xiaotai_clock_unix_ms();
-    int64_t sec = ms / 1000;
-    if (ms < 0 && (ms % 1000) != 0) --sec;
-    xiaotai_clock_fields_t f = {0};
-    if (xiaotai_clock_local(ms, &f) != XIAOTAI_OK) return false;
-    *local_s = sec + (int64_t)f.utc_offset_s;
+    if (!local_s) return false;
+    const time_t now = time(NULL);
+    /* Require a synchronized calendar clock (2024-01-01T00:00:00Z or later). */
+    if (now < (time_t)INT64_C(1704067200)) return false;
+    struct tm lt;
+    memset(&lt, 0, sizeof lt);
+#if defined(_WIN32)
+    if (localtime_s(&lt, &now) != 0) return false;
+#else
+    if (!localtime_r(&now, &lt)) return false;
+#endif
+    const int64_t days = days_from_civil((int64_t)lt.tm_year + 1900,
+                                         (unsigned)(lt.tm_mon + 1),
+                                         (unsigned)lt.tm_mday);
+    const int64_t sec = (int64_t)lt.tm_hour * 3600 + (int64_t)lt.tm_min * 60 + (int64_t)lt.tm_sec;
+    *local_s = days * 86400 + sec;
     return true;
+}
+
+static uint32_t next_lua_seed(void)
+{
+    const uint64_t t = (uint64_t)xiaotai_time_us();
+    const uint32_t n = atomic_fetch_add(&s_seed_seq, 1U) + 1U;
+    uint32_t x = (uint32_t)(t ^ (t >> 32)) ^ (n * UINT32_C(0x9e3779b9));
+    x ^= x >> 16;
+    x *= UINT32_C(0x7feb352d);
+    x ^= x >> 15;
+    x *= UINT32_C(0x846ca68b);
+    x ^= x >> 16;
+    return x ? x : 1U;
 }
 
 static bool lua_host_load(void *ctx, const char *key, int32_t *value)
@@ -769,7 +802,7 @@ static lua_ui_host_t build_lua_host(companion_lua_host_t *h)
         .clock = lua_host_clock,
         .chime = NULL,
         .chime_stop = NULL,
-        .seed = xiaotai_random(),
+        .seed = next_lua_seed(),
         .touch = touch,
         .keys = keys,
         .full = full,
