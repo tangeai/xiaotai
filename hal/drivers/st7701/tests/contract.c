@@ -33,11 +33,14 @@ typedef struct {
 
 static st7701_t s_dev;
 static int s_dsi_tok, s_rst_tok, s_bl_gpio_tok, s_pwm_tok;
+static int64_t s_now_us;
 static struct {
     ev_t log[128];
     unsigned count;
     unsigned calls;
     unsigned fail_at;
+    unsigned delay_calls;
+    uint32_t delay_total_ms;
     int dsi_live, rst_live, bl_gpio_live, pwm_live;
     /* Simulated physical electrical level on backlight pin 26:
      * -1 = reset/hi-z, 0 = driven LOW, 1 = driven HIGH, 2 = active PWM. */
@@ -55,6 +58,15 @@ static struct {
     bool pwm_set_corrupt_actual;
     unsigned pwm_close_calls;
 } m;
+
+int64_t xiaotai_time_us(void) { return s_now_us; }
+
+void xiaotai_delay_ms(uint32_t ms)
+{
+    ++m.delay_calls;
+    m.delay_total_ms += ms;
+    s_now_us += 1000LL * (int64_t)ms;
+}
 
 static void check_backlight_level(int level)
 {
@@ -499,6 +511,116 @@ static void test_fault_rollback_every_step(void)
     assert(m.bl_gpio_live == 0 && m.dsi_live == 0);
 }
 
+static void test_timeout_contract(void)
+{
+    st7701_config_t cfg = waveshare_cfg();
+
+    /* 1. timeout_ms == 0 on open() (with reset pin): 0 blocking, immediate
+     *    TIMEOUT, zero leaked handles, active-low backlight never lit. */
+    xiaotai_mem_host_clear();
+    reset_mock(true);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.delay_calls == 0 && m.delay_total_ms == 0);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
+    assert(!m.bl_ever_lit && m.bl_pin_level != 0);
+    assert(xiaotai_mem_host_allocations() == 0);
+
+    /* 2. timeout_ms == 0 on open() (without reset pin -> hits SLPOUT 120 ms wait):
+     *    0 blocking, immediate TIMEOUT, zero leaked handles. */
+    reset_mock(true);
+    st7701_config_t no_rst = cfg;
+    no_rst.reset_pin = -1;
+    assert(st7701_driver.open(&s_dev, mock_query, &no_rst, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.delay_calls == 0 && m.delay_total_ms == 0);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
+    assert(!m.bl_ever_lit && m.bl_pin_level != 0);
+
+    /* 3. timeout_ms == 0 on power(false) (sleep): 0 blocking, immediate TIMEOUT,
+     *    backlight safely OFF, fault latched, subsequent close() releases handles. */
+    reset_mock(true);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_OK);
+    m.allow_light_on = true;
+    assert(st7701_frame_ready(&s_dev, 80, 100) == XIAOTAI_OK);
+    m.allow_light_on = false;
+    m.bl_ever_lit = false;
+    m.delay_calls = 0;
+    m.delay_total_ms = 0;
+    assert(st7701_power(&s_dev, false, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.delay_calls == 0 && m.delay_total_ms == 0);
+    assert(m.bl_pin_level == 1 && !m.bl_ever_lit);
+    assert(st7701_power(&s_dev, false, 1000) == XIAOTAI_ERR_INVALID_STATE);
+    assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
+
+    /* 4. timeout_ms == 0 on power(true) (wake): 0 blocking, immediate TIMEOUT,
+     *    fault latched, subsequent close() releases handles cleanly. */
+    reset_mock(true);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_OK);
+    assert(st7701_power(&s_dev, false, 1000) == XIAOTAI_OK);
+    m.delay_calls = 0;
+    m.delay_total_ms = 0;
+    assert(st7701_power(&s_dev, true, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.delay_calls == 0 && m.delay_total_ms == 0);
+    assert(st7701_power(&s_dev, true, 1000) == XIAOTAI_ERR_INVALID_STATE);
+    assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
+
+    /* 5. timeout_ms == 0 on close() while awake & lit: 0 blocking, returns
+     *    TIMEOUT while STILL parking active-low PWM and releasing all handles. */
+    reset_mock(true);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_OK);
+    m.allow_light_on = true;
+    assert(st7701_frame_ready(&s_dev, 60, 100) == XIAOTAI_OK);
+    m.allow_light_on = false;
+    m.bl_ever_lit = false;
+    m.count = 0;
+    m.delay_calls = 0;
+    m.delay_total_ms = 0;
+    assert(st7701_close(&s_dev, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.delay_calls == 0 && m.delay_total_ms == 0);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
+    assert(m.pwm_close_calls == 1 && !m.bl_ever_lit);
+    int idx_park = -1, idx_pwm_close = -1;
+    for (unsigned i = 0; i < m.count; ++i) {
+        if (m.log[i].kind == EV_PWM_SET && m.log[i].b == 1000000u) idx_park = (int)i;
+        if (m.log[i].kind == EV_PWM_CLOSE) idx_pwm_close = (int)i;
+    }
+    assert(idx_park >= 0 && idx_pwm_close > idx_park);
+    assert(st7701_close(&s_dev, 0) == XIAOTAI_OK);
+    assert(m.delay_calls == 0 && m.delay_total_ms == 0);
+
+    /* 6. XIAOTAI_WAIT_FOREVER (UINT32_MAX) continues to block full waits and
+     *    succeed across open / power(false) / power(true) / close. */
+    reset_mock(true);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, XIAOTAI_WAIT_FOREVER) == XIAOTAI_OK);
+    assert(m.delay_total_ms == 250u);
+    m.allow_light_on = true;
+    assert(st7701_frame_ready(&s_dev, 70, XIAOTAI_WAIT_FOREVER) == XIAOTAI_OK);
+    m.allow_light_on = false;
+    m.delay_total_ms = 0;
+    assert(st7701_power(&s_dev, false, XIAOTAI_WAIT_FOREVER) == XIAOTAI_OK);
+    assert(m.delay_total_ms == 120u);
+    m.allow_light_on = true;
+    m.delay_total_ms = 0;
+    assert(st7701_power(&s_dev, true, XIAOTAI_WAIT_FOREVER) == XIAOTAI_OK);
+    assert(m.delay_total_ms == 120u);
+    m.allow_light_on = false;
+    m.delay_total_ms = 0;
+    assert(st7701_close(&s_dev, XIAOTAI_WAIT_FOREVER) == XIAOTAI_OK);
+    assert(m.delay_total_ms == 120u);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
+
+    /* 7. Insufficient finite timeout (< required 120 ms wait) fails without blocking. */
+    reset_mock(true);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_OK);
+    m.delay_calls = 0;
+    m.delay_total_ms = 0;
+    assert(st7701_power(&s_dev, false, 50) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.delay_calls == 0 && m.delay_total_ms == 0);
+    assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
+}
+
 int main(void)
 {
     test_validation_and_caps();
@@ -506,6 +628,7 @@ int main(void)
     test_close_error_propagation();
     test_active_high_pwm_and_rollback();
     test_fault_rollback_every_step();
+    test_timeout_contract();
     puts("hal_st7701: ok");
     return 0;
 }

@@ -79,7 +79,7 @@ static xiaotai_err_t delay_ms(st7701_tx_t t, uint32_t ms)
         int64_t us = end - xiaotai_time_us();
         if (us <= 0) return expired(t) ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_OK;
         uint32_t rem = (uint32_t)((us + 999LL) / 1000LL);
-        if (t.ms && left_ms(t) <= rem) return XIAOTAI_ERR_TIMEOUT;
+        if (left_ms(t) <= rem) return XIAOTAI_ERR_TIMEOUT;
         xiaotai_delay_ms(rem);
     }
 }
