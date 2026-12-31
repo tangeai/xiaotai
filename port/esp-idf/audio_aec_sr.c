@@ -6,12 +6,27 @@
 #include "sdkconfig.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
+#include <stdint.h>
 #include <string.h>
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 #define XT_AEC_MODE AEC_MODE_FD_LOW_COST
 #else
 #define XT_AEC_MODE AEC_MODE_FD_HIGH_PERF
+#endif
+
+#ifndef XT_AEC_NLP_LEVEL
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+/* FD_LOW_COST with AGGR NLP heavily suppresses near-end double-talk on compact
+ * S3 enclosures; NORMAL preserves near-end intelligibility with zero RAM cost. */
+#define XT_AEC_NLP_LEVEL AEC_NLP_LEVEL_NORMAL
+#else
+#define XT_AEC_NLP_LEVEL AEC_NLP_LEVEL_AGGR
+#endif
+#endif
+
+#ifndef XT_AEC_HPF_ENABLE
+#define XT_AEC_HPF_ENABLE 1
 #endif
 
 static const char *const k_tag = "audio_aec_sr";
@@ -21,7 +36,53 @@ struct xt_aec_device {
     _Alignas(16) int16_t pcm[3][XT_AEC_SAMPLES];
     aec_handle_t *filter;
     unsigned blocks, peak_us, late;
+    /* Matched DF2T biquad states [0]=mic, [1]=ref (16 B internal SRAM). */
+    float hpf_z[2][2];
 };
+
+#if XT_AEC_HPF_ENABLE
+/* 2nd-order Butterworth high-pass filter, fc = 100 Hz @ 16 kHz (DF2T).
+ * Applied identically to mic and ref before AEC so the linear echo path
+ * G(z) remains phase-matched while attenuating DC and 50/60 Hz hum. */
+static void hpf_apply(int16_t *dst, const int16_t *src, float z[2])
+{
+    static const float b0 = 0.97261390f;
+    static const float b1 = -1.94522780f;
+    static const float b2 = 0.97261390f;
+    static const float a1 = -1.94447766f;
+    static const float a2 = 0.94597794f;
+    float z1 = z[0];
+    float z2 = z[1];
+
+    for (unsigned i = 0; i < XT_AEC_SAMPLES; ++i) {
+        const float x = (float)src[i];
+        const float y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        if (y >= 32767.0f) {
+            dst[i] = INT16_MAX;
+        } else if (y <= -32768.0f) {
+            dst[i] = INT16_MIN;
+        } else if (y >= 0.0f) {
+            dst[i] = (int16_t)(y + 0.5f);
+        } else if (y < 0.0f) {
+            dst[i] = (int16_t)(y - 0.5f);
+        } else {
+            dst[i] = 0;
+        }
+    }
+
+    if (!(z1 >= -1e30f && z1 <= 1e30f) || !(z2 >= -1e30f && z2 <= 1e30f)) {
+        z1 = 0.0f;
+        z2 = 0.0f;
+    } else {
+        if (z1 > -1e-20f && z1 < 1e-20f) z1 = 0.0f;
+        if (z2 > -1e-20f && z2 < 1e-20f) z2 = 0.0f;
+    }
+    z[0] = z1;
+    z[1] = z2;
+}
+#endif
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_SPIRAM_MODE_QUAD) && CONFIG_SPIRAM_MODE_QUAD
 #define XT_AEC_QUAD 1
@@ -50,6 +111,7 @@ static xt_aec_device_t *create_device(aec_config_t *cfg, xiaotai_mem_kind_t kind
     xt_aec_device_t *device = xiaotai_mem_aligned(kind, 16, sizeof(*device));
     if (device) {
         device->blocks = device->peak_us = device->late = 0;
+        memset(device->hpf_z, 0, sizeof(device->hpf_z));
         device->filter = aec_create_from_config(cfg);
     }
     return device;
@@ -63,7 +125,7 @@ xiaotai_err_t xt_aec_create(xt_aec_device_t **out)
         .mic_num = 1, .ref_num = 1, .out_num = 1,
         .filter_length = 4, .sample_rate = XT_AEC_RATE,
         .caps = MALLOC_CAP_8BIT | (external ? MALLOC_CAP_SPIRAM : MALLOC_CAP_INTERNAL),
-        .mode = XT_AEC_MODE, .nlp_level = AEC_NLP_LEVEL_AGGR,
+        .mode = XT_AEC_MODE, .nlp_level = XT_AEC_NLP_LEVEL,
     };
     xt_aec_device_t *device = NULL;
 #if XT_AEC_QUAD
@@ -109,15 +171,16 @@ xiaotai_err_t xt_aec_create(xt_aec_device_t **out)
     const char *nlp_name = aec_get_nlp_string(cfg.nlp_level);
 #if XT_AEC_QUAD
     ESP_LOGI(k_tag, "AEC enabled: mode=%s nlp=%s filter=%d mem=%s fallback_reason=%s "
-             "before_free=%u before_largest=%u after_free=%u after_largest=%u",
+             "before_free=%u before_largest=%u after_free=%u after_largest=%u hpf=%d",
              mode_name ? mode_name : "unknown", nlp_name ? nlp_name : "unknown", cfg.filter_length,
              (cfg.caps & MALLOC_CAP_SPIRAM) ? "external" : "internal", reason, before, largest,
-             (unsigned)heap_caps_get_free_size(INTERNAL), (unsigned)heap_caps_get_largest_free_block(INTERNAL));
+             (unsigned)heap_caps_get_free_size(INTERNAL), (unsigned)heap_caps_get_largest_free_block(INTERNAL),
+             (XT_AEC_HPF_ENABLE) ? 1 : 0);
 #else
-    ESP_LOGI(k_tag, "AEC enabled: mode=%s nlp=%s rate=%dHz chunk=%d mic=%d ref=%d out=%d filter=%d mem=%s",
+    ESP_LOGI(k_tag, "AEC enabled: mode=%s nlp=%s rate=%dHz chunk=%d mic=%d ref=%d out=%d filter=%d mem=%s hpf=%d",
              mode_name ? mode_name : "unknown", nlp_name ? nlp_name : "unknown",
              cfg.sample_rate, XT_AEC_SAMPLES, cfg.mic_num, cfg.ref_num, cfg.out_num, cfg.filter_length,
-             (cfg.caps & MALLOC_CAP_SPIRAM) ? "external" : "internal");
+             (cfg.caps & MALLOC_CAP_SPIRAM) ? "external" : "internal", (XT_AEC_HPF_ENABLE) ? 1 : 0);
 #endif
     *out = device;
     return XIAOTAI_OK;
@@ -126,10 +189,15 @@ xiaotai_err_t xt_aec_create(xt_aec_device_t **out)
 xiaotai_err_t xt_aec_run(xt_aec_device_t *device, const int16_t *mic, const int16_t *ref, int16_t *clean)
 {
     const size_t bytes = sizeof(device->pcm[0]);
+    const int64_t start = xiaotai_time_us();
+#if XT_AEC_HPF_ENABLE
+    hpf_apply(device->pcm[0], mic, device->hpf_z[0]);
+    hpf_apply(device->pcm[1], ref, device->hpf_z[1]);
+#else
     memcpy(device->pcm[0], mic, bytes);
     memcpy(device->pcm[1], ref, bytes);
+#endif
     /* The synchronous SDK function returns void. */
-    const int64_t start = xiaotai_time_us();
     aec_process(device->filter, device->pcm[0], device->pcm[1], device->pcm[2]);
     const int64_t now = xiaotai_time_us();
     const unsigned us = now > start ? (unsigned)(now - start) : 0U;
