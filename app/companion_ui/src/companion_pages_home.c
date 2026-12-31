@@ -66,29 +66,27 @@ static const char *bind_reason_text(uint8_t reason)
 void companion_project_provisioning(companion_ui_state_t *st)
 {
     const xiaotai_ui_snapshot_t *snap = &st->snap;
-    static xiaotai_view_item_t items[3];
+    static xiaotai_view_item_t items[2];
     static xiaotai_view_action_t actions[2];
-    static char ap_detail[64];
-    static char addr_detail[80];
-    memset(items, 0, sizeof items);
     memset(actions, 0, sizeof actions);
 
     xiaotai_view_t view = {0};
     view.display = st->cfg.display;
     view.layer = (uint8_t)XIAOTAI_LAYER_PAGE;
 
-    if (snap->provisioning == XIAOTAI_UI_SETUP_WAITING && snap->setup_address[0]) {
-        companion_copy(ap_detail, sizeof ap_detail,
-                       snap->setup_name[0] ? snap->setup_name : "Xiaotai-Setup");
-        companion_copy(addr_detail, sizeof addr_detail, snap->setup_address);
-        items[0] = (xiaotai_view_item_t){.label = "配网热点", .detail = ap_detail};
-        items[1] = (xiaotai_view_item_t){.label = "访问地址", .detail = addr_detail};
+    if (snap->provisioning == XIAOTAI_UI_SETUP_WAITING && snap->setup_name[0] && snap->setup_address[0]) {
+        items[0] = (xiaotai_view_item_t){
+            .label = "1. 手机连接设备热点（无需密码）\n提示“无互联网”是正常的",
+            .detail = snap->setup_name,
+        };
+        items[1] = (xiaotai_view_item_t){
+            .label = "2. 选择家庭 Wi-Fi 并输入密码\n配网页没自动弹出？用浏览器访问",
+            .detail = snap->setup_address,
+        };
         view.kind = XIAOTAI_VIEW_CODE;
         view.id = "setup.ap";
-        view.title = "设备配网";
-        view.subtitle = "手机连接热点或扫码配网";
-        view.text = addr_detail;
-        view.flags = XIAOTAI_VIEW_QR;
+        view.title = "配置网络";
+        view.subtitle = "让设备连接家庭 Wi-Fi";
         view.items = items;
         view.item_count = 2U;
         companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);

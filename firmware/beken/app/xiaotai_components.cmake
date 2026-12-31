@@ -527,7 +527,11 @@ endif()")
     PRIV_REQUIRES xiaotai_protocol xiaotai_hal xiaotai_net xiaotai_status_panel xiaotai_desk_console
                   xiaotai_at ${_cloud_ui}
 )
-${_cloud_defs_block}")
+${_cloud_defs_block}
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    include(\"@repo_root@/core/cloud/assembly/local_guide.cmake\")
+    xiaotai_target_local_guide(\${COMPONENT_LIB} \"@gen_dir@\")
+endif()")
 
     # 9. L1 UI & console front-end
     set(_panel_rel src/status_panel.c src/status_panel_font.c src/touch_ui.c

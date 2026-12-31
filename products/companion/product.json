@@ -5,6 +5,7 @@
   "home": "companion",
   "required_features": ["ai_talk", "call"],
   "optional_features": ["wechat", "room", "live_view", "video_call"],
+  "ap_guide_prompt": "ap_provisioning_guide_8k.wav",
   "call_policy": {
     "answer_mode": "manual",
     "auto_answer_delay_s": 0,

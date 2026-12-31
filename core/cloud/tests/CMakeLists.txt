@@ -124,8 +124,16 @@ xiaotai_host_test(cloud_policy SOURCES live_start_test.c ${live_sources}
 target_compile_definitions(cloud_policy PRIVATE TEST_PRODUCT_POLICY=1 TEST_CLOCK_CONFIG=1
     LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1 ${core_feature_definitions})
 target_link_options(cloud_policy PRIVATE "$<TARGET_PROPERTY:cloud_live_start,LINK_OPTIONS>"
+    LINKER:--wrap=xiaotai_live_binding_configure LINKER:--wrap=xiaotai_live_set_system_hooks
     LINKER:--wrap=xiaotai_clock_init LINKER:--wrap=xiaotai_clock_sync)
 if(TEST cloud_policy)
+    include("../assembly/local_guide.cmake")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/guide/xiaotai_product_config.h"
+        "#define XIAOTAI_AP_GUIDE_PROMPT \"ap_provisioning_guide_8k.wav\"\n")
+    xiaotai_target_local_guide(cloud_policy "${CMAKE_CURRENT_BINARY_DIR}/guide")
+    add_test(NAME cloud_ap_guide COMMAND cloud_policy ap_guide)
+    add_test(NAME cloud_ap_guide_disabled COMMAND cloud_live_start ap_guide)
+    set_tests_properties(cloud_ap_guide cloud_ap_guide_disabled PROPERTIES LABELS cloud TIMEOUT 30)
     add_test(NAME cloud_policy_clock COMMAND cloud_policy p0_4)
     add_test(NAME cloud_policy_voice COMMAND cloud_policy bind_voice)
     add_test(NAME cloud_policy_confirm COMMAND cloud_policy optin_bind)

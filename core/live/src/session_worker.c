@@ -206,6 +206,31 @@ bool live_session_prepare_reset(void)
     return drain_pending_cloud_for_reset();
 }
 
+/* Under live_lock. A failed fence rearms only guide cleanup, never the
+ * rest of teardown. Keep at most one retry in the owner queue. */
+static int64_t guide_retry_at;
+
+static void cancel_guide_for_reset(void *ctx)
+{
+    (void)ctx;
+    live_lock_acquire();
+    if (!g_live.ai.io_stopping) {
+        live_lock_release();
+        return;
+    }
+    ++g_sess.view_depth;
+    if (!xiaotai_on_owner()) {
+        /* Once stopped, the assembly owns final media cleanup. */
+        g_live.guide_request = g_sess.guide_retiring = 0;
+    }
+    live_lock_release();
+    const live_guide_stop_t stop = live_guide_cancel_owner();
+    live_lock_acquire();
+    guide_retry_at = stop == GUIDE_PENDING ? xiaotai_time_us() + 50000 : 0;
+    live_sess_leave_view_locked();
+    live_lock_release();
+}
+
 /* No caller-owned pointer is queued. Only the owner can return the lease.
  * If the framework has stopped, it already discarded the lease. */
 static void close_view_for_reset(void *ctx)
@@ -220,11 +245,8 @@ static void close_view_for_reset(void *ctx)
     const uint64_t call = g_live.ai.io_stopping && live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE
                               ? live_snap_locked()->call.generation : 0;
     ++g_sess.view_depth;
-    /* A stopped framework no longer has an owner. The assembly retires
-     * abandoned media after teardown without invoking an owner hook. */
-    if (!xiaotai_on_owner()) g_live.guide_request = 0;
     live_lock_release();
-    live_guide_cancel_owner();
+    cancel_guide_for_reset(NULL);
     live_ring_stop_owner();
     live_sess_cancel_pending_fg_owner(false);
     live_sess_cancel_pending_dial_owner(false);
@@ -247,17 +269,27 @@ static bool drain_view_for_reset(void)
     do {
         live_lock_acquire();
         const bool busy = g_sess.view_depth != 0U;
-        const bool open = g_live.guide_request || live_sess_session_open_locked();
+        const bool guide = g_live.guide_request || g_sess.guide_retiring;
+        const bool session = live_sess_session_open_locked();
+        const bool retry = !busy && guide && guide_retry_at && xiaotai_time_us() >= guide_retry_at;
+        if (retry) guide_retry_at = 0;
         live_lock_release();
-        if (!busy && !open) return true;
-        if (!busy && (xiaotai_on_owner() || !xiaotai_framework_active())) {
+        if (busy) continue;
+        if (!guide && !session) return true;
+        if (!xiaotai_framework_active() || (xiaotai_on_owner() && (!queued || session))) {
             close_view_for_reset(NULL);
-        } else if (!busy && !queued) {
+            queued = true;
+        } else if (!queued) {
             queued = live_sess_post_until(close_view_for_reset, NULL, deadline, NULL, NULL) == XIAOTAI_OK;
+        } else if (retry) {
+            if (xiaotai_on_owner()) cancel_guide_for_reset(NULL);
+            else if (live_sess_post_until(cancel_guide_for_reset, NULL, deadline, NULL, NULL))
+                queued = false;
         }
     } while (live_sess_wait_progress(deadline, 50U));
     live_lock_acquire();
-    const bool closed = !g_sess.view_depth && !g_live.guide_request && !live_sess_session_open_locked();
+    const bool closed = !g_sess.view_depth && !g_live.guide_request && !g_sess.guide_retiring &&
+                        !live_sess_session_open_locked();
     live_lock_release();
     return closed;
 }

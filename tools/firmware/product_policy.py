@@ -2,6 +2,7 @@
 """Product policy schema and normalization, independent of physical board selection."""
 from copy import deepcopy
 import re
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from .board_registry import USER_KEYS
@@ -31,6 +32,15 @@ DEFAULTS = {
 
 def _text(value):
     return isinstance(value, str) and not re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", value)
+
+
+def valid_ap_guide_prompt(name):
+    if name == "":
+        return True
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+\.wav", name):
+        return False
+    path = Path(__file__).resolve().parents[2] / "product/assets/audio/prompts" / name
+    return not path.is_symlink() and path.is_file()
 
 
 def _web_url(value, schemes):

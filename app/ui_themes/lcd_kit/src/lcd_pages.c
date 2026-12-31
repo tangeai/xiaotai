@@ -465,7 +465,7 @@ static void set_row_text(row_t *row, const char *text, lcd_box_t box, uint32_t c
 }
 
 static void apply_row(lcd_pages_t *p, row_t *row, const xiaotai_view_item_t *item, size_t index,
-                      lcd_box_t area, bool grid, bool focused)
+                      lcd_box_t area, bool grid, bool focused, int32_t step_label_h)
 {
     lcd_state_t *s = p->owner;
     lcd_control_t *c = &row->control;
@@ -503,6 +503,22 @@ static void apply_row(lcd_pages_t *p, row_t *row, const xiaotai_view_item_t *ite
         lv_obj_set_style_pad_all(c->obj, -frame, 0);
     }
 
+    if (row->detail) {
+        const lv_label_long_mode_t mode = step_label_h ? LV_LABEL_LONG_WRAP : LV_LABEL_LONG_SCROLL_CIRCULAR;
+        if (lv_label_get_long_mode(row->detail) != mode) lv_label_set_long_mode(row->detail, mode);
+        if (step_label_h) {
+            row->icon = NULL;
+            row->chevron = false;
+            lv_obj_set_style_text_align(c->label, LV_TEXT_ALIGN_LEFT, 0);
+            lv_obj_set_style_text_color(c->label, lv_color_hex(LCD_TEXT), 0);
+            lcd_place(c->label, (lcd_box_t){0, 0, area.width, step_label_h});
+            lcd_visible(row->detail, true);
+            lcd_place(row->detail, (lcd_box_t){0, step_label_h, area.width, area.height - step_label_h});
+            lv_obj_set_style_text_color(row->detail, lv_color_hex(LCD_ACCENT), 0);
+            lcd_text(row->detail, item->detail);
+            return;
+        }
+    }
     const bool chevron = list && !grid && !p->overlay && enabled;
     const int32_t pad = row->selectable ? lcd_dp(s, 12) : 0, icon_w = icon ? lv_font_get_line_height(s->m.icons) : 0;
     const int32_t chevron_w = lv_font_get_line_height(s->m.icons);
@@ -586,7 +602,19 @@ static lv_obj_t *rows(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, int32_t b
         lcd_box_t a = box(p, cell ? col * cell_w : 0, 0, cell ? cell_w - ROW_GAP : width, row_h);
         a.y = body_px + y * p->layout.height / PAGE_H;
         const bool focused = layer->focus_kind == XIAOTAI_UI_FOCUS_ITEM && layer->focus == i;
-        apply_row(p, row, item, i, a, cell, focused && (cell || keys));
+        /* With no main code, the instructions and their values each get
+         * the full width. Accumulate measured pixel heights without rounding. */
+        if (p->kind == XIAOTAI_VIEW_CODE && !text_some(v->text) && !text_some(v->image) &&
+            !item->intent && !item->icon && text_some(item->label) && text_some(item->detail)) {
+            lv_point_t title, value;
+            lv_text_get_size(&title, item->label, p->owner->m.text, 0, 0, a.width, LV_TEXT_FLAG_NONE);
+            lv_text_get_size(&value, item->detail, p->owner->m.text, 0, 0, a.width, LV_TEXT_FLAG_NONE);
+            a.height = title.y + value.y;
+            apply_row(p, row, item, i, a, false, false, title.y);
+            body_px += a.height + lcd_dp(p->owner, 12);
+            continue;
+        }
+        apply_row(p, row, item, i, a, cell, focused && (cell || keys), 0);
         if (keys && focused) target = row->control.obj;
         if (!cell || ++col == columns) { col = 0; y += stride; }
     }
@@ -769,13 +797,13 @@ static void code(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, layout_t a)
 #endif
     const bool qr = want_qr && p->qr_ready;
     lcd_visible(p->qr, qr);
-    lcd_visible(p->value, !image && !qr);
+    lcd_visible(p->value, !image && !qr && *value);
     /* A code is drawn in the digit face; a payload that could not become a
      * picture and a code still on its way are plain text. */
     const bool digits = !want_qr && strspn(value, "0123456789") == strlen(value) && *value;
     lv_obj_set_style_text_font(p->value, digits ? p->owner->m.number : p->owner->m.text, 0);
     lv_obj_set_style_text_color(p->value, lv_color_hex(digits ? LCD_TEXT : LCD_FAINT), 0);
-    const int value_h = min(max(number_h, 44), room);
+    const int value_h = *value ? min(max(number_h, 44), room) : 0;
     line(p, p->value, value, MARGIN, a.top, p->w - 2 * MARGIN, value_h);
     int y = a.top + (image || qr ? square + 2 : value_h);
     lv_obj_set_style_text_color(p->subtitle, lv_color_hex(LCD_TEXT), 0);

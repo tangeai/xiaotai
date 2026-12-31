@@ -22,10 +22,13 @@ extern "C" {
 
 typedef struct net_exchange net_exchange_t;          /* one request, owned by the platform */
 
+#define NET_PORTAL_HOST_BYTES 256U /* Including the terminating NUL. */
+
 typedef struct {
     const char *method;      /* "GET" or "POST" */
     const char *path;        /* without the query */
     const char *origin;      /* Origin header, NULL when absent */
+    const char *host;        /* Host header, NULL only when absent, "" if unreadable */
     size_t content_length;
     bool local_is_ap;        /* the connection's local address is the access point's */
 } net_request_t;

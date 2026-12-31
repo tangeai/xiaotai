@@ -19,7 +19,8 @@ static httpd_config_t applied;
 static httpd_uri_t routes[2];
 typedef enum { LOCAL_AP, LOCAL_STATION, LOCAL_MAPPED, LOCAL_V6, LOCAL_FAIL, LOCAL_SHORT } local_kind_t;
 static local_kind_t local;
-static const char *origin;
+static const char *origin, *host, *expected_host;
+static esp_err_t host_error;
 static const char *status, *content_type;
 static const char *header_names[8], *header_values[8];
 static size_t response_headers;
@@ -72,26 +73,34 @@ bool httpd_uri_match_wildcard(const char *pattern, const char *uri, size_t len)
 
 int httpd_req_to_sockfd(httpd_req_t *r) { (void)r; return PORTAL_FD; }
 
+static const char *header(const char *field)
+{
+    if (!strcmp(field, "Host")) return host;
+    assert(!strcmp(field, "Origin"));
+    return origin;
+}
+
 size_t httpd_req_get_hdr_value_len(httpd_req_t *r, const char *field)
 {
     (void)r;
-    assert(!strcmp(field, "Origin"));
-    return origin ? strlen(origin) : 0;
+    const char *input = header(field);
+    return input ? strlen(input) : 0;
 }
 
 esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *r, const char *field, char *value, size_t size)
 {
     (void)r;
-    assert(!strcmp(field, "Origin"));
-    if (!origin) return ESP_ERR_NOT_FOUND;
-    size_t len = strlen(origin);
+    const char *input = header(field);
+    if (!strcmp(field, "Host") && host_error) return host_error;
+    if (!input) return ESP_ERR_NOT_FOUND;
+    size_t len = strlen(input);
     if (len >= size) {
-        memcpy(value, origin, size - 1);
+        memcpy(value, input, size - 1);
         value[size - 1] = 0;
         /* Match IDF guards: length is authoritative even at an exact boundary. */
         return len == size ? ESP_OK : XIAOTAI_ERR_INVALID_SIZE;
     }
-    memcpy(value, origin, len + 1);
+    memcpy(value, input, len + 1);
     return ESP_OK;
 }
 
@@ -253,6 +262,8 @@ static void engine_handler(const net_request_t *req, net_exchange_t *ex, void *c
            req->local_is_ap == expect->allowed);
     assert((!req->origin && !expect->expected_origin) ||
            (req->origin && expect->expected_origin && !strcmp(req->origin, expect->expected_origin)));
+    assert((!req->host && !expected_host) ||
+           (req->host && expected_host && !strcmp(req->host, expected_host)));
     assert(net_platform_reply_chunk(ex, "early", 5) == XIAOTAI_ERR_INVALID_STATE);
     if (expect->read_body) {
         uint8_t data[8];
@@ -340,7 +351,9 @@ static void server(void)
     }
     local = LOCAL_AP;
     origin = AP_URL;
+    host = expected_host = "192.168.6.1:80";
     exchange_once(&ctx, "/api/wifi?next=portal", HTTP_POST);
+    host = expected_host = NULL;
     local = LOCAL_STATION; /* AP-local changed after acceptance. */
     ctx = (request_case_t){"/api/wifi", "POST", NULL, 403, false, false};
     origin = NULL;
@@ -361,6 +374,29 @@ static void server(void)
     fail_chunk = 2;
     exchange_once(&ctx, "/generate_204", HTTP_GET);
     fail_chunk = 0;
+    ctx = (request_case_t){"/", "GET", NULL, 303, true, false};
+    host = expected_host = "captive.apple.com";
+    exchange_once(&ctx, "/", HTTP_GET);
+    host = expected_host = "";
+    exchange_once(&ctx, "/", HTTP_GET);
+    host = "bad host";
+    exchange_once(&ctx, "/", HTTP_GET);
+    char oversized[NET_PORTAL_HOST_BYTES + 1];
+    memset(oversized, 'a', sizeof oversized - 1);
+    oversized[sizeof oversized - 1] = 0;
+    host = oversized;
+    exchange_once(&ctx, "/", HTTP_GET);
+    oversized[NET_PORTAL_HOST_BYTES - 1] = 0;
+    expected_host = oversized;
+    exchange_once(&ctx, "/", HTTP_GET);
+    expected_host = "";
+    host = "192.168.6.1";
+    host_error = ESP_ERR_NOT_FOUND; /* Length was nonzero. */
+    exchange_once(&ctx, "/", HTTP_GET);
+    host_error = ESP_FAIL;
+    exchange_once(&ctx, "/", HTTP_GET);
+    host_error = ESP_OK;
+    host = expected_host = NULL;
     ctx = (request_case_t){"/api/wifi", "POST", NULL, 400, true, false};
     body_closed = true;
     exchange_once(&ctx, "/api/wifi", HTTP_POST);

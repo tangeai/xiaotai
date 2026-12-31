@@ -134,6 +134,8 @@ typedef struct {
      * owner reset. Only the outermost owner frame may perform that reset. */
     unsigned wire_depth;
     bool deferred_reset;
+    /* An admission overtaken by reset is only eligible for cancellation. */
+    uint64_t guide_retiring;
     /* Only the serialized owner starts a view. A nested teardown transfers
      * cleanup back to that owner because media_stop rejects STARTING. */
     uint64_t view_starting;
@@ -299,7 +301,7 @@ typedef enum { GUIDE_NONE, GUIDE_RETIRED, GUIDE_PENDING } live_guide_stop_t;
 static inline live_guide_stop_t live_guide_cancel_owner(void)
 {
     live_lock_acquire();
-    const uint64_t id = g_live.guide_request;
+    const uint64_t id = g_sess.guide_retiring ? g_sess.guide_retiring : g_live.guide_request;
     const xiaotai_live_system_hooks_t hooks = g_live_variant.system_hooks;
     xiaotai_media_status_t (*fence)(uint64_t) = g_live_variant.media_ops.prompt_cancel;
     live_lock_release();
@@ -309,6 +311,7 @@ static inline live_guide_stop_t live_guide_cancel_owner(void)
     if (fence && fence(id) != XIAOTAI_MEDIA_OK) return GUIDE_PENDING;
     live_lock_acquire();
     if (g_live.guide_request == id) g_live.guide_request = 0;
+    if (g_sess.guide_retiring == id) g_sess.guide_retiring = 0;
     live_lock_release();
     return GUIDE_RETIRED;
 }

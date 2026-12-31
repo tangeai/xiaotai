@@ -29,7 +29,9 @@
  * request to the same monotonically increasing media IDs as call tones. */
 static uint64_t s_voice_request, s_voice_prompt;
 
-#if defined(XIAOTAI_LOCAL_WECHAT_GUIDE) && XIAOTAI_LOCAL_WECHAT_GUIDE
+#if (defined(XIAOTAI_LOCAL_WECHAT_GUIDE) && XIAOTAI_LOCAL_WECHAT_GUIDE) || \
+    (defined(XIAOTAI_LOCAL_AP_GUIDE) && XIAOTAI_LOCAL_AP_GUIDE)
+#define LOCAL_GUIDE 1
 #include "local_guide.h"
 #endif
 
@@ -405,9 +407,9 @@ static xiaotai_err_t live_start_cleanup_session(void)
         if (xiaotai_live_binding_wait_workers_idle(LIVE_START_BIND_BUDGET_MS) != XIAOTAI_OK ||
             xiaotai_live_wait_workers_idle(LIVE_START_HTTP_TIMEOUT_MS + LIVE_START_CLEANUP_MARGIN_MS) != XIAOTAI_OK)
             return XIAOTAI_ERR_BUSY;
-#if defined(XIAOTAI_LOCAL_WECHAT_GUIDE) && XIAOTAI_LOCAL_WECHAT_GUIDE
+#ifdef LOCAL_GUIDE
         /* A stopped framework has discarded queued cancellations. */
-        if (!xiaotai_framework_active() || xiaotai_on_owner()) guide_preempt();
+        if ((!xiaotai_framework_active() || xiaotai_on_owner()) && guide_preempt()) return XIAOTAI_ERR_BUSY;
 #endif
         xiaotai_live_set_system_hooks(NULL);
         xiaotai_live_set_bind_hooks(NULL);
@@ -527,9 +529,9 @@ static xiaotai_err_t live_module_init(void)
         .on_setting_changed = live_setting_changed,
         .ctx = NULL,
     };
-#if defined(XIAOTAI_LOCAL_WECHAT_GUIDE) && XIAOTAI_LOCAL_WECHAT_GUIDE
-    if (s_has_available_needs && (s_available_needs & XIAOTAI_NEED_AUDIO_OUT) &&
-        !(s_available_needs & XIAOTAI_NEED_DISPLAY)) {
+#ifdef LOCAL_GUIDE
+    if (s_has_available_needs && (s_available_needs & XIAOTAI_NEED_AUDIO_OUT)) {
+        guide.headless = !(s_available_needs & XIAOTAI_NEED_DISPLAY);
         system_hooks.on_local_guide = guide_request;
         media_ops.prompt_start = guide_ring;
         media_ops.prompt_cancel = guide_cancel_media;
@@ -748,8 +750,9 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
     env.headless = live_headless();
     env.on_replay_code = live_voice_replay;
     env.bind_fetch_tts = xiaotai_cloud_service_bind_fetch_tts;
-#if defined(XIAOTAI_LOCAL_WECHAT_GUIDE) && XIAOTAI_LOCAL_WECHAT_GUIDE
-    env.voice_load = guide_binding_load;
+#ifdef LOCAL_GUIDE
+    env.voice_load = s_has_available_needs && (s_available_needs & XIAOTAI_NEED_AUDIO_OUT) ?
+                     guide_binding_load : bind_voice_load;
 #else
     env.voice_load = bind_voice_load;
 #endif
@@ -902,13 +905,11 @@ xiaotai_err_t xiaotai_cloud_live_reset(void)
 #if defined(XIAOTAI_LIVE_SURFACE_IO) && XIAOTAI_LIVE_SURFACE_IO
     if (cloud_surface_held()) return XIAOTAI_ERR_INVALID_STATE;
 #endif
-    xiaotai_err_t cleanup = live_start_cleanup_session();
-#if defined(XIAOTAI_LOCAL_WECHAT_GUIDE) && XIAOTAI_LOCAL_WECHAT_GUIDE
-    /* The active reset may have reached CLEAN before the framework
-     * discarded both the deferred retirement and its fallback timer. */
+#ifdef LOCAL_GUIDE
     if (!xiaotai_framework_active()) guide.retiring = 0;
     if (!xiaotai_framework_active() || xiaotai_on_owner()) (void)guide_preempt();
 #endif
+    xiaotai_err_t cleanup = live_start_cleanup_session();
     atomic_store(&cloud_boot_health, 0U);
     /* Finalize settings after the last session writer has stopped. */
     if (!xiaotai_framework_active() && drain_preferences()) cleanup = XIAOTAI_ERR_BUSY;
