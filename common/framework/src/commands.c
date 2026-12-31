@@ -4,6 +4,7 @@
  * caller that times out leaves the job to finish; the next caller waits for it.
  * The registries and the job live in one BULK block, allocated with the first
  * registration (the framework's own diagnostic section) and kept. */
+#include "xiaotai/port/atomic.h"
 #include <string.h>
 #include "internal.h"
 
@@ -30,13 +31,13 @@ typedef struct {
 
 typedef struct {
     command_t commands[XIAOTAI_FRAMEWORK_MAX_COMMANDS];
-    size_t command_count;
     diagnostic_t diagnostics[XIAOTAI_FRAMEWORK_MAX_DIAGNOSTICS];
     size_t diagnostic_count;
     job_t job;
 } registry_t;
 
-static registry_t *s_registry;
+static _Atomic(registry_t *) s_registry;
+static _Atomic size_t s_command_count;
 static xiaotai_signal_t s_job_done;
 static xiaotai_mutex_t s_job_lock;   /* one caller at a time */
 static bool s_job_running;          /* caller lock: true until one caller consumes completion */
@@ -50,8 +51,10 @@ void fw_commands_reset(void)
         xiaotai_mutex_deinit(&s_job_lock);
     }
     s_job_ready = false;
-    xiaotai_mem_free(s_registry);
-    s_registry = NULL;
+    atomic_store_explicit(&s_command_count, 0U, memory_order_release);
+    registry_t *registry = atomic_load_explicit(&s_registry, memory_order_relaxed);
+    atomic_store_explicit(&s_registry, NULL, memory_order_release);
+    xiaotai_mem_free(registry);
     s_job_running = false;
     if (++s_registration_generation == 0) ++s_registration_generation;
 }
@@ -59,12 +62,24 @@ void fw_commands_reset(void)
 static xiaotai_err_t prepare(void)
 {
     if (s_job_ready) return XIAOTAI_OK;
-    if (!s_registry) s_registry = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof(*s_registry));
-    if (!s_registry) return XIAOTAI_ERR_NO_MEM;
-    if (xiaotai_signal_init(&s_job_done) != XIAOTAI_OK) return XIAOTAI_FAIL;
+    registry_t *registry = atomic_load_explicit(&s_registry, memory_order_relaxed);
+    const bool allocated = !registry;
+    if (!registry) {
+        registry = xiaotai_mem_calloc(XIAOTAI_MEM_BULK, 1, sizeof(*registry));
+        if (!registry) return XIAOTAI_ERR_NO_MEM;
+    }
+    if (xiaotai_signal_init(&s_job_done) != XIAOTAI_OK) {
+        if (allocated) xiaotai_mem_free(registry);
+        return XIAOTAI_FAIL;
+    }
     if (xiaotai_mutex_init(&s_job_lock) != XIAOTAI_OK) {
         xiaotai_signal_deinit(&s_job_done);
+        if (allocated) xiaotai_mem_free(registry);
         return XIAOTAI_FAIL;
+    }
+    if (allocated) {
+        atomic_store_explicit(&s_command_count, 0U, memory_order_relaxed);
+        atomic_store_explicit(&s_registry, registry, memory_order_release);
     }
     s_job_ready = true;
     return XIAOTAI_OK;
@@ -77,12 +92,15 @@ xiaotai_err_t xiaotai_command_register(const char *name, const char *help, xiaot
     xiaotai_err_t err = xiaotai_command_scope_capture(&scope);
     if (err == XIAOTAI_OK) err = prepare();
     if (err != XIAOTAI_OK) return err;
-    for (size_t i = 0; i < s_registry->command_count; ++i) {
-        if (strcmp(s_registry->commands[i].name, name) == 0) return XIAOTAI_ERR_INVALID_STATE;
+    registry_t *registry = atomic_load_explicit(&s_registry, memory_order_relaxed);
+    const size_t count = atomic_load_explicit(&s_command_count, memory_order_relaxed);
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(registry->commands[i].name, name) == 0) return XIAOTAI_ERR_INVALID_STATE;
     }
-    if (s_registry->command_count >= XIAOTAI_FRAMEWORK_MAX_COMMANDS) return XIAOTAI_ERR_NO_MEM;
-    s_registry->commands[s_registry->command_count++] =
+    if (count >= XIAOTAI_FRAMEWORK_MAX_COMMANDS) return XIAOTAI_ERR_NO_MEM;
+    registry->commands[count] =
         (command_t){.name = name, .help = help ? help : "", .handler = handler, .scope = scope};
+    atomic_store_explicit(&s_command_count, count + 1U, memory_order_release);
     return XIAOTAI_OK;
 }
 
@@ -105,13 +123,19 @@ xiaotai_err_t xiaotai_command_invoke(xiaotai_command_scope_t scope, xiaotai_comm
     return result;
 }
 
-size_t xiaotai_command_count(void) { return s_registry ? s_registry->command_count : 0; }
+size_t xiaotai_command_count(void)
+{
+    return atomic_load_explicit(&s_command_count, memory_order_acquire);
+}
 
 void xiaotai_command_at(size_t index, const char **name, const char **help)
 {
-    if (!s_registry || index >= s_registry->command_count) return;
-    if (name) *name = s_registry->commands[index].name;
-    if (help) *help = s_registry->commands[index].help;
+    const size_t count = atomic_load_explicit(&s_command_count, memory_order_acquire);
+    if (index >= count) return;
+    const registry_t *registry = atomic_load_explicit(&s_registry, memory_order_acquire);
+    if (!registry) return;
+    if (name) *name = registry->commands[index].name;
+    if (help) *help = registry->commands[index].help;
 }
 
 static void run_job(void *ctx)
@@ -145,9 +169,11 @@ xiaotai_err_t xiaotai_command_run(const char *line, const xiaotai_reply_t *reply
 {
     if (!line || !reply || !reply->write) return XIAOTAI_ERR_INVALID_ARG;
     if (!fw_started() || !s_job_ready || xiaotai_on_owner()) return XIAOTAI_ERR_INVALID_STATE;
+    registry_t *registry = atomic_load_explicit(&s_registry, memory_order_acquire);
+    if (!registry) return XIAOTAI_ERR_INVALID_STATE;
     if (strlen(line) >= XIAOTAI_COMMAND_LINE_MAX) return XIAOTAI_ERR_INVALID_SIZE;
     if (!xiaotai_mutex_lock(&s_job_lock, timeout_ms)) return XIAOTAI_ERR_TIMEOUT;
-    job_t *job = &s_registry->job;
+    job_t *job = &registry->job;
     xiaotai_err_t result = XIAOTAI_OK;
     /* A timed-out caller leaves the slot occupied until completion is
      * consumed. Otherwise a delayed old signal may certify a new request. */
@@ -160,8 +186,9 @@ xiaotai_err_t xiaotai_command_run(const char *line, const xiaotai_reply_t *reply
         strcpy(job->line, line);
         job->argc = split(job->line, job->argv);
         if (job->argc <= 0) result = XIAOTAI_ERR_INVALID_ARG;
-        for (size_t i = 0; result == XIAOTAI_OK && i < s_registry->command_count && !job->command; ++i) {
-            if (strcmp(s_registry->commands[i].name, job->argv[0]) == 0) job->command = &s_registry->commands[i];
+        const size_t count = atomic_load_explicit(&s_command_count, memory_order_acquire);
+        for (size_t i = 0; result == XIAOTAI_OK && i < count && !job->command; ++i) {
+            if (strcmp(registry->commands[i].name, job->argv[0]) == 0) job->command = &registry->commands[i];
         }
         if (result == XIAOTAI_OK && !job->command) result = XIAOTAI_ERR_NOT_FOUND;
     }
@@ -187,8 +214,9 @@ xiaotai_err_t fw_diag_add(const char *name, xiaotai_diag_fn_t report)
     if (!name || !report) return XIAOTAI_ERR_INVALID_ARG;
     const xiaotai_err_t err = prepare();
     if (err != XIAOTAI_OK) return err;
-    if (s_registry->diagnostic_count >= XIAOTAI_FRAMEWORK_MAX_DIAGNOSTICS) return XIAOTAI_ERR_NO_MEM;
-    s_registry->diagnostics[s_registry->diagnostic_count++] = (diagnostic_t){.name = name, .report = report};
+    registry_t *registry = atomic_load_explicit(&s_registry, memory_order_relaxed);
+    if (registry->diagnostic_count >= XIAOTAI_FRAMEWORK_MAX_DIAGNOSTICS) return XIAOTAI_ERR_NO_MEM;
+    registry->diagnostics[registry->diagnostic_count++] = (diagnostic_t){.name = name, .report = report};
     return XIAOTAI_OK;
 }
 
@@ -201,17 +229,19 @@ xiaotai_err_t xiaotai_diag_register(const char *name, xiaotai_diag_fn_t report)
 
 void xiaotai_diag_report(const char *name, const xiaotai_reply_t *out)
 {
-    if (!out || !out->write || !s_registry) return;
-    for (size_t i = 0; i < s_registry->diagnostic_count; ++i) {
-        if (!name || strcmp(s_registry->diagnostics[i].name, name) == 0) s_registry->diagnostics[i].report(out);
+    const registry_t *registry = atomic_load_explicit(&s_registry, memory_order_acquire);
+    if (!out || !out->write || !registry) return;
+    for (size_t i = 0; i < registry->diagnostic_count; ++i) {
+        if (!name || strcmp(registry->diagnostics[i].name, name) == 0) registry->diagnostics[i].report(out);
     }
 }
 
 void xiaotai_diag_visit_sections(const char *name, xiaotai_diag_visit_fn_t visit, void *ctx)
 {
-    if (!visit || !s_registry) return;
-    for (size_t i = 0; i < s_registry->diagnostic_count; ++i) {
-        const diagnostic_t *section = &s_registry->diagnostics[i];
+    const registry_t *registry = atomic_load_explicit(&s_registry, memory_order_acquire);
+    if (!visit || !registry) return;
+    for (size_t i = 0; i < registry->diagnostic_count; ++i) {
+        const diagnostic_t *section = &registry->diagnostics[i];
         if (!name || strcmp(name, section->name) == 0) visit(section->name, section->report, ctx);
     }
 }

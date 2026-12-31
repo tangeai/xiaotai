@@ -363,12 +363,13 @@ xiaotai_err_t xiaotai_setting_set_int(const char *name, int32_t value)
         if (!accepted) return XIAOTAI_OK;
         break;
     }
+    const uint32_t revision = xiaotai_generation_next();
     xiaotai_mutex_lock(&s_lock, XIAOTAI_WAIT_FOREVER);
     entry->value.integer = value;
-    entry->revision = xiaotai_generation_next();
+    entry->revision = revision;
     xiaotai_mutex_unlock(&s_lock);
     err = write_int(entry, value);
-    if (err != XIAOTAI_OK) not_saved(name, err, entry->revision);
+    if (err != XIAOTAI_OK) not_saved(entry->setting.name, err, revision);
     changed(entry);
     return XIAOTAI_OK;
 }
@@ -411,12 +412,13 @@ static xiaotai_err_t write_text(const entry_t *entry, const char *value)
 
 static void change_text(entry_t *entry, const char *value, size_t length)
 {
+    const uint32_t revision = xiaotai_generation_next();
     xiaotai_mutex_lock(&s_lock, XIAOTAI_WAIT_FOREVER);
     memcpy(entry->value.text, value, length + 1);
-    entry->revision = xiaotai_generation_next();
+    entry->revision = revision;
     xiaotai_mutex_unlock(&s_lock);
     const xiaotai_err_t err = write_text(entry, value);
-    if (err != XIAOTAI_OK) not_saved(entry->setting.name, err, entry->revision);
+    if (err != XIAOTAI_OK) not_saved(entry->setting.name, err, revision);
     changed(entry);
 }
 

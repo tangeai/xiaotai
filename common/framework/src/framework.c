@@ -151,7 +151,8 @@ typedef struct {
     size_t return_to, brought;
     restart_phase_t restart_phase;
     bool restart_direct;         /* no quiesce or settings flush */
-    int64_t restart_due_us;      /* the restart's own timer, outside the table; 0: none */
+    bool restart_armed;          /* whether restart_due_us is pending */
+    int64_t restart_due_us;      /* the restart's own timer, outside the table */
     int64_t restart_guard_deadline_us;
     char restart_reason[XIAOTAI_ARG_TEXT_MAX];
     uint32_t guard_refusals, restart_forced, restart_inline;
@@ -347,8 +348,8 @@ static void timers_run(void)
 {
     const int64_t now = xiaotai_time_us();
     lease_expire(now);
-    if (s_fw->restart_due_us && s_fw->restart_due_us <= now) {
-        s_fw->restart_due_us = 0;
+    if (s_fw->restart_armed && s_fw->restart_due_us <= now) {
+        s_fw->restart_armed = false;
         restart_step();
     }
     for (size_t pass = 0; pass < XIAOTAI_FRAMEWORK_MAX_TIMERS; ++pass) {
@@ -369,15 +370,21 @@ static void timers_run(void)
 /* How long the owner may sleep before the next timer is due. */
 static uint32_t timers_wait_ms(void)
 {
-    int64_t earliest = s_fw->restart_due_us ? s_fw->restart_due_us : -1;
+    bool have_earliest = s_fw->restart_armed;
+    int64_t earliest = s_fw->restart_due_us;
     for (size_t i = 0; i < XIAOTAI_FRAMEWORK_MAX_TIMERS; ++i) {
-        if (s_fw->timers[i].id && (earliest < 0 || s_fw->timers[i].due_us < earliest))
+        if (s_fw->timers[i].id && (!have_earliest || s_fw->timers[i].due_us < earliest)) {
             earliest = s_fw->timers[i].due_us;
+            have_earliest = true;
+        }
     }
     for (unsigned b = 0; b < LEASE_BITS; ++b) {
-        if (s_leases.due[b] && (earliest < 0 || s_leases.due[b] < earliest)) earliest = s_leases.due[b];
+        if (s_leases.due[b] && (!have_earliest || s_leases.due[b] < earliest)) {
+            earliest = s_leases.due[b];
+            have_earliest = true;
+        }
     }
-    if (earliest < 0) return XIAOTAI_WAIT_FOREVER;
+    if (!have_earliest) return XIAOTAI_WAIT_FOREVER;
     const int64_t remaining_us = earliest - xiaotai_time_us();
     if (remaining_us <= 0) return 0;
     if (remaining_us >= (int64_t)XIAOTAI_TIMER_DELAY_MAX_MS * 1000) return XIAOTAI_TIMER_DELAY_MAX_MS;
@@ -618,6 +625,7 @@ static void bring_forward(size_t index)
 static void restart_arm(uint32_t delay_ms)
 {
     s_fw->restart_due_us = xiaotai_time_us() + (int64_t)delay_ms * 1000;
+    s_fw->restart_armed = true;
 }
 
 static void quiesce_take(const char *reason);
