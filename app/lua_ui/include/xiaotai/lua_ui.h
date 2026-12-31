@@ -123,15 +123,31 @@ typedef struct {
      * KEYS_TOLD, no keys are delivered. */
     uint32_t keys;
     lua_ui_full_t full; /* UNTOLD counts as YES, as before */
-    /* Optional display-commit deferral hook for the LVGL host (for example,
-     * forwarding to xiaotai_ui_host_defer_refresh()). While defer is true,
-     * the host suspends automatic commits for the display/container owning
-     * holder (a runtime-owned lv_obj_t below the mount root) so half-built
-     * or mid-transition pages are not flushed. Passing defer == false
-     * releases the hold so the next tick presents the completed frame. The
-     * runtime must pair every hold with defer == false when page building
-     * finishes, on pause, on fault/fallback, or before unmount/close. NULL
-     * keeps the existing default refresh path. */
+    /* [ui] Optional best-effort display-commit deferral hook for the LVGL host
+     * (for example, forwarding to xiaotai_ui_host_defer_refresh()). Called
+     * only on the LVGL/UI task; must return at once without blocking, doing
+     * I/O, deleting holder, or re-entering lua_ui_* / ui_switch_*.
+     *
+     * Semantics (single-holder, boolean, not reference-counted):
+     * - While defer is true, the host suspends automatic commits for the
+     *   display/container owning holder so half-built or mid-transition pages
+     *   are not flushed, while keeping input and LVGL timers running so
+     *   multi-turn script work can finish.
+     * - Passing defer == false releases the hold so the next tick presents
+     *   the completed frame.
+     * - Idempotent: repeating defer == true for the same holder, or calling
+     *   defer == false when not held or already released externally, must be
+     *   a harmless no-op.
+     * - holder is always a non-NULL live runtime-owned lv_obj_t below the
+     *   mount root, and release passes the same holder as hold. If the caller
+     *   destroys root first (deleting holder via LV_EVENT_DELETE) or display
+     *   sleep/wake cancels the hold early, the host must release it
+     *   automatically.
+     * - The runtime releases the hold (defer == false) when page building
+     *   finishes, on pause, on fault/fallback, or before unmount/close.
+     * - Best-effort: returns void; if the host cannot defer (unsupported,
+     *   busy, or OOM) or if defer_refresh is NULL, it falls back to the
+     *   existing default refresh path without faulting the script. */
     void (*defer_refresh)(void *ctx, lv_obj_t *holder, bool defer);
 } lua_ui_host_t;
 

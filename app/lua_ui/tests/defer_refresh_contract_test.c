@@ -6,15 +6,20 @@
 #include <assert.h>
 #include <stddef.h>
 
-typedef void (*defer_refresh_fn_t)(void *, lv_obj_t *, bool);
-
 #ifdef __cplusplus
 #include <type_traits>
 #define CHECK(expr) static_assert((expr), #expr)
+extern "C" {
+#else
+#define CHECK(expr) _Static_assert((expr), #expr)
+#endif
+
+typedef void (*defer_refresh_fn_t)(void *, lv_obj_t *, bool);
+
+#ifdef __cplusplus
 static_assert(std::is_same<decltype(lua_ui_host_t::defer_refresh), defer_refresh_fn_t>::value,
               "lua_ui_host_t::defer_refresh signature");
 #else
-#define CHECK(expr) _Static_assert((expr), #expr)
 CHECK(_Generic(((lua_ui_host_t *)0)->defer_refresh, defer_refresh_fn_t: 1, default: 0));
 #endif
 
@@ -85,6 +90,10 @@ static const lv_font_t *dummy_font(void *ctx, lua_ui_font_t kind, int px)
     (void)px;
     return NULL;
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 int main(void)
 {
