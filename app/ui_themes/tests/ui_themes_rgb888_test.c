@@ -934,6 +934,23 @@ static void verify_resolution(uint16_t width, uint16_t height,
             if (!strcmp(controls[i].intent, "call.reject")) ov_reject_x = controls[i].x;
         }
         assert(ov_reject_x >= 0 && ov_accept_x >= 0 && ov_reject_x < ov_accept_x);
+
+        if (width == 320 && height == 240) {
+            /* Standalone waiting call / H5 live-view page on a slow panel must
+             * also suppress the 60 ms pulse ring instead of continuously marking
+             * the screen dirty. */
+            const xiaotai_view_t live_view = {
+                .kind = XIAOTAI_VIEW_CALL, .layer = XIAOTAI_LAYER_PAGE, .id = "call.live_view",
+                .title = "实时查看", .subtitle = "正在建立实时画面…", .status = "实时监控中",
+                .actions = dialing_one, .action_count = 1,
+            };
+            show_and_settle(&surf, &live_view, true);
+            const unsigned live_start = atomic_load(&surf.ringing_frames);
+            xiaotai_delay_ms(560);
+            const unsigned live_frames = atomic_load(&surf.ringing_frames) - live_start;
+            printf("live_view slow panel: dirty frames in 560 ms = %u\n", live_frames);
+            assert(live_frames <= 2);
+        }
     }
     if (width == 300) {
         const xiaotai_view_field_t pin = {.kind = XIAOTAI_FIELD_DIGITS, .label = "Code", .max = 4, .intent = "pin"};

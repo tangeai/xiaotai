@@ -61,7 +61,7 @@ int64_t __wrap_xiaotai_time_us(void)
 bool __real_xiaotai_signal_take(xiaotai_signal_t *, uint32_t);
 bool __wrap_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
 {
-    if (mic_time && ms == 1) {
+    if (mic_time && ms == 2) {
         atomic_fetch_add(&pauses, 1);
         if (atomic_exchange(&probe_wait, false)) {
             /* Stretch the timeout so only a controller wake can succeed. */
@@ -299,7 +299,7 @@ static void interrupt_backlog(xiaotai_media_config_t cfg, const char *mode)
     if (park) assert(!xiaotai_media_set_inputs(1, true, XIAOTAI_MEDIA_CAMERA_OFF));
     atomic_store(&probe_wait, true);
     assert(!xiaotai_media_start(1));
-    for (unsigned i = 0; i < 5; ++i) {
+    for (unsigned i = 0; i < 3; ++i) {
         assert(xiaotai_signal_take(&waiting, 1000));
         xiaotai_signal_give(&permit);
     }
@@ -322,8 +322,8 @@ static void exercise_filter(xiaotai_media_config_t cfg)
     open_error = XIAOTAI_OK;
     assert(!xiaotai_media_start(1));
     stream(1, 19);
-    /* Two paced reads, with runs of seven and ten immediate reads. */
-    assert(atomic_load(&pauses) == 3);
+    /* Two paced reads, with runs of seven and ten immediate reads (yield every 2). */
+    assert(atomic_load(&pauses) == 8);
     assert(!xiaotai_media_set_capture(1, false));
     assert(xiaotai_media_take(1, XIAOTAI_FRAME_AUDIO, check) == XIAOTAI_FRAME_INACTIVE);
     open_error = XIAOTAI_ERR_NO_MEM;

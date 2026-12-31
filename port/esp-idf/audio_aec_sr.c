@@ -26,10 +26,13 @@ struct xt_aec_device {
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_SPIRAM_MODE_QUAD) && CONFIG_SPIRAM_MODE_QUAD
 #define XT_AEC_QUAD 1
 /* FD low cost, length 4: 62 KiB aligned work arrays, 12 KiB NLP,
- * 12 KiB internal scratch, FFT tables, PCM, handles and alignment.
- * ESP-SR uses several allocations and can touch them before returning. */
+ * 12 KiB internal scratch, FFT tables, PCM, handles and alignment (~95.2 KiB
+ * measured on CoreS3-Lite). Keep the precheck slightly below peak so a real
+ * ~155-159 KiB before_free (e.g. after GC0308 camera open) still tries
+ * internal SRAM; the post-allocation INTERNAL_RESERVE / DMA_INTERNAL guard
+ * below remains the hard rollback fence. */
 enum {
-    AEC_BUDGET = 100 * 1024,
+    AEC_BUDGET = 92 * 1024,
     /* Duplex DMA opens after AEC: 6 x 240 x (4 + 2) x 2 bytes plus
      * descriptors, queues and channel state. Keep 32 KiB beyond that. */
     PCM_RESERVE = 24 * 1024,

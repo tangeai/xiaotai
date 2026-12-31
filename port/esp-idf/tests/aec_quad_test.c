@@ -51,7 +51,7 @@ aec_handle_t *aec_create_from_config(aec_config_t *cfg)
 {
     assert(cfg->filter_length == 4 && cfg->mode == AEC_MODE_FD_LOW_COST);
     if (cfg->caps & MALLOC_CAP_INTERNAL) {
-        assert(available >= 156 * 1024 && largest >= 16384);
+        assert(available >= 148 * 1024 && largest >= 16384);
         if (filter_fail) return NULL;
         available = low_after ? 57343 : 57344;
     }
@@ -84,11 +84,16 @@ static void check(size_t bytes, size_t block, const char *reason)
 
 int main(void)
 {
-    const size_t budget = 156 * 1024;
+    const size_t budget = 148 * 1024;
     check(93783, 53248, "fallback_reason=low_before");
     check(budget - 1, 53248, "fallback_reason=low_before");
     check(budget, 16383, "fallback_reason=fragmented");
     check(budget, 53248, "fallback_reason=ok");
+    /* Real CoreS3-Lite H5 live-view measurements (CS3-RC4-P0-02): before_free
+     * of 156,311 B and 159,683 B both fit 97.5 KiB internal AEC with >56 KiB
+     * reserve left, and must not be prematurely rejected by low_before. */
+    check(156311, 53248, "fallback_reason=ok");
+    check(159683, 53248, "fallback_reason=ok");
     pcm_fail = true;
     check(budget, 53248, "fallback_reason=pcm_fail");
     pcm_fail = false;
@@ -97,6 +102,7 @@ int main(void)
     filter_fail = false;
     low_after = true;
     check(budget, 53248, "fallback_reason=low_after");
+    check(156311, 53248, "fallback_reason=low_after");
     low_after = false;
     dma_fail = true;
     check(budget, 53248, "fallback_reason=low_after");
