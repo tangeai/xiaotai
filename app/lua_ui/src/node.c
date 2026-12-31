@@ -697,8 +697,14 @@ int lu_refresh(lua_State *L, int status, lua_KContext at)
             lua_rawgeti(L, LUA_REGISTRYINDEX, r->ref); if (!bind_changed(ui, lua_touserdata(L, -1))) { lua_settop(L, 0); continue; }
             ui->owner = r->owner; bind_eval(L, 1);
             if (!r->dead && r->node->obj) {
+                const bool is_nil = lua_isnil(L, 2);
+                if (is_nil) lua_pushlightuserdata(L, r); else lua_pushvalue(L, 2);
                 lua_rawgeti(L, LUA_REGISTRYINDEX, r->last_ref);
-                if (!lua_rawequal(L, -1, -2)) { lua_pushvalue(L, -2); lua_rawseti(L, LUA_REGISTRYINDEX, r->last_ref); if (!lua_isnil(L, -2)) apply(L, r->node, r->prop, 2, r->selector); }
+                if (!lua_rawequal(L, -1, -2)) {
+                    lua_pop(L, 1);
+                    lua_rawseti(L, LUA_REGISTRYINDEX, r->last_ref);
+                    if (!is_nil) apply(L, r->node, r->prop, 2, r->selector);
+                }
             }
             lua_settop(L, 0); if (lua_isyieldable(L) && lu_turn_over(ui)) { ui->torn = true; return lua_yieldk(L, 0, (lua_KContext)r, lu_refresh); }
         }
@@ -714,7 +720,7 @@ static void add_binding(lua_State *L, lu_node_t *n, int p, int v, lv_style_selec
     for (lu_res_t *o = n->ui->res; o; o = o->next) if (!o->dead && o->type == RES_BIND && o->node == n && o->prop == p && o->selector == s) res_kill(o);
     lu_res_t *r = res_new(L, RES_BIND, n->page); r->node = n; r->prop = (uint8_t)p; r->selector = s; lua_pushvalue(L, v); r->ref = luaL_ref(L, LUA_REGISTRYINDEX);
     lu_node_t *owner = lu_owner(n->ui, n->page); bind_eval(L, v); lu_owner_back(n->ui, owner); if (!n->obj) luaL_error(L, "绑定的函数把自己这个节点删掉了");
-    lua_pushvalue(L, -1); if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_pushboolean(L, 0); } /* luaL_ref(nil) has no slot */
+    lua_pushvalue(L, -1); if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_pushlightuserdata(L, r); } /* luaL_ref(nil) has no slot */
     r->last_ref = luaL_ref(L, LUA_REGISTRYINDEX); if (!lua_isnil(L, -1)) apply(L, n, p, lua_gettop(L), s); lua_pop(L, 1);
 }
 

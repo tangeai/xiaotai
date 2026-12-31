@@ -233,7 +233,12 @@ void lu_focus_key(lua_ui_t *ui, int k, int e)
     if (k != activate_key(ui)) return;
     lu_node_t *n = ui->focus;
     if (e == LUA_UI_KEY_PRESS) {
-        lu_focus_release_held(ui);
+        if (ui->focus_held) {
+            lu_focus_release_key(ui, ui->focus_hold_key);
+            if (ui->fault || ui->closing || ui->parting || !ui->holder || ui->busy) return;
+            n = ui->focus;
+            if (!n || !n->obj) return;
+        }
         if (n->obj) lv_obj_add_state(n->obj, LV_STATE_PRESSED);
         ui->focus_held = n;
         ui->focus_hold_key = (uint8_t)k;

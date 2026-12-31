@@ -174,6 +174,8 @@ xiaotai_err_t companion_lua_host_cmd_load(int sample_idx, uint32_t *out_seq)
     s_host.req_arg = sample_idx;
     s_host.req_gen = gen;
     s_host.req_pending = true;
+    s_host.key_head = 0U;
+    s_host.key_tail = 0U;
     atomic_store(&s_rescue_pending, false);
     companion_lua_host_unlock();
     atomic_store(&s_wanted, true);
@@ -191,6 +193,8 @@ xiaotai_err_t companion_lua_host_cmd_fault(int fault_kind, uint32_t *out_seq)
     s_host.req_arg = fault_kind;
     s_host.req_gen = gen;
     s_host.req_pending = true;
+    s_host.key_head = 0U;
+    s_host.key_tail = 0U;
     atomic_store(&s_rescue_pending, false);
     companion_lua_host_unlock();
     atomic_store(&s_wanted, true);
@@ -206,6 +210,8 @@ xiaotai_err_t companion_lua_host_cmd_stop(uint32_t *out_seq, bool *out_wait)
     uint32_t seq = 0U;
     bool wait_close = false;
     if (!companion_lua_host_lock()) return XIAOTAI_ERR_INVALID_STATE;
+    s_host.key_head = 0U;
+    s_host.key_tail = 0U;
     if (s_host.mounted) {
         seq = ++s_host.req_seq;
         s_host.req_cmd = COMPANION_LUA_CMD_STOP;
@@ -293,8 +299,9 @@ bool companion_lua_host_enqueue_key(lua_ui_key_t key, lua_ui_key_event_t ev)
         companion_lua_host_rescue();
         return true;
     }
-    if (!companion_lua_host_lock()) return false;
-    if ((uint8_t)(s_host.key_head - s_host.key_tail) >= COMPANION_LUA_KEY_QUEUE_CAP) {
+    if (!atomic_load(&s_wanted) || !companion_lua_host_lock()) return false;
+    if (!atomic_load(&s_wanted) ||
+        (uint8_t)(s_host.key_head - s_host.key_tail) >= COMPANION_LUA_KEY_QUEUE_CAP) {
         companion_lua_host_unlock();
         return false;
     }

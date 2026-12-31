@@ -136,7 +136,7 @@ static xiaotai_err_t at_lua_list(int argc, const char *const *argv, const xiaota
 {
     (void)argc;
     (void)argv;
-    xiaotai_at_printf(reply, "+LUA-LIST: scripts=hello,rig,tour,water");
+    xiaotai_at_printf(reply, "+LUA-LIST: scripts=hello,rig,tour,water,focus,habits");
     return XIAOTAI_OK;
 }
 
@@ -255,7 +255,7 @@ static const xiaotai_at_verb_t k_lua_verbs[] = {
     {.run = at_lua_status},
     {.word = "STATUS", .run = at_lua_status},
     {.word = "LIST", .run = at_lua_list},
-    {.word = "LOAD", .min_args = 1, .max_args = 1, .run = at_lua_load, .usage = "<hello|rig|tour|water>"},
+    {.word = "LOAD", .min_args = 1, .max_args = 1, .run = at_lua_load, .usage = "<hello|rig|tour|water|focus|habits>"},
     {.word = "STOP", .run = at_lua_stop},
     {.word = "RESCUE", .run = at_lua_rescue},
     {.word = "FAULT", .min_args = 1, .max_args = 1, .run = at_lua_fault, .usage = "<script|steps|mem|time|size>"},

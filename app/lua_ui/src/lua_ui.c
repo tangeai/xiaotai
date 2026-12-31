@@ -315,18 +315,19 @@ static int l_uptime(lua_State *L)
     static uint32_t last, wraps; const uint32_t t = lv_tick_get(); if (t < last) ++wraps;
     last = t; lua_pushinteger(L, (lua_Integer)(((uint64_t)wraps << 32 | t) / 1000)); return 1;
 }
-static int l_mmss(lua_State *L) { const lua_Integer s = luaL_checkinteger(L, 1); char b[32]; snprintf(b, sizeof b, "%02d:%02d", (int)(s / 60 % 1000), (int)(s % 60)); lua_pushstring(L, b); return 1; }
+static int l_mmss(lua_State *L) { const lua_Integer raw = luaL_checkinteger(L, 1), s = raw < 0 ? 0 : raw; char b[32]; snprintf(b, sizeof b, "%02d:%02d", (int)(s / 60 % 1000), (int)(s % 60)); lua_pushstring(L, b); return 1; }
 static int l_dp(lua_State *L)
 {
     const lua_Number v = luaL_checknumber(L, 1); if (!(v >= -1000000 && v <= 1000000)) return luaL_error(L, "ui.dp 的数太大，或者不是一个数"); /* also inf and nan */
     lua_pushinteger(L, (lua_Integer)floor(v * (lu_get(L)->px == 24 ? 2 : 1) + 0.5)); return 1;
 }
 static int l_post(lua_State *L) { return lu_post(L, 1); }
-static void on_save(lv_timer_t *t)
+static void flush_saves(lua_ui_t *ui)
 {
-    lua_ui_t *ui = lv_timer_get_user_data(t); ui->saver = NULL; lv_timer_delete(t);
+    if (ui->saver) { lv_timer_delete(ui->saver); ui->saver = NULL; }
     for (int i = 0; i < LU_SAVES; ++i) if (ui->saves[i].dirty) { ui->saves[i].dirty = false; if (ui->host.save) ui->host.save(ui->host.ctx, ui->saves[i].key, ui->saves[i].value); }
 }
+static void on_save(lv_timer_t *t) { flush_saves(lv_timer_get_user_data(t)); }
 static lu_save_t *slot(lua_State *L)
 {
     lua_ui_t *ui = lu_get(L); size_t n; const char *k = luaL_checklstring(L, 1, &n); luaL_argcheck(L, n >= 1 && n <= 15, 1, "名字要 1 到 15 个字母");
@@ -740,7 +741,7 @@ bool lua_ui_close(lua_ui_t *ui)
     if (!ui) return true;
     if (ui->depth) { lua_ui_abort(ui); return false; }
     ui->parting = true; let_go(ui); chime_stop(ui); ui->closing = true;
-    if (ui->saver) on_save(ui->saver);
+    flush_saves(ui);
     quit(ui); return true;
 }
 const char *lua_ui_err_name(lua_ui_err_t e)

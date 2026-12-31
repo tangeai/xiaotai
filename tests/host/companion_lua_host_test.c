@@ -514,6 +514,31 @@ static void owner_sync_now(void *ctx)
     atomic_store(done, true);
 }
 
+typedef struct {
+    const char *s0;
+    const char *s1;
+    atomic_bool done;
+} owner_corrupt_saves_t;
+
+static void owner_write_save_slots_cb(void *ctx)
+{
+    owner_corrupt_saves_t *c = ctx;
+    xiaotai_err_t err = xiaotai_setting_set_text("companion.lua.s0", c->s0);
+    assert(err == XIAOTAI_OK);
+    err = xiaotai_setting_set_text("companion.lua.s1", c->s1);
+    assert(err == XIAOTAI_OK);
+    atomic_store(&c->done, true);
+}
+
+static void write_save_slots_on_owner(const char *s0, const char *s1)
+{
+    owner_corrupt_saves_t req = {.s0 = s0, .s1 = s1, .done = false};
+    const xiaotai_err_t err = xiaotai_run(owner_write_save_slots_cb, &req);
+    assert(err == XIAOTAI_OK);
+    for (unsigned i = 0U; i < 50U && !atomic_load(&req.done); ++i) xiaotai_delay_ms(5U);
+    assert(atomic_load(&req.done));
+}
+
 static void run_owner_sync(void)
 {
     atomic_bool synced = false;
@@ -598,7 +623,7 @@ int main(void)
     /* 1. Initial LIST / STATUS and invalid argument checks */
     err = run_at("AT+LUA LIST", &rb);
     assert(err == XIAOTAI_OK);
-    assert(strstr(rb.buf, "+LUA-LIST: scripts=hello,rig,tour,water") != NULL);
+    assert(strstr(rb.buf, "+LUA-LIST: scripts=hello,rig,tour,water,focus,habits") != NULL);
 
     err = run_at("AT+LUA STATUS", &rb);
     assert(err == XIAOTAI_OK);
@@ -660,8 +685,8 @@ int main(void)
     assert(strstr(rb.buf, "active=0") != NULL);
     assert(strstr(rb.buf, "\r\nOK\r\n") != NULL);
 
-    /* 4. Hot-switch across all 4 built-in samples while UNBOUND (offline bench) */
-    static const char *const k_samples[] = {"hello", "rig", "tour", "water"};
+    /* 4. Hot-switch across all 6 built-in samples while UNBOUND (offline bench) */
+    static const char *const k_samples[] = {"hello", "rig", "tour", "focus", "habits", "water"};
     for (size_t i = 0U; i < sizeof k_samples / sizeof k_samples[0]; ++i) {
         char cmd[64];
         snprintf(cmd, sizeof cmd, "AT+LUA LOAD %s", k_samples[i]);
@@ -676,7 +701,7 @@ int main(void)
     err = run_at("AT+LUA STATUS", &rb);
     assert(err == XIAOTAI_OK);
     const uint32_t switches = parse_u32_field(rb.buf, "switches=");
-    assert(switches >= 4U);
+    assert(switches >= 6U);
 
     /* 5. P1-4: Stale exit intent from earlier load generation must NOT kill active script */
     {
@@ -832,7 +857,102 @@ int main(void)
         assert(fb_now > fb_prev);
     }
 
-    /* 12. Final STOP & clean save clear */
+    /* 12. Corrupt / truncated / JSON save slot recovery across reboot */
+    {
+        write_save_slots_on_owner(";cups=5;{\"bad\":1};day=20000;trunc=",
+                                  "bad=999999999999;sp= 3;min=-2147483648;tail");
+        shutdown_stack();
+        boot_stack();
+        err = run_at("AT+LUA SAVES", &rb);
+        assert(err == XIAOTAI_OK);
+        assert(strstr(rb.buf, "count=3") != NULL);
+
+        /* Saving a new value rewrites clean serialized slots without corrupt garbage. */
+        err = run_at("AT+LUA SAVE clean_k 9", &rb);
+        assert(err == XIAOTAI_OK);
+        ok = wait_saves_contains("clean_k=9;", &rb);
+        assert(ok);
+        assert(strstr(rb.buf, "cups=5;") != NULL);
+        assert(strstr(rb.buf, "day=20000;") != NULL);
+        assert(strstr(rb.buf, "min=-2147483648;") != NULL);
+        assert(strstr(rb.buf, "bad") == NULL && strstr(rb.buf, "trunc") == NULL);
+
+        /* Pure broken JSON slots recover cleanly to 0 entries without crashing. */
+        write_save_slots_on_owner("{\"cups\":3,\"broken\":[", "not_a_kv_entry_at_all");
+        shutdown_stack();
+        boot_stack();
+        err = run_at("AT+LUA SAVES", &rb);
+        assert(err == XIAOTAI_OK);
+        assert(strstr(rb.buf, "count=0") != NULL);
+    }
+
+    /* 13. Stale queued keys from a stopped/unmounted session must NOT leak into next LOAD */
+    {
+        err = run_at("AT+LUA SAVE CLEAR", &rb);
+        assert(err == XIAOTAI_OK);
+        ok = wait_saves_contains("count=0 s0=- s1=-", &rb);
+        assert(ok);
+
+        run_console("AT+LUA LOAD hello", &rb);
+        assert(strstr(rb.buf, "script=hello ok=1") != NULL);
+        run_console("AT+LUA STOP", &rb);
+        assert(strstr(rb.buf, "+LUA-STOP: active=0") != NULL);
+        ok = wait_status_contains("active=0", "mounted=0", &rb);
+        assert(ok);
+
+        /* Any key sent while unmounted must return XIAOTAI_ERR_BUSY and never sit in key_q. */
+        err = run_at("AT+LUA KEY main tap", &rb);
+        assert(err == XIAOTAI_ERR_BUSY);
+        assert(strstr(rb.buf, "queued=0") != NULL);
+        err = run_at("AT+LUA KEY main tap", &rb);
+        assert(err == XIAOTAI_ERR_BUSY);
+        assert(strstr(rb.buf, "queued=0") != NULL);
+
+        run_console("AT+LUA LOAD water", &rb);
+        assert(strstr(rb.buf, "script=water ok=1") != NULL);
+        xiaotai_delay_ms(80U);
+        run_console("AT+LUA STOP", &rb);
+        err = run_at("AT+LUA SAVES", &rb);
+        assert(err == XIAOTAI_OK);
+        assert(strstr(rb.buf, "cups=") == NULL);
+
+        /* P2-1: Switching scripts via CMD_LOAD must clear any pending keys queued for previous script. */
+        run_console("AT+LUA LOAD hello", &rb);
+        assert(strstr(rb.buf, "script=hello ok=1") != NULL);
+        for (int i = 0; i < 4; ++i) {
+            err = run_at("AT+LUA KEY main tap", &rb);
+            assert(err == XIAOTAI_OK);
+            assert(strstr(rb.buf, "queued=1") != NULL);
+        }
+        run_console("AT+LUA LOAD water", &rb);
+        assert(strstr(rb.buf, "script=water ok=1") != NULL);
+        xiaotai_delay_ms(80U);
+        run_console("AT+LUA STOP", &rb);
+        err = run_at("AT+LUA SAVES", &rb);
+        assert(err == XIAOTAI_OK);
+        assert(strstr(rb.buf, "cups=") == NULL);
+
+        /* P2-1: Switching via CMD_FAULT also clears pending keys before fault exit / next LOAD. */
+        run_console("AT+LUA LOAD hello", &rb);
+        assert(strstr(rb.buf, "script=hello ok=1") != NULL);
+        for (int i = 0; i < 4; ++i) {
+            err = run_at("AT+LUA KEY main tap", &rb);
+            assert(err == XIAOTAI_OK);
+            assert(strstr(rb.buf, "queued=1") != NULL);
+        }
+        run_console("AT+LUA FAULT script", &rb);
+        assert(strstr(rb.buf, "fault_name=script") != NULL);
+        assert(strstr(rb.buf, "active=0") != NULL);
+        run_console("AT+LUA LOAD water", &rb);
+        assert(strstr(rb.buf, "script=water ok=1") != NULL);
+        xiaotai_delay_ms(80U);
+        run_console("AT+LUA STOP", &rb);
+        err = run_at("AT+LUA SAVES", &rb);
+        assert(err == XIAOTAI_OK);
+        assert(strstr(rb.buf, "cups=") == NULL);
+    }
+
+    /* 14. Final STOP & clean save clear */
     run_console("AT+LUA LOAD hello", &rb);
     assert(strstr(rb.buf, "script=hello ok=1") != NULL);
     run_console("AT+LUA STOP", &rb);

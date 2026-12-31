@@ -424,6 +424,8 @@ static void process_pending_cmd_ui(companion_lua_host_t *h)
             h->last_ok = (err == LUA_UI_OK);
             h->fault = err;
             h->last_load_ms = ms;
+            h->key_head = 0U;
+            h->key_tail = 0U;
             h->done_seq = seq;
             companion_lua_host_unlock();
         }
@@ -441,13 +443,17 @@ static void process_pending_cmd_ui(companion_lua_host_t *h)
         const lua_ui_err_t err = ui_switch_to_lua(h->sw, &host, src ? src : "", len, "fault_probe.lua");
         h->was_lua_active = ui_switch_lua_active(h->sw);
         sync_telemetry_ui(h);
-        if (err != LUA_UI_OK) {
-            if (companion_lua_host_lock()) {
+        if (companion_lua_host_lock()) {
+            h->key_head = 0U;
+            h->key_tail = 0U;
+            if (err != LUA_UI_OK) {
                 h->last_ok = false;
                 h->fault = err;
                 h->done_seq = seq;
-                companion_lua_host_unlock();
             }
+            companion_lua_host_unlock();
+        }
+        if (err != LUA_UI_OK) {
             companion_lua_host_notify_done();
             if (!h->was_lua_active) post_lua_exited(h);
         } else {
@@ -463,6 +469,8 @@ static void process_pending_cmd_ui(companion_lua_host_t *h)
         sync_telemetry_ui(h);
         if (companion_lua_host_lock()) {
             h->last_ok = true;
+            h->key_head = 0U;
+            h->key_tail = 0U;
             h->done_seq = seq;
             companion_lua_host_unlock();
         }
@@ -530,6 +538,8 @@ static void on_switch_tick(lv_timer_t *timer)
         h->awaiting_rescue_seq = 0U;
         if (companion_lua_host_lock()) {
             h->fault = rep.reason;
+            h->key_head = 0U;
+            h->key_tail = 0U;
             if (fseq > h->done_seq) h->done_seq = fseq;
             if (qseq > h->done_seq) h->done_seq = qseq;
             companion_lua_host_unlock();
@@ -653,6 +663,8 @@ static void lua_template_close(void *state)
         h->manual_covered = false;
         h->switch_cover = UI_COVER_NONE;
         h->script_name[0] = '\0';
+        h->key_head = 0U;
+        h->key_tail = 0U;
         memset(&h->stats, 0, sizeof h->stats);
         /* Settle any STOP / COVER / RESCUE waiting on the console stream before teardown. */
         const uint32_t rseq = companion_lua_host_take_rescue_seq();

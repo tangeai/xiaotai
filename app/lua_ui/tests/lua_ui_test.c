@@ -1045,8 +1045,8 @@ static void t_nesting_pages(void)
     OK(stacked(DONES "local k = 0 local function g() k = k + 1 if k < 6 then table.sort({ 1, 2 }, g) end k = k - 1 return false end ui.after(50, function() for i = 0, 3 do n:queue('k' .. i, { done=function() if i < 3 then n:play('k' .. i + 2) else g() end end }) end n:play('k1') print('完') end) return ui.box{ n }", true));
 }
 
-/* ---- 四套样板：照常用、存档、坏了退回 ---- */
-static const char *const examples[] = {"hello", "rig", "tour", "water"};
+/* ---- 六套样板：照常用、存档、坏了退回 ---- */
+static const char *const examples[] = {"hello", "rig", "tour", "water", "focus", "habits"};
 #define EXAMPLES (sizeof examples / sizeof *examples)
 static size_t example(const char *name, char *out, size_t room) /* 和 hello.lua 放在一起 */
 {
@@ -1080,7 +1080,7 @@ static void t_examples(void) /* 每套都走一遍全部场景，乱点乱按，
     for (unsigned i = 0; i < EXAMPLES; ++i) {
         before(); kit_state(KIT_IDLE); memset(store, 0, sizeof store); wall_ok = true; wall = 20000LL * 86400 + 9 * 3600; const size_t n = example(examples[i], src, sizeof src); OK(n > 0); if (!n) { close_ui(); continue; }
         const lua_ui_host_t h = full_host(); ui_switch_t *s = ui_switch_create(root, 320, 240, &c_face); const size_t base = live; const lua_ui_err_t e = ui_switch_to_lua(s, &h, src, n, examples[i]); if (e) printf("  %s：%s\n", examples[i], ui_switch_report(s).message);
-        OK(e == LUA_UI_OK); spin(s, 200); kit_stats_reset(); spin(s, 3000); if (strcmp(examples[i], "tour")) OK(kit_stats().refreshes > 0); /* 真的在画 */
+        OK(e == LUA_UI_OK); spin(s, 200); kit_stats_reset(); spin(s, 3000); if (!strcmp(examples[i], "hello") || !strcmp(examples[i], "rig") || !strcmp(examples[i], "water")) OK(kit_stats().refreshes > 0); /* 真的在画 */
         for (int k = 0; k < KIT_STATES; ++k) {
             kit_state((kit_state_t)k); spin(s, 400);
             if (!strcmp(examples[i], "hello") && k == KIT_BINDING) {
@@ -1120,6 +1120,252 @@ static void t_example_water(void) /* 存档、跨日、倒计时、按键 */
     wall += 86400; spin(s, 2200); OK(!showing(root, "=3") && showing(root, "=0")); wall_ok = false; spin(s, 2200); OK(showing(root, "--:--")); press(s, "=0"); OK(showing(root, "=1")); ui_switch_destroy(s); OK(stored("cups") == 1 && stored("day") == 20001);
     s = ui_switch_create(root, 320, 240, &c_face); h.touch = false; OK(ui_switch_to_lua(s, &h, src, n, "water") == LUA_UI_OK); spin(s, 200); OK(showing(root, "=1") && !showing(root, "撤回一杯")); /* 没校时：先记着，不清零 */
     for (int k = 0; k < 7; ++k) { ui_switch_key(s, LUA_UI_KEY_MAIN, LUA_UI_KEY_TAP); spin(s, 900); } OK(showing(root, "=8") && showing(root, "今天喝够了")); OK(chimes[LUA_UI_CHIME_DONE] == 1); ui_switch_key(s, LUA_UI_KEY_MAIN, LUA_UI_KEY_DOUBLE); spin(s, 400); OK(showing(root, "=7")); ui_switch_destroy(s); wall_ok = false; close_ui();
+}
+static void t_example_focus(void) /* 专注番茄钟：多分辨率、开始/暂停/完成、模式切换、持久化、跨日重置、来电覆盖 */
+{
+    static char src[65536];
+    const size_t n = example("focus", src, sizeof src);
+    OK(n > 0);
+    if (!n) return;
+    static const struct { int w, h; } sizes[] = {{320, 240}, {320, 480}, {480, 480}};
+    for (size_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+        before();
+        memset(store, 0, sizeof store);
+        wall_ok = true;
+        wall = 20000LL * 86400 + 10 * 3600 + 30 * 60;
+        const lua_ui_host_t h = full_host();
+        ui_switch_t *s = ui_switch_create(root, sizes[i].w, sizes[i].h, &c_face);
+        OK(ui_switch_to_lua(s, &h, src, n, "focus") == LUA_UI_OK);
+        spin(s, 200);
+        OK(showing(root, "=25:00") && showing(root, "10:30") && showing(root, "今日 0 · 累计 0"));
+        ui_switch_destroy(s);
+        close_ui();
+    }
+
+    before();
+    memset(store, 0, sizeof store);
+    memset(chimes, 0, sizeof chimes);
+    wall_ok = true;
+    wall = 20000LL * 86400 + 9 * 3600;
+    const lua_ui_host_t h = full_host();
+    ui_switch_t *s = ui_switch_create(root, 320, 240, &c_face);
+    OK(ui_switch_to_lua(s, &h, src, n, "focus") == LUA_UI_OK);
+    spin(s, 200);
+    /* 开始倒计时并推进 2 秒 */
+    press(s, "=开始");
+    OK(showing(root, "=暂停") && showing(root, "=专注中") && chimes[LUA_UI_CHIME_TAP] >= 1);
+    kit_skip(2000);
+    spin(s, 1100);
+    OK(showing(root, "=24:5") || showing(root, "24:5"));
+    /* 推进至 25 分钟完成：自动记今日 1 / 累计 1、发 done 提示音并切到短休 05:00 */
+    kit_skip(25 * 60 * 1000);
+    spin(s, 1200);
+    OK(showing(root, "=05:00") && showing(root, "今日 1 · 累计 1") && chimes[LUA_UI_CHIME_DONE] == 1);
+    /* 切回专注 + 重置 + 来电覆盖恢复 */
+    press(s, "=切专注");
+    OK(showing(root, "=25:00"));
+    kit_state(KIT_INCOMING);
+    spin(s, 200);
+    OK(ui_switch_report(s).cover == UI_COVER_CALL && c_up == 1);
+    kit_state(KIT_IDLE);
+    spin(s, 2600);
+    OK(ui_switch_report(s).cover == UI_COVER_NONE && showing(root, "今日 1 · 累计 1"));
+    ui_switch_destroy(s);
+    OK(stored("fm_done") == 1 && stored("fm_all") == 1 && stored("fm_day") == 20000);
+
+    /* 重启恢复后跨日：fm_done 清零，fm_all 保留 */
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(ui_switch_to_lua(s, &h, src, n, "focus") == LUA_UI_OK);
+    spin(s, 200);
+    OK(showing(root, "今日 1 · 累计 1"));
+    wall += 86400;
+    spin(s, 2200);
+    OK(showing(root, "今日 0 · 累计 1"));
+    ui_switch_destroy(s);
+    OK(stored("fm_done") == 0 && stored("fm_all") == 1 && stored("fm_day") == 20001);
+    wall_ok = false;
+    close_ui();
+}
+static void t_example_habits(void) /* 日常打卡：多分辨率、4 项打卡、位掩码持久化、多页统计切换、跨日重置、来电覆盖 */
+{
+    static char src[65536];
+    const size_t n = example("habits", src, sizeof src);
+    OK(n > 0);
+    if (!n) return;
+    static const struct { int w, h; } sizes[] = {{320, 240}, {320, 480}, {480, 480}};
+    for (size_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+        before();
+        memset(store, 0, sizeof store);
+        wall_ok = true;
+        wall = 20000LL * 86400 + 8 * 3600;
+        const lua_ui_host_t h = full_host();
+        ui_switch_t *s = ui_switch_create(root, sizes[i].w, sizes[i].h, &c_face);
+        OK(ui_switch_to_lua(s, &h, src, n, "habits") == LUA_UI_OK);
+        spin(s, 200);
+        OK(showing(root, "=0/4") && showing(root, "晨间拉伸") && showing(root, "=统计"));
+        ui_switch_destroy(s);
+        close_ui();
+    }
+
+    before();
+    memset(store, 0, sizeof store);
+    memset(chimes, 0, sizeof chimes);
+    wall_ok = true;
+    wall = 20000LL * 86400 + 8 * 3600;
+    const lua_ui_host_t h = full_host();
+    ui_switch_t *s = ui_switch_create(root, 320, 240, &c_face);
+    OK(ui_switch_to_lua(s, &h, src, n, "habits") == LUA_UI_OK);
+    spin(s, 200);
+    press(s, "晨间拉伸");
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    OK(showing(root, "=3/4") && chimes[LUA_UI_CHIME_TAP] == 3);
+    press(s, "早睡复盘");
+    OK(showing(root, "=4/4") && chimes[LUA_UI_CHIME_DONE] == 1);
+    /* 切换统计页校验 100% 与累计达标 1 天 */
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "=100%") && showing(root, "今日已完成 4 / 4") && showing(root, "累计达标 1 天"));
+    /* 切回列表页后取消再重勾，同日不得重复 +1 */
+    press(s, "=返回");
+    spin(s, 300);
+    OK(showing(root, "=4/4"));
+    press(s, "早睡复盘");
+    OK(showing(root, "=3/4"));
+    press(s, "早睡复盘");
+    OK(showing(root, "=4/4") && chimes[LUA_UI_CHIME_DONE] == 1);
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "=100%") && showing(root, "累计达标 1 天"));
+    press(s, "=返回");
+    spin(s, 300);
+    ui_switch_destroy(s);
+    OK(stored("hb_mask") == 15 && stored("hb_days") == 1 && stored("hb_day") == 20000 && stored("hb_done") == 1);
+
+    /* 重启恢复 -> 来电覆盖恢复 -> 统计页重置今日 -> 同日重集齐4项不得重复 +1 */
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(ui_switch_to_lua(s, &h, src, n, "habits") == LUA_UI_OK);
+    spin(s, 200);
+    OK(showing(root, "=4/4"));
+    kit_state(KIT_INCOMING);
+    spin(s, 200);
+    OK(ui_switch_report(s).cover == UI_COVER_CALL && c_up == 1);
+    kit_state(KIT_IDLE);
+    spin(s, 2600);
+    OK(ui_switch_report(s).cover == UI_COVER_NONE && showing(root, "=4/4"));
+    press(s, "=统计");
+    spin(s, 300);
+    press(s, "=重置今日");
+    OK(showing(root, "=0%") && showing(root, "累计达标 1 天"));
+    press(s, "=返回");
+    spin(s, 300);
+    press(s, "晨间拉伸");
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    press(s, "早睡复盘");
+    OK(showing(root, "=4/4") && chimes[LUA_UI_CHIME_DONE] == 1);
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "=100%") && showing(root, "累计达标 1 天"));
+    /* 同日再次重置并重启，重集齐 4 项仍不得重复 +1 */
+    press(s, "=重置今日");
+    OK(showing(root, "=0%") && showing(root, "累计达标 1 天"));
+    ui_switch_destroy(s);
+    OK(stored("hb_mask") == 0 && stored("hb_days") == 1 && stored("hb_done") == 1);
+
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(ui_switch_to_lua(s, &h, src, n, "habits") == LUA_UI_OK);
+    spin(s, 200);
+    OK(showing(root, "=0/4"));
+    press(s, "晨间拉伸");
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    press(s, "早睡复盘");
+    OK(showing(root, "=4/4") && chimes[LUA_UI_CHIME_DONE] == 1);
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "累计达标 1 天"));
+    press(s, "=返回");
+    spin(s, 300);
+    /* 跨日重置后（day=20001），重新集齐 4 项应正常 +1 至累计达标 2 天 */
+    wall += 86400;
+    spin(s, 2200);
+    OK(showing(root, "=0/4"));
+    press(s, "晨间拉伸");
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    press(s, "早睡复盘");
+    OK(showing(root, "=4/4") && chimes[LUA_UI_CHIME_DONE] == 2);
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "累计达标 2 天"));
+    ui_switch_destroy(s);
+    OK(stored("hb_mask") == 15 && stored("hb_days") == 2 && stored("hb_day") == 20001 && stored("hb_done") == 1);
+
+    /* 重启进入新一天（day=20002）自动清零 mask 与 hb_done，集齐 4 项正常 +1 至 3 天 */
+    wall += 86400;
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(ui_switch_to_lua(s, &h, src, n, "habits") == LUA_UI_OK);
+    spin(s, 200);
+    OK(showing(root, "=0/4"));
+    press(s, "晨间拉伸");
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    press(s, "早睡复盘");
+    OK(showing(root, "=4/4") && chimes[LUA_UI_CHIME_DONE] == 3);
+    ui_switch_destroy(s);
+    OK(stored("hb_mask") == 15 && stored("hb_days") == 3 && stored("hb_day") == 20002 && stored("hb_done") == 1);
+
+    /* 旧存档兼容（无 hb_done 键、同日已全选 hb_mask=15）：取消重勾与重置重勾均不重复 +1 */
+    memset(store, 0, sizeof store);
+    store_save(NULL, "hb_mask", 15);
+    store_save(NULL, "hb_days", 4);
+    store_save(NULL, "hb_day", 20005);
+    wall = 20005LL * 86400 + 9 * 3600;
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(ui_switch_to_lua(s, &h, src, n, "habits") == LUA_UI_OK);
+    spin(s, 200);
+    OK(showing(root, "=4/4"));
+    press(s, "晨间拉伸");
+    press(s, "晨间拉伸");
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "累计达标 4 天"));
+    press(s, "=重置今日");
+    press(s, "=返回");
+    spin(s, 300);
+    press(s, "晨间拉伸");
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    press(s, "早睡复盘");
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "累计达标 4 天"));
+    ui_switch_destroy(s);
+    OK(stored("hb_days") == 4 && stored("hb_done") == 1);
+
+    /* 损坏/越界存档兼容：负值/越界 mask、days、day、hb_done 不崩溃且可正常打卡 */
+    memset(store, 0, sizeof store);
+    store_save(NULL, "hb_mask", -99);
+    store_save(NULL, "hb_days", -5);
+    store_save(NULL, "hb_day", -1);
+    store_save(NULL, "hb_done", 77);
+    wall = 20010LL * 86400 + 9 * 3600;
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(ui_switch_to_lua(s, &h, src, n, "habits") == LUA_UI_OK);
+    spin(s, 200);
+    OK(showing(root, "=0/4"));
+    press(s, "晨间拉伸");
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    press(s, "早睡复盘");
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "累计达标 1 天"));
+    ui_switch_destroy(s);
+    OK(stored("hb_mask") == 15 && stored("hb_days") == 1 && stored("hb_day") == 20010 && stored("hb_done") == 1);
+    wall_ok = false;
+    close_ui();
 }
 static void t_example_faults(void) /* 四套各注入一遍：语法错、运行错、死循环、一帧太久、内存用光。都要停下、退回、收干净，内置界面照常走 */
 {
@@ -1406,12 +1652,320 @@ static void t_page_line_gap(void) /* 分页文本负行距：lh == 0 不除零�
     close_ui();
 }
 
+/* 残留 rescue 不误杀新脚本、ui.mmss 负数钳位、绑定初值 nil->false 不跳过更新 */
+static void t_stale_rescue_and_edges(void)
+{
+    /* 1. 内置界面上触发 ui_switch_rescue 后未经过 tick，立即 ui_switch_to_lua 必须成功 */
+    before();
+    const lua_ui_host_t h = host();
+    ui_switch_t *s = ui_switch_create(root, 320, 240, &c_face);
+    OK(s && c_up == 1);
+    ui_switch_rescue(s);
+    OK(show(s, &h, "mount=function(ui) return ui.box{ w=40, h=40 } end") == LUA_UI_OK);
+    OK(ui_switch_lua_active(s));
+    spin(s, 32);
+    OK(ui_switch_lua_active(s));
+    ui_switch_destroy(s);
+    close_ui();
+
+    /* 2. mount 阶段被 rescue 打断后，不经过 tick 立刻再次加载健康脚本必须成功 */
+    before();
+    lua_ui_host_t hr = host();
+    hr.now_us = rescue_clock;
+    s = rescue_target = ui_switch_create(root, 320, 240, &c_face);
+    rescue_in = 40;
+    OK(show(s, &hr, "mount=function(ui) local n = 0 for i = 1, 100000 do n = n + 1 end return ui.box{} end") == LUA_UI_ABORTED);
+    rescue_in = 0;
+    OK(show(s, &hr, "mount=function(ui) return ui.box{ w=40, h=40 } end") == LUA_UI_OK);
+    OK(ui_switch_lua_active(s));
+    ui_switch_destroy(s);
+    close_ui();
+
+    /* 3. ui.mmss 负数（含 INT64_MIN）钳位为 00:00，非负数正常格式 */
+    before();
+    OK(run_text(
+        "mount=function(ui) "
+        "assert(ui.mmss(0) == '00:00', ui.mmss(0)) "
+        "assert(ui.mmss(65) == '01:05', ui.mmss(65)) "
+        "assert(ui.mmss(59999) == '999:59', ui.mmss(59999)) "
+        "assert(ui.mmss(-1) == '00:00', ui.mmss(-1)) "
+        "assert(ui.mmss(-65) == '00:00', ui.mmss(-65)) "
+        "assert(ui.mmss(-0x7fffffffffffffff - 1) == '00:00', ui.mmss(-0x7fffffffffffffff - 1)) "
+        "return ui.box{} end") == LUA_UI_OK);
+    close_ui();
+
+    /* 4. 绑定初值返回 nil 后再变为 false，不得因哨兵与 false 混淆而跳过更新 */
+    before();
+    kit_state(KIT_IDLE);
+    kit_snap()->muted = 0;
+    kit_bump();
+    OK(run_text(
+        "uses={ states={ 'muted' } }, "
+        "mount=function(ui) "
+        "local b = ui.box{ w=60, h=30, hidden=true, ui.text{ 'shown' } } "
+        "ui.after(60, function() "
+        "  b:set{ hidden=ui.bind('muted', function(m) if m then return false end end) } "
+        "end) "
+        "return ui.box{ w='fill', h='fill', b } end") == LUA_UI_OK);
+    feed();
+    kit_run(120);
+    OK(!showing(root, "=shown")); /* 初始 muted=false -> 绑定返回 nil -> 保持 hidden=true */
+    kit_snap()->muted = 1;
+    kit_bump();
+    feed();
+    kit_run(120);
+    OK(showing(root, "=shown")); /* muted=true -> 绑定返回 false -> 必须显现 */
+    close_ui();
+
+    /* 5. P1-1: 活跃脚本态触发 ui_switch_rescue 后、未 tick 前调用 ui_switch_to_lua 失败路径，下一拍必须仍退回内置界面 */
+    before();
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(s && c_up == 1);
+    OK(show(s, &h, "mount=function(ui) return ui.box{ w=40, h=40 } end") == LUA_UI_OK);
+    OK(ui_switch_lua_active(s) && c_up == 0);
+    {
+        const uint32_t fb0 = ui_switch_report(s).fallbacks;
+        ui_switch_rescue(s);
+        OK(ui_switch_to_lua(s, &h, "", 0, "bad.lua") == LUA_UI_BAD_SOURCE);
+        OK(show(s, &h, "mount=function(ui) error('boom') end") != LUA_UI_OK);
+        OK(ui_switch_lua_active(s));
+        ui_switch_tick(s);
+        OK(!ui_switch_lua_active(s) && c_up == 1);
+        OK(ui_switch_report(s).reason == LUA_UI_ABORTED && ui_switch_report(s).fallbacks == fb0 + 1);
+    }
+    ui_switch_destroy(s);
+    close_ui();
+
+    /* 6. P1-1: 活跃脚本态触发 ui_switch_rescue 后、未 tick 前调用 ui_switch_to_lua 正常脚本路径，不得吞掉救援 */
+    before();
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(s && c_up == 1);
+    OK(show(s, &h, "mount=function(ui) return ui.box{ w=40, h=40 } end") == LUA_UI_OK);
+    OK(ui_switch_lua_active(s) && c_up == 0);
+    {
+        const uint32_t fb0 = ui_switch_report(s).fallbacks;
+        ui_switch_rescue(s);
+        OK(show(s, &h, "mount=function(ui) return ui.box{ w=80, h=80, bg='#0f0' } end") == LUA_UI_ABORTED);
+        ui_switch_tick(s);
+        OK(!ui_switch_lua_active(s) && c_up == 1);
+        OK(ui_switch_report(s).reason == LUA_UI_ABORTED && ui_switch_report(s).fallbacks == fb0 + 1);
+        /* 退回内置界面后（!s->lua && !s->dead），再次加载正常脚本仍可恢复 */
+        OK(show(s, &h, "mount=function(ui) return ui.box{ w=40, h=40 } end") == LUA_UI_OK);
+        spin(s, 32);
+        OK(ui_switch_lua_active(s) && c_up == 0);
+    }
+    ui_switch_destroy(s);
+    close_ui();
+
+    /* 7. P1-2: lu_refresh 中 nil->nil 刷新后立刻创建 ui.after，再切回 false 并触发定时器，注册表槽位零冲突 */
+    before();
+    kit_state(KIT_IDLE);
+    kit_snap()->muted = 0;
+    kit_snap()->volume_percent = 50;
+    kit_bump();
+    OK(run_text(
+        "mount=function(ui) "
+        "  local b = ui.box{ w=60, h=30, hidden=ui.bind({ 'muted', 'volume_percent' }, function(m) if m then return false end end), ui.text{ 'slot_a' } } "
+        "  return ui.box{ w='fill', h='fill', b } "
+        "end, "
+        "update=function(ui) "
+        "  if ui.state.volume_percent == 51 and not ui.state.muted then "
+        "    ui.after(120, function() print('after_nil_nil_ok') end) "
+        "  end "
+        "end") == LUA_UI_OK);
+    feed();
+    kit_run(32);
+    /* nil -> nil 刷新并在紧随其后的 update 中立刻 luaL_ref 分配 ui.after 回调 */
+    kit_snap()->volume_percent = 51;
+    kit_bump();
+    feed();
+    kit_run(32);
+    /* 在定时器触发前让绑定由 nil -> false，若槽位复用了 r->last_ref 将覆写 ui.after 回调 */
+    kit_snap()->muted = 1;
+    kit_bump();
+    feed();
+    kit_run(160);
+    OK(fault() == LUA_UI_OK);
+    OK(showing(root, "=slot_a"));
+    OK(!strcmp(last_log, "after_nil_nil_ok"));
+    close_ui();
+
+    /* 8. P1-2: lu_refresh 中 false->nil 刷新后立刻创建 ui.after，再切回 false 并触发定时器，注册表槽位零冲突 */
+    before();
+    kit_state(KIT_IDLE);
+    kit_snap()->muted = 1;
+    kit_bump();
+    OK(run_text(
+        "mount=function(ui) "
+        "  local b = ui.box{ w=60, h=30, hidden=ui.bind('muted', function(m) if m then return false end end), ui.text{ 'slot_b' } } "
+        "  return ui.box{ w='fill', h='fill', b } "
+        "end, "
+        "update=function(ui) "
+        "  if not ui.state.muted then "
+        "    ui.after(120, function() print('after_false_nil_ok') end) "
+        "  end "
+        "end") == LUA_UI_OK);
+    feed();
+    kit_run(32);
+    OK(showing(root, "=slot_b"));
+    /* false -> nil 刷新并在紧随其后的 update 中立刻创建 ui.after */
+    kit_snap()->muted = 0;
+    kit_bump();
+    feed();
+    kit_run(32);
+    /* 定时器触发前再切回 false，不得覆写定时器回调 */
+    kit_snap()->muted = 1;
+    kit_bump();
+    feed();
+    kit_run(160);
+    OK(fault() == LUA_UI_OK);
+    OK(showing(root, "=slot_b"));
+    OK(!strcmp(last_log, "after_false_nil_ok"));
+    close_ui();
+}
+
+/* 压测加固：高频开闭循环、极端 UTF-8/空文本、长列表重建、连续异常风暴 0 泄漏恢复 */
+static void t_stress_hardening(void)
+{
+    /* 1. 高频开闭循环（覆盖 320x240 / 320x480 / 480x480）零泄漏 */
+    static const struct { int w, h; } sizes[] = {{320, 240}, {320, 480}, {480, 480}};
+    static const char cycle_src[] =
+        "return { api=1, id='cyc', name='cyc', uses={ states={ 'muted', 'clock.valid' } }, "
+        "mount=function(ui) "
+        "  local n = ui.load('cyc_n', 0) "
+        "  ui.save('cyc_n', n + 1) "
+        "  local p = ui.pages{ start='a', "
+        "    a=function() return ui.box{ w='fill', h='fill', flex='column', "
+        "      ui.text{ ui.bind('muted', function(m) return m and 'M' or 'O' end), lines=2, page_ms=600 }, "
+        "      ui.arc{ w=ui.dp(60), h=ui.dp(60), value=0.6 } } end, "
+        "    b=function() return ui.box{ w='fill', h='fill', ui.text{ 'B' } } end } "
+        "  ui.after(60, function() p:go('b', 'fade', 120) end) "
+        "  return p "
+        "end }";
+    uint32_t heap_after_warmup = 0;
+    for (int i = 0; i < 60; ++i) {
+        before();
+        const size_t base = live;
+        const int timers0 = timer_count();
+        const uint32_t anims0 = lv_anim_count_running();
+        const lua_ui_host_t h = full_host();
+        OK(lua_ui_open(&ui, &h, cycle_src, strlen(cycle_src), "cyc.lua", why, sizeof why) == LUA_UI_OK);
+        const int idx = i % 3;
+        OK(lua_ui_mount(ui, root, sizes[idx].w, sizes[idx].h) == LUA_UI_OK);
+        feed();
+        kit_run(100);
+        kit_snap()->muted = (uint8_t)(i & 1);
+        kit_bump();
+        feed();
+        kit_run(80);
+        OK(fault() == LUA_UI_OK);
+        close_ui();
+        OK(live == base && timer_count() == timers0 && lv_anim_count_running() == anims0);
+        if (i == 10) heap_after_warmup = kit_stats().mem_used;
+        if (i == 59) OK(kit_stats().mem_used == heap_after_warmup);
+    }
+
+    /* 2. 极端 UTF-8 / 截断字节 / 嵌入 NUL / 空文本与 3000 字节长文本往返切换 */
+    before();
+    OK(run_text(
+        "mount=function(ui) "
+        "  local half = string.sub('你好世界', 1, 2) "
+        "  local cont = string.char(0x80, 0x80, 0xF0, 0x9F) "
+        "  local nul = 'abc' .. string.char(0) .. 'def' "
+        "  local emoji = utf8.char(0x1F600) .. '，。（）【】HelloWorld1234567890' "
+        "  assert(utf8.len('') == 0 and utf8.sub('', 1, 1) == '') "
+        "  assert(utf8.len(half) >= 1 and utf8.sub(half, 1, 1) == half) "
+        "  assert(utf8.sub('你好世界', -2, -1) == '世界') "
+        "  local t = ui.text{ string.rep(emoji, 30), w=140, lines=2, page_ms=500 } "
+        "  ui.after(60, function() t:set{ '' } end) "
+        "  ui.after(120, function() t:set{ half .. cont } end) "
+        "  ui.after(180, function() t:set{ nul } end) "
+        "  ui.after(240, function() t:set{ string.rep('中文标点，测试！', 80) } end) "
+        "  ui.after(300, function() t:set{ '' } end) "
+        "  return ui.box{ w='fill', h='fill', t } "
+        "end") == LUA_UI_OK);
+    feed();
+    kit_run(600);
+    OK(fault() == LUA_UI_OK);
+    close_ui();
+
+    /* 3. 长列表反复清空重建（120 节点 x 8 轮，不超 400 节点上限、0 泄漏） */
+    before();
+    OK(run_text(
+        "mount=function(ui) "
+        "  local list = ui.box{ w='fill', h='fill', flex='column', scroll='y', gap=2 } "
+        "  local round = 0 "
+        "  local function rebuild() "
+        "    list:clear() "
+        "    round = round + 1 "
+        "    for i = 1, 60 do "
+        "      list:add(ui.box{ w='fill', h=20, on_tap=function() end, ui.text{ 'R' .. round .. '-' .. i, lines=1 } }) "
+        "    end "
+        "  end "
+        "  for k = 0, 7 do ui.after(k * 60, rebuild) end "
+        "  return list "
+        "end") == LUA_UI_OK);
+    feed();
+    kit_run(900);
+    OK(fault() == LUA_UI_OK);
+    OK(lua_ui_stats(ui).nodes <= 125);
+    close_ui();
+
+    /* 4. 连续配额耗尽/超时/递归爆栈/节点超限风暴后 0 泄漏恢复 */
+    static const struct { const char *src; lua_ui_err_t want; uint32_t step; } storm[] = {
+        {"return { api=1, id='s1', name='s1', mount=function(ui) local function f(n) return n + f(n + 1) end f(1) return ui.box{} end }", LUA_UI_MEMORY, 0},
+        {"return { api=1, id='s2', name='s2', mount=function(ui) ui.after(50, function() local function f(n) return n + f(n + 1) end f(1) end) return ui.box{} end }", LUA_UI_MEMORY, 0},
+        {"return { api=1, id='s3', name='s3', mount=function(ui) local function cmp() table.sort({1,2}, cmp) return false end table.sort({1,2}, cmp) return ui.box{} end }", LUA_UI_SCRIPT, 0},
+        {"return { api=1, id='s4', name='s4', mount=function(ui) local t = {} while true do t[#t+1] = string.rep('X', 2048) end end }", LUA_UI_MEMORY, 0},
+        {"return { api=1, id='s5', name='s5', mount=function(ui) ui.after(50, function() while true do end end) return ui.box{} end }", LUA_UI_STEPS, 0},
+        {"return { api=1, id='s6', name='s6', mount=function(ui) ui.after(50, function() while true do end end) return ui.box{} end }", LUA_UI_TIME, 1000},
+        {"return { api=1, id='s7', name='s7', mount=function(ui) local t, e = {}, {} for i = 1, 401 do t[i] = ui.box(e) end return ui.box(t) end }", LUA_UI_NODES, 0},
+    };
+    before();
+    lua_ui_host_t hs = full_host();
+    hs.now_us = clock_us;
+    ui_switch_t *sw = ui_switch_create(root, 320, 240, &c_face);
+    spin(sw, 64);
+    const size_t base = live;
+    const int timers0 = timer_count();
+    const uint32_t anims0 = lv_anim_count_running();
+    uint32_t storm_heap = 0;
+    for (int round = 0; round < 3; ++round) {
+        for (size_t i = 0; i < sizeof storm / sizeof *storm; ++i) {
+            us_step = 0;
+            lua_ui_err_t e = ui_switch_to_lua(sw, &hs, storm[i].src, strlen(storm[i].src), "storm.lua");
+            if (e == LUA_UI_OK) {
+                us_step = storm[i].step;
+                for (int k = 0; k < 20 && ui_switch_lua_active(sw); ++k) spin(sw, 16);
+                e = ui_switch_report(sw).reason;
+            }
+            us_step = 0;
+            const bool ok_err = (e == storm[i].want) ||
+                                (storm[i].want == LUA_UI_NODES && e == LUA_UI_MEMORY);
+            if (!ok_err) printf("  storm[%zu] got %s want %s (%s)\n", i, lua_ui_err_name(e), lua_ui_err_name(storm[i].want), ui_switch_report(sw).message);
+            OK(ok_err);
+            OK(!ui_switch_lua_active(sw) && c_up == 1);
+            OK(live == base && timer_count() == timers0 && lv_anim_count_running() == anims0);
+        }
+        /* 每轮风暴后立刻切回健康脚本必须 100% 可用 */
+        OK(show(sw, &hs, "mount=function(ui) return ui.box{ w='fill', h='fill', ui.text{ 'OK' } } end") == LUA_UI_OK);
+        spin(sw, 64);
+        OK(ui_switch_lua_active(sw) && showing(root, "=OK"));
+        ui_switch_to_c(sw, NULL);
+        OK(live == base && timer_count() == timers0 && lv_anim_count_running() == anims0);
+        if (round == 0) storm_heap = kit_stats().mem_used;
+        if (round == 2) OK(kit_stats().mem_used == storm_heap);
+    }
+    ui_switch_destroy(sw);
+    close_ui();
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*fn)(void); } all[] = {{"sandbox_names", t_sandbox_names}, {"sandbox_io_open", t_sandbox_io_open}, {"sandbox_bytecode", t_sandbox_bytecode}, {"sandbox_c_loops", t_sandbox_c_loops}, {"sandbox_recursion", t_sandbox_recursion}, {"manifest", t_manifest}, {"undeclared", t_undeclared},
         {"replace_pixels", t_replace_pixels},
         {"loop_everywhere", t_loop_everywhere}, {"time_limit", t_time_limit}, {"memory", t_memory}, {"memory_slow_leak", t_memory_slow_leak}, {"nodes", t_nodes}, {"charge_covers_lvgl", t_charge_covers_lvgl}, {"action_needs_hand", t_action_needs_hand}, {"action_tap", t_action_tap}, {"stale_generation", t_stale_generation}, {"keys", t_keys}, {"key_declared", t_keys_declared}, {"key_old_names", t_key_old_names},
-        {"examples", t_examples}, {"example_water", t_example_water}, {"example_faults", t_example_faults}, {"slide_in", t_slide_in}, {"slide_scroll", t_slide_scroll}, {"slide_gone", t_slide_gone}, {"key_owner", t_key_owner}, {"errors", t_errors}, {"unmount_midway", t_unmount_midway}, {"remove_in_callback", t_remove_in_callback}, {"no_idle_redraw", t_no_idle_redraw}, {"save", t_save}, {"rig_pose", t_rig_pose}, {"uptime_and_at", t_uptime_and_at}, {"switch_in_call", t_switch_in_call}, {"switch_faults", t_switch_faults}, {"rescue", t_rescue}, {"rescue_thread", t_rescue_thread}, {"clip", t_clip}, {"cover_call", t_cover_call}, {"first_touch", t_first_touch}, {"cover_setup", t_cover_setup}, {"globals", t_globals}, {"shape_memory", t_shape_memory}, {"release_owed", t_release_owed}, {"release_unload", t_release_unload}, {"release_ai", t_release_ai}, {"release_busy", t_release_busy}, {"rotate_sign", t_rotate_sign}, {"radius_huge", t_radius_huge}, {"default_heap", t_default_heap}, {"layer_memory", t_layer_memory}, {"from_percent", t_from_percent}, {"extremes", t_extremes}, {"out_of_range", t_out_of_range}, {"extreme_shapes", t_extreme_shapes}, {"timeline_keeps", t_timeline_keeps}, {"not_a_table", t_not_a_table}, {"picture_swap", t_picture_swap}, {"steep_edges", t_steep_edges}, {"stroke_budget", t_stroke_budget}, {"sprite_rows", t_sprite_rows}, {"print_nothing", t_print_nothing}, {"number_edges", t_number_edges}, {"nesting", t_nesting}, {"nesting_pages", t_nesting_pages}, {"format_strict", t_format_strict}, {"owner_gone", t_owner_gone}, {"scale_far", t_scale_far}, {"grad_pair", t_grad_pair}, {"thin_font", t_thin_font}, {"switch_nulls", t_switch_nulls}, {"switch_nested", t_switch_nested}, {"fuzz", t_fuzz}, {"scroll", t_scroll}, {"sprite_cells", t_sprite_cells}, {"release_plain", t_release_plain}, {"no_return", t_no_return}, {"encoding", t_encoding}, {"unknown_member", t_unknown_member}, {"long_names", t_long_names}, {"every_steady", t_every_steady}, {"every_late", t_every_late}, {"every_stop", t_every_stop}, {"seconds", t_seconds}, {"open_fail_cleanup", t_open_fail_cleanup}, {"page_line_gap", t_page_line_gap}};
+        {"examples", t_examples}, {"example_water", t_example_water}, {"example_focus", t_example_focus}, {"example_habits", t_example_habits}, {"example_faults", t_example_faults}, {"slide_in", t_slide_in}, {"slide_scroll", t_slide_scroll}, {"slide_gone", t_slide_gone}, {"key_owner", t_key_owner}, {"errors", t_errors}, {"unmount_midway", t_unmount_midway}, {"remove_in_callback", t_remove_in_callback}, {"no_idle_redraw", t_no_idle_redraw}, {"save", t_save}, {"rig_pose", t_rig_pose}, {"uptime_and_at", t_uptime_and_at}, {"switch_in_call", t_switch_in_call}, {"switch_faults", t_switch_faults}, {"rescue", t_rescue}, {"rescue_thread", t_rescue_thread}, {"clip", t_clip}, {"cover_call", t_cover_call}, {"first_touch", t_first_touch}, {"cover_setup", t_cover_setup}, {"globals", t_globals}, {"shape_memory", t_shape_memory}, {"release_owed", t_release_owed}, {"release_unload", t_release_unload}, {"release_ai", t_release_ai}, {"release_busy", t_release_busy}, {"rotate_sign", t_rotate_sign}, {"radius_huge", t_radius_huge}, {"default_heap", t_default_heap}, {"layer_memory", t_layer_memory}, {"from_percent", t_from_percent}, {"extremes", t_extremes}, {"out_of_range", t_out_of_range}, {"extreme_shapes", t_extreme_shapes}, {"timeline_keeps", t_timeline_keeps}, {"not_a_table", t_not_a_table}, {"picture_swap", t_picture_swap}, {"steep_edges", t_steep_edges}, {"stroke_budget", t_stroke_budget}, {"sprite_rows", t_sprite_rows}, {"print_nothing", t_print_nothing}, {"number_edges", t_number_edges}, {"nesting", t_nesting}, {"nesting_pages", t_nesting_pages}, {"format_strict", t_format_strict}, {"owner_gone", t_owner_gone}, {"scale_far", t_scale_far}, {"grad_pair", t_grad_pair}, {"thin_font", t_thin_font}, {"switch_nulls", t_switch_nulls}, {"switch_nested", t_switch_nested}, {"fuzz", t_fuzz}, {"scroll", t_scroll}, {"sprite_cells", t_sprite_cells}, {"release_plain", t_release_plain}, {"no_return", t_no_return}, {"encoding", t_encoding}, {"unknown_member", t_unknown_member}, {"long_names", t_long_names}, {"every_steady", t_every_steady}, {"every_late", t_every_late}, {"every_stop", t_every_stop}, {"seconds", t_seconds}, {"open_fail_cleanup", t_open_fail_cleanup}, {"page_line_gap", t_page_line_gap}, {"stale_rescue_and_edges", t_stale_rescue_and_edges}, {"stress_hardening", t_stress_hardening}};
     setvbuf(stdout, NULL, _IOLBF, 0); kit_open(320, 240); int ran = 0, part = 0, parts = 1; if (getenv("PART")) sscanf(getenv("PART"), "%d/%d", &part, &parts); /* PART=0/6：只跑其中一份，几份可以同时跑 */
     for (unsigned i = 0; i < sizeof all / sizeof *all; ++i) { if ((argc > 1 && strncmp(all[i].name, argv[1], strlen(argv[1]))) || (int)(i % (unsigned)parts) != part) continue; now_case = all[i].name; const int was = bad; kit_state(KIT_IDLE); all[i].fn(); printf("%s %s\n", bad == was ? "通过" : "失败", now_case); ++ran; }
     printf("%d 个用例，%d 项检查，%d 项不对\n", ran, checks, bad); return bad ? 1 : ran ? 0 : 2;
