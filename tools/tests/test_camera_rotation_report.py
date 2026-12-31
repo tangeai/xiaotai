@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_s3_product_regressions import ROOT, function
+from test_s3_product_regressions import ROOT, function, run_c
 
 RUNTIME = ROOT / "platforms/esp-idf/components/starter_runtime/src/starter_runtime.c"
 
@@ -200,8 +200,44 @@ class CameraRotationReportTest(unittest.TestCase):
         manifest = json.loads((ROOT / "boards/waveshare/esp32p4-touch-lcd-43c/board.json").read_text())
         self.assertEqual(manifest["schema_version"], 2)
         self.assertEqual(manifest["project_dir"], "firmware/esp-idf/app")
-        self.assertEqual(manifest["wiring"]["devices"]["camera"]["rotation"], 3)
         self.assertEqual(manifest["wiring"]["devices"]["display"]["rotation"], 90)
+
+    def test_board_rotation_reaches_all_video_profile_scenes(self):
+        production = (ROOT / "core/live/production.c").read_text(encoding="utf-8")
+        # Fix codec selection to an active uplink; exercise the real 3.0 layout mapping.
+        code = r'''
+#include <assert.h>
+#include "xiaotai/cloud_service.h"
+#include "xiaotai/media_control.h"
+#define XIAOTAI_FEATURE_LIVE_VIEW 1
+#define XIAOTAI_FEATURE_VIDEO_CALL 1
+#define live_preferred_codec(mask) XIAOTAI_CLOUD_SERVICE_CODEC_H264
+#define live_call_profile(caps, up, down) (*(up) = XIAOTAI_CLOUD_SERVICE_CODEC_H264)
+#define live_profile_video(codec) (codec)
+''' + function(production, "live_profile_scenes") + r'''
+static void check(unsigned turns, unsigned expected) {
+    xiaotai_media_video_capabilities_t caps = {.up_rotation_deg = turns * 90U};
+    xiaotai_cloud_service_profile_fields profile = {0};
+    live_profile_scenes(&profile, caps);
+    const xiaotai_cloud_service_video_layout layouts[] = {
+        profile.stream_layout, profile.voip_layout, profile.call_layout
+    };
+    for (size_t i = 0; i < sizeof layouts / sizeof layouts[0]; ++i) {
+        assert(layouts[i].has_video_layout);
+        assert(layouts[i].camera_rotation_deg == expected);
+    }
+}
+int main(void) {
+'''
+        for board, degrees in (("waveshare/esp32p4-touch-lcd-43c", 90),
+                               ("waveshare/esp32-p4-wifi6-touch-lcd-3-5", 270),
+                               ("m5stack/cores3-lite", 180)):
+            manifest = json.loads((ROOT / "boards" / board / "board.json").read_text(encoding="utf-8"))
+            turns = manifest["wiring"]["devices"]["camera"]["rotation"]
+            self.assertEqual(turns, degrees // 90, board)
+            code += f"    check({turns}, {degrees});\n"
+        run_c(code + "}", include_dirs=[ROOT / path for path in
+                                        ("net/api/include", "core/media/include", "port/include")])
 
 
 if __name__ == "__main__":
