@@ -42,9 +42,22 @@ typedef struct {
 struct xiaotai_cloud_recognition_request {
     Storage *store;
     xiaotai_http_t *http;
+    xiaotai_mutex_t lock;
+    xiaotai_signal_t cancel_done;
+    unsigned cancel_pins;
     atomic_uint phase;
     atomic_uint progress;
 };
+
+static void rec_lock(Request *r)
+{
+    (void)xiaotai_mutex_lock(&r->lock, XIAOTAI_WAIT_FOREVER);
+}
+
+static void rec_unlock(Request *r)
+{
+    xiaotai_mutex_unlock(&r->lock);
+}
 
 static xiaotai_err_t validate(const Query *q)
 {
@@ -108,6 +121,19 @@ xiaotai_err_t xiaotai_cloud_recognition_open(Session *s, const Query *query, Req
         return cloud_leave(s, BUSINESS, XIAOTAI_ERR_INVALID_RESPONSE);
     }
     memcpy(data->url, "https://", 8);
+    rc = xiaotai_mutex_init(&request->lock);
+    if (rc) {
+        xiaotai_mem_free(data);
+        xiaotai_mem_free(request);
+        return cloud_leave(s, BUSINESS, rc);
+    }
+    rc = xiaotai_signal_init(&request->cancel_done);
+    if (rc) {
+        xiaotai_mutex_deinit(&request->lock);
+        xiaotai_mem_free(data);
+        xiaotai_mem_free(request);
+        return cloud_leave(s, BUSINESS, rc);
+    }
     request->store = data;
     atomic_init(&request->phase, REC_OPEN);
     atomic_init(&request->progress, 0);
@@ -158,10 +184,24 @@ xiaotai_err_t xiaotai_cloud_recognition_cancel(Request *r, RequestId id)
 {
     if (!r) return XIAOTAI_ERR_INVALID_ARG;
     if (!current(r, id)) return XIAOTAI_ERR_NOT_FOUND;
-    unsigned running = REC_RUNNING;
-    unsigned pending = REC_OPEN;
-    if (atomic_compare_exchange_strong(&r->phase, &pending, REC_PRE_CANCELLED)) return XIAOTAI_OK;
-    if (atomic_compare_exchange_strong(&r->phase, &running, REC_CANCELLING)) xiaotai_http_cancel(r->http);
+    xiaotai_http_t *http = NULL;
+    rec_lock(r);
+    unsigned phase = atomic_load(&r->phase);
+    if (phase == REC_OPEN) {
+        atomic_store(&r->phase, REC_PRE_CANCELLED);
+    } else if (phase == REC_RUNNING) {
+        atomic_store(&r->phase, REC_CANCELLING);
+        http = r->http;
+        if (http) ++r->cancel_pins;
+    }
+    rec_unlock(r);
+    if (http) {
+        xiaotai_http_cancel(http);
+        rec_lock(r);
+        if (--r->cancel_pins == 0U && atomic_load(&r->phase) == REC_FINISHING)
+            xiaotai_signal_give(&r->cancel_done);
+        rec_unlock(r);
+    }
     return XIAOTAI_OK;
 }
 
@@ -212,10 +252,19 @@ static xiaotai_err_t provide(void *ctx, uint8_t *dst, size_t capacity, size_t *s
     return 0;
 }
 /* Exactly one winner. After this handoff, cancel cannot change the
- * disposition of the response or straddle ownership of the WAV buffer. */
+ * disposition of the response or straddle ownership of the WAV buffer,
+ * and any in-flight xiaotai_http_cancel() must finish before teardown. */
 static xiaotai_err_t finish_transfer(Request *r, xiaotai_err_t rc)
 {
-    return atomic_exchange(&r->phase, REC_FINISHING) == REC_CANCELLING ? XIAOTAI_ERR_INVALID_STATE : rc;
+    rec_lock(r);
+    const unsigned prev = atomic_exchange(&r->phase, REC_FINISHING);
+    while (r->cancel_pins) {
+        rec_unlock(r);
+        (void)xiaotai_signal_take(&r->cancel_done, XIAOTAI_WAIT_FOREVER);
+        rec_lock(r);
+    }
+    rec_unlock(r);
+    return prev == REC_CANCELLING ? XIAOTAI_ERR_INVALID_STATE : rc;
 }
 
 static xiaotai_err_t transmit(Request *r, const void *pcm, size_t bytes, uint32_t timeout_ms)
@@ -305,17 +354,26 @@ xiaotai_err_t xiaotai_cloud_recognition_execute(Request *r, const void *pcm, siz
         if (bytes < 32000 || bytes > 1920000 || bytes % 2) return XIAOTAI_ERR_INVALID_SIZE;
     } else if (pcm || bytes)
         return XIAOTAI_ERR_INVALID_ARG;
-    unsigned phase = REC_OPEN;
+    rec_lock(r);
+    unsigned phase = atomic_load(&r->phase);
+    if (phase == REC_OPEN) {
+        atomic_store(&r->phase, REC_RUNNING);
+    } else if (phase == REC_PRE_CANCELLED) {
+        atomic_store(&r->phase, REC_FINISHING);
+    }
+    rec_unlock(r);
     xiaotai_err_t rc;
-    if (atomic_compare_exchange_strong(&r->phase, &phase, REC_RUNNING)) {
+    if (phase == REC_OPEN) {
         rc = transmit(r, pcm, bytes, timeout_ms);
-    } else if (phase == REC_PRE_CANCELLED && atomic_compare_exchange_strong(&r->phase, &phase, REC_FINISHING)) {
+    } else if (phase == REC_PRE_CANCELLED) {
         rc = XIAOTAI_ERR_INVALID_STATE;
     } else
         return XIAOTAI_ERR_INVALID_STATE;
     erase(r->store->bearer, sizeof(r->store->bearer));
     r->store->reply.info.error = rc;
+    rec_lock(r);
     atomic_store(&r->phase, REC_COMPLETE);
+    rec_unlock(r);
     return rc;
 }
 
@@ -438,9 +496,15 @@ xiaotai_err_t xiaotai_cloud_recognition_close(Request **owner)
     if (!owner) return XIAOTAI_ERR_INVALID_ARG;
     Request *r = *owner;
     if (!r) return XIAOTAI_OK;
-    unsigned phase = atomic_load(&r->phase);
-    if (phase == REC_RUNNING || phase == REC_CANCELLING || phase == REC_FINISHING) return XIAOTAI_ERR_BUSY;
+    rec_lock(r);
+    const unsigned phase = atomic_load(&r->phase);
+    const bool busy = phase == REC_RUNNING || phase == REC_CANCELLING || phase == REC_FINISHING ||
+                      r->cancel_pins != 0U;
+    rec_unlock(r);
+    if (busy) return XIAOTAI_ERR_BUSY;
     if (r->http) xiaotai_http_destroy(r->http);
+    xiaotai_signal_deinit(&r->cancel_done);
+    xiaotai_mutex_deinit(&r->lock);
     rec_dispose(&r->store->reply);
     erase(r->store, sizeof(*r->store));
     xiaotai_mem_free(r->store);

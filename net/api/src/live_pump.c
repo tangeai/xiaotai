@@ -285,6 +285,7 @@ static xiaotai_err_t live_pump_start(uint64_t g, uint8_t audio_stream, uint8_t v
     err = xiaotai_task_create(&cfg, &s_pump.worker_task);
     if (err != XIAOTAI_OK) {
         live_pump_release_wake();
+        cloud_rtc_live_unbind(g);
         s_pump.rtc_uplink = (CloudLiveUplink){0};
         live_pump_reset_idle();
         return err;

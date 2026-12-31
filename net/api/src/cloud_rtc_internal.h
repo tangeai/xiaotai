@@ -23,6 +23,7 @@ typedef struct {
 xiaotai_err_t cloud_rtc_live_bind(uint64_t generation,
                                   const xiaotai_cloud_media_bridge_options *options,
                                   CloudLiveUplink *out_uplink);
+void cloud_rtc_live_unbind(uint64_t generation);
 void cloud_rtc_live_set_notify(void (*notify)(void));
 
 #ifdef __cplusplus
