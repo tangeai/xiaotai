@@ -32,6 +32,7 @@
 #define LIVE_TOUCH_POLL_MS 30U
 #define LIVE_COMBINED_TOUCH_POLL_MS 20U
 #define LIVE_COMBINED_TOUCH_RETRY_MS 5U
+#define LIVE_DISPLAY_LOCK_WAIT_MS 80U
 #define LIVE_TOUCH_STACK_BYTES 3072U
 #define LIVE_TOUCH_TASK_PRIORITY 3U
 
@@ -113,7 +114,9 @@ static const live_key_spec_t s_key_specs[LIVE_KEY_SLOT_COUNT] = {
 };
 
 static atomic_uchar s_state = LIVE_STATE_IDLE;
-static atomic_bool s_display_busy = false;
+static xiaotai_mutex_t s_display_lock;
+static bool s_display_lock_ready;
+static atomic_bool s_present_active = false;
 static atomic_bool s_poll_busy = false;
 
 static const xiaotai_display_t *s_display;
@@ -453,11 +456,11 @@ static void legacy_touch_sampler_task(void *arg)
         /* A strip in progress is not a sample. Yield briefly and retry
          * without overwriting the snapshot or overlapping part calls. */
         uint32_t wait_ms = LIVE_COMBINED_TOUCH_RETRY_MS;
-        if (!atomic_exchange_explicit(&s_display_busy, true, memory_order_acquire)) {
+        if (xiaotai_mutex_lock(&s_display_lock, 0U)) {
             xiaotai_touch_point_t point = {0};
             size_t count = 0U;
             const xiaotai_err_t err = display->read_touch(display->self, &point, 1U, &count);
-            atomic_store_explicit(&s_display_busy, false, memory_order_release);
+            xiaotai_mutex_unlock(&s_display_lock);
             if (atomic_load_explicit(&s_touch_stop, memory_order_acquire)) break;
             if (err == XIAOTAI_OK && count > 0U) {
                 rotate_legacy_touch(&display->desc, &point);
@@ -492,7 +495,13 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
     if ((desc->flags & XIAOTAI_DISPLAY_EVEN_ROWS) != 0U && ((rect.y | rect.height) & 1U) != 0U) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
-    if (atomic_exchange_explicit(&s_display_busy, true, memory_order_acquire)) {
+    if (atomic_exchange_explicit(&s_present_active, true, memory_order_acquire)) {
+        return XIAOTAI_ERR_BUSY;
+    }
+    /* Wait briefly with priority inheritance if the legacy touch sampler is
+     * mid-I2C read, instead of immediately failing BUSY and aborting the frame. */
+    if (!xiaotai_mutex_lock(&s_display_lock, LIVE_DISPLAY_LOCK_WAIT_MS)) {
+        atomic_store_explicit(&s_present_active, false, memory_order_release);
         return XIAOTAI_ERR_BUSY;
     }
 
@@ -503,7 +512,8 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
     if (s_strip_in_flight) {
         const xiaotai_err_t probe = s_display->present(s_display->self, &s_strip_rect, s_strip);
         if (probe != XIAOTAI_OK) {
-            atomic_store_explicit(&s_display_busy, false, memory_order_release);
+            xiaotai_mutex_unlock(&s_display_lock);
+            atomic_store_explicit(&s_present_active, false, memory_order_release);
             return probe;
         }
         s_strip_in_flight = false;
@@ -548,7 +558,8 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
         s_strip_rect = rect;
     }
 
-    atomic_store_explicit(&s_display_busy, false, memory_order_release);
+    xiaotai_mutex_unlock(&s_display_lock);
+    atomic_store_explicit(&s_present_active, false, memory_order_release);
     return err;
 }
 
@@ -774,7 +785,7 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
                                                  memory_order_acq_rel, memory_order_acquire)) {
         if (expected == LIVE_STATE_READY) {
             *available_needs = s_available_needs;
-            *out = s_display_out;
+            memcpy(out, &s_display_out, sizeof(*out));
             return XIAOTAI_OK;
         }
         return XIAOTAI_ERR_BUSY;
@@ -793,7 +804,8 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
     const xiaotai_touch_t *touch = NULL;
     const xiaotai_input_t *keys[LIVE_KEY_SLOT_COUNT] = {0};
     uint32_t declared_keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT;
-    xiaotai_live_display_t local_out = {0};
+    xiaotai_live_display_t local_out;
+    memset(&local_out, 0, sizeof(local_out));
 
     xiaotai_err_t err = xiaotai_hal_init();
     if (err != XIAOTAI_OK) goto fail;
@@ -959,7 +971,12 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
     local_out.no_touch = !sample_touch;
     if (display || sample_touch || any_key) local_out.poll = live_display_poll;
 
-    atomic_store_explicit(&s_display_busy, false, memory_order_release);
+    if (display && !s_display_lock_ready) {
+        err = xiaotai_mutex_init(&s_display_lock);
+        if (err != XIAOTAI_OK) goto fail;
+        s_display_lock_ready = true;
+    }
+    atomic_store_explicit(&s_present_active, false, memory_order_release);
     s_held_keys = 0U;
     s_delivered_down = false;
     atomic_store_explicit(&s_poll_busy, false, memory_order_release);
@@ -1002,11 +1019,11 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
     s_ppa_ready = ppa_ready;
 #endif
     s_available_needs = needs;
-    s_display_out = local_out;
+    memcpy(&s_display_out, &local_out, sizeof(s_display_out));
     atomic_store_explicit(&s_state, LIVE_STATE_READY, memory_order_release);
 
     *available_needs = needs;
-    *out = local_out;
+    memcpy(out, &local_out, sizeof(*out));
     return XIAOTAI_OK;
 
 fail:
@@ -1031,7 +1048,11 @@ fail:
 #endif
     s_available_needs = 0U;
     memset(&s_display_out, 0, sizeof(s_display_out));
-    atomic_store_explicit(&s_display_busy, false, memory_order_relaxed);
+    if (s_display_lock_ready) {
+        xiaotai_mutex_deinit(&s_display_lock);
+        s_display_lock_ready = false;
+    }
+    atomic_store_explicit(&s_present_active, false, memory_order_relaxed);
     atomic_store_explicit(&s_poll_busy, false, memory_order_relaxed);
     atomic_store_explicit(&s_state, LIVE_STATE_IDLE, memory_order_release);
     return err;
@@ -1065,7 +1086,11 @@ void xiaotai_hal_live_test_stop(void)
 #endif
     s_available_needs = 0U;
     memset(&s_display_out, 0, sizeof(s_display_out));
-    atomic_store_explicit(&s_display_busy, false, memory_order_relaxed);
+    if (s_display_lock_ready) {
+        xiaotai_mutex_deinit(&s_display_lock);
+        s_display_lock_ready = false;
+    }
+    atomic_store_explicit(&s_present_active, false, memory_order_relaxed);
     atomic_store_explicit(&s_poll_busy, false, memory_order_relaxed);
     atomic_store_explicit(&s_state, LIVE_STATE_IDLE, memory_order_release);
 }

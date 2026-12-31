@@ -937,10 +937,9 @@ static void call(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, const layout_t
      * A contact's page is drawn the same way but has nothing to end. */
     bool ends = false;
     for (int i = 0; i < a->count; ++i) ends |= v->actions[a->other[i]].style == XIAOTAI_STYLE_DESTRUCTIVE;
-    /* Keep the dialog badge static. Compositing the dimmed page can take
-     * longer than a pulse interval, leaving the next tick already due on
-     * every refresh. Standalone call pages can still pulse. */
-    const bool waiting = !p->overlay && !timed && ends;
+    /* Keep the dialog badge static, and suppress pulsing once the panel has
+     * proved slower than an animation step. Standalone fast call pages pulse. */
+    const bool waiting = !p->overlay && !timed && ends && !s->slow;
     lcd_visible(p->ring, waiting);
     if (waiting) {
         lv_obj_set_size(p->ring, side, side);

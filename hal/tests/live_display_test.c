@@ -958,6 +958,16 @@ static void wait_touch_samples(int min_delta)
 /* ----------------------------------------------------------- mode implementations */
 
 #if LIVE_DISPLAY_MODE == 0
+static void live_test_release_touch_after_15ms(void *arg)
+{
+    xiaotai_signal_t *done = (xiaotai_signal_t *)arg;
+    xiaotai_delay_ms(15U);
+    atomic_store_explicit(&g.touch_block, false, memory_order_release);
+    xiaotai_signal_give(&g.touch_release);
+    xiaotai_signal_give(done);
+    xiaotai_task_exit();
+}
+
 static void run_headed_full(void)
 {
     xiaotai_mem_host_clear();
@@ -1183,6 +1193,37 @@ static void run_headed_full(void)
     g.reenter_poll_in_key = true;
     assert(out.poll(&in) == XIAOTAI_OK);
     assert(g.reenter_poll_err == XIAOTAI_ERR_BUSY);
+
+    /* Short touch I2C read overlapping multi-strip present() must wait briefly
+     * for the display lock instead of aborting the frame with XIAOTAI_ERR_BUSY. */
+    atomic_store_explicit(&g.touch_block, true, memory_order_release);
+    const bool entered_touch = xiaotai_signal_take(&g.touch_entered, 1000U);
+    assert(entered_touch);
+    {
+        xiaotai_signal_t rel_done;
+        const xiaotai_err_t init_err = xiaotai_signal_init(&rel_done);
+        assert(init_err == XIAOTAI_OK);
+        xiaotai_task_t releaser;
+        /* Use a helper thread to release the simulated 15 ms I2C touch read. */
+        const xiaotai_task_config_t rel_cfg = {
+            .name = "test_rel",
+            .entry = live_test_release_touch_after_15ms,
+            .arg = &rel_done,
+            .stack_bytes = 4096U,
+            .stack = XIAOTAI_MEM_INTERNAL,
+            .priority = 3U,
+            .core = XIAOTAI_CORE_ANY,
+        };
+        const xiaotai_err_t task_err = xiaotai_task_create(&rel_cfg, &releaser);
+        assert(task_err == XIAOTAI_OK);
+        for (unsigned strip = 0U; strip < 4U; ++strip) {
+            const xiaotai_err_t strip_err = out.present(0U, (uint16_t)(strip * 2U), 4U, 2U, sample);
+            assert(strip_err == XIAOTAI_OK);
+        }
+        const bool rel_ok = xiaotai_signal_take(&rel_done, 1000U);
+        assert(rel_ok);
+        xiaotai_signal_deinit(&rel_done);
+    }
 
     assert(xiaotai_mem_host_allocations() == allocs_after_prepare);
 

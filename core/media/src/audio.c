@@ -513,9 +513,9 @@ static void capture(void *arg)
             }
         }
         media_lock();
-        if (immediate_reads == 4U) {
+        if (immediate_reads == 2U) {
             immediate_reads = 0;
-            if (s->phase == RUNNING && !s->park_input && epoch == s->epoch) media_wait_locked(MEDIA_INPUT, 1);
+            if (s->phase == RUNNING && !s->park_input && epoch == s->epoch) media_wait_locked(MEDIA_INPUT, 2);
         }
     }
     xiaotai_media_bridge_close(&bridge);

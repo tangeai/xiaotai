@@ -957,12 +957,12 @@ static void stream(media_session_t *s, capture_run_t *run)
         /* Measure the minimum idle gap after both loans have returned.
          * Keep the frame period anchored to the start of encoding. */
         if (pace_us) next_us = mjpeg_next_deadline_us(start, pace_us, next_us, &fraction);
-        /* At the higher live rate, repeated encodes taking over half a
-         * period can keep both cores busy with encoding and transport.
+        /* At 8 fps or higher live MJPEG rates, repeated encodes taking over
+         * half a period can keep both cores busy with encoding and transport.
          * Publication and release can consume the entire encode gap.
          * Reserve the other half after returning both loans, without
          * slowing a single late frame or carrying debt into fast frames. */
-        if (pace_us && pace_us < MEDIA_MJPEG_DUPLEX_INTERVAL_US) {
+        if (pace_us && pace_us <= MEDIA_MJPEG_DUPLEX_INTERVAL_US) {
             const bool heavy = good && duration >= pace_us / 2;
             if (heavy && previous_heavy) {
                 next_us = xiaotai_time_us() + pace_us / 2;

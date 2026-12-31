@@ -3345,6 +3345,10 @@ xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task
 void xiaotai_task_notify(xiaotai_task_t *task) {{ (void)task; }}
 void xiaotai_task_exit(void) {{ abort(); }}
 bool xiaotai_task_wait_notify(uint32_t ms) {{ (void)ms; return false; }}
+xiaotai_err_t xiaotai_mutex_init(xiaotai_mutex_t *mutex) {{ (void)mutex; return XIAOTAI_OK; }}
+bool xiaotai_mutex_lock(xiaotai_mutex_t *mutex, uint32_t timeout_ms) {{ (void)mutex; (void)timeout_ms; return true; }}
+void xiaotai_mutex_unlock(xiaotai_mutex_t *mutex) {{ (void)mutex; }}
+void xiaotai_mutex_deinit(xiaotai_mutex_t *mutex) {{ (void)mutex; }}
 
 int main(void) {{
     uint32_t needs = 0U;
