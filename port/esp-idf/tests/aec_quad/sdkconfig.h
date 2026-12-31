@@ -1,3 +1,10 @@
 // SPDX-License-Identifier: MIT
+#ifndef CONFIG_IDF_TARGET_ESP32S3
 #define CONFIG_IDF_TARGET_ESP32S3 1
+#endif
+#ifndef CONFIG_SPIRAM
+#define CONFIG_SPIRAM 1
+#endif
+#if !defined(CONFIG_SPIRAM_MODE_QUAD) && !defined(CONFIG_SPIRAM_MODE_OCT)
 #define CONFIG_SPIRAM_MODE_QUAD 1
+#endif

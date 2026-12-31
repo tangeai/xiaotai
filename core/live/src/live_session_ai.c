@@ -678,6 +678,12 @@ static void finish_ai_round_owner(uint64_t biz, uint64_t rtc, bool interrupt)
     if (current) (void)live_opening_owner(rtc, interrupt ? OPEN_CUT : OPEN_END);
 }
 
+/* Owner-serialized single decode buffers (avoids >4 KiB stack allocation;
+ * pure task-context data safe for external PSRAM BSS placement on ESP32-S3). */
+static xiaotai_cloud_ai_message s_ai_wire_msg;
+static xiaotai_cloud_ai_scratch_t s_ai_scratch;
+static xiaotai_cloud_ai_packet s_ai_turn;
+
 void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev)
 {
     if (!live_sess_enter_operation()) return;
@@ -719,32 +725,29 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
 #endif
     live_lock_release();
 
-    /* Owner-serialized single decode buffer (avoids >1 KiB stack allocation). */
-    static xiaotai_cloud_ai_message s_wire_msg;
     const size_t size = ev->size <= XIAOTAI_CLOUD_SERVICE_RTC_COMMAND_MAX
                             ? (size_t)ev->size
                             : (size_t)XIAOTAI_CLOUD_SERVICE_RTC_COMMAND_MAX;
-    static xiaotai_cloud_ai_scratch_t scratch;
-    static xiaotai_cloud_ai_packet turn;
     (void)xiaotai_cloud_ai_read((const char *)ev->data, size, handshake_acked ? NULL : req_id,
-                                LIVE_AI_AUDIO_MODE, &scratch, &s_wire_msg, handshake_acked ? NULL : &turn);
+                                LIVE_AI_AUDIO_MODE, &s_ai_scratch, &s_ai_wire_msg,
+                                handshake_acked ? NULL : &s_ai_turn);
 
     if (talking) {
-        handle_call_voice_owner(biz_gen, &s_wire_msg);
+        handle_call_voice_owner(biz_gen, &s_ai_wire_msg);
         goto cleanup;
     }
 #if LIVE_LOCAL_WORKERS
-    if (handing_off && (s_wire_msg.kind == XIAOTAI_CLOUD_AI_ROUND_START ||
-                        s_wire_msg.kind == XIAOTAI_CLOUD_AI_ROUND_END ||
-                        s_wire_msg.kind == XIAOTAI_CLOUD_AI_INTERRUPT)) goto cleanup;
+    if (handing_off && (s_ai_wire_msg.kind == XIAOTAI_CLOUD_AI_ROUND_START ||
+                        s_ai_wire_msg.kind == XIAOTAI_CLOUD_AI_ROUND_END ||
+                        s_ai_wire_msg.kind == XIAOTAI_CLOUD_AI_INTERRUPT)) goto cleanup;
 #endif
-    switch (s_wire_msg.kind) {
+    switch (s_ai_wire_msg.kind) {
     case XIAOTAI_CLOUD_AI_ACCEPTED: {
         if (!handshake_sent || handshake_acked) break;
         live_lock_acquire();
         if (live_snap_locked()->ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
             live_sess_cancel_ai_handshake_timer_locked();
-            g_live.ai.interrupt = turn;
+            g_live.ai.interrupt = s_ai_turn;
         }
         live_lock_release();
         live_sess_ai_start_pump_owner(ev->generation);
@@ -762,7 +765,7 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
         if (!handshake_acked) break;
         live_lock_acquire();
         if (live_snap_locked()->ai.generation == biz_gen && g_live.fg_rtc_gen == ev->generation) {
-            handle_caption_locked(&s_wire_msg.u.caption);
+            handle_caption_locked(&s_ai_wire_msg.u.caption);
         }
         live_lock_release();
         break;
@@ -796,7 +799,7 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
     case XIAOTAI_CLOUD_AI_ROUND_END:
     case XIAOTAI_CLOUD_AI_INTERRUPT:
         if (handshake_acked)
-            finish_ai_round_owner(biz_gen, ev->generation, s_wire_msg.kind == XIAOTAI_CLOUD_AI_INTERRUPT);
+            finish_ai_round_owner(biz_gen, ev->generation, s_ai_wire_msg.kind == XIAOTAI_CLOUD_AI_INTERRUPT);
         break;
     case XIAOTAI_CLOUD_AI_END:
         if (!handshake_acked) {
@@ -814,20 +817,20 @@ void live_sess_ai_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *
                      (unsigned long long)biz_gen, (unsigned long long)ev->generation, (unsigned)size);
         break;
     case XIAOTAI_CLOUD_AI_METHOD:
-        if (!handshake_acked || !authorize_ai_tool_owner(biz_gen, ev->generation, &s_wire_msg)) break;
+        if (!handshake_acked || !authorize_ai_tool_owner(biz_gen, ev->generation, &s_ai_wire_msg)) break;
         /* Handle sound before custom skills and outside the large handoff stack frame. */
-        if (s_wire_msg.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION &&
-            handle_ai_sound_owner(biz_gen, ev->generation, &s_wire_msg)) break;
-        handle_ai_tool_command_owner(biz_gen, ev->generation, &s_wire_msg);
+        if (s_ai_wire_msg.u.method.tool_kind == XIAOTAI_CLOUD_AI_TOOL_ACTION &&
+            handle_ai_sound_owner(biz_gen, ev->generation, &s_ai_wire_msg)) break;
+        handle_ai_tool_command_owner(biz_gen, ev->generation, &s_ai_wire_msg);
         break;
     case XIAOTAI_CLOUD_AI_OTHER_REPLY:
     default:
         break;
     }
 cleanup:
-    if (!handshake_acked) xiaotai_live_wipe(&turn, sizeof turn);
-    xiaotai_live_wipe(&s_wire_msg, sizeof s_wire_msg);
-    xiaotai_live_wipe(&scratch, sizeof scratch);
+    if (!handshake_acked) xiaotai_live_wipe(&s_ai_turn, sizeof s_ai_turn);
+    xiaotai_live_wipe(&s_ai_wire_msg, sizeof s_ai_wire_msg);
+    xiaotai_live_wipe(&s_ai_scratch, sizeof s_ai_scratch);
     live_sess_leave_operation();
 }
 #endif
