@@ -38,7 +38,7 @@ python3 tools/build.py --validate
 python3 tools/build.py --board lckfb-bk7258
 ```
 
-也可在板卡工程目录执行 `bash tools/build.sh`。不要假设工程根目录存在 `build.sh`。
+另一款板使用 `python3 tools/build.py --board mgkfb-bk7258`。[共享工程脚本](../../firmware/beken/app/tools/build.sh)由统一入口传入板卡、产品、变体、输出目录和生成目录，不能无参数运行。
 报告最终 `all-app.bin` 路径和 SHA-256；编译成功只能证明构建合同，不能代替实板验证。
 
 ## 实板证据

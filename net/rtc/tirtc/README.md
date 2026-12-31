@@ -1,11 +1,12 @@
 # net/rtc/tirtc/ · TiRTC 后端
 
-`xiaotai/rtc_backend.h` 契约的 TiRTC 实现，组件 `xiaotai_rtc_tirtc`。全仓只有这个目录的源文件引用 TiRTC 头文件（边界检查强制）；对外头文件 `xiaotai/rtc_tirtc.h` 不含任何 TiRTC 类型，上层只看后端契约和会话核心。
+`xiaotai/rtc_backend.h` 契约的 TiRTC 实现，组件 `xiaotai_rtc_tirtc`。3.0 的 TiRTC 头文件引用和 SDK 调用限定在 `net/rtc/tirtc/` 目录内（边界检查强制）；对外头文件 `xiaotai/rtc_tirtc.h` 不含任何 TiRTC 类型，上层只看后端契约和会话核心。
 
 | 文件 | 作用 |
 |---|---|
 | `include/xiaotai/rtc_tirtc.h` | 取后端、在会话拥有者任务上投递回调（`xiaotai_rtc_tirtc_poll`）、计数、只初始化不启动的探针、TiRTC 错误码到契约的映射 |
-| `src/rtc_tirtc.c` | 唯一调用 TiRTC 的文件 |
+| `src/rtc_tirtc.c` | 后端入口与回调适配 |
+| `src/rtc_tirtc_service.h` | 私有服务实现，也调用 TiRTC API |
 | `byle/mini.h` | JL701N mini 的私有编译配置，核对帧和回调布局，启用固定音频帧对 |
 | `esp/tirtc_abi.c` | ESP-IDF 构建时核对 FreeRTOS、C 库的结构尺寸与官方库一致，不一致编译失败 |
 | `tests/fake/` | 主机用的薄假 TiRTC：只有后端用到的名字，取官方数值；记录调用顺序和参数，按测试脚本返回，替 SDK 线程触发回调 |

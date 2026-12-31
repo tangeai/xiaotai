@@ -35,7 +35,11 @@ For behavior changes or defect fixes:
 3. Register new tests in `tools/check.sh` and run all checks.
 4. For firmware changes, run the native target build. For hardware or product behavior changes, complete the corresponding hardware acceptance.
 
-Prefer `product/include/` interfaces for shared business logic, with cases in `product/tests/`. Platform-internal tests supplement drivers, concurrency, callbacks, and conditional compilation; they do not replace product-interface tests.
+For 3.0, test each affected module through its public interface and put cases in the module's `tests/` directory. Run `python3 tools/run_3_0_host_tests.py` for the full host suite.
+
+The [live test registry](../core/live/tests/CMakeLists.txt) includes `live_room_sm` for room transitions. It registers `desk_local_inputs` for local input only on native Linux builds without cross-compilation.
+
+For the legacy product runtime, exercise `product/include/` from `product/tests/`. Platform tests supplement interface coverage for drivers, concurrency, callbacks and build options.
 
 Documentation and behavior-preserving mechanical refactors do not need tests that merely restate the implementation; identify existing coverage instead.
 
@@ -75,4 +79,6 @@ For audio defects, record direction, stream ID, codec, sample rate, first-frame 
 
 Follow [Firmware versions and releases](../CONTRIBUTING.en.md#firmware-versions-and-releases) for target checks, release builds, packaging, and hardware acceptance. Releasing one board does not require building every board; shared implementation changes must cover all affected boards.
 
-A successful build proves only that the build combination works. If the exact image has not completed hardware acceptance, retain `BUILD_VERIFIED_HIL_PENDING` and follow the beta pre-release rules for testing. Do not use old validation results to publish a stable release. Reports must distinguish host checks, native builds, and hardware validation, and list outstanding checks.
+A successful build proves only that the build combination works. If the exact image has not completed hardware acceptance, retain `BUILD_VERIFIED_HIL_PENDING` and follow the beta pre-release rules for testing. Do not use old validation results to publish a stable release.
+
+Reports must distinguish host checks, native builds, and hardware validation, and list outstanding checks.
