@@ -238,6 +238,25 @@ set_source_files_properties(live_state_layout_local.c PROPERTIES
 
 xiaotai_host_test(live_headless_profile SOURCES live_headless_profile_test.c LINK xiaotai_desk xiaotai_hal)
 
+# Check the existing prefix with and without the optional station members.
+if(XIAOTAI_HOST_SANITIZE)
+    configure_file(guide_prompt_contract_test.c guide_prompt_contract_test.cpp COPYONLY)
+    foreach(suffix "" "_local")
+        set(prefix live_guide_contract${suffix})
+        xiaotai_host_test(live_guide_contract${suffix}_c11 SOURCES guide_prompt_contract_test.c INCLUDE_ONLY xiaotai_desk xiaotai_hal)
+        set_target_properties(${prefix}_c11 PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF)
+        foreach(std 17 20)
+            xiaotai_host_test(live_guide_contract${suffix}_cpp${std} SOURCES "${CMAKE_CURRENT_BINARY_DIR}/guide_prompt_contract_test.cpp"
+                              INCLUDE_ONLY xiaotai_desk xiaotai_hal)
+            set_target_properties(${prefix}_cpp${std} PROPERTIES CXX_STANDARD ${std} CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS OFF)
+        endforeach()
+        set_property(TARGET ${prefix}_c11 ${prefix}_cpp17 ${prefix}_cpp20 APPEND PROPERTY COMPILE_OPTIONS
+                     -Wall -Wextra -Werror -pedantic-errors)
+    endforeach()
+    set_property(TARGET live_guide_contract_local_c11 live_guide_contract_local_cpp17 live_guide_contract_local_cpp20
+                 APPEND PROPERTY COMPILE_DEFINITIONS XIAOTAI_LIVE_LOCAL_UI=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
+endif()
+
 # Compile the actual providers and state machines together for each product.
 foreach(bits default 111111 001000 111100 100010 010000 000100 000001 000000)
     set(target core_live_features_${bits})
