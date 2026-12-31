@@ -61,7 +61,8 @@ void live_sess_lease_release_owner(live_lease_t *slot)
     /* Wait for the call's final RTC drain. Resume once, without preempting
      * another activity or polling for a new assignment. */
     live_lock_acquire();
-    const bool resume = g_live.call.resume_online && g_live.call.resume_online == g_live.online_gen &&
+    const bool resume = g_live.call.resume_online && g_xiaotai_product_policy.call_policy.resume_room_after_call &&
+        g_live.call.resume_online == g_live.online_gen &&
         g_live.cloud_online && !g_live.ai.io_stopping && g_live_variant.account != ACCOUNT_REVOKED &&
         live_snap_locked()->binding.state == XIAOTAI_UI_BOUND && !live_sess_system_busy_locked() &&
         live_snap_locked()->call.state == XIAOTAI_UI_CALL_IDLE && !live_sess_foreground_open_locked() &&
@@ -167,16 +168,17 @@ void live_sess_cancel_pending_dial_owner(bool publish_failure)
 
 static bool end_room_locked(bool stopping, bool revoked)
 {
-    bool preserve_assignment;
-    if (g_xiaotai_product_policy.call_policy.resume_room_after_call &&
-        g_live.call.handover_gen && live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING &&
-        live_snap_locked()->room.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.room.phase != ROOM_LEAVING &&
+    if (g_live.call.handover_gen && g_live.call.handover_gen == live_snap_locked()->call.generation &&
+        live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING &&
+        g_live.room.phase == ROOM_ACTIVE && g_live.room.active.assigned &&
         g_live.room.online == g_live.online_gen && !stopping && !revoked && g_live.cloud_online) {
+        /* Keep the interrupted assignment identifiable for cloud changes
+         * during the call, even when reconnecting requires a user action. */
         g_live.call.resume_room = g_live.room.active;
         g_live.call.resume_online = g_live.online_gen;
         g_live.room.exit_policy = ROOM_KEEP_ASSIGNMENT;
     }
-    preserve_assignment = g_live.room.exit_policy == ROOM_KEEP_ASSIGNMENT;
+    const bool preserve_assignment = g_live.room.exit_policy == ROOM_KEEP_ASSIGNMENT;
     g_live.room.exit_policy = ROOM_RELEASE_ASSIGNMENT;
     char saved_code[8] = {0};
     if (preserve_assignment) {
