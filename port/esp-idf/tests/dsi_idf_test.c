@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* MIPI-DSI and LDO, with and without display capabilities. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -273,14 +276,14 @@ typedef struct {
     const uint16_t *pixels;
     size_t count;
     uint16_t expected_first;
-    uint32_t delay_ms;
+    xiaotai_signal_t release_gate;
     bool verified;
 } delayed_dma_ctx_t;
 
 static void *delayed_dma_worker(void *arg)
 {
     delayed_dma_ctx_t *ctx = (delayed_dma_ctx_t *)arg;
-    xiaotai_delay_ms(ctx->delay_ms);
+    assert(xiaotai_signal_take(&ctx->release_gate, XIAOTAI_WAIT_FOREVER));
     /* Simulate hardware DMA reading borrowed caller pixels right before firing
      * on_color_trans_done; ASan catches any premature caller free/overwrite. */
     bool ok = (ctx->pixels[0] == ctx->expected_first);
@@ -440,8 +443,9 @@ static void test_dsi_and_ldo3(void)
     memcpy(heap_pixels, pixels, sizeof(pixels));
     assert(disp->submit(stream, (const uint8_t *)heap_pixels, &buf, NULL, NULL, 0, &job) == XIAOTAI_OK && job != NULL);
     delayed_dma_ctx_t dctx = {
-        .pixels = heap_pixels, .count = 4, .expected_first = 0xF800, .delay_ms = 40, .verified = false,
+        .pixels = heap_pixels, .count = 4, .expected_first = 0xF800, .verified = false,
     };
+    assert(xiaotai_signal_init(&dctx.release_gate) == XIAOTAI_OK);
     pthread_t dma_th;
     assert(pthread_create(&dma_th, NULL, delayed_dma_worker, &dctx) == 0);
     /* Short wait/cancel timeout MUST NOT clear job->active or allow concurrent submit */
@@ -449,11 +453,14 @@ static void test_dsi_and_ldo3(void)
     assert(disp->cancel(job, 5) == XIAOTAI_ERR_TIMEOUT);
     xiaotai_job_t *dup_job = NULL;
     assert(disp->submit(stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0, &dup_job) == XIAOTAI_ERR_BUSY);
+    /* Release DMA callback only after all timeout/BUSY assertions complete. */
+    xiaotai_signal_give(&dctx.release_gate);
     /* Blocking wait completes only after DMA callback confirms buffer release */
-    assert(disp->wait(job, 500, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == 0);
+    assert(disp->wait(job, 5000, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == 0);
     memset(heap_pixels, 0xCC, sizeof(pixels));
     free(heap_pixels);
     assert(pthread_join(dma_th, NULL) == 0 && dctx.verified);
+    xiaotai_signal_deinit(&dctx.release_gate);
 
     /* P0 regression 2: strided row-0 timeout in disp_submit() MUST keep
      * dma_pending = true so wait()/cancel() still drains DMA before release. */
@@ -461,16 +468,22 @@ static void test_dsi_and_ldo3(void)
     assert(heap_strided != NULL);
     memcpy(heap_strided, strided, sizeof(strided));
     delayed_dma_ctx_t sctx = {
-        .pixels = heap_strided, .count = 8, .expected_first = 0x1111, .delay_ms = 1080, .verified = false,
+        .pixels = heap_strided, .count = 8, .expected_first = 0x1111, .verified = false,
     };
+    assert(xiaotai_signal_init(&sctx.release_gate) == XIAOTAI_OK);
+    const unsigned draws_before_strided = s_dsi_mock.draw_calls;
     assert(pthread_create(&dma_th, NULL, delayed_dma_worker, &sctx) == 0);
     assert(disp->submit(stream, (const uint8_t *)heap_strided, &sbuf, NULL, NULL, 0, &job) == XIAOTAI_OK && job != NULL);
-    /* Row 0 timed out in disp_submit(), but DMA is STILL in flight until 1080 ms! */
+    /* Row 0 timed out in disp_submit() without advancing to row 1; DMA remains
+     * in flight until the gate releases on_color_trans_done. */
+    assert(s_dsi_mock.draw_calls == draws_before_strided + 1u);
     assert(disp->wait(job, 10, &res, &produced) == XIAOTAI_ERR_TIMEOUT);
-    assert(disp->wait(job, 500, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_ERR_TIMEOUT && produced == 0);
+    xiaotai_signal_give(&sctx.release_gate);
+    assert(disp->wait(job, 5000, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_ERR_TIMEOUT && produced == 0);
     memset(heap_strided, 0xCC, sizeof(strided));
     free(heap_strided);
     assert(pthread_join(dma_th, NULL) == 0 && sctx.verified);
+    xiaotai_signal_deinit(&sctx.release_gate);
     s_dsi_mock.fire_done_on_draw = true;
 
     /* Out-of-bounds rejected before closing */
