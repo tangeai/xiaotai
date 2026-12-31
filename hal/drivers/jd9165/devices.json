@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "jd9165": {
+      "role": "display",
+      "models": ["JD9165", "JD9165BA"],
+      "buses": ["dsi"],
+      "required_pins": [],
+      "required_parameters": ["endpoint", "native_width", "native_height"],
+      "optional_parameters": [
+        "rotation",
+        "lanes",
+        "reset_pin",
+        "reset_active_high",
+        "backlight_pin",
+        "backlight_hz",
+        "backlight_active_low",
+        "bgr",
+        "mirror_x",
+        "mirror_y",
+        "invert",
+        "init_cmds"
+      ],
+      "capabilities": [
+        "rgb565_le",
+        "rotation",
+        "mirror",
+        "invert",
+        "sleep",
+        "display_blank",
+        "gpio_backlight",
+        "pwm_backlight",
+        "frame_ready"
+      ],
+      "sdk_components": [],
+      "targets": ["esp32p4", "host"]
+    }
+  }
+}
