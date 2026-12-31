@@ -3868,7 +3868,7 @@ int main(void) {{
             ("XIAOTAI_COPROCESSOR_BUS", '"sdio"'),
             ("XIAOTAI_COPROCESSOR_STACK", '"esp-hosted"'),
             ("XIAOTAI_COPROCESSOR_PROTOCOL_VERSION", '"3.0.7"'),
-            ("XIAOTAI_COPROCESSOR_APP_PROJECT", '"eh_cp_wifi_sta"'),
+            ("XIAOTAI_COPROCESSOR_APP_PROJECT", '"xiaotai_c6_cp"'),
             ("XIAOTAI_COPROCESSOR_PROVISIONING", '"factory-updater"'),
         ):
             self.assertRegex(header, rf"(?m)^#define\s+{macro}\s+{re.escape(val)}$")
@@ -3882,7 +3882,7 @@ int main(void) {{
             'set(XIAOTAI_COPROCESSOR_BUS "sdio")',
             'set(XIAOTAI_COPROCESSOR_STACK "esp-hosted")',
             'set(XIAOTAI_COPROCESSOR_PROTOCOL_VERSION "3.0.7")',
-            'set(XIAOTAI_COPROCESSOR_APP_PROJECT "eh_cp_wifi_sta")',
+            'set(XIAOTAI_COPROCESSOR_APP_PROJECT "xiaotai_c6_cp")',
             'set(XIAOTAI_COPROCESSOR_PROVISIONING "factory-updater")',
         ):
             self.assertIn(cmake_line, cmake)
