@@ -240,19 +240,59 @@ static xiaotai_err_t failing_binder(void *arg, const xiaotai_display_handles_t *
     /* Reentrant open during open_bound must return BUSY. */
     assert(ctx->disp->open(ctx->disp->self, NULL) == XIAOTAI_ERR_BUSY);
     if (ctx->present_before_fail) {
-        uint16_t *px = (uint16_t *)malloc(8u);
+        const size_t bytes = 120u * 800u * sizeof(uint16_t);
+        uint16_t *px = (uint16_t *)malloc(bytes);
         assert(px != NULL);
-        memset(px, 0x5A, 8u);
-        xiaotai_rect_t a = {0, 0, 2, 2};
+        memset(px, 0x5A, bytes);
+        xiaotai_rect_t a = {0, 0, 120, 800};
         int64_t pt0 = xiaotai_time_us();
         ctx->present_err = ctx->disp->present(ctx->disp->self, &a, px);
         /* Caller frees its pixels immediately after present() returns (hal.h contract). */
-        memset(px, 0xCC, 8u);
+        memset(px, 0xCC, bytes);
         free(px);
         ctx->present_elapsed_us = xiaotai_time_us() - pt0;
     }
     *released = ctx->set_released;
     return XIAOTAI_FAIL;
+}
+
+static void check_region_cache(const xiaotai_display_t *disp, uint16_t *pixels)
+{
+    for (unsigned i = 0; i < 120u * 800u; ++i) pixels[i] = (uint16_t)(i ^ (i >> 12));
+    const uint16_t heights[] = {654, 654, 800, 800, 654};
+    const uint8_t *cached = NULL;
+    for (unsigned i = 0; i < sizeof(heights) / sizeof(heights[0]); ++i) {
+        const xiaotai_rect_t band = {120, 0, 120, heights[i]};
+        const unsigned submits = g.submit_count, waits = g.wait_count;
+        const uint32_t allocations = xiaotai_mem_host_allocations();
+        pixels[0] = (uint16_t)i;
+        assert(disp->present(disp->self, &band, pixels) == XIAOTAI_OK);
+        assert(g.submit_count == submits + 1u && g.wait_count == waits + 1u);
+        assert(g.last_area.x == band.x && g.last_area.y == band.y);
+        assert(g.last_area.width == band.width && g.last_area.height == band.height);
+        assert(g.dma_bytes == 240u * band.height && g.dma_source != (const uint8_t *)pixels);
+        assert(xiaotai_mem_host_outstanding() == 1);
+        assert(memcmp(g.dma_source, pixels, g.dma_bytes) == 0);
+        if (i == 0u || i == 2u) {
+            assert(xiaotai_mem_host_allocations() == allocations + 1u);
+            cached = g.dma_source;
+        } else {
+            assert(xiaotai_mem_host_allocations() == allocations && g.dma_source == cached);
+        }
+    }
+}
+
+/* A small UI update reuses the video strip once and returns it to the heap. */
+static void check_idle_cleanup(const xiaotai_display_t *disp)
+{
+    const xiaotai_rect_t patch = {0, 0, 1, 1};
+    const uint16_t pixel = 0;
+    assert(xiaotai_mem_host_outstanding() == 1);
+    const uint32_t allocations = xiaotai_mem_host_allocations();
+    g.expected_frame = NULL;
+    assert(disp->present(disp->self, &patch, &pixel) == XIAOTAI_OK);
+    assert(xiaotai_mem_host_allocations() == allocations);
+    assert(!g.job_live && xiaotai_mem_host_outstanding() == 0);
 }
 
 int main(void)
@@ -335,6 +375,7 @@ int main(void)
     assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
 
     static uint16_t full_pixels[480 * 800];
+    check_region_cache(disp, full_pixels);
     xiaotai_rect_t bottom_band = {0, 798, 480, 2};
     assert(disp->present(disp->self, &bottom_band, full_pixels) == XIAOTAI_OK);
     assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
@@ -364,7 +405,7 @@ int main(void)
     assert(disp->set_backlight(disp->self, 60) == XIAOTAI_OK && g.last_ppm == 400000u);
     assert(disp->set_backlight(disp->self, 0) == XIAOTAI_OK && g.last_ppm == 1000000u);
     assert(disp->set_backlight(disp->self, 100) == XIAOTAI_OK && g.last_ppm == 0u);
-    assert(xiaotai_mem_host_outstanding() == 0);
+    assert(xiaotai_mem_host_outstanding() == 1);
 
     /* Double-failure lock 1 (wait TIMEOUT + cancel TIMEOUT):
      * Must return error immediately without infinite wait, lock state, retain
@@ -398,12 +439,15 @@ int main(void)
      * (even when the new area is larger than the previously retained private strip). */
     g.force_wait_err = XIAOTAI_OK;
     g.force_cancel_err = XIAOTAI_OK;
-    xiaotai_rect_t larger_area = {0, 0, 16, 8};
-    uint16_t larger_pixels[16 * 8];
-    for (unsigned i = 0; i < 16u * 8u; ++i) larger_pixels[i] = (uint16_t)(0x4000u + i);
+    xiaotai_rect_t larger_area = {0, 0, 120, 654};
+    static uint16_t larger_pixels[120 * 654];
+    for (unsigned i = 0; i < 120u * 654u; ++i) larger_pixels[i] = (uint16_t)(0x4000u + i);
+    const uint32_t before_drain = xiaotai_mem_host_allocations();
     assert(disp->present(disp->self, &larger_area, larger_pixels) == XIAOTAI_OK);
     assert(g.submit_count == submits_before + 2u && g.job_live == 0);
-    assert(xiaotai_mem_host_outstanding() == 0);
+    assert(xiaotai_mem_host_allocations() == before_drain + 1u);
+    assert(xiaotai_mem_host_outstanding() == 1);
+    assert(memcmp(g.dma_source, larger_pixels, sizeof(larger_pixels)) == 0);
 
     /* Double-failure lock 2 (wait FAIL + cancel FAIL) with heap-freed caller buffer
      * and late drain via open(). */
@@ -448,14 +492,14 @@ int main(void)
     g.wait_result = XIAOTAI_OK;
 
     /* Mid-frame multi-strip double timeout: chunk 2 of 3 times out; caller frees
-     * its 480x100 input buffer immediately; chunk 2's private copy stays intact. */
-    xiaotai_rect_t multi_rect = {0, 0, 480, 100};
-    const size_t multi_bytes = 480u * 100u * sizeof(uint16_t);
+     * its 480x500 input buffer immediately; chunk 2's private copy stays intact. */
+    xiaotai_rect_t multi_rect = {0, 0, 480, 500};
+    const size_t multi_bytes = 480u * 500u * sizeof(uint16_t);
     uint16_t *multi_px = (uint16_t *)malloc(multi_bytes);
     assert(multi_px != NULL);
-    for (unsigned i = 0; i < 480u * 100u; ++i) multi_px[i] = (uint16_t)(i ^ 0xA55Au);
-    uint16_t chunk2_snapshot[480 * 42];
-    const size_t chunk2_offset_px = 480u * 42u;
+    for (unsigned i = 0; i < 480u * 500u; ++i) multi_px[i] = (uint16_t)(i ^ 0xA55Au);
+    static uint16_t chunk2_snapshot[480 * 200];
+    const size_t chunk2_offset_px = 480u * 200u;
     memcpy(chunk2_snapshot, multi_px + chunk2_offset_px, sizeof(chunk2_snapshot));
 
     submits_before = g.submit_count;
@@ -466,7 +510,7 @@ int main(void)
     memset(multi_px, 0xDD, multi_bytes);
     free(multi_px);
     assert(g.submit_count == submits_before + 2u && g.job_live == 1);
-    assert(g.last_area.y == 42u && g.last_area.height == 42u);
+    assert(g.last_area.y == 200u && g.last_area.height == 200u);
     assert(g.dma_bytes == sizeof(chunk2_snapshot));
     assert(xiaotai_mem_host_outstanding() == 1);
     assert(memcmp(g.dma_source, chunk2_snapshot, sizeof(chunk2_snapshot)) == 0);
@@ -475,7 +519,9 @@ int main(void)
     g.force_wait_err = XIAOTAI_OK;
     g.force_cancel_err = XIAOTAI_OK;
     g.fail_wait_on_submit = 0u;
+    const uint32_t before_retry = xiaotai_mem_host_allocations();
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK && g.job_live == 0);
+    assert(xiaotai_mem_host_allocations() == before_retry + 1u);
     assert(xiaotai_mem_host_outstanding() == 0);
 
     /* Single full-screen first-frame flush (0,0,480,800) immediately unlocks backlight */
@@ -498,9 +544,9 @@ int main(void)
     for (unsigned i = 0; i < 480u * 800u; ++i) full_pixels[i] = (uint16_t)i;
     g.expected_frame = full_pixels;
     assert(disp_full->present(disp_full->self, &full_rect, full_pixels) == XIAOTAI_OK);
-    assert(g.next_y == 800u && g.submit_count > 2u);
+    assert(g.next_y == 800u && g.submit_count == 5u);
     assert(g.pwm_live == 1 && g.bl_gpio_live == 0 && g.last_ppm == 500000u);
-    assert(xiaotai_mem_host_outstanding() == 0);
+    check_idle_cleanup(disp_full);
 
     /* Double-failure teardown refusal via open_bound():
      * First verify clean rollback when no DMA job is locked, then verify that
@@ -529,7 +575,8 @@ int main(void)
 
     /* Binder already freed its pixels; private copy must remain intact until late completion. */
     assert(xiaotai_mem_host_outstanding() == 1);
-    for (unsigned i = 0; i < 8u; ++i) assert(g.dma_source[i] == 0x5Au);
+    assert(g.dma_bytes == 120u * 800u * 2u);
+    for (unsigned i = 0; i < g.dma_bytes; ++i) assert(g.dma_source[i] == 0x5Au);
     g.force_wait_err = XIAOTAI_OK;
     g.force_cancel_err = XIAOTAI_OK;
     assert(disp2->open_bound(disp2->self, failing_binder, &bctx) == XIAOTAI_FAIL);
@@ -560,7 +607,7 @@ int main(void)
     /* Completing contiguous right-to-left sweep from 480 down to 0 unlocks backlight to 80%. */
     assert(disp_rtl->present(disp_rtl->self, &v_left, full_pixels) == XIAOTAI_OK);
     assert(g.pwm_live == 1 && g.bl_gpio_live == 0 && g.last_ppm == 200000u);
-    assert(xiaotai_mem_host_outstanding() == 0);
+    check_idle_cleanup(disp_rtl);
 
     puts("hal_display_st7701: ok");
     return 0;
