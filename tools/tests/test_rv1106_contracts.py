@@ -82,12 +82,21 @@ int main(void) {
 
     def test_existing_formats_and_opt_in(self):
         probe = r'''
+#define XIAOTAI_HAL_AUDIO_TIMING 1
 #include "xiaotai/hal.h"
+#include "xiaotai/port/pcm.h"
 #include "xiaotai/media_frame.h"
 #include "xiaotai/rtc_backend.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/kv.h"
 #include "xiaotai/resource_lease.h"
+_Static_assert(XIAOTAI_PCM_CAPTURE_UNPROCESSED == (1u << 10), "capture mode ABI");
+_Static_assert(!(XIAOTAI_PCM_CAPTURE_UNPROCESSED &
+    (XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK | XIAOTAI_PCM_REFERENCE | XIAOTAI_PCM_VOLUME |
+     XIAOTAI_PCM_DISCARD | XIAOTAI_PCM_OBSERVATION | XIAOTAI_PCM_DUPLEX | XIAOTAI_PCM_TDM4 |
+     XIAOTAI_PCM_EXTERNAL_ADC | XIAOTAI_PCM_EXTERNAL_AMP)), "capture mode must not alias existing capabilities");
+_Static_assert(_Generic(&xiaotai_hal_audio_open_unprocessed,
+    xiaotai_err_t (*)(const xiaotai_audio_input_t *): 1, default: 0), "optional input open signature");
 _Static_assert(XIAOTAI_CAMERA_H264 == (1u << 4), "H.264 ABI");
 _Static_assert(XIAOTAI_CAMERA_NV12 == (1u << 5), "separate NV12 bit");
 _Static_assert(XIAOTAI_FRAME_ALAW_16K == 3 && XIAOTAI_FRAME_OPUS_16K == 4, "frame ABI");

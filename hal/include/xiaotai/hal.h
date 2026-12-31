@@ -231,6 +231,11 @@ typedef struct {
     int32_t level_mdb;          /* last measured level in millidecibels */
 } xiaotai_audio_read_info_t;
 
+/* [engine] Optional capture-only alternative to input->open. The same
+ * input owns read and close. NOT_SUPPORTED leaves the input unopened.
+ * The engine must close this stream before starting any playback. */
+xiaotai_err_t xiaotai_hal_audio_open_unprocessed(const xiaotai_audio_input_t *input);
+
 /* [rt] Sole reader, at most once per successful read, before the next
  * read. Copies values without blocking. INVALID_STATE until a successful
  * read. Failed query leaves *out unchanged. If observation is not OK the

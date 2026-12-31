@@ -17,6 +17,10 @@ extern "C" {
 #define XIAOTAI_PCM_PLAYBACK 2U
 #define XIAOTAI_PCM_REFERENCE 4U
 
+/* Optional standalone capture mode. Same PCM framing and ownership as
+ * CAPTURE, without voice processing. Exclusive with PLAYBACK until closed. */
+#define XIAOTAI_PCM_CAPTURE_UNPROCESSED (1U << 10)
+
 typedef xiaotai_stream_ops_t xiaotai_pcm_ops_t;
 
 /* Optional 1.1 control bits, never stream modes. Check the bit, minor,
