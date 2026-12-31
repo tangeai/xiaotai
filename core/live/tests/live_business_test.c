@@ -4086,7 +4086,10 @@ int main(int argc, char **argv)
     if (!strcmp(only, "ai_ring")) test_policy_ai_ring();
     if (!strcmp(only, "policy_calls")) test_policy_calls();
     if (!strcmp(only, "policy_video")) test_policy_video();
-    if (!strcmp(only, "policy_room")) test_policy_room(RESUME_READY);
+    if (!strcmp(only, "policy_room")) {
+        test_room_call_policy();
+        test_policy_room(RESUME_READY);
+    }
     if (!strcmp(only, "resume_abort")) {
         test_policy_room(RESUME_UNBOUND);
         test_policy_room(RESUME_NO_CONNECT);
