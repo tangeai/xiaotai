@@ -243,7 +243,8 @@ static void stock_event(void *arg, esp_event_base_t base, int32_t id, void *even
      * a failed allocation has the same position as a full mailbox. No native
      * calls or application handlers run under this mutex. */
     xiaotai_mutex_lock(&s->mailbox, XIAOTAI_WAIT_FOREVER);
-    if (id == MQTT_EVENT_CONNECTED || id == MQTT_EVENT_DISCONNECTED) {
+    const bool link = id == MQTT_EVENT_CONNECTED || id == MQTT_EVENT_DISCONNECTED;
+    if (link) {
         bool up = id == MQTT_EVENT_CONNECTED;
         if (s->link_up != up) ++s->epoch;
         s->link_up = up;
@@ -251,14 +252,15 @@ static void stock_event(void *arg, esp_event_base_t base, int32_t id, void *even
     unsigned tail = (s->head + s->count) % STOCK_SLOTS;
     bool full = s->count >= (id == MQTT_EVENT_DATA ? STOCK_DATA_SLOTS : STOCK_SLOTS);
     int copy_error = full ? XIAOTAI_ERR_NO_MEM : id;
-    if (!(id == MQTT_EVENT_DATA && s->gap_error) && !full && stock_event_copy(s, tail, id, event_ptr, &copy_error)) {
+    if (!((id == MQTT_EVENT_DATA || link) && s->gap_error) && !full &&
+        stock_event_copy(s, tail, id, event_ptr, &copy_error)) {
         ++s->count;
     } else {
         if (!s->gap_error) {
             s->gap_error = copy_error;
             s->gap_after = s->count;
         }
-        if (id == MQTT_EVENT_CONNECTED || id == MQTT_EVENT_DISCONNECTED) s->link_lost = true;
+        if (link) s->link_lost = true;
     }
     xiaotai_mutex_unlock(&s->mailbox);
     xiaotai_signal_give(&s->ready);
@@ -306,8 +308,8 @@ static void stock_owner(void *arg)
             s->gap_error = 0;
             s->link_lost = false;
             xiaotai_mutex_unlock(&s->mailbox);
-            /* Keep records admitted before the gap. Drop later DATA until the
-             * owner has reset its fragment state and reported the first loss. */
+            /* Keep records admitted before the gap. Drop later DATA and fold
+             * later link transitions until the owner reports the first loss. */
             c->topic_size = 0;
             protocol_error(c, error, 0);
             if (link_lost) {

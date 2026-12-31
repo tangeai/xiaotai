@@ -16,10 +16,10 @@ static struct xiaotai_gpio {
 } pin;
 static uint8_t regs[256];
 static int n, fail, level, trace[128];
-static bool after, count_only;
+static bool after, count_only, reject_zero_ms;
 // A descheduled caller must not spend its mock deadline on another thread's I/O.
 static _Thread_local int64_t now;
-static uint32_t budget;
+static uint32_t budget, pa_budget;
 
 // Driver callbacks are serialized by chip.busy. Change mode only outside worker lifetimes.
 static void record(int event)
@@ -45,9 +45,10 @@ static int io(xiaotai_i2c_t *b, uint32_t a, const uint8_t *tx, uint32_t len, uin
 {
     assert(b == &bus && a == cfg.address && len + count == 2 && count == (rx != NULL) && ms <= 500);
     assert(es8311_close(&chip, 1) == XIAOTAI_ERR_BUSY);
+    budget = ms;
+    if (reject_zero_ms && !ms) return XIAOTAI_ERR_TIMEOUT;
     now += 1000;
     int r = tx[0];
-    budget = ms;
     record(rx ? 0x10000 + r : r * 256 + tx[1]);
     if (n != fail || after) {
         if (rx)
@@ -61,6 +62,8 @@ static int io(xiaotai_i2c_t *b, uint32_t a, const uint8_t *tx, uint32_t len, uin
 static int pa(xiaotai_gpio_t *g, uint32_t v, uint32_t ms)
 {
     assert(g == &pin && v < 2 && ms <= 500);
+    pa_budget = ms;
+    if (reject_zero_ms && !ms) return XIAOTAI_ERR_TIMEOUT;
     if (v != cfg.active_low) assert((regs[0x31] & 96) == 96);
     record(0x30000 + v);
     if (n != fail || after) level = v;
@@ -200,6 +203,36 @@ int main(void)
     assert(!level && regs[22] == 0xe4);
     assert(es8311_gain(&chip, 0, 500) == XIAOTAI_ERR_INVALID_STATE);
     stop();
+    // Real I2C/virtual-GPIO ports reject timeout_ms == 0. Rollback after deadline
+    // expiry or short remaining budget must still use a bounded non-zero budget.
+    reject_zero_ms = true;
+    assert(!start());
+    assert(!es8311_dac_mute(&chip, false, 500) && level == 1 && !(regs[0x31] & 0x60));
+    pa_budget = budget = 0;
+    assert(es8311_gain(&chip, 24, 2) == XIAOTAI_ERR_TIMEOUT);
+    assert(!level && (regs[0x31] & 0x60) == 0x60);
+    assert(pa_budget > 0 && pa_budget <= 10 && budget > 0 && budget <= 10);
+    assert(es8311_gain(&chip, 0, 500) == XIAOTAI_ERR_INVALID_STATE);
+    stop();
+    assert(!start());
+    assert(!es8311_dac_mute(&chip, false, 500) && level == 1 && !(regs[0x31] & 0x60));
+    n = 0;
+    fail = 1;
+    pa_budget = budget = 0;
+    assert(es8311_gain(&chip, 18, 2) == XIAOTAI_FAIL);
+    assert(!level && (regs[0x31] & 0x60) == 0x60);
+    assert(pa_budget > 0 && pa_budget <= 10 && budget > 0 && budget <= 10);
+    assert(es8311_volume(&chip, 0, 500) == XIAOTAI_ERR_INVALID_STATE);
+    stop();
+    assert(!start());
+    assert(!es8311_dac_mute(&chip, false, 500) && level == 1 && !(regs[0x31] & 0x60));
+    pa_budget = budget = 0;
+    assert(es8311_volume(&chip, 0, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(!level && (regs[0x31] & 0x60) == 0x60);
+    assert(pa_budget > 0 && pa_budget <= 10 && budget > 0 && budget <= 10);
+    assert(es8311_volume(&chip, 0, 500) == XIAOTAI_ERR_INVALID_STATE);
+    stop();
+    reject_zero_ms = false;
     assert(!start());
     n = 0;
     count_only = true;

@@ -44,18 +44,24 @@ typedef struct {
     uint8_t reg, value;
 } setting_t;
 // Try every independent isolation step even after errors. Once the original
-// budget expires, only nonblocking attempts remain. Retain bus for retry.
-static int isolate(transaction_t t)
+// budget expires, switch to one short bounded cleanup budget so real I2C
+// ports do not fail immediately with timeout_ms == 0. Retain bus for retry.
+static int isolate(transaction_t t, bool rollback)
 {
+    static const uint32_t cleanup_ms = 10U;
     t.d->active = false;
     static const setting_t off[] = {{0x14, 3},   {0x15, 3},   {0x12, 0x30}, {0, 0x32},
                                     {0x4b, 255}, {0x4c, 255}, {0x40, 0xc0}, {1, 0x7f}};
     int first = 0;
+    bool fallback = false;
     for (unsigned i = 0; i < sizeof off / sizeof *off; i++) {
-        if (t.ms && !remaining(t)) {
-            t.ms = 0;
-            if (!first)
+        if ((t.ms || rollback) && !remaining(t)) {
+            if (t.ms && !first)
                 first = XIAOTAI_ERR_TIMEOUT;
+            if (fallback)
+                break;
+            fallback = true;
+            t = (transaction_t){t.d, cleanup_ms, xiaotai_time_us()};
         }
         int e = put(t, off[i].reg, off[i].value);
         if (!first)
@@ -161,7 +167,7 @@ static int start(es7210_t *d, xiaotai_chip_query_t query, xiaotai_i2c_t *bus, co
     }
     int e = configure(t, c);
     if (e)
-        isolate(t);
+        isolate(t, true);
     else {
         d->cfg = *c;
         d->version = id[2];
@@ -180,7 +186,7 @@ static int replace(transaction_t t, unsigned base, unsigned count, const uint8_t
             continue;
         for (unsigned j = i + 1; j > 0; j--) {
             if (put(t, base + j - 1, old[j - 1])) {
-                isolate(t);
+                isolate(t, true);
                 break;
             }
         }
@@ -227,7 +233,7 @@ int es7210_standby(es7210_t *d, uint32_t ms)
     int e = enter(d);
     if (e)
         return e;
-    return leave(d, isolate(t));
+    return leave(d, isolate(t, false));
 }
 int es7210_close(es7210_t *d, uint32_t ms)
 {
@@ -236,7 +242,7 @@ int es7210_close(es7210_t *d, uint32_t ms)
         return XIAOTAI_ERR_INVALID_ARG;
     if (atomic_exchange(&d->busy, true))
         return XIAOTAI_ERR_BUSY;
-    int e = d->bus ? isolate(t) : 0;
+    int e = d->bus ? isolate(t, false) : 0;
     if (!e) {
         d->bus = NULL;
         d->ops = NULL;
