@@ -2,11 +2,17 @@
 
 [中文](bk-opus-plc.md) · [English](bk-opus-plc.en.md)
 
+This case covers the legacy BK7258 playback worker built with libopus on the AP core. Confirm that the sender delivers 16 kHz mono Opus in 20 ms packets before testing PLC.
+
+In 3.0, [AI sessions](../../core/live/src/ai_session.c) default to 8 kHz G.711 A-law. Bidirectional 16 kHz Opus [requires both](../../core/live/include/xiaotai/live_provider.h) `XIAOTAI_LIVE_PACKET_AUDIO=1` and `XIAOTAI_LIVE_LOCAL_UI=1`.
+
+Only the [shared Linux firmware project](../../firmware/linux/app/CMakeLists.txt) currently enables both options. Check the target's decoder and recovery support separately.
+
 When a piece of an AI reply goes missing, locate the gap, compare playback of the same speech on a computer, then listen on the board. This example uses TiRTC downlink audio on BK7258 with 16 kHz mono Opus and 20 ms per packet. Run the commands from the root of a checkout containing this implementation.
 
 ## 1. Locate the gap and the decoder
 
-Follow the audio receive callback in the [TiRTC transport adapter](../../net/rtc/tirtc/src/rtc_tirtc.c) to the playback path in the [audio pipeline](../../core/media/src/audio.c). Compare media timestamps, arrival times and queue overflow counts for one stream.
+Trace the original receive callback to the AP playback worker. For 3.0, inspect the [transport adapter](../../net/rtc/tirtc/src/rtc_tirtc.c) and [media pipeline](../../core/media/src/pipeline.c). Compare media timestamps, arrival times and queue overflow counts for one stream.
 
 If two packets arrive 60 ms apart but their media timestamps advance by only 20 ms, inserting another frame would stretch the speech.
 
@@ -23,6 +29,8 @@ sudo apt-get install build-essential libopus-dev python3
 python3 tools/tests/test_media_queue_policy.py
 ```
 
+The command checks recovery policy and sender pauses. The measurements below come from a separate legacy decoder experiment.
+
 When evaluating a target Opus decoder, resample the bundled female and male voice prompts to 16 kHz, encode them, and drop whole packets with a fixed seed.
 
 Three independent decoders produce a lossless-delivery reference, a baseline that skips missing packets, and audio with concealment. The replay aligns them on the media timeline and compares root mean square amplitude in 5 ms windows.
@@ -35,9 +43,9 @@ Check sample equality before loss and confirm that late packets for concealed fr
 
 ## 3. Integrate with the playback worker and bound the cost
 
-1. Enqueue the stream ID, round, media timestamp, receive time and sample count with each packet. Call the packet-loss concealment step (using the [shared audio recovery helper](../../platforms/common/include/xiaotai_audio_recovery.h) along the `core/media/src/audio.c` playback path) after dequeue and before speaker output. One playback worker owns the decoder and concealment state.
-2. Observe two consecutive 20 ms media intervals in the same stream and round. A subsequent 40 ms timestamp step may indicate one missing frame, and 60 ms may indicate two. An arrival gap over 120 ms, stream or round change, or short discontinuous transmission packet breaks the cadence. Wait for the next packet when the queue is empty.
-3. For one missing frame, pass the next packet to `opus_decode` with `frame_size=320` and `decode_fec=1`. Libopus applies PLC if no redundancy is available. For two missing frames, first pass a NULL data pointer and zero bytes to conceal the earliest 320 samples, then recover the most recent missing frame. Finally decode the same real packet with `decode_fec=0`. Output the samples in media order.
+1. Enqueue the stream ID, round, media timestamp, receive time and sample count with each packet. Call the packet-loss concealment step using the [recovery helper](../../platforms/common/include/xiaotai_audio_recovery.h) after dequeue and before speaker output. One playback worker owns the decoder and concealment state.
+2. Observe two consecutive 20 ms media intervals in the same stream and round. A subsequent 40 ms timestamp step may indicate one missing frame, and 60 ms may indicate two. Reset on arrival gaps over 120 ms, stream or round changes, or short DTX packets. Wait if the queue is empty.
+3. For one loss, call `opus_decode` on the next packet with `frame_size=320` and `decode_fec=1` (PLC if FEC is absent). For two losses, first decode NULL with zero bytes for the older 320 samples, then recover the newer frame as above. Decode the real packet with `decode_fec=0`. Play in order.
 4. Each frame contains 320 samples at 16 kHz. Two concealed frames and the current frame fit the existing 960-sample output buffer. Decode ordinary packets once. Reuse the speaker and echo reference paths to avoid another worker or per-packet allocation.
 
 The 30% setting is expected loss on the **device's Opus encoder**. This example uses 20 kbit/s, complexity 3 and in-band FEC. The default AI uplink uses A-law. To provide redundancy on the AI downlink, configure the server's Opus encoder. The receiver requests recovery for observed gaps.
@@ -51,6 +59,8 @@ Follow the [MGKFB dual-screen guide](../boards/mgkfb-bk7258/README.en.md) to pre
 ```bash
 python3 tools/build.py --board mgkfb-bk7258
 ```
+
+This command builds the shared project. The following counters and results apply only to the legacy worker with concealment enabled.
 
 Play the same AI reply with and without controlled packet loss. Record the sender's drop positions, the playback log's `plc-ms`, queue overflows, decode time and speaker output. Drop one or two adjacent frames during steady speech.
 

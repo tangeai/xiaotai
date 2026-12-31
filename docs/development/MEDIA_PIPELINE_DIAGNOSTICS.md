@@ -1,9 +1,14 @@
 # 音视频链路诊断
 
+本文记录原生工程的抓取方法。先核对目标工程是否编入对应的 `STARTER` 配置和串口命令。原 S3 工程导出音频包需要 `CONFIG_STARTER_AUDIO_PACKET_TRACE=y`，链路统计与 socket 包装另需 `CONFIG_STARTER_PIPELINE_DIAGNOSTICS=y`。
+
+排查 3.0 共享工程时，从 [AI 会话](../../core/live/src/ai_session.c)核对协商格式，再沿 [RTC 传输](../../net/rtc/tirtc/)和[媒体管线](../../core/media/src/pipeline.c)定位收发与编解码。
+
+默认 AI 路径使用 8 kHz G.711 A-law。双向 16 kHz Opus 要求[同时启用](../../core/live/include/xiaotai/live_provider.h) `XIAOTAI_LIVE_PACKET_AUDIO=1` 和 `XIAOTAI_LIVE_LOCAL_UI=1`。当前仅 [Linux 共享固件工程](../../firmware/linux/app/CMakeLists.txt)启用这两个选项。先确认构建选项，再选择抓取点。
+
 ## S3 AI 原始音频与包边界导出
 
-调试固件显式启用 `CONFIG_STARTER_AUDIO_PACKET_TRACE=y`，再通过
-`tools/build.py` 构建目标板。此开关默认关闭，同时控制 `audio-capture` 和
+调试固件显式启用 `CONFIG_STARTER_AUDIO_PACKET_TRACE=y`，再构建原 S3 工程。此开关默认关闭，同时控制 `audio-capture` 和
 `audio-trace`；已有本地 sdkconfig 会保留曾启用的值，需要手动关闭后重新构建。
 启用功能不等于开始录音，必须串口执行 arm。抓取逻辑不在 SDK 回调中直接打印日志或写文件。
 普通 INFO 级别不打印正常音频逐包日志；下行格式拒绝只打印启动后前三次，

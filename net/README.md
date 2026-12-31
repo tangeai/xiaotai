@@ -9,7 +9,8 @@
 | 路径 | 内容 |
 |---|---|
 | `src/`、`include/` | 跨平台网络引擎与公开头 |
-| `esp-idf/`、`host/` | 按平台的实现 |
+| `esp-idf/`、`beken/`、`host/` | 平台网络驱动与主机适配 |
+| `linux/` | 嵌入式 Linux 网络适配。[托管模式](linux/managed.c)订阅已有站点服务，由该服务负责关联、配置和 DHCP |
 | `discovery/` | 服务发现 |
 | `api/` | 业务 HTTP API |
 | `signaling/` | 信令与在线 |

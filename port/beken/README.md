@@ -81,4 +81,5 @@ python3 tools/run_3_0_host_tests.py -R port_beken_
 
 - **当前验证状态**：
   - **主机或 CI 已验证**：`port/beken/` 能力发现表一致性（`chip_check_cap`）、SPI 外置/原生片选契约（`chip_check_spi`）、GPIO42/43 I2C 与摄像头 SCCB 共享互斥锁并发与错误路径解锁、DVP H.264 关键帧请求、EasyFlash KV 契约、PSRAM/SRAM 内存与系统/日志/scratch 桩测。
-  - **待实板验证**：本阶段尚未接入 `firmware/beken/app/` 共享工程完成 AP/CP 目标镜像联编，亦未在 `lckfb-bk7258` / `mgkfb-bk7258` 实板上完成上电、外设时序与音视频回归验证。
+  - **已编译**：已接入 [BK7258 共享工程](../../firmware/beken/app/README.md)，支持 AP/CP 联编。两板分别运行 `python3 tools/build.py --board lckfb-bk7258` 和 `python3 tools/build.py --board mgkfb-bk7258`。
+  - **待实板验证**：分别核对两板的上电、外设时序和音视频回归，记录板卡、镜像哈希与实测结果。

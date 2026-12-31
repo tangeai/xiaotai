@@ -1,13 +1,15 @@
-# Waveshare ESP32-P4 family adapter
+# Waveshare ESP32-P4 adapters
 
-当前应用工程使用 **ESP-IDF v6.1.1**；先在仓库根目录执行
-`. tools/activate_esp_idf.sh`，再用 `idf.py --version` 核对。
+For 3.0, select the board manifest and build from the repository root with ESP-IDF v6.1.1. Both targets use the [shared project](../../../firmware/esp-idf/app/) and [chip configuration (Chinese)](../../../firmware/esp-idf/common/chips/README.md).
 
+| Display | Manifest | Build |
+| --- | --- | --- |
+| 3.5-inch | [Board settings](../../../boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json) | `python3 tools/build.py --board waveshare-esp32-p4-wifi6-touch-lcd-3-5` |
+| 4.3-inch | [Board settings](../../../boards/waveshare/esp32p4-touch-lcd-43c/board.json) | `python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10` |
 
-This directory owns the hardware implementation shared by the supported
-Waveshare ESP32-P4 display boards. Per-board pin, codec, and panel choices stay
-in each board's `hardware_board_config.h`; product session and UI policy stay
-in the project components.
+## Legacy 4.3-inch project
+
+The original project uses `hardware_board_config.h` for board-specific pins, codec and panel settings. The following files implement the family adapter for that project.
 
 - `hardware_board.*` owns shared buses, power rails, and board capabilities.
 - `camera_driver.*` owns the MIPI CSI/V4L2 device and borrowed USERPTR frame
@@ -19,9 +21,3 @@ in the project components.
   in each project's camera pipeline.
 - `p4_video_capture.*` is an opt-in diagnostic at the encoded-video boundary.
   It is not part of camera ownership or normal media policy.
-
-The registered P4 target is the Waveshare 4.3-inch board. Its project retains
-`components/p4_hardware/p4_video.c` and the renderer configuration for product
-presentation and H5/VoIP policy. The reusable source set and public `p4_video.h`
-contract are declared here. A future board must be registered separately; the
-family directory does not imply that another display model is supported.

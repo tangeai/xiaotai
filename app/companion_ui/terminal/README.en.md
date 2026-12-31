@@ -2,11 +2,17 @@
 
 [中文](README.md) · [English](README.en.md)
 
-The [foreground loop](foreground.c) handles local controls and input on the task that installed the display surface. The [terminal adapter](projector.c) feeds input to the shared companion pages and drives the [lcd480 theme](../../ui_themes/lcd480) through [ui_core](../../ui_core). The [local console](console.c) reads [snapshots](snapshot.c) and submits actions through the UI contract.
+The [foreground loop](foreground.c) handles local controls and input on the task that installed the display surface.
+
+The [terminal adapter](projector.c) feeds input to the shared companion pages and drives the [lcd480 theme](../../ui_themes/lcd480) through [ui_core](../../ui_core). The [local console](console.c) reads [snapshots](snapshot.c) and submits actions through the UI contract.
 
 ## Fonts and licenses
 
-The terminal compiles the checked-in [LCD assets](../../ui_themes/lcd_kit/assets/lcd_assets.json) directly. It needs no font download or generation step. The [installer](../../../port/linux/rv1106/scripts/package.py) includes [font notices and provenance](../large/assets/fonts) and the [UI notices](../large/third_party/ui-notices.md). References to the retired expression engine and generated fonts document their origins. The [LCD component](../../ui_themes/lcd_kit/CMakeLists.txt) lists the current build inputs.
+The terminal compiles the checked-in [LCD assets](../../ui_themes/lcd_kit/assets/lcd_assets.json) directly. It needs no font download or generation step.
+
+The [installer](../../../port/linux/rv1106/scripts/package.py) includes [font notices and provenance](../large/assets/fonts) and the [UI notices](../large/third_party/ui-notices.md).
+
+References to the retired expression engine and generated fonts document their origins. The [LCD component](../../ui_themes/lcd_kit/CMakeLists.txt) lists the current build inputs.
 
 ## Host replay
 
