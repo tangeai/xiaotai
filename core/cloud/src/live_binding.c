@@ -62,11 +62,17 @@ typedef struct {
     first_bind_t fb;
 } bind_worker_ctx_t;
 
+enum {
+    SYNC_UNINIT = 0U,
+    SYNC_INITING = 1U,
+    SYNC_DONE = 2U
+};
+
 static struct {
     xiaotai_mutex_t lock;
     xiaotai_signal_t idle_sig;
     xiaotai_signal_t workers_idle;
-    atomic_bool init_done;
+    atomic_uint init_state;
     bool configured;
     bool busy;
     bool receipt_retryable;
@@ -80,6 +86,7 @@ static struct {
     xiaotai_cloud_service_expiry expiry;
     uint8_t bind_reason;
     uint64_t last_generation;
+    uint64_t config_epoch;
 } s_bind;
 
 static size_t bounded_length(const char *text, size_t capacity)
@@ -96,21 +103,44 @@ static void wipe_bytes(void *p, size_t n)
     while (n--) *b++ = 0U;
 }
 
-static void ensure_sync(void)
+static xiaotai_err_t ensure_sync(void)
 {
-    if (!atomic_load(&s_bind.init_done)) {
-        if (xiaotai_mutex_init(&s_bind.lock) == XIAOTAI_OK &&
-            xiaotai_signal_init(&s_bind.idle_sig) == XIAOTAI_OK &&
-            xiaotai_signal_init(&s_bind.workers_idle) == XIAOTAI_OK) {
-            atomic_store(&s_bind.init_done, true);
-        }
+    unsigned state = atomic_load_explicit(&s_bind.init_state, memory_order_acquire);
+    if (state == SYNC_DONE) return XIAOTAI_OK;
+    if (state != SYNC_UNINIT) return XIAOTAI_ERR_BUSY;
+    if (!atomic_compare_exchange_strong_explicit(
+            &s_bind.init_state, &state, SYNC_INITING,
+            memory_order_acq_rel, memory_order_acquire)) {
+        return state == SYNC_DONE ? XIAOTAI_OK : XIAOTAI_ERR_BUSY;
     }
+    xiaotai_err_t err = xiaotai_mutex_init(&s_bind.lock);
+    if (err == XIAOTAI_OK) {
+        err = xiaotai_signal_init(&s_bind.idle_sig);
+        if (err == XIAOTAI_OK) {
+            err = xiaotai_signal_init(&s_bind.workers_idle);
+            if (err == XIAOTAI_OK) {
+                atomic_store_explicit(&s_bind.init_state, SYNC_DONE, memory_order_release);
+                return XIAOTAI_OK;
+            }
+            xiaotai_signal_deinit(&s_bind.idle_sig);
+        }
+        xiaotai_mutex_deinit(&s_bind.lock);
+    }
+    atomic_store_explicit(&s_bind.init_state, SYNC_UNINIT, memory_order_release);
+    return err;
 }
 
-static void lock(void)
+static xiaotai_err_t lock_err(void)
 {
-    ensure_sync();
-    (void)xiaotai_mutex_lock(&s_bind.lock, XIAOTAI_WAIT_FOREVER);
+    const xiaotai_err_t err = ensure_sync();
+    if (err != XIAOTAI_OK) return err;
+    return xiaotai_mutex_lock(&s_bind.lock, XIAOTAI_WAIT_FOREVER)
+        ? XIAOTAI_OK : XIAOTAI_ERR_INVALID_STATE;
+}
+
+static bool lock(void)
+{
+    return lock_err() == XIAOTAI_OK;
 }
 
 static void unlock(void) { xiaotai_mutex_unlock(&s_bind.lock); }
@@ -169,7 +199,7 @@ static void worker_finished(void);
 static void stop_retired(void)
 {
     if (!xiaotai_on_owner() && xiaotai_framework_active()) return;
-    lock();
+    if (!lock()) return;
     const uint64_t playing = voice.playing;
     if (!playing || playing == voice.generation) {
         unlock();
@@ -188,7 +218,7 @@ static void voice_owner(void *unused)
 {
     (void)unused;
     stop_retired();
-    lock();
+    if (!lock()) return;
     uint8_t *wav = voice.ready;
     if (!wav) {
         unlock();
@@ -204,10 +234,11 @@ static void voice_owner(void *unused)
     const bool loaded = env.voice_load(wav, bytes);
     free_wav(wav);
     if (loaded && env.voice_start(generation, env.headless)) {
-        lock();
-        voice.playing = generation;
-        voice.stop = env.voice_stop;
-        unlock();
+        if (lock()) {
+            voice.playing = generation;
+            voice.stop = env.voice_stop;
+            unlock();
+        }
         stop_retired(); /* Reset or cancellation during load/start. */
     }
     worker_finished();
@@ -229,7 +260,7 @@ static void retire_voice_locked(void)
 
 static void worker_finished(void)
 {
-    lock();
+    if (!lock()) return;
     if (--s_bind.active_workers == 0U) xiaotai_signal_give(&s_bind.workers_idle);
     unlock();
 }
@@ -241,9 +272,11 @@ static void fetch_voice(void *arg)
     xiaotai_cloud_service_bind_pcm pcm = {
         .data = wav ? wav + WAV_HEADER : NULL, .capacity = WAV_CAPACITY - WAV_HEADER,
     };
-    lock();
-    const bool current = voice.generation == req->generation;
-    unlock();
+    bool current = false;
+    if (lock()) {
+        current = voice.generation == req->generation;
+        unlock();
+    }
     xiaotai_err_t err = XIAOTAI_ERR_NO_MEM;
     if (wav && current) {
         err = req->bind_fetch_tts(req->session, req->code, req->timeout_ms, &pcm);
@@ -251,18 +284,19 @@ static void fetch_voice(void *arg)
             err = XIAOTAI_ERR_INVALID_RESPONSE;
         if (!err) wrap_pcm(wav, (uint32_t)pcm.size);
     }
-    lock();
-    if (voice.generation == req->generation) {
-        if (!err) err = xiaotai_run(voice_owner, NULL);
-        if (!err) {
-            voice.ready = wav;
-            voice.bytes = WAV_HEADER + pcm.size;
-            wav = NULL;
-        } else {
-            XIAOTAI_LOGW("binding", "voice unavailable (%d)", (int)err);
+    if (lock()) {
+        if (voice.generation == req->generation) {
+            if (!err) err = xiaotai_run(voice_owner, NULL);
+            if (!err) {
+                voice.ready = wav;
+                voice.bytes = WAV_HEADER + pcm.size;
+                wav = NULL;
+            } else {
+                XIAOTAI_LOGW("binding", "voice unavailable (%d)", (int)err);
+            }
         }
+        unlock();
     }
-    unlock();
     free_wav(wav);
     wipe_bytes(req, sizeof *req);
     xiaotai_mem_free(req);
@@ -325,7 +359,7 @@ static void notify_state_owner(void *ctx)
     xiaotai_live_binding_expiry_fn exp_cb = NULL;
     void *cb_ctx = NULL;
     stop_retired();
-    lock();
+    if (!lock()) return;
     copy = s_bind.state;
     expiry = s_bind.expiry;
     bind_reason = s_bind.bind_reason;
@@ -383,7 +417,7 @@ static void worker_publish_ex(bind_worker_ctx_t *w, uint8_t state, uint8_t deliv
                               const xiaotai_cloud_service_expiry *expiry, uint8_t bind_reason,
                               bool mark_idle, bool update_retryable, bool retryable)
 {
-    lock();
+    if (!lock()) return;
     if (!w->detached && s_bind.worker == w) {
         /* Cancel and publication share the lock. Let the worker close the
          * session before publishing UNBOUND, without flashing a late code. */
@@ -455,8 +489,43 @@ static void close_attempt(bind_worker_ctx_t *w)
 {
     first_bind_t *fb = &w->fb;
     if (!fb->session || !fb->service) return;
-    while (first_bind_close(fb) == XIAOTAI_ERR_BUSY)
+    for (;;) {
+        const xiaotai_err_t err = first_bind_close(fb);
+        if (err == XIAOTAI_OK) return;
+        if (err != XIAOTAI_ERR_BUSY) {
+            fb->session = NULL;
+            return;
+        }
         (void)xiaotai_signal_take(&w->sync->wake, 10U);
+    }
+}
+
+static bool worker_aborted(bind_worker_ctx_t *w)
+{
+    if (!lock()) return true;
+    const bool aborted = w->stopping || w->cancel_requested;
+    unlock();
+    return aborted;
+}
+
+static void finish_bound_delivery(bind_worker_ctx_t *w, uint8_t prev_deliv)
+{
+    const uint8_t deliv = map_delivery(w->fb.delivery, prev_deliv);
+    const bool can_retry =
+        (deliv == XIAOTAI_UI_DELIVERY_UNKNOWN || deliv == XIAOTAI_UI_DELIVERY_NOT_SENT) &&
+        w->fb.session != NULL && w->fb.phase != FIRST_STOPPED;
+    bool pending_close = false;
+    if (deliv == XIAOTAI_UI_DELIVERY_CONFIRMED || !can_retry) {
+        pending_close = !close_attempt_step(w);
+    }
+
+    if (lock()) {
+        if (!w->detached && s_bind.worker == w) {
+            s_bind.close_pending = pending_close;
+        }
+        unlock();
+    }
+    worker_publish(w, XIAOTAI_UI_BOUND, deliv, NULL, true, true, can_retry);
 }
 
 static void reset_fb_struct(first_bind_t *fb, const xiaotai_live_binding_env_t *env)
@@ -477,9 +546,11 @@ static xiaotai_err_t check_login_identity(const xiaotai_live_binding_env_t *env)
 static bool recover_before_retry(bind_worker_ctx_t *w)
 {
     const xiaotai_err_t err = w->env.recover();
-    lock();
-    const bool stop = w->stopping || w->detached || s_bind.worker != w;
-    unlock();
+    bool stop = true;
+    if (lock()) {
+        stop = w->stopping || w->detached || s_bind.worker != w;
+        unlock();
+    }
     if (stop) return false;
     /* An already committed replacement is ready for login, not a second
      * report or an acknowledgement against the discarded grant. */
@@ -502,6 +573,10 @@ static void run_start_flow(bind_worker_ctx_t *w)
 
     close_attempt(w);
     reset_fb_struct(&w->fb, env);
+    if (worker_aborted(w)) {
+        worker_publish(w, XIAOTAI_UI_UNBOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, true, true, false);
+        return;
+    }
 
     xiaotai_err_t err = first_bind_start(&w->fb, env->session, w->fingerprint, code, sizeof code, step_ms);
     if (err != XIAOTAI_OK) {
@@ -519,32 +594,32 @@ static void run_start_flow(bind_worker_ctx_t *w)
 
     /* Wait for valid grant or cancellation while in WAITING. */
     for (;;) {
-        lock();
+        if (!lock()) return;
         const bool stop = w->stopping || w->cancel_requested;
         w->receiving = !stop;
         unlock();
         if (stop) {
             close_attempt(w);
-            worker_publish_ex(w, XIAOTAI_UI_UNBOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, NULL,
-                              XIAOTAI_UI_BIND_REASON_NONE, true, true, false);
+            worker_publish(w, XIAOTAI_UI_UNBOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, true, true, false);
             return;
         }
         err = first_bind_receive(&w->fb, poll_ms);
-        lock();
+        if (!lock()) return;
         w->receiving = false;
         while (w->interrupting) {
             unlock();
             (void)xiaotai_signal_take(&w->sync->wake, XIAOTAI_WAIT_FOREVER);
-            lock();
+            if (!lock()) return;
         }
         unlock();
         if (err == XIAOTAI_OK) break;
         if (err == XIAOTAI_ERR_BUSY) continue;
         /* first_bind_receive has left FIRST_WAITING. Retire before a
          * potentially slow close, including on credential expiry. */
-        lock();
-        if (s_bind.worker == w) retire_voice_locked();
-        unlock();
+        if (lock()) {
+            if (s_bind.worker == w) retire_voice_locked();
+            unlock();
+        }
         const uint8_t br = map_bind_reason(w->fb.reason, XIAOTAI_UI_BIND_FAILED, err);
         close_attempt(w);
         worker_publish_ex(w, XIAOTAI_UI_BIND_FAILED, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, NULL, br,
@@ -559,7 +634,7 @@ static void run_start_flow(bind_worker_ctx_t *w)
         worker_publish(w, XIAOTAI_UI_BIND_PENDING_CONFIRM, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, false, false, false);
 
         for (;;) {
-            lock();
+            if (!lock()) return;
             const bool stop = w->stopping;
             schedule_stop_locked();
             const bool cancel = w->cancel_requested;
@@ -581,10 +656,11 @@ static void run_start_flow(bind_worker_ctx_t *w)
          * entering SAVING (clearing code from display) so a concurrent cancel
          * during WAITING is never raced. */
         bool abort_before_save = false;
-        lock();
+        if (!lock()) return;
         if (w->stopping || w->cancel_requested) {
             abort_before_save = true;
         } else if (!w->detached && s_bind.worker == w) {
+            s_bind.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
             publish_state_locked(XIAOTAI_UI_BIND_SAVING, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
         }
         unlock();
@@ -614,9 +690,11 @@ static void run_start_flow(bind_worker_ctx_t *w)
 
     /* If teardown started while first_bind_save() was blocked in storage I/O,
      * unwind immediately without starting a new confirm wait. */
-    lock();
-    const bool stopping_after_save = w->stopping;
-    unlock();
+    bool stopping_after_save = true;
+    if (lock()) {
+        stopping_after_save = w->stopping;
+        unlock();
+    }
     if (stopping_after_save) {
         close_attempt(w);
         return;
@@ -624,21 +702,7 @@ static void run_start_flow(bind_worker_ctx_t *w)
 
     /* Hold verified identity through receipt submission (inside first_bind_confirm). */
     (void)first_bind_confirm(&w->fb, step_ms);
-    const uint8_t deliv = map_delivery(w->fb.delivery, XIAOTAI_UI_DELIVERY_NOT_SENT);
-    const bool can_retry =
-        (deliv == XIAOTAI_UI_DELIVERY_UNKNOWN || deliv == XIAOTAI_UI_DELIVERY_NOT_SENT) &&
-        w->fb.session != NULL && w->fb.phase != FIRST_STOPPED;
-    bool pending_close = false;
-    if (deliv == XIAOTAI_UI_DELIVERY_CONFIRMED || !can_retry) {
-        pending_close = !close_attempt_step(w);
-    }
-
-    lock();
-    if (!w->detached && s_bind.worker == w) {
-        s_bind.close_pending = pending_close;
-    }
-    unlock();
-    worker_publish(w, XIAOTAI_UI_BOUND, deliv, NULL, true, true, can_retry);
+    finish_bound_delivery(w, XIAOTAI_UI_DELIVERY_NOT_SENT);
 }
 
 static void run_retry_receipt(bind_worker_ctx_t *w)
@@ -647,7 +711,7 @@ static void run_retry_receipt(bind_worker_ctx_t *w)
     const int64_t deadline = xiaotai_time_us() + (int64_t)step_ms * 1000;
     xiaotai_err_t err = XIAOTAI_ERR_BUSY;
     while (err == XIAOTAI_ERR_BUSY) {
-        lock();
+        if (!lock()) break;
         const bool stopping = w->stopping;
         unlock();
         if (stopping) break;
@@ -659,25 +723,12 @@ static void run_retry_receipt(bind_worker_ctx_t *w)
         (void)xiaotai_signal_take(&w->sync->wake, left < 10000 ? (uint32_t)((left + 999) / 1000) : 10U);
     }
 
-    lock();
-    const uint8_t prev_deliv = (!w->detached && s_bind.worker == w) ? s_bind.state.delivery : XIAOTAI_UI_DELIVERY_UNKNOWN;
-    unlock();
-    const uint8_t deliv = map_delivery(w->fb.delivery, prev_deliv);
-
-    const bool can_retry =
-        (deliv == XIAOTAI_UI_DELIVERY_UNKNOWN || deliv == XIAOTAI_UI_DELIVERY_NOT_SENT) &&
-        w->fb.session != NULL && w->fb.phase != FIRST_STOPPED;
-    bool pending_close = false;
-    if (deliv == XIAOTAI_UI_DELIVERY_CONFIRMED || !can_retry) {
-        pending_close = !close_attempt_step(w);
+    uint8_t prev_deliv = XIAOTAI_UI_DELIVERY_UNKNOWN;
+    if (lock()) {
+        prev_deliv = (!w->detached && s_bind.worker == w) ? s_bind.state.delivery : XIAOTAI_UI_DELIVERY_UNKNOWN;
+        unlock();
     }
-
-    lock();
-    if (!w->detached && s_bind.worker == w) {
-        s_bind.close_pending = pending_close;
-    }
-    unlock();
-    worker_publish(w, XIAOTAI_UI_BOUND, deliv, NULL, true, true, can_retry);
+    finish_bound_delivery(w, prev_deliv);
 }
 
 static void bind_worker(void *arg)
@@ -686,7 +737,7 @@ static void bind_worker(void *arg)
     for (;;) {
         bind_work_t work = WORK_NONE;
 
-        lock();
+        if (!lock()) break;
         if (w->stopping) {
             if (!w->detached && s_bind.worker == w) {
                 s_bind.busy = false;
@@ -719,49 +770,64 @@ static void bind_worker(void *arg)
         } else if (work == WORK_RETRY_RECEIPT) {
             run_retry_receipt(w);
         } else if (work == WORK_CLOSE_BOUND) {
-            lock();
-            const uint8_t prev_deliv =
-                (!w->detached && s_bind.worker == w) ? s_bind.state.delivery : XIAOTAI_UI_DELIVERY_NOT_SENT;
-            const bool prev_retryable = (!w->detached && s_bind.worker == w) ? s_bind.receipt_retryable : false;
-            unlock();
+            uint8_t prev_deliv = XIAOTAI_UI_DELIVERY_NOT_SENT;
+            if (lock()) {
+                prev_deliv = (!w->detached && s_bind.worker == w) ? s_bind.state.delivery : XIAOTAI_UI_DELIVERY_NOT_SENT;
+                unlock();
+            }
             const bool closed = close_attempt_step(w);
             if (closed) {
-                lock();
-                if (!w->detached && s_bind.worker == w) {
-                    s_bind.close_pending = false;
+                if (lock()) {
+                    if (!w->detached && s_bind.worker == w) {
+                        s_bind.close_pending = false;
+                    }
+                    unlock();
                 }
-                unlock();
                 worker_publish(w, XIAOTAI_UI_BOUND, prev_deliv, NULL, true, true, false);
             } else {
-                /* Keep close_pending active and preserve retry eligibility until close genuinely succeeds. */
-                lock();
-                if (!w->detached && s_bind.worker == w) {
-                    s_bind.close_pending = true;
-                    s_bind.receipt_retryable = prev_retryable;
-                    s_bind.busy = false;
-                    xiaotai_signal_give(&s_bind.idle_sig);
+                /* first_bind_close() already moved fb to FIRST_STOPPED and cleared ref;
+                 * keep close_pending active and never restore receipt_retryable during backoff. */
+                bool retry = false;
+                if (lock()) {
+                    if (!w->detached && s_bind.worker == w) {
+                        s_bind.close_pending = true;
+                        s_bind.receipt_retryable = false;
+                        s_bind.busy = false;
+                        xiaotai_signal_give(&s_bind.idle_sig);
+                    }
+                    retry = !w->stopping && w->pending_work == WORK_NONE;
+                    unlock();
                 }
-                const bool retry = !w->stopping && w->pending_work == WORK_NONE;
-                unlock();
                 if (retry) (void)xiaotai_signal_take(&w->sync->wake, 20U);
             }
         } else if (work == WORK_CANCEL) {
             close_attempt(w);
-            worker_publish(w, XIAOTAI_UI_UNBOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL, true, true, false);
+            if (lock()) {
+                if (!w->detached && s_bind.worker == w) {
+                    s_bind.close_pending = false;
+                    s_bind.receipt_retryable = false;
+                    s_bind.busy = false;
+                    xiaotai_signal_give(&s_bind.idle_sig);
+                }
+                unlock();
+            }
         }
     }
 
     /* Exclusively unwind this worker's own fb before releasing our ref. */
     close_attempt(w);
 
-    lock();
-    w->exited = true;
-    if (!w->detached && s_bind.worker == w) {
-        s_bind.busy = false;
-        xiaotai_signal_give(&s_bind.idle_sig);
+    if (lock()) {
+        w->exited = true;
+        if (!w->detached && s_bind.worker == w) {
+            s_bind.busy = false;
+            xiaotai_signal_give(&s_bind.idle_sig);
+        }
+        xiaotai_signal_give(&w->sync->done);
+        unlock();
+    } else {
+        xiaotai_signal_give(&w->sync->done);
     }
-    xiaotai_signal_give(&w->sync->done);
-    unlock();
 
     /* Release worker ref BEFORE signaling workers_idle so leak checks see
      * the freed context immediately once wait_workers_idle() returns. */
@@ -851,14 +917,16 @@ xiaotai_err_t xiaotai_live_binding_configure(const xiaotai_live_binding_env_t *e
     const size_t fp_len = bounded_length(env->fingerprint, sizeof(s_bind.fingerprint));
     if (fp_len == 0U || fp_len == sizeof(s_bind.fingerprint)) return XIAOTAI_ERR_INVALID_SIZE;
 
-    lock();
-    if (s_bind.busy) {
+    const xiaotai_err_t lerr = lock_err();
+    if (lerr != XIAOTAI_OK) return lerr;
+    if (s_bind.busy || s_bind.close_pending || s_bind.receipt_retryable) {
         unlock();
         return XIAOTAI_ERR_BUSY;
     }
     s_bind.env = *env;
     memcpy(s_bind.fingerprint, env->fingerprint, fp_len + 1U);
     s_bind.configured = true;
+    ++s_bind.config_epoch;
     unlock();
     return XIAOTAI_OK;
 }
@@ -880,19 +948,19 @@ static bool cancel_locked(bind_worker_ctx_t *w)
 static void interrupt_receive(bind_worker_ctx_t *w)
 {
     (void)w->env.service->close(w->env.session);
-    lock();
-    w->interrupting = false;
-    xiaotai_signal_give(&w->sync->wake);
-    unlock();
+    if (lock()) {
+        w->interrupting = false;
+        xiaotai_signal_give(&w->sync->wake);
+        unlock();
+    }
 }
 
 void xiaotai_live_binding_reset_timeout(uint32_t wait_ms)
 {
-    ensure_sync();
     bind_worker_ctx_t *w = NULL;
     bool interrupt = false;
 
-    lock();
+    if (!lock()) return;
     w = s_bind.worker;
     s_bind.worker = NULL;
     if (w) {
@@ -911,6 +979,7 @@ void xiaotai_live_binding_reset_timeout(uint32_t wait_ms)
     s_bind.receipt_retryable = false;
     s_bind.close_pending = false;
     s_bind.last_generation = 0U;
+    ++s_bind.config_epoch;
     unlock();
 
     stop_retired();
@@ -919,7 +988,7 @@ void xiaotai_live_binding_reset_timeout(uint32_t wait_ms)
         const bool infinite = (wait_ms == XIAOTAI_WAIT_FOREVER);
         const int64_t deadline = infinite ? 0LL : (xiaotai_time_us() + (int64_t)wait_ms * 1000);
         for (;;) {
-            lock();
+            if (!lock()) break;
             const bool done = w->exited;
             unlock();
             if (done) break;
@@ -941,11 +1010,11 @@ void xiaotai_live_binding_reset(void)
 
 xiaotai_err_t xiaotai_live_binding_wait_workers_idle(uint32_t timeout_ms)
 {
-    ensure_sync();
+    if (ensure_sync() != XIAOTAI_OK) return XIAOTAI_OK;
     const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000;
     for (;;) {
         stop_retired();
-        lock();
+        if (!lock()) return XIAOTAI_OK;
         /* Off-owner reset can race a full or shutting-down owner queue.
          * Retry until the owner has erased the asset or teardown owns it. */
         schedule_stop_locked();
@@ -962,12 +1031,14 @@ xiaotai_err_t xiaotai_live_first_bind_start(uint64_t generation)
     if (generation == 0U) return XIAOTAI_ERR_INVALID_ARG;
     if (!xiaotai_on_owner()) return XIAOTAI_ERR_INVALID_STATE;
 
-    lock();
+    xiaotai_err_t lerr = lock_err();
+    if (lerr != XIAOTAI_OK) return lerr;
     if (!s_bind.configured) {
         unlock();
         return XIAOTAI_ERR_INVALID_STATE;
     }
-    if (s_bind.busy || s_bind.state.state == XIAOTAI_UI_BIND_WAITING ||
+    if (s_bind.busy || s_bind.close_pending || s_bind.receipt_retryable ||
+        s_bind.state.state == XIAOTAI_UI_BIND_WAITING ||
         s_bind.state.state == XIAOTAI_UI_BIND_PENDING_CONFIRM ||
         s_bind.state.state == XIAOTAI_UI_BIND_SAVING) {
         unlock();
@@ -977,6 +1048,7 @@ xiaotai_err_t xiaotai_live_first_bind_start(uint64_t generation)
         unlock();
         return XIAOTAI_ERR_INVALID_STATE;
     }
+    const uint64_t epoch = s_bind.config_epoch;
     const xiaotai_live_binding_env_t env = s_bind.env;
     unlock();
 
@@ -985,8 +1057,10 @@ xiaotai_err_t xiaotai_live_first_bind_start(uint64_t generation)
     if (id_state != XIAOTAI_ERR_NOT_FOUND) return id_state;
     const bool signed_retry = env.recover && env.rebind_generation && env.rebind_generation();
 
-    lock();
-    if (!s_bind.configured || s_bind.busy || s_bind.state.state == XIAOTAI_UI_BOUND ||
+    lerr = lock_err();
+    if (lerr != XIAOTAI_OK) return lerr;
+    if (!s_bind.configured || s_bind.config_epoch != epoch || s_bind.busy || s_bind.close_pending ||
+        s_bind.receipt_retryable || s_bind.state.state == XIAOTAI_UI_BOUND ||
         generation <= s_bind.last_generation) {
         unlock();
         return XIAOTAI_ERR_INVALID_STATE;
@@ -1008,9 +1082,9 @@ xiaotai_err_t xiaotai_live_first_bind_start(uint64_t generation)
     memcpy(w->pending_fingerprint, s_bind.fingerprint, sizeof w->pending_fingerprint);
     const bool recover = signed_retry && s_bind.state.state == XIAOTAI_UI_BIND_SAVE_FAILED;
     w->pending_work = recover ? WORK_RECOVER : WORK_START;
+    s_bind.bind_reason = entering ? XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND : XIAOTAI_UI_BIND_REASON_NONE;
     publish_state_locked(recover ? XIAOTAI_UI_BIND_SAVING : XIAOTAI_UI_BIND_WAITING,
                          XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
-    if (entering) s_bind.bind_reason = XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND;
     xiaotai_signal_give(&w->sync->wake);
     unlock();
 
@@ -1023,7 +1097,8 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
     if (generation == 0U) return XIAOTAI_ERR_INVALID_ARG;
     if (!xiaotai_on_owner()) return XIAOTAI_ERR_INVALID_STATE;
 
-    lock();
+    xiaotai_err_t lerr = lock_err();
+    if (lerr != XIAOTAI_OK) return lerr;
     if (!s_bind.configured || generation != s_bind.state.generation) {
         unlock();
         return XIAOTAI_ERR_INVALID_STATE;
@@ -1056,6 +1131,7 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
         }
         /* Commit to SAVING under the same lock that admits cancellation. */
         s_bind.worker->confirm_requested = true;
+        s_bind.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
         publish_state_locked(XIAOTAI_UI_BIND_SAVING, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
         xiaotai_signal_give(&s_bind.worker->sync->wake);
         unlock();
@@ -1083,9 +1159,8 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
             return XIAOTAI_ERR_BUSY;
         }
         if (s_bind.state.state == XIAOTAI_UI_BOUND) {
-            /* Never retry after broker confirmation! Allow retry on both UNKNOWN
-             * and retryable NOT_SENT receipts when the attempt is still open. */
-            if (!s_bind.worker ||
+            /* Never retry after broker confirmation or once close has started. */
+            if (!s_bind.worker || s_bind.close_pending ||
                 s_bind.state.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED ||
                 (s_bind.state.delivery != XIAOTAI_UI_DELIVERY_UNKNOWN &&
                  s_bind.state.delivery != XIAOTAI_UI_DELIVERY_NOT_SENT) ||
@@ -1103,18 +1178,50 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
         if (s_bind.state.state == XIAOTAI_UI_BIND_SAVE_FAILED ||
             s_bind.state.state == XIAOTAI_UI_BIND_FAILED ||
             s_bind.state.state == XIAOTAI_UI_UNBOUND) { /* cancelled */
+            if (s_bind.close_pending) {
+                unlock();
+                return XIAOTAI_ERR_BUSY;
+            }
+            const uint64_t epoch = s_bind.config_epoch;
             const xiaotai_live_binding_env_t env = s_bind.env;
             unlock();
             /* Recheck storage before starting a fresh attempt. */
             const xiaotai_err_t id_st = check_login_identity(&env);
             if (id_st == XIAOTAI_OK) {
-                lock();
+                lerr = lock_err();
+                if (lerr != XIAOTAI_OK) return lerr;
+                if (!s_bind.configured || s_bind.config_epoch != epoch ||
+                    generation != s_bind.state.generation) {
+                    unlock();
+                    return XIAOTAI_ERR_INVALID_STATE;
+                }
+                if (s_bind.busy || s_bind.close_pending) {
+                    unlock();
+                    return XIAOTAI_ERR_BUSY;
+                }
+                if (s_bind.state.state != XIAOTAI_UI_BIND_SAVE_FAILED &&
+                    s_bind.state.state != XIAOTAI_UI_BIND_FAILED &&
+                    s_bind.state.state != XIAOTAI_UI_UNBOUND) {
+                    unlock();
+                    return XIAOTAI_ERR_INVALID_STATE;
+                }
+                s_bind.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
                 publish_state_locked(XIAOTAI_UI_BOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
                 unlock();
                 return XIAOTAI_OK;
             }
             if (id_st != XIAOTAI_ERR_NOT_FOUND) return id_st;
-            lock();
+            lerr = lock_err();
+            if (lerr != XIAOTAI_OK) return lerr;
+            if (!s_bind.configured || s_bind.config_epoch != epoch ||
+                generation != s_bind.state.generation) {
+                unlock();
+                return XIAOTAI_ERR_INVALID_STATE;
+            }
+            if (s_bind.busy || s_bind.close_pending) {
+                unlock();
+                return XIAOTAI_ERR_BUSY;
+            }
             const uint64_t fresh_gen = s_bind.last_generation + 1U;
             unlock();
             return xiaotai_live_first_bind_start(fresh_gen);
@@ -1131,7 +1238,8 @@ xiaotai_err_t xiaotai_live_binding_action(uint8_t action, uint64_t generation, b
 
 xiaotai_err_t xiaotai_live_binding_close_bound(void)
 {
-    lock();
+    const xiaotai_err_t lerr = lock_err();
+    if (lerr != XIAOTAI_OK) return lerr;
     if (s_bind.busy) {
         unlock();
         return XIAOTAI_ERR_BUSY;
@@ -1144,7 +1252,9 @@ xiaotai_err_t xiaotai_live_binding_close_bound(void)
         unlock();
         return XIAOTAI_OK;
     }
-    /* Keep s_bind.receipt_retryable intact until close genuinely succeeds! */
+    /* first_bind_close() immediately transitions phase to FIRST_STOPPED and wipes ref,
+     * so receipt retry is permanently ended once closing begins. */
+    s_bind.receipt_retryable = false;
     s_bind.close_pending = true;
     s_bind.busy = true;
     s_bind.worker->pending_work = WORK_CLOSE_BOUND;
@@ -1155,8 +1265,7 @@ xiaotai_err_t xiaotai_live_binding_close_bound(void)
 
 bool xiaotai_live_binding_close_pending(void)
 {
-    ensure_sync();
-    lock();
+    if (!lock()) return false;
     const bool pending = s_bind.close_pending;
     unlock();
     return pending;
@@ -1164,7 +1273,7 @@ bool xiaotai_live_binding_close_pending(void)
 
 uint64_t xiaotai_live_binding_last_generation(void)
 {
-    lock();
+    if (!lock()) return 0U;
     const uint64_t generation = s_bind.last_generation;
     unlock();
     return generation;
@@ -1173,7 +1282,8 @@ uint64_t xiaotai_live_binding_last_generation(void)
 xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
-    lock();
+    const xiaotai_err_t lerr = lock_err();
+    if (lerr != XIAOTAI_OK) return lerr;
     *out = s_bind.state;
     unlock();
     return XIAOTAI_OK;
@@ -1182,7 +1292,8 @@ xiaotai_err_t xiaotai_live_binding_state(xiaotai_ui_binding_t *out)
 xiaotai_err_t xiaotai_live_binding_expiry(xiaotai_cloud_service_expiry *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
-    lock();
+    const xiaotai_err_t lerr = lock_err();
+    if (lerr != XIAOTAI_OK) return lerr;
     *out = s_bind.expiry;
     unlock();
     return XIAOTAI_OK;
@@ -1190,8 +1301,8 @@ xiaotai_err_t xiaotai_live_binding_expiry(xiaotai_cloud_service_expiry *out)
 
 xiaotai_err_t xiaotai_live_binding_mark_unbound(void)
 {
-    ensure_sync();
-    lock();
+    xiaotai_err_t lerr = lock_err();
+    if (lerr != XIAOTAI_OK) return lerr;
     if (!s_bind.configured) {
         unlock();
         return XIAOTAI_OK;
@@ -1200,6 +1311,7 @@ xiaotai_err_t xiaotai_live_binding_mark_unbound(void)
         unlock();
         return XIAOTAI_ERR_BUSY;
     }
+    const uint64_t epoch = s_bind.config_epoch;
     const xiaotai_live_binding_env_t env = s_bind.env;
     unlock();
 
@@ -1207,20 +1319,36 @@ xiaotai_err_t xiaotai_live_binding_mark_unbound(void)
     if (id_state == XIAOTAI_OK) return XIAOTAI_ERR_INVALID_STATE;
     if (id_state != XIAOTAI_ERR_NOT_FOUND) return id_state;
 
-    lock();
+    lerr = lock_err();
+    if (lerr != XIAOTAI_OK) return lerr;
     if (!s_bind.configured) {
         unlock();
         return XIAOTAI_OK;
+    }
+    if (s_bind.config_epoch != epoch) {
+        unlock();
+        return XIAOTAI_ERR_INVALID_STATE;
     }
     if (s_bind.busy || s_bind.close_pending) {
         unlock();
         return XIAOTAI_ERR_BUSY;
     }
+    const bool need_close = s_bind.receipt_retryable && s_bind.worker &&
+                            !s_bind.worker->stopping && !s_bind.worker->exited;
+    retire_voice_locked();
     s_bind.receipt_retryable = false;
     s_bind.state.state = XIAOTAI_UI_UNBOUND;
     s_bind.state.generation = 0U; /* Identity invalidation is not user cancellation. */
     s_bind.state.delivery = XIAOTAI_UI_DELIVERY_NOT_SENT;
+    s_bind.expiry = (xiaotai_cloud_service_expiry){0};
+    s_bind.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
     wipe_bytes(s_bind.state.code, sizeof(s_bind.state.code));
+    if (need_close) {
+        s_bind.busy = true;
+        s_bind.close_pending = true;
+        s_bind.worker->pending_work = WORK_CANCEL;
+        xiaotai_signal_give(&s_bind.worker->sync->wake);
+    }
     unlock();
     return XIAOTAI_OK;
 }
@@ -1228,38 +1356,65 @@ xiaotai_err_t xiaotai_live_binding_mark_unbound(void)
 xiaotai_err_t xiaotai_live_binding_recover_login(void)
 {
     if (!xiaotai_on_owner()) return XIAOTAI_ERR_INVALID_STATE;
-    lock();
-    if (!s_bind.configured || s_bind.busy) {
+    xiaotai_err_t lerr = lock_err();
+    if (lerr != XIAOTAI_OK) return lerr;
+    if (!s_bind.configured) {
         unlock();
-        return s_bind.busy ? XIAOTAI_ERR_BUSY : XIAOTAI_ERR_INVALID_STATE;
+        return XIAOTAI_ERR_INVALID_STATE;
     }
+    if (s_bind.busy || s_bind.close_pending || s_bind.receipt_retryable) {
+        unlock();
+        return XIAOTAI_ERR_BUSY;
+    }
+    const uint64_t epoch = s_bind.config_epoch;
     const xiaotai_live_binding_env_t env = s_bind.env;
     char fp[18];
     memcpy(fp, s_bind.fingerprint, sizeof fp);
+    s_bind.busy = true;
+    ++s_bind.active_workers;
     unlock();
 
     first_bind_t login_ctx;
     reset_fb_struct(&login_ctx, &env);
     const uint32_t step_ms = env.step_timeout_ms ? env.step_timeout_ms : 5000U;
     const xiaotai_err_t err = first_bind_login(&login_ctx, env.session, fp, step_ms);
-    if (err == XIAOTAI_OK) {
-        lock();
-        if (s_bind.state.generation == 0U) {
-            s_bind.last_generation = s_bind.last_generation + 1U;
-            s_bind.state.generation = s_bind.last_generation;
-        }
-        publish_state_locked(XIAOTAI_UI_BOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
-        unlock();
+    wipe_bytes(fp, sizeof fp);
+
+    lerr = lock_err();
+    if (lerr != XIAOTAI_OK) return err == XIAOTAI_OK ? lerr : err;
+    const bool same_epoch = (s_bind.config_epoch == epoch);
+    const bool valid = same_epoch && s_bind.configured && s_bind.busy &&
+                       !s_bind.close_pending && !s_bind.receipt_retryable;
+    if (same_epoch && s_bind.busy) {
+        s_bind.busy = false;
+        xiaotai_signal_give(&s_bind.idle_sig);
     }
-    return err;
+    xiaotai_err_t out_err = err;
+    if (err == XIAOTAI_OK) {
+        if (valid) {
+            if (s_bind.state.generation == 0U) {
+                s_bind.last_generation = s_bind.last_generation + 1U;
+                s_bind.state.generation = s_bind.last_generation;
+            }
+            s_bind.bind_reason = XIAOTAI_UI_BIND_REASON_NONE;
+            publish_state_locked(XIAOTAI_UI_BOUND, XIAOTAI_UI_DELIVERY_NOT_SENT, NULL);
+        } else {
+            out_err = XIAOTAI_ERR_INVALID_STATE;
+        }
+    }
+    if (--s_bind.active_workers == 0U) xiaotai_signal_give(&s_bind.workers_idle);
+    unlock();
+    return out_err;
 }
 
 xiaotai_err_t xiaotai_live_binding_wait_idle(uint32_t timeout_ms)
 {
-    ensure_sync();
+    const xiaotai_err_t err = ensure_sync();
+    if (err != XIAOTAI_OK) return err;
     const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000;
     for (;;) {
-        lock();
+        const xiaotai_err_t lerr = lock_err();
+        if (lerr != XIAOTAI_OK) return lerr;
         const bool is_busy = s_bind.busy;
         unlock();
         if (!is_busy) return XIAOTAI_OK;

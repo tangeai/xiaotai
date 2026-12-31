@@ -5,6 +5,7 @@ set_property(SOURCE live_start_test.c APPEND PROPERTY INCLUDE_DIRECTORIES
     "${live_root}/assembly" "${live_root}/net/include"
     "${live_root}/app/status_panel/include" "${live_root}/app/desk_console/include")
 xiaotai_host_test(cloud SOURCES cloud_test.c LINK xiaotai_cloud)
+target_link_options(cloud PRIVATE LINKER:--wrap=xiaotai_cloud_service_selftest)
 xiaotai_host_test(cloud_desk_ui SOURCES desk_ui_selftest_test.c LINK xiaotai_cloud TIMEOUT 30)
 # A blank board's binding end to end: code, grant, the identity stored and
 # loaded again after a restart, the signed login.
@@ -40,6 +41,7 @@ target_link_options(cloud_live_binding PRIVATE
     LINKER:--wrap=xiaotai_mqtt_subscribe LINKER:--wrap=xiaotai_mqtt_publish
     LINKER:--wrap=xiaotai_cloud_service_bind_close LINKER:--wrap=xiaotai_task_create
     LINKER:--wrap=xiaotai_mem_calloc LINKER:--wrap=xiaotai_mem_has_external LINKER:--wrap=xiaotai_signal_init
+    LINKER:--wrap=xiaotai_signal_deinit LINKER:--wrap=xiaotai_mutex_init LINKER:--wrap=xiaotai_mutex_deinit
     LINKER:--wrap=xiaotai_mem_free)
 target_include_directories(cloud_live_binding PRIVATE ../src)
 if(TEST cloud_live_binding)
