@@ -592,6 +592,9 @@ void __wrap_xiaotai_live_wipe(void *data, size_t size)
 }
 
 #ifdef LIVE_BIND_VOICE_TEST
+#ifdef LIVE_GUIDE_TEST
+#include "guide_speaker.inc"
+#endif
 static atomic_uint voice_fetches, voice_starts, voice_erases, voice_frees;
 static atomic_bool voice_block, voice_fail;
 static atomic_uintptr_t voice_buffer;
@@ -624,6 +627,9 @@ void __real_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops);
 void __wrap_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
 {
     if (ops) {
+#ifdef LIVE_GUIDE_TEST
+        guide_media = *ops;
+#endif
         const xiaotai_live_media_ops_t production = xiaotai_live_media_ops_production();
         assert(ops->set_inputs == production.set_inputs && ops->set_capture == production.set_capture);
         assert(ops->set_capture(0, false) == XIAOTAI_MEDIA_STATE);
@@ -651,6 +657,18 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_bind_fetch_tts(xiaotai_cloud_service_
 
 xiaotai_media_status_t __wrap_xiaotai_media_load_prompt(uint32_t id, const uint8_t *wav, size_t bytes)
 {
+#ifdef LIVE_GUIDE_TEST
+    assert(xiaotai_on_owner() || !xiaotai_framework_active());
+    if (id) {
+        if (id == 778) return __real_xiaotai_media_load_prompt(id, wav, bytes);
+        assert(id == 779 && bytes == 33446 && !memcmp(wav, "RIFF", 4));
+        guide_asset = wav;
+        ++guide_loads;
+    }
+    xiaotai_media_status_t rc = __real_xiaotai_media_load_prompt(id, wav, bytes);
+    if (!id && !rc) ++guide_erases;
+    return rc;
+#endif
     xiaotai_ui_binding_t binding;
     assert(!xiaotai_live_binding_state(&binding)); /* callbacks may read the snapshot */
     assert(!voice_active);
@@ -671,6 +689,16 @@ xiaotai_media_status_t __wrap_xiaotai_media_load_prompt(uint32_t id, const uint8
 xiaotai_media_status_t __wrap_xiaotai_media_prompt_start(uint64_t gen, uint32_t id,
                                                         const xiaotai_media_prompt_options_t *opts)
 {
+#ifdef LIVE_GUIDE_TEST
+    if (id == 779) {
+        assert(xiaotai_on_owner() && gen > voice_last);
+        voice_last = gen;
+        assert(opts && opts->repeat_count == 1 && !opts->gap_ms && !opts->min_volume_pct);
+        int error = atomic_load(&guide_error);
+        if (error) return (xiaotai_media_status_t)error;
+    }
+    return __real_xiaotai_media_prompt_start(gen, id, opts);
+#endif
     assert(xiaotai_on_owner() && gen > voice_last && !voice_active);
     if (id == XIAOTAI_MEDIA_PROMPT_RINGTONE || id == XIAOTAI_MEDIA_PROMPT_RINGBACK) {
         assert(opts && !opts->repeat_count && !opts->min_volume_pct);
@@ -693,6 +721,9 @@ xiaotai_media_status_t __wrap_xiaotai_media_prompt_start(uint64_t gen, uint32_t 
 xiaotai_media_status_t __wrap_xiaotai_media_prompt_cancel(uint64_t gen)
 {
     assert(xiaotai_on_owner() || !xiaotai_framework_active());
+#ifdef LIVE_GUIDE_TEST
+    return __real_xiaotai_media_prompt_cancel(gen);
+#endif
     assert(gen && gen == voice_active);
     voice_active = 0;
     ring_asset = 0;
@@ -1247,6 +1278,9 @@ static const xiaotai_display_t *test_board_display(void *self, size_t index)
 const xiaotai_board_ops_t *xiaotai_board_selected(void)
 {
     static const xiaotai_board_ops_t board = {
+#ifdef LIVE_GUIDE_TEST
+        .audio_output = guide_speaker,
+#endif
         .camera = test_board_camera,
         .display = test_board_display,
     };
@@ -5650,8 +5684,18 @@ static void test_bind_voice(void)
 }
 #endif
 
+#ifdef LIVE_GUIDE_TEST
+#include "guide_playback.inc"
+#endif
+
 int main(int argc, char **argv)
 {
+#ifdef LIVE_GUIDE_TEST
+    if (argc == 1 || (argc == 2 && !strcmp(argv[1], "screen"))) {
+        test_local_prompt(argc == 2);
+        return 0;
+    }
+#endif
 #ifdef TEST_PRODUCT_POLICY
     if (argc == 2 && !strcmp(argv[1], "priority")) { test_priorities(); return 0; }
     if (argc == 1) { test_network_defaults(); test_cloud_lifecycle(); return 0; }

@@ -25,6 +25,14 @@
 #include "xiaotai/live_business.h"
 #include "xiaotai/net_link.h"
 
+/* Binding has its own request IDs. Only the owner maps its single active
+ * request to the same monotonically increasing media IDs as call tones. */
+static uint64_t s_voice_request, s_voice_prompt;
+
+#if defined(XIAOTAI_LOCAL_WECHAT_GUIDE) && XIAOTAI_LOCAL_WECHAT_GUIDE
+#include "local_guide.h"
+#endif
+
 static xiaotai_err_t s_last_err = XIAOTAI_OK;
 atomic_bool cloud_sync_ready;
 atomic_uint cloud_boot_health;
@@ -397,6 +405,10 @@ static xiaotai_err_t live_start_cleanup_session(void)
         if (xiaotai_live_binding_wait_workers_idle(LIVE_START_BIND_BUDGET_MS) != XIAOTAI_OK ||
             xiaotai_live_wait_workers_idle(LIVE_START_HTTP_TIMEOUT_MS + LIVE_START_CLEANUP_MARGIN_MS) != XIAOTAI_OK)
             return XIAOTAI_ERR_BUSY;
+#if defined(XIAOTAI_LOCAL_WECHAT_GUIDE) && XIAOTAI_LOCAL_WECHAT_GUIDE
+        /* A stopped framework has discarded queued cancellations. */
+        if (!xiaotai_framework_active() || xiaotai_on_owner()) guide_preempt();
+#endif
         xiaotai_live_set_system_hooks(NULL);
         xiaotai_live_set_bind_hooks(NULL);
         xiaotai_live_set_cloud(NULL, NULL);
@@ -515,6 +527,17 @@ static xiaotai_err_t live_module_init(void)
         .on_setting_changed = live_setting_changed,
         .ctx = NULL,
     };
+#if defined(XIAOTAI_LOCAL_WECHAT_GUIDE) && XIAOTAI_LOCAL_WECHAT_GUIDE
+    if (s_has_available_needs && (s_available_needs & XIAOTAI_NEED_AUDIO_OUT) &&
+        !(s_available_needs & XIAOTAI_NEED_DISPLAY)) {
+        system_hooks.on_local_guide = guide_request;
+        media_ops.prompt_start = guide_ring;
+        media_ops.prepare_profile = guide_prepare;
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+        media_ops.prepare_audio = guide_audio;
+#endif
+    }
+#endif
     xiaotai_live_set_media(&media_ops);
     if (s_has_available_needs) {
         live_set_view_playback_capable((s_available_needs & XIAOTAI_NEED_AUDIO_OUT) != 0U);
@@ -659,10 +682,6 @@ static void live_module_start(void)
 #endif
 }
 
-/* Binding has its own request IDs. Only the owner maps its single active
- * request to the same monotonically increasing media IDs as call tones. */
-static uint64_t s_voice_request, s_voice_prompt;
-
 static bool live_headless(void)
 {
     return s_has_available_needs && !(s_available_needs & XIAOTAI_NEED_DISPLAY);
@@ -728,7 +747,11 @@ xiaotai_err_t xiaotai_live_start_bind_fingerprint(const uint8_t mac[XIAOTAI_IDEN
     env.headless = live_headless();
     env.on_replay_code = live_voice_replay;
     env.bind_fetch_tts = xiaotai_cloud_service_bind_fetch_tts;
+#if defined(XIAOTAI_LOCAL_WECHAT_GUIDE) && XIAOTAI_LOCAL_WECHAT_GUIDE
+    env.voice_load = guide_binding_load;
+#else
     env.voice_load = bind_voice_load;
+#endif
     env.voice_start = live_voice_start;
     env.voice_stop = live_voice_stop;
     return xiaotai_live_binding_configure(&env);

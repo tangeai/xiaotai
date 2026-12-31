@@ -455,6 +455,7 @@ typedef struct {
     xiaotai_cloud_service_voip_contact first_wechat;
     bool has_wechat;
     uint8_t guide;
+    uint64_t guide_request; /* Last admitted local prompt, independent of the view. */
     live_lease_t fg_lease;
     uint64_t fg_lease_draining_rtc_gen;
     live_busy_wait_t busy[LIVE_BUSY_STEPS];

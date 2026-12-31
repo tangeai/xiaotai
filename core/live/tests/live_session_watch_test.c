@@ -7,6 +7,7 @@
 #include "live_watch.h"
 #include "local.h"
 #include "xiaotai/port/mem.h"
+#undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -125,9 +126,19 @@ static void tick(void)
 {
     live_watch_tick_owner(&config, &status);
 }
+static bool speech_ready;
+static unsigned retirements;
+static xiaotai_err_t retire_prompt(uint8_t action, uint64_t id, void *ctx)
+{
+    assert(!locked && !current.id && !queued && ctx == &state);
+    assert(action == XIAOTAI_LIVE_GUIDE_CANCEL && id == 23);
+    ++retirements;
+    return XIAOTAI_OK;
+}
+
 bool live_sound_playback_owner(void)
 {
-    return false;
+    return speech_ready;
 }
 bool live_sound_take_owner(uint8_t **wav, size_t *size)
 {
@@ -239,6 +250,13 @@ int main(void)
     state.view.role = VIEW_STANDBY;
     state.fg_rtc_gen = 1000;
     g_live_variant.local_media_next = 1;
+    g_live_variant.system_hooks.on_local_guide = retire_prompt;
+    g_live_variant.system_hooks.ctx = &state;
+    speech_ready = true;
+    state.guide_request = 23;
+    tick();
+    assert(retirements == 1 && !state.guide_request && !queued && !current.id);
+    speech_ready = false;
     deny = true;
     tick();
     assert(!queued && !current.id);

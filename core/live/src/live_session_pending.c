@@ -261,7 +261,9 @@ bool live_sess_hold_start_owner(const xiaotai_ui_request_t *req, bool external)
             .active = true,
         };
     }
+    const bool preempt = g_live.guide_request && !guide && is_start(action);
     live_lock_release();
+    if (preempt) live_guide_cancel_owner();
     if (hold) live_sess_arm_drain_retry_owner();
     return hold;
 }

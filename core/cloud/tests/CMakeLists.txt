@@ -74,6 +74,38 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_task_create LINKER:--wrap=xiaotai_mem_has_external
     LINKER:--wrap=xiaotai_kv_backend_commit LINKER:--wrap=xiaotai_media_request_key
     LINKER:--wrap=xiaotai_cloud_service_session_create)
+# Use the generated policy and the same entry and cloud assembly as normal startup.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(guide_dir "${CMAKE_CURRENT_BINARY_DIR}/guide_policy")
+set(key_app "${live_root}/app/headless_key")
+set(guide_product "${live_root}/products/voice-companion/product.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${guide_product}"
+    "${key_app}/tests/input.json" "${live_root}/tools/generate_3_0_config.py"
+    "${live_root}/tools/firmware/product_policy_codegen.py")
+execute_process(COMMAND "${Python3_EXECUTABLE}" -B tools/generate_3_0_config.py
+    --board "${key_app}/tests/input.json" --product "${guide_product}" --out "${guide_dir}"
+    WORKING_DIRECTORY "${live_root}" RESULT_VARIABLE guide_status)
+if(NOT guide_status EQUAL 0)
+    message(FATAL_ERROR "Cannot generate the local guide host policy")
+endif()
+configure_file("${guide_dir}/xiaotai_product_policy_gen.h" "${guide_dir}/xiaotai_selected_policy.h" COPYONLY)
+xiaotai_host_test(cloud_local_guide SOURCES live_start_test.c ${live_sources}
+    "${key_app}/headless_key.c" "${key_app}/tests/guide_input.c" "${live_root}/app/ui_core/src/key_gesture.c"
+    INCLUDE "${guide_dir}" "${key_app}" "${live_root}/app/ui_core/include" ../assembly ../src
+    LINK live_start_fixture xiaotai_cloud xiaotai_desk xiaotai_identity xiaotai_media
+         xiaotai_framework xiaotai_at INCLUDE_ONLY xiaotai_hal TIMEOUT 30)
+target_compile_definitions(cloud_local_guide PRIVATE LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1 LIVE_GUIDE_TEST=1)
+target_link_options(cloud_local_guide PRIVATE "$<TARGET_PROPERTY:cloud_live_start,LINK_OPTIONS>"
+    LINKER:--wrap=xiaotai_live_set_system_hooks LINKER:--wrap=xiaotai_live_binding_configure)
+include(../assembly/local_guide.cmake)
+xiaotai_target_local_guide(cloud_local_guide "${guide_dir}")
+if(TEST cloud_local_guide)
+    add_test(NAME cloud_local_guide_screen COMMAND cloud_local_guide screen)
+    add_test(NAME cloud_local_guide_embed COMMAND "${CMAKE_COMMAND}" "-Dpolicy=${guide_dir}"
+        "-Dgenerator=${CMAKE_GENERATOR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/guide_embed_test.cmake")
+    set_tests_properties(cloud_local_guide_screen cloud_local_guide_embed PROPERTIES LABELS cloud TIMEOUT 30)
+endif()
+
 xiaotai_host_test(cloud_policy SOURCES live_start_test.c ${live_sources}
     INCLUDE policy ../assembly ../src LINK live_start_fixture xiaotai_cloud xiaotai_desk
     xiaotai_identity xiaotai_media xiaotai_framework xiaotai_at INCLUDE_ONLY xiaotai_hal TIMEOUT 40)

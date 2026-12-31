@@ -193,6 +193,8 @@ static bool acquire(const live_watch_config_t *cfg, bool playing)
     }
     live_lock_release();
     if (!gen) return false;
+    /* Let the owner retire a previous prompt before a worker can borrow its slot. */
+    if (live_guide_cancel_owner()) return false;
     const xiaotai_lease_request_t request = {.name = "observe",
                                              .generation = gen,
                                              .resources = resources,
