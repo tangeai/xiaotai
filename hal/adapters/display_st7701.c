@@ -193,8 +193,12 @@ static xiaotai_err_t part_open_bound(void *self, xiaotai_display_bind_fn bind, v
         /* Roll back only if binder released handles AND no DMA job is locked.
          * When handles were released while DMA is still pending, defer rollback
          * until a later open confirms the in-flight transfer drained. */
-        if (!released) p->retained = true;
-        else p->rollback_pending = p->inflight_job || p->dma_locked || release_panel(p) != XIAOTAI_OK;
+        if (!released) {
+            if (!p->inflight_job && !p->dma_locked) release_strip(p);
+            p->retained = true;
+        } else {
+            p->rollback_pending = p->inflight_job || p->dma_locked || release_panel(p) != XIAOTAI_OK;
+        }
     }
     return berr;
 }
