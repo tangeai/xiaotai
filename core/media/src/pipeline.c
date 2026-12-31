@@ -2,6 +2,8 @@
 #include "pipeline.h"
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
 #include "../stream/device_io.h"
+#else
+#include "xiaotai/port/log.h"
 #endif
 #include "xiaotai/framework.h"
 #include "xiaotai/port/atomic.h"
@@ -504,6 +506,20 @@ xiaotai_media_status_t xiaotai_media_set_capture(uint64_t g, bool transmit)
         /* Fence publication immediately, but let an admitted device counter
          * sample commit before returning or establishing a fresh baseline. */
         while (lane->busy || s->sampling_overruns) media_pause_locked();
+        if (s->shared_ptt && !transmit) {
+            /* Snapshot after the last admitted device counter. Only the
+             * controller logs, outside the lock and off the audio path. */
+            const media_ptt_t p = s->ptt;
+            const uint64_t overruns = s->diag.capture_overruns - p.overrun_base;
+            media_unlock();
+            XIAOTAI_LOGI("media", "gen=%llu ptt attempt=%u request_us=%lld gate_us=%lld sample_us=%lld "
+                         "pcma_us=%lld overruns=%llu replaced=%llu pinned=%llu",
+                         (unsigned long long)g, p.attempt, (long long)p.request, (long long)p.gate,
+                         (long long)p.sample, (long long)p.pcma, (unsigned long long)overruns,
+                         (unsigned long long)p.replaced, (unsigned long long)p.pinned);
+            return XIAOTAI_MEDIA_OK;
+        }
+        if (s->shared_ptt) s->ptt.gate = xiaotai_time_us();
 #endif
     }
     return leave(XIAOTAI_MEDIA_OK);

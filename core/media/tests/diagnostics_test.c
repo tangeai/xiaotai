@@ -20,7 +20,9 @@ static unsigned gate_open, block;
 static xiaotai_signal_t closed_read, speaker_entered, speaker_resume;
 static xiaotai_signal_t entered, resume;
 /* The microphone advances one scripted 20 ms block per handshake. */
-static atomic_bool scripted;
+static atomic_bool scripted, writing;
+static bool ptt;
+static _Thread_local bool release_write;
 static bool fixed_input, hold_encoder;
 static int16_t amplitude, narrow[160];
 
@@ -54,6 +56,9 @@ bool __wrap_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
     } else if (release_read && ms == XIAOTAI_WAIT_FOREVER) {
         release_read = false;
         xiaotai_signal_give(&resume);
+    } else if (release_write && ms == XIAOTAI_WAIT_FOREVER) {
+        release_write = false;
+        xiaotai_signal_give(&speaker_resume);
     }
     return __real_xiaotai_signal_take(signal, ms);
 }
@@ -71,6 +76,7 @@ static void unmute(uint64_t g, xiaotai_media_camera_gate_t camera)
 
 static xiaotai_err_t close_mic(void *p)
 {
+    if (ptt) assert(!atomic_load(&writing));
     if (reopening) {
         /* The final muted read completed while the controller waited.
          * No new sink may pin that slot during the unlocked reopen. */
@@ -115,7 +121,8 @@ static xiaotai_err_t record(void *p, void *data, size_t n, size_t *got)
         xiaotai_signal_give(&entered);
         assert(xiaotai_signal_take(&resume, 3000));
         if (!atomic_load(&scripted)) return XIAOTAI_ERR_TIMEOUT;
-        mic_us = ++reads * 20000LL;
+        ++reads;
+        if (!ptt) mic_us = reads * 20000LL;
         int16_t level = backlog && reads == 6 ? 24000 : amplitude;
         for (size_t i = 0; i < n / 2; ++i) ((int16_t *)data)[i] = fixed_input ? level : (int16_t)(reads * 1024);
         *got = n;
@@ -150,6 +157,10 @@ static xiaotai_err_t record(void *p, void *data, size_t n, size_t *got)
 static void stats(void *p, xiaotai_audio_stats_t *out)
 {
     (void)p;
+    if (ptt) {
+        out->overruns = reads;
+        return;
+    }
     if (gate_open) {
         /* First open wraps by five. The closed interval advances to 100,
          * then two further blocks are lost after the new settling period. */
@@ -168,8 +179,10 @@ static xiaotai_err_t play(void *p, void *data, size_t n)
     (void)n;
     if (atomic_load(&scripted)) {
         if (++writes == 1) {
+            atomic_store(&writing, true);
             xiaotai_signal_give(&speaker_entered);
             assert(xiaotai_signal_take(&speaker_resume, 3000));
+            atomic_store(&writing, false);
         }
         return XIAOTAI_OK;
     }
@@ -186,20 +199,21 @@ static xiaotai_err_t play(void *p, void *data, size_t n)
 static const xiaotai_audio_input_t *input(void *p, size_t i)
 {
     (void)p;
-    static const xiaotai_audio_input_t m = {
+    static xiaotai_audio_input_t m = {
         .desc = {.rate_hz = 16000, .channels = 1, .encoding = XIAOTAI_AUDIO_PCM16, .roles = {XIAOTAI_CHANNEL_MIC}},
         .info = {.read_timeout_ms = 100, .settle_ms = 20},
         .open = open_mic,
         .close = close_mic,
         .read = record,
         .stats = stats};
+    m.info.group = ptt ? 1 : 0;
     return i ? NULL : &m;
 }
 static const xiaotai_audio_output_t *output(void *p, size_t i)
 {
     (void)p;
     static const xiaotai_audio_output_t s = {.desc = {.rate_hz = 16000, .channels = 1, .encoding = XIAOTAI_AUDIO_PCM16},
-                                             .info = {.max_write_frames = 160, .flags = XIAOTAI_AUDIO_OUTPUT_PACED},
+                                             .info = {.group = 1, .max_write_frames = 160, .flags = XIAOTAI_AUDIO_OUTPUT_PACED},
                                              .open = ok,
                                              .close = ok,
                                              .write = play,
@@ -543,6 +557,63 @@ static void encoding_boundary(void)
     fixed_input = false;
 }
 
+static xiaotai_frame_result_t hold_ptt(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    assert(g == 22 && f->size == sizeof data);
+    memcpy(data, f->data, sizeof data);
+    xiaotai_signal_give(&borrowed);
+    assert(xiaotai_signal_take(&return_slot, 3000));
+    assert(!memcmp(data, f->data, sizeof data));
+    return XIAOTAI_FRAME_OK;
+}
+
+static void *borrow_ptt(void *arg)
+{
+    (void)arg;
+    assert(!xiaotai_media_take(22, XIAOTAI_FRAME_AUDIO, hold_ptt));
+    return NULL;
+}
+
+static void ptt_diagnostics(void)
+{
+    const uint64_t g = 22;
+    const xiaotai_media_config_t cfg = {.capture = true, .decode_audio = true, .playback = true};
+    const xiaotai_media_frame_t packet = {XIAOTAI_FRAME_PCMA, data, sizeof data, 0, false};
+    assert(!xiaotai_signal_init(&speaker_entered) && !xiaotai_signal_init(&speaker_resume));
+    assert(!xiaotai_signal_init(&borrowed) && !xiaotai_signal_init(&return_slot));
+    ptt = true;
+    reads = writes = 0;
+    atomic_store(&scripted, true);
+    assert(!xiaotai_media_prepare_profile(g, &cfg, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE));
+    assert(!xiaotai_media_start(g) && xiaotai_signal_take(&entered, 3000));
+    for (unsigned i = 0; i < 16; ++i) assert(!xiaotai_media_submit(g, &packet));
+    assert(xiaotai_signal_take(&speaker_entered, 3000));
+    release_write = release_read = true;
+    assert(!xiaotai_media_set_capture(g, true));
+    assert(!release_write && !release_read && xiaotai_signal_take(&entered, 3000));
+    next_block();
+    assert(snapshot(g).input_samples == 320 && snapshot(g).capture_overruns == 1);
+    next_block(); /* Replace the unclaimed first packet. */
+    pthread_t sink;
+    assert(!pthread_create(&sink, NULL, borrow_ptt, NULL));
+    assert(xiaotai_signal_take(&borrowed, 3000));
+    next_block(); /* Drop the new packet while the single slot is pinned. */
+    release_borrow = true;
+    assert(!xiaotai_media_set_capture(g, false));
+    assert(!release_borrow && !pthread_join(sink, NULL));
+    next_block(); /* A read straddling release cannot publish or charge overruns. */
+    assert(xiaotai_media_take(g, XIAOTAI_FRAME_AUDIO, copy) == XIAOTAI_FRAME_INACTIVE);
+    xiaotai_media_diagnostics_t d = snapshot(g);
+    assert(d.audio_drops == 2 && d.capture_overruns == 3 && d.input_samples == 960);
+    atomic_store(&scripted, false);
+    xiaotai_signal_give(&resume);
+    assert(!xiaotai_media_stop(g, 0));
+    xiaotai_signal_deinit(&borrowed);
+    xiaotai_signal_deinit(&return_slot);
+    xiaotai_signal_deinit(&speaker_entered);
+    xiaotai_signal_deinit(&speaker_resume);
+}
+
 int main(void)
 {
     assert(!xiaotai_hal_init());
@@ -712,6 +783,7 @@ int main(void)
     privacy_boundary(19, 24000);
     privacy_boundary(20, -24000);
     encoding_boundary();
+    ptt_diagnostics();
     xiaotai_signal_deinit(&entered);
     xiaotai_signal_deinit(&resume);
 }

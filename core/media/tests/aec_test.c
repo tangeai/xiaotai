@@ -493,7 +493,7 @@ static void privacy_filter(xiaotai_media_config_t cfg)
 
 static xiaotai_frame_result_t save_packet(uint64_t g, const xiaotai_media_frame_t *f)
 {
-    assert(g == 1 && f->size == sizeof encoded);
+    assert((g == 1 || g == 2) && f->size == sizeof encoded);
     received_stamp = f->timestamp_ms;
     memcpy(encoded, f->data, sizeof encoded);
     return XIAOTAI_FRAME_OK;
@@ -540,6 +540,43 @@ static void capture_toggle(void)
         assert(n == sizeof encoded && !memcmp(reference, encoded, n));
     }
     assert(!xiaotai_media_stop(1, 0) && !speaker_open && opens == closes && !live);
+}
+
+static void ptt_toggle(void)
+{
+    const xiaotai_media_config_t cfg = {.capture = true, .playback = true, .decode_audio = true};
+    assert(!xiaotai_media_prepare_profile(2, &cfg, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE));
+    assert(!xiaotai_media_start(2) && xiaotai_signal_take(&waiting, 3000));
+    const unsigned changes = speaker_changes;
+    read_marker(-24000);
+    for (unsigned press = 0; press < 2; ++press) {
+        /* The first press crosses the second cold read. The next is warm.
+         * Leave a partial filter block and a queued packet across release. */
+        release_read = true;
+        assert(!xiaotai_media_set_capture(2, true));
+        assert(!release_read && xiaotai_signal_take(&waiting, 3000));
+        const unsigned settle = press ? 0 : 3;
+        for (unsigned i = 0; i < settle + 4; ++i) {
+            read_marker(i < settle ? -24000 : (int16_t)marker(press + 1));
+            if (i == settle + 3) break;
+            int result = xiaotai_media_take(2, XIAOTAI_FRAME_AUDIO, save_packet);
+            if (i < settle + 2) assert(result == XIAOTAI_FRAME_AGAIN);
+            else {
+                assert(!result);
+                for (unsigned j = 0; j < sizeof encoded; ++j)
+                    assert(encoded[j] == xiaotai_media_alaw_encode_sample(marker(press + 1)));
+            }
+        }
+        assert(speaker_open && speaker_changes == changes);
+        assert(!xiaotai_media_set_capture(2, false));
+        read_marker(-24000);
+        assert(xiaotai_media_take(2, XIAOTAI_FRAME_AUDIO, save_packet) == XIAOTAI_FRAME_INACTIVE);
+    }
+    release_read = fail_reader = true;
+    assert(xiaotai_media_set_capture(2, true) == XIAOTAI_MEDIA_NO_MEMORY);
+    assert(!live && opens == closes && speaker_open && speaker_changes == changes);
+    fail_reader = false;
+    assert(!xiaotai_media_stop(2, 0) && !speaker_open);
 }
 
 static void resume_case(const char *mode)
@@ -714,6 +751,7 @@ int main(int argc, char **argv)
         sweep();
     } else if (onset && !strcmp(argv[1], "capture")) {
         capture_toggle();
+        ptt_toggle();
     } else if (onset) {
         resume_case(argv[1]);
     } else if (argc == 2 && (!strcmp(argv[1], "park") || !strcmp(argv[1], "stop") || !strcmp(argv[1], "epoch"))) {
