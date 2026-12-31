@@ -2,22 +2,32 @@
 
 [返回开发板目录](../README.md)
 
-板卡 ID：`xmini-c3-v3`。使用 ESP-IDF 共享工程，面向没有 PSRAM 的 ESP32-C3、128×64 单色屏和一个按键。**仍为 bring-up，未发布正式固件。**
+`xmini-c3-v3` 仅适用 V3 接线，配 128×64 单色屏、一个 BOOT 键，没有触摸、摄像头或外部运行内存（PSRAM）。
 
 ## 烧录
 
-板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。先备份并核对原设备云环境，参见[旧版存储说明](../../../boards/xmini/c3-v3/README.md)。开发烧录只写应用槽 `factory`（0x10000）。先读回分区表，再用同次构建的工程和镜像检查写入计划：
+### 候选版整片安装
+
+从 [rc.4 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 下载 `v3.0.0-rc.4_xmini-c3-v3_merged.bin`，对照同页 `v3.0.0-rc.4_SHA256SUMS.txt` 核验 SHA-256。板型或校验值不符就停止。
+
+**整片包会覆盖 NVS（非易失存储）中的 Wi-Fi 和绑定。** 先备份，确认可重新配网、绑定后，用 USB 数据线接板上 USB Serial/JTAG 口，关闭串口监视器。用 esptool 将整片包从 `0x0` 写入，不能用应用槽地址。写入校验成功后重启，核对版本 `3.0.0-rc.4`（build 4）。
+
+本板 rc.4 **跳过语音测试**。首次使用先检查显示、配网和绑定。
+
+### 保留旧配置的应用升级
+
+如需保留存储区，先备份并按[旧版存储说明](../../../boards/xmini/c3-v3/README.md)核对云环境。用同一 USB 口读回分区表，再用同次构建的工程和应用检查计划。
 
 ```sh
 python3 -m esptool --chip esp32c3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
 python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <构建输出目录>/project --port <串口> --protect-below 0x10000 --after hard-reset --board-partition-table board_pt.bin
 ```
 
-第二条命令只检查并打印写入计划。确认只写 `0x10000` 的 `xiaotai_app.bin`，布局不符时停止。不要用 `idf.py flash` 或 `write-flash @flash_args`：它们会改写引导程序和分区表。只写应用也不代表运行时不写 NVS，连接已保存网络可能更新网络历史。
+第二条命令只检查并打印写入计划。确认只写 `0x10000` 的 `xiaotai_app.bin`，布局不符时停止。只写应用时不要用全工程烧录 或 `write-flash @flash_args`：它们会改写引导程序和分区表。只写应用也不代表运行时不写 NVS，连接已保存网络可能更新网络历史。
 
 ## 首次使用
 
-OLED 显示设备状态，使用 BOOT 键操作，不支持触摸。基础版不含 TiRTC，AI 语音尚不可用。
+用 BOOT 键操作，正常启动时松开它。没有热点时先按[排查](#排查)确认启动模式和网络状态。联网后按单色屏提示完成绑定，核对上线状态。
 
 已有 Wi-Fi 记录时，设备先尝试连接。没有记录时，可连接名称以 `XiaoTai-` 开头的设备热点，打开 `http://192.168.6.1` 选择网络并提交密码。
 
@@ -35,7 +45,7 @@ OLED 显示设备状态，使用 BOOT 键操作，不支持触摸。基础版不
 | 没有 | 摄像头、触摸 |
 | 级别 | T1 |
 
-## 交互降级
+### 交互降级
 
 共享产品 [`companion`](../../../products/companion/product.json) 按这块板的 T1 级别装配。交互自动降为 `display-key`（屏幕显示、按键导航），布局为 `compact`。生成器按以下规则裁剪：
 
@@ -88,9 +98,9 @@ python3 tools/generate_3_0_config.py --all --check
 python3 tools/run_3_0_host_tests.py
 ```
 
-## 内存与 Flash 账本
+### 内存与 Flash 账本
 
-ESP-IDF 6.1.0 干净树、默认构建（无 TiRTC，按体积优化）的 `idf.py size` / `size-components`（2026-12-18）：
+ESP-IDF 6.1.0 干净树、默认构建（无 TiRTC，按体积优化）的链接体积记录（2026-12-18）：
 
 | 项 | 字节 | 说明 |
 |---|---|---|
@@ -121,9 +131,9 @@ ESP-IDF 6.1.0 干净树、默认构建（无 TiRTC，按体积优化）的 `idf.
 
 ## 验证状态与已知限制
 
-- 板卡清单 `status` 为 `bring-up`：不进下载页和发布资产。
+- rc.4 已编译，待实板验证。语音测试跳过，不能从链接结果判断能否建立会话。
 - 编译记录（2026-12-18，ESP-IDF 6.1.0 干净树，不带 TiRTC）：0 编译告警；ES8311、SSD1306、状态面板、原生 Wi-Fi（`esp_wifi_init`）和共用 L6 应用都链接进来，摄像头、JPEG、H.264 和 PSRAM 初始化都没有编入。ESP-IDF 配置阶段另有 5 条它自己的组件校验提示（`esp_wifi` 与 `wpa_supplicant` 互用私有头文件），不是编译告警。
-- 共享工程预发版已在实板上使用原有 Wi-Fi 和绑定信息上线，断网后能重连。当前共享工程固件已编译（ESP-IDF 6.1.1），仍待实板验证，包括屏幕、按键、首次配网和绑定。
-- AI 语音：预发版使用官方 TiRTC 2.6.3，两次启动会话均因内存不足而未能创建 `rtc_thread`。待官方提供适用于无 PSRAM 板卡的 ESP32-C3 TiRTC 紧凑栈包后，需在实板上验收命令投递和双向音频。
+- 较早的共享工程固件曾沿用原 Wi-Fi 和绑定上线，断网后重连。该结果不覆盖 rc.4 的整片安装、显示、按键或首次绑定。
+- 早期 TiRTC 2.6.3 固件两次因内存不足无法创建 `rtc_thread`，详见[内存账本](#内存与-flash-账本)。该记录只适用于当时的构建。
 - 设备和微信联系人默认各留 16 个，按平台返回的顺序取前面的。没留下的联系人不能从这块板拨出；没留下的设备仍能打进来，来电显示它的设备号。
 - 只支持 V3 接线；早期接线（功放在 flash 供电脚上）不支持。

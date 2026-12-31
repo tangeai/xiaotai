@@ -8,8 +8,9 @@
 
 [中文](README.md) · [English](README.en.md)
 
-板卡 ID：`lckfb-esp32s3`。当前版本见[固件下载](../../downloads.md#lckfb-esp32s3)。
-实板验证范围见文末记录及下载页对应的发布说明。
+这里是 [2.x 正式版](../../downloads.md#lckfb-esp32s3)的独立工程 `lckfb-esp32s3`。下文的网页选项、`lckfb_esp32s3_xiaotai` 项目名、交互和串口命令仅适用旧工程。实板范围见文末及对应发行记录。
+
+同一块 PCB V1.0.1 装 3.0 时，请改用 [`lckfb-szpi-esp32s3`](../lckfb-szpi-esp32s3/README.md) 的共享工程 `xiaotai_app`。先决定是否保留配置，再选整片或非活动槽写入。
 
 ## 烧录
 
@@ -17,7 +18,7 @@
 
 用 USB 数据线把开发板的 Type-C 接口接到电脑。关闭占用该串口的日志终端。
 
-完整镜像会覆盖 NVS 中的 Wi-Fi 凭证、设备绑定和服务发现地址。烧录后需要重新配网、绑定。
+先备份。完整镜像会覆盖 NVS（非易失存储） 中的 Wi-Fi 凭证、设备绑定和服务发现地址。烧录后需要重新配网、绑定。
 
 1. 用电脑上的 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备**，在浏览器弹窗中选择本板串口。若连接失败，按住 BOOT 重新上电，松开 BOOT 后重选串口。确认识别到 ESP32-S3。
 2. 在 **小钛固件** 下的 **开发板型号** 中选择 **立创实战派开发板 · ESP32-S3**。在 **固件版本** 中选择标有 `xiaotai`、版本号与下载页一致的条目。
@@ -69,25 +70,6 @@ AI 通话、远程查看和设备/微信通话期间暂停识别。上传后至�
 “声音识别未开启或不可用”表示服务端配置当前不允许上传，需检查设备的识别开关、
 识别类型和额度。完整行为见[产品交互规范](../../product/PRODUCT_INTERACTION_PROFILES.md)。
 
-## 其他烧录方式
-
-### 从源码编译后烧录
-
-按[源码获取说明](../../../README.md#从源码编译)准备仓库，并安装本板要求的 ESP-IDF。
-在仓库根目录执行：
-
-```bash
-. tools/activate_esp_idf.sh
-python3 tools/build.py --board lckfb-esp32s3
-cd firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai
-idf.py -p <串口> flash monitor
-```
-
-`<串口>` 换成本机实际端口；`idf.py` 会使用工程烧录清单和正确地址。
-普通升级不执行 `erase-flash`。示例命令截图不代表已在当前硬件执行：
-
-![立创·实战派 ESP32-S3 工程编译及烧录命令](../../images/flashing/project-lckfb-esp32s3.png)
-
 ## 规格
 
 | 项目 | 内容 |
@@ -107,6 +89,24 @@ idf.py -p <串口> flash monitor
 `ESP32-S3-WROOM-1-N16R8`。实物硬件以 SZPI ESP32-S3 AIROBOT 和
 PCB（印刷电路板）V1.0.1 丝印为准。
 
+### 固件配置与布局
+
+串口 `ep-show` 查看平台服务发现基址；`ep-set http://ep-open.tangeopen.com/pre`
+保存并重启，实际请求为 `/pre/services`；`ep-reset` 清除覆盖项。TiRTC 地址取自
+`/services` 响应的 `tirtc-srv`。恢复出厂设置会清除覆盖项；单独恢复默认地址可用 `ep-reset`。
+
+
+### 屏幕布局与字体约束
+
+本板当前屏幕适配为 **320×240 横屏**，variant 选择 **`compact`** 布局，产品正文、
+按钮、设置值、联系人与动态字幕统一使用 **16 像素**字库。每个固件只链接所选字号，
+不允许缺字后回退到另一字号。字号由 `product/interaction/profiles.json` 的
+`font_size_px` 约束，不按芯片类型自行推断。
+
+更换屏幕时必须重新登记分辨率、方向与布局，并验证字号、换行和触摸区域。当前屏幕
+硬件证据仍以本板 Hardware IR / 探针资料为准；布局配置不能替代硬件证据。完整要求见
+[产品交互规范 §1.3](../../product/PRODUCT_INTERACTION_PROFILES.md#13-屏幕布局与字库约束)。
+
 ## 音视频参数
 
 音频参数如下。音频均为单声道，每包 20 毫秒。
@@ -121,24 +121,6 @@ PCB（印刷电路板）V1.0.1 丝印为准。
 麦克风和扬声器回采先以 16 kHz 进入 AEC（声学回声消除）。AI 上行直接编码
 AEC 输出的 16 kHz PCM；H5 和语音呼叫仍降采样到 8 kHz，AI 下行以 16 kHz 播放。
 完整处理链见[音视频参数与媒体处理](../../product/MEDIA_CONTRACT.md)。
-
-## 固件配置与布局
-
-串口 `ep-show` 查看平台服务发现基址；`ep-set http://ep-open.tangeopen.com/pre`
-保存并重启，实际请求为 `/pre/services`；`ep-reset` 清除覆盖项。TiRTC 地址取自
-`/services` 响应的 `tirtc-srv`。恢复出厂设置会清除覆盖项；单独恢复默认地址可用 `ep-reset`。
-
-
-## 屏幕布局与字体约束
-
-本板当前屏幕适配为 **320×240 横屏**，variant 选择 **`compact`** 布局，产品正文、
-按钮、设置值、联系人与动态字幕统一使用 **16 像素**字库。每个固件只链接所选字号，
-不允许缺字后回退到另一字号。字号由 `product/interaction/profiles.json` 的
-`font_size_px` 约束，不按芯片类型自行推断。
-
-更换屏幕时必须重新登记分辨率、方向与布局，并验证字号、换行和触摸区域。当前屏幕
-硬件证据仍以本板 Hardware IR / 探针资料为准；布局配置不能替代硬件证据。完整要求见
-[产品交互规范 §1.3](../../product/PRODUCT_INTERACTION_PROFILES.md#13-屏幕布局与字库约束)。
 
 ## 环境与依赖
 
@@ -225,6 +207,25 @@ python3 tools/build.py --board lckfb-esp32s3
 工程目录为 `firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/`。日常构建使用工程默认 `build/`，
 不要复用从其他路径复制来的 CMake cache。
 
+### 其他烧录方式
+
+#### 从源码编译后烧录
+
+按[源码获取说明](../../../README.md#从源码编译)准备仓库，并安装本板要求的 ESP-IDF。
+在仓库根目录执行：
+
+```bash
+. tools/activate_esp_idf.sh
+python3 tools/build.py --board lckfb-esp32s3
+cd firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai
+idf.py -p <串口> flash monitor
+```
+
+`<串口>` 换成本机实际端口；`idf.py` 会使用工程烧录清单和正确地址。
+普通升级不执行 `erase-flash`。示例命令截图不代表已在当前硬件执行：
+
+![立创·实战派 ESP32-S3 工程编译及烧录命令](../../images/flashing/project-lckfb-esp32s3.png)
+
 ## 测试
 
 ```bash
@@ -268,7 +269,7 @@ TODO：补充逐项启动与媒体日志、AEC 单讲/双讲指标及可辨认 P
 音频保持双向 A-law / 8 kHz，使用流 0。首页快捷呼叫默认视频，微信联系人详情可选语音或视频。
 设备互呼保持纯语音。微信主被叫画面、音频、挂断重拨与 H5 切换仍需实板验证。
 
-## 串口配置时间服务器
+### 串口配置时间服务器
 
 `ntp-show` 查看已保存的主 NTP 服务器覆盖项（`default` 表示没有覆盖项）。
 使用 `ntp-set time.example.com` 或 `ntp-set 192.168.1.10` 保存；
@@ -279,7 +280,7 @@ TODO：补充逐项启动与媒体日志、AEC 单讲/双讲指标及可辨认 P
 NTP 使用 UDP/123。原有备用服务器保留，因此这是主服务器优先配置，不是唯一时间源。
 恢复出厂设置会清除覆盖项。重启后先确认校时成功，再测试通话。
 
-## 启动异常时使用串口
+### 启动异常时使用串口
 
 恢复配置命令在媒体、界面和联网之前开放，不依赖 Wi-Fi 连接、设备绑定、校时、鉴权或平台上线成功。
 可使用 `wifi-set`、`wifi-clear`、`tirtc-clear`、`ntp-show/set/reset`、`ep-show/set/reset` 和 `restart`；
@@ -310,6 +311,6 @@ Wi-Fi 名称和密码也以整条记录保存，兼容读取旧格式；保存�
 TiRTC 异步启动等待超过 30 秒时，设备保留串口恢复入口并关闭业务指令入口。
 可以检查或修改配置，再执行 `restart`；不会在旧 SDK 状态不明时反复初始化。
 
-## 升级到 2.0.0
+### 升级到 2.0.0
 
 首次通过 USB 烧录 2.0.0 完整包，后续在线升级使用应用 BIN。首刷布局为 otadata 0x10000, ota_0 0x20000, ota_1 0x720000 (0x700000 字节/槽)。设备联网且平台接受能力上报后确认新镜像。断电与回滚仍待实板验证。

@@ -1,25 +1,31 @@
-# 立创·实战派 ESP32-S3 · 3.0 基础版
+# 立创·实战派 ESP32-S3 · 3.0 共享工程
+
+<a id="立创实战派-esp32-s3--30-基础版"></a>
 
 [返回开发板目录](../README.md)
 
-板卡 ID：`lckfb-szpi-esp32s3`。这是同一块实战派 ESP32-S3（PCB V1.0.1）的 3.0 基础版清单，**还没有发布固件**。已发布的 2.x 固件见 [`lckfb-esp32s3`](../lckfb-esp32s3/README.md)，两者各编各的。
+PCB V1.0.1 使用 3.0 时选 `lckfb-szpi-esp32s3`（`xiaotai_app`）。同一块板的 [2.x 正式版 `lckfb-esp32s3`](../lckfb-esp32s3/README.md) 使用独立工程。不要混用两个工程的产物。
 
 ## 烧录
 
-板上的 USB 口接芯片的 USB Serial/JTAG，下载和控制台走同一个口。分区表和 2.0.0 起的 [2.x 固件](../lckfb-esp32s3/README.md)相同：`nvs` 0x9000，`otadata` 0x10000，两个应用槽 `ota_0` 0x20000 和 `ota_1` 0x720000。
+### 候选版整片安装
 
-开发烧录写没在用的应用槽，原来的固件留作退路，`nvs` 里的设置、配网和绑定不动。先读回板上的分区表和 `otadata`，再由工具核对：
+从 [rc.4 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 下载 `v3.0.0-rc.4_lckfb-szpi-esp32s3_merged.bin`，对照同页 `v3.0.0-rc.4_SHA256SUMS.txt` 核验 SHA-256。板型或校验值不符就停止。
+
+**整片包会覆盖 NVS（非易失存储）中的 Wi-Fi 和绑定。** 先备份，确认可重新配网、绑定后，用 USB 数据线接板上 USB Serial/JTAG 口，关闭串口监视器。用 esptool 将整片包从 `0x0` 写入，不能用应用槽地址。写入校验成功后重启，核对版本 `3.0.0-rc.4`（build 4）。
+
+### 写入非活动槽
+
+适用于已启用回退的兼容双槽板。先备份，读回板上分区表，确认 `nvs` 在 `0x9000`、`otadata` 在 `0x10000`，再读取启动记录。2.0.0 起的布局通常为 `ota_0` 在 `0x20000`、`ota_1` 在 `0x720000`。以实际读回值为准。仅写非活动槽和试启动记录可以保留原应用和存储区，跨版本配置兼容性待实板验证。
 
 ```sh
 python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
 python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x10000 0x2000 board_otadata.bin
 python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <构建输出目录>/project --port <串口> --protect-below 0x20000 --after hard-reset --board-partition-table board_pt.bin --board-otadata board_otadata.bin
-# 打印两条命令，正在用 ota_0 时是：
-#   python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x720000 <构建输出目录>/build/xiaotai_app.bin
-#   python -m esptool --chip esp32s3 -p <串口> ... write-flash 0x11000 <构建输出目录>/build/otadata_trial.bin
+# 工具只打印写入计划。不要复制其他设备的槽地址。
 ```
 
-第一条写应用，成功后再执行第二条，让板子下次开机试用新固件。只执行了第一条时，开机仍是原来的固件。
+按工具输出顺序执行。先写应用，校验成功后再更新 `otadata`。只完成第一步时，设备仍从原槽启动。布局不符或任一步失败就停止。
 
 - **自动退回**：新固件正常启动后，若设备已绑定且选中了自动连接的 Wi-Fi（包括从旧固件读取的配置），要等本次登录后向云端上报设备资料成功，才会尝试确认。若设备未绑定或已确定没有可自动连接的网络，则在开机满 10 秒后尝试确认。确认前重启、崩溃或断电，下次开机回到原来的固件（待实板验证）。
 - **不会退回的情况**：确认以后不再退回，联不上网也一样。
@@ -27,13 +33,15 @@ python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <�
 
 退回靠板上原有的引导程序，2.0.0 起的 2.x 固件都打开了这个功能。
 
-早期 3.0 开发版是单应用分区，工具会报 `board has no app slot ota_0` 并拒绝，不要去掉 `--board-partition-table` 硬写。这样的板和空板要在 `<构建输出目录>/build` 里整套写一次，会改写引导程序、分区表和 `otadata`，不写 `nvs`。装着早期 3.0 开发版的板已实板验证，空板待实板验证：
+### 本地构建的首次分文件写入
+
+早期 3.0 单槽板可能报 `board has no app slot ota_0`，不要绕过检查。空板或确需改布局的单槽板先备份，核对同次构建的 `flasher_args.json`，再进入 `<构建输出目录>/build` 执行下列命令。它会写引导程序、分区表、启动记录和应用。确认清单未覆盖 `nvs` 后，仍须验证原配置能否沿用。
 
 ```sh
 python3 -m esptool --chip esp32s3 -p <串口> write-flash @flash_args
 ```
 
-装着 2.x 的板不要用 `idf.py flash` 或整套写。板子跑飞时按住 BOOT 再按 RST 进下载模式。
+对需保留原应用的 2.x 双槽板，只按非活动槽流程操作。无法启动时按住 BOOT 再按 RST 进入下载模式。
 
 ## 首次使用
 
@@ -122,10 +130,10 @@ python3 tools/run_3_0_host_tests.py
 
 ## 验证状态与已知限制
 
-- 板卡清单 `status` 为 `bring-up`：不进下载页和发布资产。
+- rc.4 已编译，待实板验证。前置提交 `49eda131` 的外部回声消除曾出现延迟和一次 WHIP `-40012`。复测时记录音频时延和推流错误。
 - 早期固件的记录：板表还是手写 `board.c` 时，`3.0@231222c3` 和 `3.0@884f0778` 已实板验证，记录在 [#176](https://github.com/tangeai/xiaotai/issues/176)。测过屏、背光、触摸、按键、网页配网、首次绑定落盘和重启免重绑、AI 语音对话、摄像头远端出图与实时查看、设备对讲、微信语音和视频通话。
 - 改为共享工程、生成板表和双槽分区以后，只重新测了下面“已实板验证”里的几项，其余要重新上板。
-- TODO：补功能矩阵。
+- 记录实板结果时注明板卡版次、应用校验值及逐项测试范围。
 
 ### 已实板验证
 

@@ -1,12 +1,12 @@
 # 微雪 ESP32-P4-WIFI6-Touch-LCD-4.3
 
-[3.0 AT 串口速查](AT.md) · [旧版串口命令](../../development/SERIAL_COMMANDS.md)
+[3.0 AT 串口速查](AT.md) · [分版本串口手册](../../development/SERIAL_COMMANDS.md)
 
 [返回开发板目录](../README.md) · [正式版下载与发布说明](../../downloads.md#waveshare-esp32p4-touch-lcd-43c-v10)
 
 [中文](README.md) · [English](README.en.md)
 
-板卡 ID：`waveshare-esp32p4-touch-lcd-43c-v10`。以下以 3.0 候选版 [v3.0.0-rc.3](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.3) 为例，请勿混用正式版下载页的其他版本。
+板卡 ID：`waveshare-esp32p4-touch-lcd-43c-v10`。以下以 3.0 候选版 [v3.0.0-rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 为例，请勿混用正式版下载页的其他版本。
 
 ## 烧录
 
@@ -14,10 +14,10 @@
 
 用 USB 数据线连接标有 **USB TO UART** 的 Type-C 接口。关闭占用该串口的日志终端。
 
-完整镜像会覆盖 NVS 中的 Wi-Fi 凭证、设备绑定和服务发现地址。烧录后需要重新配网、绑定。
+先备份，按 [rc.4 校验清单](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 中 `v3.0.0-rc.4_SHA256SUMS.txt` 的 SHA-256 核验文件。校验不符就停止。整片包用 esptool 或下方网页工具的本地 BIN 模式从 `0x0` 写入，会覆盖 NVS（非易失存储）。写完需要重新配网和绑定。
 
 1. 用电脑上的 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备**，在浏览器弹窗中选择本板串口。若连接失败，按住 BOOT，按一下 RESET，再松开 BOOT。确认识别到 ESP32-P4。如果显示 ESP32-C6，请检查接线。
-2. 选择 **本地 BIN**，打开候选版完整镜像 `v3.0.0-rc.3_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin`。
+2. 选择 **本地 BIN**，打开候选版完整镜像 `v3.0.0-rc.4_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin`。
 3. 确认完整镜像起始地址为 `0x0`，点击 **开始烧录**。写入期间保持 USB 连接，在 **烧录过程** 中查看结果。
 4. 打开 **串口日志**（115200 波特）。首启先运行 `factory` 槽的 `xiaotai_c6_factory_updater`，再自动重启进入 `ota_0` 的 `xiaotai_app`。**更新期间切勿断电、拔线或按复位键。**
 
@@ -25,12 +25,12 @@
 
 接口与下载模式详见[板卡官方说明](https://docs.waveshare.net/ESP32-P4-WIFI6-Touch-LCD-4.3/)。
 
-如需校验，使用发布说明中的 BIN SHA-256；Windows 用 `Get-FileHash -Algorithm SHA256 "实际BIN路径"`，
+烧录前校验，使用发布说明中的 BIN SHA-256；Windows 用 `Get-FileHash -Algorithm SHA256 "实际BIN路径"`，
 Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路径"`。
 
 ## 首次使用
 
-> **首启请等待，切勿断电。** 完整包从 `0x0` 写入后，P4 会先核对板载 C6 固件，必要时更新。此时主界面和 AT 控制台可能尚未就绪。等 `xiaotai_app` 启动后再配网，用 `AT+VERSION` 核对板卡 ID 和内嵌版本，不能只看共享工程名。
+> **首启请等待，切勿断电。** 完整包从 `0x0` 写入后，P4 会先核对板载 C6 固件，必要时更新。此时主界面和 AT 控制台可能尚未就绪。等 `xiaotai_app` 启动后再配网，先发 `AT+HELP`，再用可用的 `AT+VERSION` 核对板卡 ID 和 `3.0.0-rc.4`，不能只看共享工程名。
 
 ### 1. 配置 Wi-Fi
 
@@ -38,7 +38,7 @@ Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路
 `XiaoTai-XXXX` 热点。用手机连接该热点；提示“无互联网”属于正常现象。配网页没有
 自动打开时，访问 `http://192.168.6.1`，选择 2.4 GHz Wi-Fi，输入路由器密码并提交。
 热点重新出现表示联网失败，需要检查密码、信号覆盖和 ESP-Hosted（P4 与 C6 的联网方案）。
-配网页面及文案不在板卡手册中另行定义，统一以[产品需求 4.11](../../product/PRODUCT_REQUIREMENTS.md#411-启动无网络与-ap-配网)为准。
+
 
 ### 2. 绑定设备
 
@@ -54,29 +54,6 @@ Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路
 配网页打不开时确认手机仍连接设备热点；绑定页没有验证码时检查 IP 地址、系统时间和
 服务发现。需要更换网络或重新绑定时，进入“设备设置 → 重置设备”，确认后重新配网并
 绑定。不要擦除整片 Flash。
-
-## 其他烧录方式
-
-### 从源码编译后烧录
-
-按[源码获取说明](../../../README.md#从源码编译)准备仓库，并安装本板要求的 ESP-IDF。
-在仓库根目录先拉取官方 TiRTC 预编译库（写入本地被忽略的 `tirtc-sdk/esp32p4-idf6.1`，构建时自动探测并启用 `CONFIG_FREERTOS_HZ=1000`；如需指定其他目录可追加 `--tirtc-dir <路径>`），再执行构建与烧录：
-
-```bash
-python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
-. tools/activate_esp_idf.sh
-python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建输出目录>
-idf.py -C <构建输出目录>/project -B <构建输出目录>/build -p <串口> flash monitor
-```
-
-3.0 使用 `factory-dual-ota`：主应用 `xiaotai_app.bin` 写入 `ota_0`（`0x200000`），`ota_1` 位于 `0x930000`。
-开发构建不带更新器时，完整烧录保留 `factory`（`0x10000`），初始化 `otadata` 指向 `ota_0`。
-发布构建必须通过 `--factory-updater <c6-updater.img 路径>` 或板目录的 `factory/c6-updater.img` 提供 C6 更新器，完整烧录会将它写入 `factory`。
-
-`<串口>` 换成本机实际端口；`idf.py` 会使用工程烧录清单和正确地址。
-普通升级不执行 `erase-flash`。示例命令截图不代表已在当前硬件执行：
-
-![微雪 ESP32-P4-WIFI6-Touch-LCD-4.3 工程编译及烧录命令](../../images/flashing/project-waveshare-esp32p4-touch-lcd-43c-v10.png)
 
 ## 规格
 
@@ -94,18 +71,19 @@ idf.py -C <构建输出目录>/project -B <构建输出目录>/build -p <串口>
 实物以完整型号、商品编号 33875 和 PCB（印刷电路板）V1.0 丝印为准。
 本板只能使用与 `waveshare-esp32p4-touch-lcd-43c-v10` 对应的配置和固件包。
 
-## 音视频参数
-
-本板由 ES7210 采集音频、ES8311 播放音频，摄像头为 OV5647。800×480 是屏幕分辨率，不是视频上行分辨率。
-各业务的采样率、编码和视频参数见[音视频合同](../../product/MEDIA_CONTRACT.md)，实际帧率与码率需分别在收发两端测量。
-
-## 固件配置与布局
+### 固件配置与布局
 
 3.0 共享工程的完整烧录见[从源码编译后烧录](#从源码编译后烧录)。[单板验证包](../../../firmware/esp-idf/common/chips/README.md#单板构建与验证包)只含应用、符号和说明文件，不含出厂更新器。
 
-## 屏幕布局与字体约束
+### 屏幕布局与字体约束
 
 3.0 的 [companion 产品](../../../products/companion/product.json)按显示面匹配主题。本板 **800×480 横屏使用 `lcd480`**，主题名不是屏幕宽度。更换屏幕后需重新验证字号、换行和触摸区域。
+
+## 音视频参数
+
+ES7210 采集，ES8311 播放。3.0 默认网络音频为 G.711 A 律（`alaw`），8 kHz 单声道。AI 默认双向使用此格式，请求写 `g711a`，响应兼容 `alaw`。
+
+OV5647 的安装方向与屏幕方向分开。rc.4 的摄像头清单为 `rotation=3`，后续 3.0 源码改为 `rotation=1`。核对时记录实际版本并在接收端检查方向、帧率和码率。800×480 是屏幕尺寸。
 
 ## 环境与依赖
 
@@ -151,9 +129,7 @@ xiaotai/
 构建产物由 `tools/build.py`（底层调用 `tools/build_3_0.py`）隔离生成在 `--out` 指定的外部目录中，
 不污染源码树。采集、编解码和显示的历史诊断数据记在[媒体诊断记录](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md)。
 
-面向用户的音视频参数以[媒体合同](../../product/MEDIA_CONTRACT.md)为准；
-未完成的实板验收项见[开发板问题清单](../ISSUES_AND_REQUIREMENTS.md)。
-引脚、外设及证据等级以本板 [`hardware-ir.json`](hardware-ir.json) 为准。
+引脚、外设及证据等级见 [`hardware-ir.json`](hardware-ir.json)。云服务装配见 `core/cloud`，实时会话见 `core/live`。
 
 ### 按任务查找代码
 
@@ -186,6 +162,31 @@ python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建
 共享工程入口为 `firmware/esp-idf/app/`。如需附带出厂 ESP32-C6 更新器镜像，追加
 `--factory-updater <c6-updater.img 路径>`，并在生成目录确认 `flash_args` 将应用写入 `0x200000`。
 
+### 其他烧录方式
+
+#### 从源码编译后烧录
+
+按[源码获取说明](../../../README.md#从源码编译)准备仓库，并安装本板要求的 ESP-IDF。
+在仓库根目录先拉取官方 TiRTC 预编译库（写入本地被忽略的 `tirtc-sdk/esp32p4-idf6.1`，构建时自动探测并启用 `CONFIG_FREERTOS_HZ=1000`；如需指定其他目录可追加 `--tirtc-dir <路径>`），再执行构建与烧录：
+
+以下按源码清单分文件写入。先核对生成的 `flasher_args.json`，确认引导程序、分区表和启动记录可以更新后再执行最后一行。它不是单应用升级。
+
+```bash
+python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
+. tools/activate_esp_idf.sh
+python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <构建输出目录>
+idf.py -C <构建输出目录>/project -B <构建输出目录>/build -p <串口> flash monitor
+```
+
+3.0 使用 `factory-dual-ota`：主应用 `xiaotai_app.bin` 写入 `ota_0`（`0x200000`），`ota_1` 位于 `0x930000`。
+开发构建不带更新器时，完整烧录保留 `factory`（`0x10000`），初始化 `otadata` 指向 `ota_0`。
+发布构建必须通过 `--factory-updater <c6-updater.img 路径>` 或板目录的 `factory/c6-updater.img` 提供 C6 更新器，完整烧录会将它写入 `factory`。
+
+`<串口>` 换成本机实际端口；`idf.py` 会使用工程烧录清单和正确地址。
+普通升级不执行 `erase-flash`。示例命令截图不代表已在当前硬件执行：
+
+![微雪 ESP32-P4-WIFI6-Touch-LCD-4.3 工程编译及烧录命令](../../images/flashing/project-waveshare-esp32p4-touch-lcd-43c-v10.png)
+
 ## 测试
 
 ```bash
@@ -206,6 +207,6 @@ VoIP。音视频分别记录实际帧率、码率、丢帧、首包、AEC 参考
 
 ## 验证状态与已知限制
 
-实板结论只适用于对应发布说明中的镜像和测试范围。板卡清单和主机测试不能替代实板验收。
+rc.4 已编译，待实板验证。快速接听和挂断有复位风险。复现时保存版本、启动槽、复位原因和脱敏日志，避免连续重试。
 
 TODO：硬件按键映射待不同批次 PCB 复核，以实板为准。

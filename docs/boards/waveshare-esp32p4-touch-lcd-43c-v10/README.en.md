@@ -1,12 +1,12 @@
 # Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3
 
-[3.0 AT quick reference](AT.md) · [Legacy serial commands](../../development/SERIAL_COMMANDS.en.md)
+[3.0 AT quick reference](AT.md) · [Serial commands by version](../../development/SERIAL_COMMANDS.en.md)
 
 [Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#waveshare-esp32p4-touch-lcd-43c-v10)
 
 [中文](README.md) · [English](README.en.md)
 
-Board ID: `waveshare-esp32p4-touch-lcd-43c-v10`. This guide uses release candidate [v3.0.0-rc.3](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.3), not the stable image on the downloads page.
+Board ID: `waveshare-esp32p4-touch-lcd-43c-v10`. This guide uses release candidate [v3.0.0-rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4), not the stable image on the downloads page.
 
 ## Flashing
 
@@ -14,10 +14,10 @@ Board ID: `waveshare-esp32p4-touch-lcd-43c-v10`. This guide uses release candida
 
 Plug a USB data cable into the Type-C port marked **USB TO UART**. Close any serial monitor using this port.
 
-The full image overwrites saved Wi-Fi credentials, device binding and service-discovery settings in NVS. After flashing, configure Wi-Fi and bind the device again.
+Back up first. Compare SHA-256 with `v3.0.0-rc.4_SHA256SUMS.txt` on the [release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4). Stop on a mismatch. Flash the merged BIN at `0x0` with esptool or the browser's local BIN mode below. It overwrites nonvolatile storage (NVS). Set up Wi-Fi and bind again.
 
-1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Under **芯片平台** (chip platform), select **乐鑫 Espressif（ESP32 系列）**. Click **连接设备** (connect device) and select the board’s serial port in the browser prompt. If the connection fails, hold BOOT, press RESET, then release BOOT. Check that the tool detects ESP32-P4. If it shows ESP32-C6, check the connection.
-2. Select **本地 BIN** (local BIN) and open `v3.0.0-rc.3_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin`.
+1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Select **乐鑫 Espressif（ESP32 系列）**. Click **连接设备** and select the port. If needed, hold BOOT, press RESET and release BOOT. Expect ESP32-P4. If you see ESP32-C6, check the connection.
+2. Select **本地 BIN** (local BIN) and open `v3.0.0-rc.4_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin`.
 3. Confirm the complete image starts at `0x0` and click **开始烧录** (start flashing). Keep the board connected until **烧录过程** (flash log) reports completion.
 4. Open **串口日志** (serial log) at 115200 baud. On first boot, `xiaotai_c6_factory_updater` runs from `factory` before the board reboots into `xiaotai_app` in `ota_0`. **Do not disconnect power, unplug USB or reset the board during the update.**
 
@@ -29,13 +29,13 @@ Compare its SHA-256 with the release notes. Use `Get-FileHash -Algorithm SHA256 
 
 ## First use
 
-> **Wait with power connected.** After flashing the full image at `0x0`, the P4 checks the C6 firmware and updates it if needed. The UI and AT console may not be ready yet. Wait for `xiaotai_app`, then check the board ID and embedded version with `AT+VERSION` before provisioning. The project name alone does not identify the board.
+> **Wait with power connected.** After flashing the full image at `0x0`, the P4 checks the C6 firmware and updates it if needed. Wait for `xiaotai_app`, check `AT+HELP`, then verify board ID and `3.0.0-rc.4` using `AT+VERSION` if listed. The project name alone does not identify the board.
 
 ### 1. Configure Wi-Fi
 
 On first flashing, after clearing Wi-Fi, or when the saved network fails, the display shows setup guidance and broadcasts an open `XiaoTai-XXXX` hotspot. Connect a phone; “no internet” is normal. If no page opens, visit `http://192.168.6.1`, choose 2.4 GHz Wi-Fi, enter the password, and submit.
 
-If the hotspot returns, check password, coverage, and ESP-Hosted, the P4/C6 networking system. Setup behavior and wording follow [Product requirements 4.11 (Chinese)](../../product/PRODUCT_REQUIREMENTS.md#411-启动无网络与-ap-配网), rather than a separate board-specific definition.
+If the hotspot returns, check the password, signal and ESP-Hosted connection between P4 and C6.
 
 ### 2. Bind the device
 
@@ -48,29 +48,6 @@ Binding succeeds only when the device reaches the home screen/online state.
 Try AI, then browser live view and two-way audio. With contacts available, try device or WeChat calls. Ending a session should return to the home screen. Development acceptance checks are under Testing.
 
 If setup will not open, confirm the phone remains on the device hotspot. If no binding code appears, check IP address, system time, and service discovery. To change networks or rebind, open Device settings → Reset device, confirm, then repeat setup and binding. Do not erase the whole Flash.
-
-## Other flashing methods
-
-### Build and flash from source
-
-Follow [Building from source](../../../README.en.md#build-from-source) to obtain the repository and install this board's ESP-IDF.
-
-From the repository root, fetch the official ESP32-P4 TiRTC archive (stored in gitignored `tirtc-sdk/esp32p4-idf6.1` and auto-detected by `tools/build.py`, or override via `--tirtc-dir <path>`), then build and flash:
-
-```bash
-python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
-. tools/activate_esp_idf.sh
-python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <build-output-dir>
-idf.py -C <build-output-dir>/project -B <build-output-dir>/build -p <serial-port> flash monitor
-```
-
-The 3.0 `factory-dual-ota` layout places `xiaotai_app.bin` in `ota_0` (`0x200000`), with `ota_1` at `0x930000`. For a development build without an updater, a full flash preserves `factory` (`0x10000`) and initializes `otadata` to boot `ota_0`.
-
-Release builds require a C6 updater via `--factory-updater <path-to-c6-updater.img>` or `factory/c6-updater.img` in the board directory. A full flash then writes the updater to `factory`.
-
-Replace `<serial-port>` with the actual port. `idf.py` uses the project manifest and correct addresses. Ordinary upgrades do not use `erase-flash`. The screenshot is an example, not proof of execution on current hardware:
-
-![Waveshare P4 build and flash commands](../../images/flashing/project-waveshare-esp32p4-touch-lcd-43c-v10.png)
 
 ## Specifications
 
@@ -87,19 +64,19 @@ Replace `<serial-port>` with the actual port. `idf.py` uses the project manifest
 
 Match the full model, product number 33875, and PCB V1.0 markings. Use only configuration and firmware for `waveshare-esp32p4-touch-lcd-43c-v10`.
 
-## Audio and video parameters
-
-The ES7210 captures audio, the ES8311 handles playback and the OV5647 captures video.
-800×480 is the display resolution, not the uplink resolution. See the [media contract](../../product/MEDIA_CONTRACT.md)
-for sample rates, codecs and video settings. Measure actual frame rates and bit rates at both ends.
-
-## Firmware configuration and layout
+### Firmware configuration and layout
 
 For 3.0, see [Build and flash from source](#build-and-flash-from-source). The [application validation package (Chinese)](../../../firmware/esp-idf/common/chips/README.md#单板构建与验证包) does not contain the factory updater.
 
-## Display layout and font constraints
+### Display layout and font constraints
 
 The 3.0 [companion product](../../../products/companion/product.json) selects **`lcd480` for this 800×480 landscape screen**. The theme name is not the screen width. Recheck fonts, wrapping and touch targets after changing displays.
+
+## Audio and video parameters
+
+ES7210 captures and ES8311 plays audio. The 3.0 network default is mono G.711 A-law (`alaw`) at 8 kHz. AI uses it both ways by default, requests `g711a` and accepts `alaw` in replies.
+
+OV5647 orientation is independent of the 800×480 display. The camera manifest changed from `rotation=3` in rc.4 to `rotation=1` in later 3.0 source. Record the running version and check orientation, frame rate and bitrate at the receiver.
 
 ## Environment and dependencies
 
@@ -144,7 +121,7 @@ xiaotai/
 
 Build outputs are staged outside the source tree in the `--out` directory by `tools/build.py` (via `tools/build_3_0.py`). Capture, codec, and display diagnostic records live in [Media diagnostics (Chinese)](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md).
 
-The [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md) defines user-facing parameters. Outstanding hardware checks are in [Board issues (Chinese)](../ISSUES_AND_REQUIREMENTS.md); [`hardware-ir.json`](hardware-ir.json) records pins, peripherals, and evidence grades.
+See [`hardware-ir.json`](hardware-ir.json) for pin and peripheral evidence. Cloud assembly lives in `core/cloud` and live sessions in `core/live`.
 
 ### Find code by task
 
@@ -175,6 +152,31 @@ python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <build-
 
 Shared project entry: `firmware/esp-idf/app/`. To include an externally prepared C6 updater image, pass `--factory-updater <path-to-c6-updater.img>` and verify `flash_args` targets `0x200000` for `xiaotai_app.bin`.
 
+### Other flashing methods
+
+#### Build and flash from source
+
+Follow [Building from source](../../../README.en.md#build-from-source) to obtain the repository and install this board's ESP-IDF.
+
+Fetch TiRTC in the repository root. `tools/build.py` detects `tirtc-sdk/esp32p4-idf6.1` and enables `CONFIG_FREERTOS_HZ=1000`. Override the location with `--tirtc-dir <path>`.
+
+Check the generated `flasher_args.json` before the last command. Use split-file flashing only if updating the bootloader, partition table and boot data is acceptable.
+
+```bash
+python3 tools/tirtc_sources.py fetch esp32p4-idf6.1
+. tools/activate_esp_idf.sh
+python3 tools/build.py --board waveshare-esp32p4-touch-lcd-43c-v10 --out <build-output-dir>
+idf.py -C <build-output-dir>/project -B <build-output-dir>/build -p <serial-port> flash monitor
+```
+
+The 3.0 `factory-dual-ota` layout places `xiaotai_app.bin` in `ota_0` (`0x200000`), with `ota_1` at `0x930000`. For a development build without an updater, a full flash preserves `factory` (`0x10000`) and initializes `otadata` to boot `ota_0`.
+
+Release builds require a C6 updater via `--factory-updater <path-to-c6-updater.img>` or `factory/c6-updater.img` in the board directory. A full flash then writes the updater to `factory`.
+
+Replace `<serial-port>` with the actual port. `idf.py` uses the project manifest and correct addresses. Ordinary upgrades do not use `erase-flash`. The screenshot is an example, not proof of execution on current hardware:
+
+![Waveshare P4 build and flash commands](../../images/flashing/project-waveshare-esp32p4-touch-lcd-43c-v10.png)
+
 ## Testing
 
 ```bash
@@ -194,4 +196,6 @@ On hardware, cover display/touch orientation, C6 networking, camera keyframes, H
 
 ## Validation status and limitations
 
-Button mapping awaits verification across PCB batches. Check the actual board. Hardware results apply only to the image and scope in the corresponding release notes. Host tests and manifests do not establish hardware acceptance.
+rc.4 was built and awaits hardware validation. Rapid answer and hangup may reset the board. Stop repeated attempts and save the version, boot slot, reset reason and redacted log.
+
+TODO — Verify button mapping across PCB revisions on hardware.

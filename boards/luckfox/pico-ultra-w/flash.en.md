@@ -3,9 +3,9 @@
 
 [中文](flash.md) · [English](flash.en.md)
 
-For build instructions or an existing device, see `docs/boards/luckfox-pico-ultra-w/README.en.md` in the matching source checkout.
+This guide covers first installation. For builds and [existing device updates](../../../docs/boards/luckfox-pico-ultra-w/README.en.md#install-the-application), use the board guide for the same version.
 
-For **RV1106 · Ultra W · eMMC · 720×720 screen · GT911 · MIS5001**. Flash the Luckfox system on Windows, then install Xiaotai over USB. **Flashing erases the board. Back up first. If Xiaotai is already installed, use the application update procedure.**
+For **RV1106 · Ultra W · eMMC · 720×720 screen · GT911 · MIS5001**. Flash the Luckfox system on Windows, then install XiaoTai over USB. **Flashing erases the board. Back up first. If XiaoTai is already installed, use the application update procedure.**
 
 For an existing installation, use the complete `.tar` produced with `--package`. The USB kit’s `app.tar` is for first installation only. If system files fail verification, check the image version before proceeding. Updating the app does not require erasing the board.
 
@@ -13,10 +13,18 @@ For an existing installation, use the complete `.tar` produced with `--package`.
 
 | File | Source | Use |
 | --- | --- | --- |
-| `update.img` | Extract the [official image](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing) ([Baidu mirror](https://pan.baidu.com/s/1Mhf5JMpkFuZo_TuaGSxBYg?pwd=2sf8), code `2sf8`). Select `Luckfox_Pico_Ultra_W_EMMC_250607.zip` | Flash the bootloader, kernel, drivers and Buildroot system with SocToolKit |
+| `update.img` | Extract the [official image](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing). Select `Luckfox_Pico_Ultra_W_EMMC_250607.zip` | Flash the bootloader, kernel, drivers and Buildroot system with SocToolKit |
 | `xiaotai-ultra-w.zip` | On Linux, [prepare the build environment](download/README.md#build-from-source), then run `python3 tools/build_rv1106.py`. Copy the ZIP from `port/linux/rv1106/dist/` to Windows | Extract it to run `install.cmd` |
 
-Install the [Rockchip USB driver](https://github.com/LuckfoxTECH/luckfox-aura-docs/releases/download/v0.0.1/DriverAssitant_v5.13.zip) and restart Windows. Extract [SocToolKit](https://files.luckfox.com/wiki/Luckfox-Pico/Software/SocToolKit_v1.98_20240705_01_win.zip) and [Windows Platform-Tools](https://developer.android.com/tools/releases/platform-tools). Place the entire `platform-tools` folder beside `install.cmd`. Open PowerShell in that directory and run the online check.
+Instead of building `xiaotai-ultra-w.zip`, download the [rc.4 first-install kit](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) named `v3.0.0-rc.4_luckfox-pico-ultra-w_usb.zip`. Choose one kit. Neither includes the system image. The release build awaits hardware validation.
+
+Before extraction, run `Get-FileHash -Algorithm SHA256` on the ZIP. The public kit digest is `2cdd72b74236d0bec0392b32687b043b7ce10021656718d7d09f26b9d9ccc546`. For a local kit use the digest from that build. Stop on any mismatch.
+
+Install the [Rockchip USB driver](https://github.com/LuckfoxTECH/luckfox-aura-docs/releases/download/v0.0.1/DriverAssitant_v5.13.zip) and restart Windows.
+
+Extract [SocToolKit](https://files.luckfox.com/wiki/Luckfox-Pico/Software/SocToolKit_v1.98_20240705_01_win.zip) and [Windows Platform-Tools](https://developer.android.com/tools/releases/platform-tools).
+
+Place the entire `platform-tools` folder beside `install.cmd`. Open PowerShell in that directory and run the online check.
 
 ```powershell
 .\install.cmd check
@@ -24,7 +32,7 @@ Install the [Rockchip USB driver](https://github.com/LuckfoxTECH/luckfox-aura-do
 
 Wait for **Package verified.** This downloads the audio configuration and checks the installation files against their SHA-256 digests.
 
-Verify the following SHA-256 values with `Get-FileHash` before flashing. For the application ZIP, use the digest printed by your own build.
+Verify the following system files with `Get-FileHash` before flashing.
 
 | File | SHA-256 |
 |---|---|
@@ -37,11 +45,11 @@ Verify the following SHA-256 values with `Get-FileHash` before flashing. For the
 2. Run SocToolKit as administrator and select **RV1106**. Hold **BOOT** while connecting the USB data port. Release the button once **MaskRom** or **Loader** appears.
 3. Select **Firmware**, open the extracted `update.img` and click **Upgrade**. Leave power connected until the tool reports success. Close the tool and power up again with **BOOT released**. [Illustrated instructions](https://wiki.luckfox.com/Luckfox-Pico-RV1106/Getting-Started/eMMC-Models/)
 
-If you flashed a custom image with Xiaotai already included, check touch and the home screen, then skip application installation.
+If you flashed a custom image with XiaoTai already included, check touch and the home screen, then skip application installation.
 
 ## 3. Enable touch
 
-In PowerShell, from the directory containing `install.cmd`, check the connection and open a board shell.
+Open PowerShell beside `install.cmd`. Use Android Debug Bridge (ADB) to check the connection and open a board shell.
 
 ```powershell
 .\platform-tools\adb.exe -d get-state
@@ -50,7 +58,7 @@ In PowerShell, from the directory containing `install.cmd`, check the connection
 
 The first command should print `device`. On the board run `luckfox-config`, select **Compatible Devices → TouchScreen → enable** and choose the I²C address for your panel (`0x14` on the test unit). Save and reboot. [Luckfox touchscreen setup](https://wiki.luckfox.com/Luckfox-Pico-Ultra/RGB-Screen/)
 
-## 4. Install and check Xiaotai
+## 4. Install and check XiaoTai
 
 Check the board’s system trust store from the installation directory.
 
@@ -65,4 +73,6 @@ Continue when `CA-ready` appears. The stock 250607 image may lack this file. If 
 
 The installer accepts only a fresh official 250607 system and verifies the board's runtime files before reusing them. The next boot disables factory SSH, Telnet, SMB, RTSP preview, test sound and the extra time service. USB debugging remains available.
 
-**Troubleshooting**　For offline ADB, release BOOT, check the USB cable and port, and release the device from any VM. For an unresponsive screen, check touch settings and power down before reseating the ribbon. On failure, read the first error and `install.log` if present. Check Ultra **W**, eMMC and **250607**. Keep all verification enabled.
+**Troubleshooting**　For offline ADB, release BOOT, check the USB cable and port, and release the device from any VM. For an unresponsive screen, check touch settings and power down before reseating the ribbon.
+
+On failure, read the first error and `install.log` if present. Check Ultra **W**, eMMC and **250607**. Keep all verification enabled.
