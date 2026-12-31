@@ -13,6 +13,7 @@
  * arrive before prepare or long after teardown. Never destroy their lock. */
 static xiaotai_mutex_t lock;
 static xiaotai_signal_t wake[MEDIA_WAKES];
+static unsigned lane_waiters[MEDIA_WAKES];
 static atomic_bool initialized;
 static media_session_t *active;
 static uint64_t attempted, stopped;
@@ -66,6 +67,23 @@ void media_wait_locked(media_wake_t lane, uint32_t ms)
 void media_pause_locked(void)
 {
     media_wait_locked(MEDIA_CONTROL, XIAOTAI_WAIT_FOREVER);
+}
+
+/* Shared wait lanes support multiple concurrent waiters on one binary signal
+ * by skipping pre-wait drain while another waiter is active and chaining wakes. */
+static void wait_shared_locked(media_wake_t lane)
+{
+    if (!lane_waiters[lane]) (void)xiaotai_signal_take(&wake[lane], 0);
+    ++lane_waiters[lane];
+    media_unlock();
+    (void)xiaotai_signal_take(&wake[lane], XIAOTAI_WAIT_FOREVER);
+    media_lock();
+    --lane_waiters[lane];
+}
+
+static void wake_shared_locked(media_wake_t lane)
+{
+    if (lane_waiters[lane]) media_wake(lane);
 }
 
 static bool in_sink(void)
@@ -440,7 +458,7 @@ xiaotai_media_status_t xiaotai_media_set_inputs(uint64_t g, bool silence, xiaota
     media_session_t *s = active;
     if (!s || s->generation != g || (s->phase != PREPARED && s->phase != RUNNING) || (silence && !s->mic))
         return leave(XIAOTAI_MEDIA_STATE);
-    if (s->inputs_changing) return leave(XIAOTAI_MEDIA_BUSY);
+    if (s->inputs_changing || s->capture_changing) return leave(XIAOTAI_MEDIA_BUSY);
     bool off = target == XIAOTAI_MEDIA_CAMERA_OFF;
     if (!off && (!s->cfg.video || (target == XIAOTAI_MEDIA_CAMERA_OBSERVE && s->phase == RUNNING)))
         return leave(XIAOTAI_MEDIA_STATE);
@@ -473,7 +491,7 @@ xiaotai_media_status_t xiaotai_media_set_inputs(uint64_t g, bool silence, xiaota
         while (s->camera_worker) media_pause_locked();
     }
     s->inputs_changing = false;
-    media_wake(MEDIA_SWITCH);
+    wake_shared_locked(MEDIA_SWITCH);
     return leave(s->inputs_io ? XIAOTAI_MEDIA_IO : XIAOTAI_MEDIA_OK);
 }
 #endif
@@ -485,7 +503,6 @@ xiaotai_media_status_t xiaotai_media_set_capture(uint64_t g, bool transmit)
     if (!s || g != s->generation || s->phase != RUNNING || !s->mic) return leave(XIAOTAI_MEDIA_STATE);
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
     if (transmit && (xt_local_enabled(g) || xt_stream_observing(s))) return leave(XIAOTAI_MEDIA_STATE);
-#endif
     if (s->cfg.transmit != transmit) {
         if (transmit) {
             xiaotai_media_status_t result = media_refresh_capture_locked(s);
@@ -495,34 +512,63 @@ xiaotai_media_status_t xiaotai_media_set_capture(uint64_t g, bool transmit)
         s->cfg.transmit = transmit;
         media_wake(MEDIA_INPUT);
         media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
-#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
         xt_stream_gate(s, transmit);
         lane->ready = false;
         /* A concurrent input switch can be waiting on the very same loan.
          * Binary control notifications cannot be shared between waiters. */
         while (lane->busy) media_wait_locked(MEDIA_CAPTURE_DRAIN, XIAOTAI_WAIT_FOREVER);
-#else
-        media_clear_capture_locked(s);
-        /* Fence publication immediately, but let an admitted device counter
-         * sample commit before returning or establishing a fresh baseline. */
-        while (lane->busy || s->sampling_overruns) media_pause_locked();
-        if (s->shared_ptt && !transmit) {
-            /* Snapshot after the last admitted device counter. Only the
-             * controller logs, outside the lock and off the audio path. */
-            const media_ptt_t p = s->ptt;
-            const uint64_t overruns = s->diag.capture_overruns - p.overrun_base;
-            media_unlock();
-            XIAOTAI_LOGI("media", "gen=%llu ptt attempt=%u request_us=%lld gate_us=%lld sample_us=%lld "
-                         "pcma_us=%lld overruns=%llu replaced=%llu pinned=%llu",
-                         (unsigned long long)g, p.attempt, (long long)p.request, (long long)p.gate,
-                         (long long)p.sample, (long long)p.pcma, (unsigned long long)overruns,
-                         (unsigned long long)p.replaced, (unsigned long long)p.pinned);
-            return XIAOTAI_MEDIA_OK;
-        }
-        if (s->shared_ptt) s->ptt.gate = xiaotai_time_us();
-#endif
     }
     return leave(XIAOTAI_MEDIA_OK);
+#else
+    while (s->inputs_changing || s->capture_changing) {
+        wait_shared_locked(MEDIA_SWITCH);
+        s = active;
+        if (!s || g != s->generation || s->phase != RUNNING || !s->mic) {
+            wake_shared_locked(MEDIA_SWITCH);
+            return leave(XIAOTAI_MEDIA_STATE);
+        }
+    }
+    if (s->cfg.transmit == transmit) {
+        wake_shared_locked(MEDIA_SWITCH);
+        return leave(XIAOTAI_MEDIA_OK);
+    }
+    s->capture_changing = true;
+    if (transmit) {
+        xiaotai_media_status_t result = media_refresh_capture_locked(s);
+        if (result) {
+            s->capture_changing = false;
+            wake_shared_locked(MEDIA_SWITCH);
+            return leave(result);
+        }
+    }
+    ++s->epoch;
+    s->cfg.transmit = transmit;
+    media_wake(MEDIA_INPUT);
+    media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
+    media_clear_capture_locked(s);
+    /* Fence publication immediately, but let an admitted device counter
+     * sample commit before returning or establishing a fresh baseline. */
+    while (lane->busy || s->sampling_overruns) media_wait_locked(MEDIA_CAPTURE_DRAIN, XIAOTAI_WAIT_FOREVER);
+    if (s->shared_ptt && !transmit) {
+        /* Snapshot after the last admitted device counter. Only the
+         * controller logs, outside the lock and off the audio path. */
+        const media_ptt_t p = s->ptt;
+        const uint64_t overruns = s->diag.capture_overruns - p.overrun_base;
+        s->capture_changing = false;
+        wake_shared_locked(MEDIA_SWITCH);
+        media_unlock();
+        XIAOTAI_LOGI("media", "gen=%llu ptt attempt=%u request_us=%lld gate_us=%lld sample_us=%lld "
+                     "pcma_us=%lld overruns=%llu replaced=%llu pinned=%llu",
+                     (unsigned long long)g, p.attempt, (long long)p.request, (long long)p.gate,
+                     (long long)p.sample, (long long)p.pcma, (unsigned long long)overruns,
+                     (unsigned long long)p.replaced, (unsigned long long)p.pinned);
+        return XIAOTAI_MEDIA_OK;
+    }
+    if (s->shared_ptt) s->ptt.gate = xiaotai_time_us();
+    s->capture_changing = false;
+    wake_shared_locked(MEDIA_SWITCH);
+    return leave(XIAOTAI_MEDIA_OK);
+#endif
 }
 
 xiaotai_media_status_t xiaotai_media_flush_playback(uint64_t g)
@@ -542,7 +588,10 @@ xiaotai_media_status_t xiaotai_media_flush_playback(uint64_t g)
     s->prime_deadline = 0;
     s->flush_pending = true;
     media_wake(MEDIA_OUTPUT);
-    while (s->flush_pending) media_pause_locked();
+    while (active == s && s->generation == g && s->phase == RUNNING && s->flush_pending)
+        wait_shared_locked(MEDIA_PLAYBACK_FLUSH);
+    wake_shared_locked(MEDIA_PLAYBACK_FLUSH);
+    if (active != s || s->generation != g || s->phase != RUNNING) return leave(XIAOTAI_MEDIA_STATE);
     return leave(XIAOTAI_MEDIA_OK);
 #endif
 }
@@ -587,8 +636,9 @@ xiaotai_media_status_t xiaotai_media_get_output(unsigned *percent, bool *muted)
 void xt_mix_stop_locked(media_mix_t *io)
 {
     io->mixing = false;
-    while (io->mix_busy) media_pause_locked();
-    io->audio = (RecSpeechAudio){0};
+    while (active && &active->mix == io && io->mix_busy) wait_shared_locked(MEDIA_MIX_DRAIN);
+    wake_shared_locked(MEDIA_MIX_DRAIN);
+    if (active && &active->mix == io) io->audio = (RecSpeechAudio){0};
 }
 
 /* Pin only one device write at a time. Neither cancellation nor a change
@@ -640,7 +690,7 @@ void xt_mix_done(media_mix_t *io, bool ok)
         if (io->wrapped) io->completed = io->prompt;
     }
     io->mix_busy = false;
-    media_wake(MEDIA_CONTROL);
+    media_wake(MEDIA_MIX_DRAIN);
     media_unlock();
 }
 
@@ -655,11 +705,16 @@ xiaotai_media_status_t xiaotai_media_stop(uint64_t g, uint32_t ms)
     media_session_t *s = active;
     if (!s) return leave(g && g == stopped ? XIAOTAI_MEDIA_OK : XIAOTAI_MEDIA_STATE);
     if (g != s->generation || (s->phase != PREPARED && s->phase != RUNNING)) return leave(XIAOTAI_MEDIA_STATE);
-    while (s->inputs_changing) {
-        media_wait_locked(MEDIA_SWITCH, XIAOTAI_WAIT_FOREVER);
-        if (active != s || s->generation != g || s->phase == STOPPING) return leave(XIAOTAI_MEDIA_STATE);
+    while (s->inputs_changing || s->capture_changing) {
+        wait_shared_locked(MEDIA_SWITCH);
+        if (active != s || s->generation != g || s->phase == STOPPING) {
+            wake_shared_locked(MEDIA_SWITCH);
+            return leave(XIAOTAI_MEDIA_STATE);
+        }
     }
     s->phase = STOPPING;
+    wake_shared_locked(MEDIA_SWITCH);
+    wake_shared_locked(MEDIA_PLAYBACK_FLUSH);
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
     media_stream_quiesce_locked(s);
 #endif
@@ -801,9 +856,7 @@ xiaotai_frame_result_t xiaotai_media_take(uint64_t g, xiaotai_frame_kind_t kind,
     }
 #endif
     lane->busy = false;
-#if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
     if (kind == XIAOTAI_FRAME_AUDIO) media_wake(MEDIA_CAPTURE_DRAIN);
-#endif
     if (kind == XIAOTAI_FRAME_VIDEO) media_wake(MEDIA_CAMERA);
     media_wake(MEDIA_CONTROL);
     return finish(result);

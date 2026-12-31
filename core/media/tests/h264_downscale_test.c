@@ -5,6 +5,7 @@
  * rate-control parameters while preserving SELF_TEST behavior. */
 #include "encoder_internal.h"
 #include "xiaotai/board_ops.h"
+#include "xiaotai/hal_video_encoder.h"
 #include "xiaotai/media_control.h"
 #include "xiaotai/media_frame.h"
 #include "xiaotai/port/mem.h"
@@ -22,8 +23,11 @@ static const uint8_t k_delta_au[] = {0, 0, 1, 0x41, 0x80};
 
 /* ---- Allocation wrapper to verify rollback on BULK alloc failure ---- */
 void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
+void __real_xiaotai_mem_free(void *ptr);
 static atomic_int g_fail_bulk_alloc_once;
 static atomic_uint g_bulk_alloc_calls;
+static void *g_tracked_scale_ptr;
+static unsigned g_tracked_scale_frees;
 
 void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
 {
@@ -36,7 +40,41 @@ void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
             }
         }
     }
-    return __real_xiaotai_mem_alloc(kind, size);
+    void *ptr = __real_xiaotai_mem_alloc(kind, size);
+    if (kind == XIAOTAI_MEM_BULK && size >= (size_t)320U * 240U * 3U / 2U && !g_tracked_scale_ptr) {
+        g_tracked_scale_ptr = ptr;
+    }
+    return ptr;
+}
+
+void __wrap_xiaotai_mem_free(void *ptr)
+{
+    if (ptr && ptr == g_tracked_scale_ptr) {
+        g_tracked_scale_ptr = NULL;
+        ++g_tracked_scale_frees;
+    }
+    __real_xiaotai_mem_free(ptr);
+}
+
+/* ---- HAL encoder close wrapper to inject XIAOTAI_ERR_BUSY / failure ---- */
+xiaotai_err_t __real_xiaotai_hal_video_encoder_close(xiaotai_hal_video_encoder_t *encoder);
+static unsigned g_enc_close_calls;
+static int g_enc_close_busy_count;
+static bool g_enc_close_fail_once;
+
+xiaotai_err_t __wrap_xiaotai_hal_video_encoder_close(xiaotai_hal_video_encoder_t *encoder)
+{
+    ++g_enc_close_calls;
+    if (g_enc_close_busy_count > 0) {
+        --g_enc_close_busy_count;
+        return XIAOTAI_ERR_BUSY;
+    }
+    if (g_enc_close_fail_once) {
+        g_enc_close_fail_once = false;
+        (void)__real_xiaotai_hal_video_encoder_close(encoder);
+        return XIAOTAI_FAIL;
+    }
+    return __real_xiaotai_hal_video_encoder_close(encoder);
 }
 
 /* ---- Fake camera delivering patterned O_UYY_E_VYY frames ---- */
@@ -160,6 +198,10 @@ static unsigned g_open_succeeds;
 static unsigned g_finishes;
 static int g_fail_open_nomem_count;
 static int g_device_token;
+static bool g_jpeg_available;
+static unsigned g_jpeg_opens;
+static unsigned g_jpeg_finishes;
+static int g_jpeg_token;
 
 static uint8_t g_captured_frame[640U * 480U * 3U / 2U];
 static uint16_t g_cap_w, g_cap_h, g_cap_rows;
@@ -168,7 +210,7 @@ static bool g_cap_aligned_16;
 static unsigned g_encode_count;
 
 bool xiaotai_h264_available(void) { return true; }
-bool xiaotai_jpeg_available(void) { return false; }
+bool xiaotai_jpeg_available(void) { return g_jpeg_available; }
 
 xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *c, xiaotai_h264_encoder_t **out)
 {
@@ -216,8 +258,10 @@ xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *c, size_t 
 {
     (void)c;
     (void)cap;
-    (void)out;
-    return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!g_jpeg_available) return XIAOTAI_ERR_NOT_SUPPORTED;
+    ++g_jpeg_opens;
+    *out = (xiaotai_jpeg_encoder_t *)&g_jpeg_token;
+    return XIAOTAI_OK;
 }
 xiaotai_err_t xiaotai_jpeg_encode(xiaotai_jpeg_encoder_t *e, const xiaotai_camera_frame_t *f, xiaotai_jpeg_packet_t *p)
 {
@@ -228,7 +272,8 @@ xiaotai_err_t xiaotai_jpeg_encode(xiaotai_jpeg_encoder_t *e, const xiaotai_camer
 }
 xiaotai_err_t xiaotai_jpeg_finish(xiaotai_jpeg_encoder_t *e)
 {
-    (void)e;
+    assert((void *)e == &g_jpeg_token);
+    ++g_jpeg_finishes;
     return XIAOTAI_OK;
 }
 
@@ -263,6 +308,14 @@ static void reset_counters(void)
     g_cap_w = g_cap_h = g_cap_rows = 0;
     g_cap_size = 0;
     g_cap_aligned_16 = false;
+    g_enc_close_calls = 0;
+    g_enc_close_busy_count = 0;
+    g_enc_close_fail_once = false;
+    g_jpeg_available = false;
+    g_jpeg_opens = 0;
+    g_jpeg_finishes = 0;
+    g_tracked_scale_ptr = NULL;
+    g_tracked_scale_frees = 0;
     atomic_store(&g_fail_bulk_alloc_once, 0);
 }
 
@@ -574,6 +627,91 @@ int main(void)
     g_custom_stamps_us = NULL;
     g_custom_stamps_count = 0U;
     assert(g_custom_stamps_idx == 3U && g_borrowed == g_returned && g_encode_count == 2U);
+
+    /* 13. Pending-close retry on XIAOTAI_ERR_BUSY (same codec): must not leak handle or scale_alloc. */
+    reset_counters();
+    g_src_w = 1280;
+    g_src_h = 960;
+    g_src_rows = 960;
+    g_src_frame_bytes = (size_t)g_src_w * g_src_rows * 3U / 2U;
+    fill_ouyy_evyy_pattern(g_src_frame, g_src_w, g_src_h, g_src_rows);
+    g_cam_desc = (xiaotai_camera_desc_t){
+        .formats = XIAOTAI_CAMERA_YUV420_PAIRED,
+        .max_width = 1280,
+        .max_height = 960,
+        .row_align = 16,
+        .max_fps = 30,
+    };
+    assert(xiaotai_media_prepare(15, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(g_tracked_scale_ptr != NULL && g_tracked_scale_frees == 0U);
+    g_enc_close_busy_count = 2;
+    assert(xiaotai_media_stop(15, 0) == XIAOTAI_MEDIA_IO);
+    assert(g_enc_close_calls == 1U && g_finishes == 0U && g_tracked_scale_ptr != NULL && g_tracked_scale_frees == 0U);
+
+    /* While HAL close is still BUSY, next prepare retries close and returns BUSY without calling open. */
+    assert(xiaotai_media_prepare(16, &cfg) == XIAOTAI_MEDIA_BUSY);
+    assert(g_enc_close_calls == 2U && g_open_attempts == 1U && g_finishes == 0U && g_tracked_scale_ptr != NULL);
+
+    /* Once BUSY clears, next prepare closes pending handle, frees old scale_alloc, then opens cleanly. */
+    assert(xiaotai_media_prepare(17, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(g_enc_close_calls == 3U && g_finishes == 1U && g_tracked_scale_frees == 1U && g_open_attempts == 2U);
+    assert(g_tracked_scale_ptr != NULL);
+    assert(xiaotai_media_start(17) == XIAOTAI_MEDIA_OK);
+    poll_one(17);
+    assert(xiaotai_media_stop(17, 0) == XIAOTAI_MEDIA_OK);
+    assert(g_finishes == 2U && g_tracked_scale_frees == 2U && g_tracked_scale_ptr == NULL);
+
+    /* 14. Cross-codec switch after BUSY close (H.264 -> MJPEG): must never overwrite pending H.264 slot. */
+    reset_counters();
+    assert(xiaotai_media_prepare(18, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(g_tracked_scale_ptr != NULL);
+    g_enc_close_busy_count = 2;
+    assert(xiaotai_media_stop(18, 0) == XIAOTAI_MEDIA_IO);
+    assert(g_finishes == 0U && g_tracked_scale_ptr != NULL);
+
+    g_jpeg_available = true;
+    g_cam_desc = (xiaotai_camera_desc_t){
+        .formats = XIAOTAI_CAMERA_YUV422, .max_width = 320, .max_height = 240, .row_align = 1, .max_fps = 15,
+    };
+    const xiaotai_media_config_t mjpeg_cfg = {.video = XIAOTAI_VIDEO_MJPEG};
+    assert(xiaotai_media_prepare(19, &mjpeg_cfg) == XIAOTAI_MEDIA_BUSY);
+    assert(g_jpeg_opens == 0U && g_finishes == 0U && g_tracked_scale_ptr != NULL);
+    assert(xiaotai_media_prepare(20, &mjpeg_cfg) == XIAOTAI_MEDIA_OK);
+    assert(g_finishes == 1U && g_tracked_scale_frees == 1U && g_tracked_scale_ptr == NULL && g_jpeg_opens == 1U);
+    assert(xiaotai_media_stop(20, 0) == XIAOTAI_MEDIA_OK);
+    assert(g_jpeg_finishes == 1U);
+
+    /* 15. Pending close retry returning non-BUSY error clears slot, frees scale_alloc, reports IO, then recovers. */
+    reset_counters();
+    g_cam_desc = (xiaotai_camera_desc_t){
+        .formats = XIAOTAI_CAMERA_YUV420_PAIRED,
+        .max_width = 1280,
+        .max_height = 960,
+        .row_align = 16,
+        .max_fps = 30,
+    };
+    assert(xiaotai_media_prepare(21, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(g_tracked_scale_ptr != NULL);
+    g_enc_close_busy_count = 1;
+    assert(xiaotai_media_stop(21, 0) == XIAOTAI_MEDIA_IO);
+    assert(g_finishes == 0U && g_tracked_scale_ptr != NULL);
+    g_enc_close_fail_once = true;
+    assert(xiaotai_media_prepare(22, &cfg) == XIAOTAI_MEDIA_IO);
+    assert(g_finishes == 1U && g_tracked_scale_frees == 1U && g_tracked_scale_ptr == NULL && g_open_attempts == 1U);
+    assert(xiaotai_media_prepare(23, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_stop(23, 0) == XIAOTAI_MEDIA_OK);
+    assert(g_finishes == 2U && g_tracked_scale_frees == 2U && g_tracked_scale_ptr == NULL);
+
+    /* 16. Rollback close returning BUSY after scale_alloc OOM is tracked and retried on next prepare. */
+    reset_counters();
+    atomic_store(&g_fail_bulk_alloc_once, 1);
+    g_enc_close_busy_count = 1;
+    assert(xiaotai_media_prepare(24, &cfg) == XIAOTAI_MEDIA_NO_MEMORY);
+    assert(g_open_succeeds == 1U && g_finishes == 0U && g_enc_close_calls == 1U);
+    assert(xiaotai_media_prepare(25, &cfg) == XIAOTAI_MEDIA_OK);
+    assert(g_finishes == 1U && g_open_succeeds == 2U && g_tracked_scale_ptr != NULL);
+    assert(xiaotai_media_stop(25, 0) == XIAOTAI_MEDIA_OK);
+    assert(g_finishes == 2U && g_tracked_scale_frees == 1U && g_tracked_scale_ptr == NULL);
 
     printf("core_media_h264_downscale: PASS\n");
     return 0;

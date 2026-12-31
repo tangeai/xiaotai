@@ -679,6 +679,115 @@ static void burst_cross_packet_fade(uint64_t g)
     assert(closed);
 }
 
+/* Defect 4: In XIAOTAI_PLAYBACK_BURST mode, when a local prompt mix keeps the
+ * output worker writing silence+prompt blocks after an utterance drains, the
+ * !packet.size branch must also reset primed and s->prime_deadline so the next
+ * utterance still completes its 60 ms / 480 B prebuffer without skipping ahead
+ * or stalling a short utterance's 60 ms deadline. */
+static void burst_mix_silence_resets_prime(uint64_t g)
+{
+    static const uint8_t mix_wav[48] = {'R', 'I', 'F', 'F', 40,  0,   0,   0,   'W', 'A', 'V', 'E',
+                                        'f', 'm', 't', ' ', 16,  0,   0,   0,   1,   0,   1,   0,
+                                        0x80, 0x3e, 0, 0,   0,   0x7d, 0,  0,   2,   0,   16,  0,
+                                        'd', 'a', 't', 'a', 4,   0,   0,   0,   0,   4,   0,   4};
+    const uint8_t tone = xiaotai_media_alaw_encode_sample(16000);
+    atomic_store(&external_ram, true);
+    atomic_store(&played_count, 0);
+    expected_count = 0;
+    xiaotai_media_bridge_init(&reference);
+    assert(xiaotai_media_bridge_open(&reference) == XIAOTAI_OK);
+    unpaced = true;
+    assert(xiaotai_media_load_prompt(9, mix_wav, sizeof mix_wav) == XIAOTAI_MEDIA_OK);
+    assert(queue_bytes(g, XIAOTAI_PLAYBACK_BURST) == BURST_EXTERNAL * sizeof(uint16_t));
+    assert(xiaotai_media_start(g) == XIAOTAI_MEDIA_OK);
+
+    /* Utterance 1: 3 x 20 ms packets (480 B -> 960 decoded samples). */
+    for (unsigned i = 0; i < 3U; ++i) {
+        assert(submit_filled(g, tone, PACKET) == XIAOTAI_FRAME_OK);
+    }
+    xiaotai_media_diagnostics_t diag = {0};
+    int64_t deadline = xiaotai_time_us() + 3000000LL;
+    do {
+        assert(xiaotai_time_us() < deadline);
+        assert(xiaotai_media_get_diagnostics(g, &diag) == XIAOTAI_MEDIA_OK);
+        if (diag.decoded_samples < 960U) xiaotai_delay_ms(2);
+    } while (diag.decoded_samples < 960U);
+    assert(diag.decoded_samples == 960U);
+
+    /* Start mixing while Utterance 1 drains; wait until >= 2 silence+prompt blocks are written. */
+    assert(xiaotai_media_mix_start(g, 1, 9, 0) == XIAOTAI_MEDIA_OK);
+    const size_t mix_mark_1 = atomic_load(&played_count) + 640U;
+    deadline = xiaotai_time_us() + 3000000LL;
+    while (atomic_load(&played_count) < mix_mark_1) {
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(2);
+    }
+
+    /* Utterance 2: first 20 ms packet (160 B < 480 B) must NOT skip 60 ms prebuffering. */
+    assert(submit_filled(g, tone, PACKET) == XIAOTAI_FRAME_OK);
+    xiaotai_delay_ms(25);
+    assert(xiaotai_media_get_diagnostics(g, &diag) == XIAOTAI_MEDIA_OK);
+    assert(diag.decoded_samples == 960U);
+
+    /* Submitting packets 2 and 3 reaches 480 B and releases Utterance 2 immediately. */
+    assert(submit_filled(g, tone, PACKET) == XIAOTAI_FRAME_OK);
+    assert(submit_filled(g, tone, PACKET) == XIAOTAI_FRAME_OK);
+    deadline = xiaotai_time_us() + 3000000LL;
+    do {
+        assert(xiaotai_time_us() < deadline);
+        assert(xiaotai_media_get_diagnostics(g, &diag) == XIAOTAI_MEDIA_OK);
+        if (diag.decoded_samples < 1920U) xiaotai_delay_ms(2);
+    } while (diag.decoded_samples < 1920U);
+    assert(diag.decoded_samples == 1920U);
+
+    /* Utterance 3: short 1-packet utterance during active mix must prebuffer initially
+     * and then release after the 60 ms deadline without being repeatedly postponed. */
+    const size_t mix_mark_2 = atomic_load(&played_count) + 640U;
+    deadline = xiaotai_time_us() + 3000000LL;
+    while (atomic_load(&played_count) < mix_mark_2) {
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(2);
+    }
+    assert(submit_filled(g, tone, PACKET) == XIAOTAI_FRAME_OK);
+    xiaotai_delay_ms(25);
+    assert(xiaotai_media_get_diagnostics(g, &diag) == XIAOTAI_MEDIA_OK);
+    assert(diag.decoded_samples == 1920U);
+    deadline = xiaotai_time_us() + 500000LL;
+    do {
+        assert(xiaotai_time_us() < deadline);
+        assert(xiaotai_media_get_diagnostics(g, &diag) == XIAOTAI_MEDIA_OK);
+        if (diag.decoded_samples < 2240U) xiaotai_delay_ms(2);
+    } while (diag.decoded_samples < 2240U);
+    assert(diag.decoded_samples == 2240U);
+
+    /* Utterance 4: cancel mix after silence-mix pad, then verify next utterance still primes. */
+    const size_t mix_mark_3 = atomic_load(&played_count) + 640U;
+    deadline = xiaotai_time_us() + 3000000LL;
+    while (atomic_load(&played_count) < mix_mark_3) {
+        assert(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(2);
+    }
+    assert(xiaotai_media_mix_cancel(g, 1) == XIAOTAI_MEDIA_OK);
+    assert(submit_filled(g, tone, PACKET) == XIAOTAI_FRAME_OK);
+    xiaotai_delay_ms(25);
+    assert(xiaotai_media_get_diagnostics(g, &diag) == XIAOTAI_MEDIA_OK);
+    assert(diag.decoded_samples == 2240U);
+    assert(submit_filled(g, tone, PACKET) == XIAOTAI_FRAME_OK);
+    assert(submit_filled(g, tone, PACKET) == XIAOTAI_FRAME_OK);
+    deadline = xiaotai_time_us() + 3000000LL;
+    do {
+        assert(xiaotai_time_us() < deadline);
+        assert(xiaotai_media_get_diagnostics(g, &diag) == XIAOTAI_MEDIA_OK);
+        if (diag.decoded_samples < 3200U) xiaotai_delay_ms(2);
+    } while (diag.decoded_samples < 3200U);
+    assert(diag.decoded_samples == 3200U);
+
+    assert(xiaotai_media_stop(g, 1000) == XIAOTAI_MEDIA_OK);
+    unpaced = false;
+    assert(xiaotai_media_load_prompt(0, NULL, 0) == XIAOTAI_MEDIA_OK);
+    assert(xiaotai_media_bridge_close(&reference));
+}
+
 int main(void)
 {
     assert(xiaotai_hal_init() == XIAOTAI_OK);
@@ -697,6 +806,7 @@ int main(void)
     burst_short_utterance_deadline(++generation);
     ++generation; /* burst_short_utterance_deadline uses g and g + 1 */
     burst_idle_resets_up2_history(++generation);
+    burst_mix_silence_resets_prime(++generation);
     interrupt_playback(++generation, XIAOTAI_PLAYBACK_DEFAULT);
     interrupt_playback(++generation, XIAOTAI_PLAYBACK_BURST);
     interrupt_playback(++generation, XIAOTAI_PLAYBACK_CONTINUOUS);
