@@ -123,6 +123,16 @@ typedef struct {
      * KEYS_TOLD, no keys are delivered. */
     uint32_t keys;
     lua_ui_full_t full; /* UNTOLD counts as YES, as before */
+    /* Optional display-commit deferral hook for the LVGL host (for example,
+     * forwarding to xiaotai_ui_host_defer_refresh()). While defer is true,
+     * the host suspends automatic commits for the display/container owning
+     * holder (a runtime-owned lv_obj_t below the mount root) so half-built
+     * or mid-transition pages are not flushed. Passing defer == false
+     * releases the hold so the next tick presents the completed frame. The
+     * runtime must pair every hold with defer == false when page building
+     * finishes, on pause, on fault/fallback, or before unmount/close. NULL
+     * keeps the existing default refresh path. */
+    void (*defer_refresh)(void *ctx, lv_obj_t *holder, bool defer);
 } lua_ui_host_t;
 
 typedef struct {
