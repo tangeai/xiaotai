@@ -132,8 +132,8 @@ python3 -m esptool --chip esp32s3 -p <串口> write-flash @flash_args
 | 项 | 参数 |
 |---|---|
 | 采集 | ES7210，16 kHz 16 位，I2S0 TDM 4 槽（MIC1、回采参考、MIC2、空），MIC1/MIC2 增益 24 dB |
-| 放音 | ES8311，16 kHz 16 位双声道，I2S0 标准模式（槽宽 32 位，与采集共用 BCLK）；音量 1–100 映射到 −49.5–0 dB，0 为静音 |
-| 外部回声消除（AEC） | `esp-sr` 2.6.1，以 MIC1 人声与 MIC3 电气回采为参考输入；AEC 核心状态驻留内部 SRAM 以保障实时处理余量 |
+| 放音 | ES8311，16 kHz 16 位双声道，I2S0 标准模式（槽宽 32 位，与采集共用 BCLK）；音量 1–100 映射到 −46.0–+3.5 dB（按 0.5 dB 步进，含 +3.5 dB 功放电平补偿），0 为静音（−95.5 dB） |
+| 外部回声消除（AEC） | `esp-sr` 2.6.1，以 MIC1 人声与 MIC3 电气回采为参考输入；本板启用 `CONFIG_SPIRAM_MODE_OCT=y`（Octal PSRAM），当前 3.0 源码（`port/esp-idf/audio_aec_sr.c`）仅对 Quad PSRAM 机型启用内部 SRAM 路径，本板 AEC 实际分配在外部 Octal PSRAM（`mem=external`） |
 | 内存水位策略 | 8 MiB Octal PSRAM（80 MHz）承载 Wi-Fi/lwIP 动态缓冲与摄像头双帧缓冲；内部 RAM 预留 128 KiB（`CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072`），Wi-Fi 静态 RX/TX 池与 RX BA 窗口均收敛至 6，摄像头 DMA 单块上限 8 KiB，兼顾音视频通话期内部 DMA 连续块余量 |
 | 摄像头与编码 | 320×240 YUV422，XCLK 20 MHz，帧缓冲 2 个在 PSRAM；软件 JPEG（`esp_new_jpeg`，4:2:0，质量 60）每帧单独成 MJPEG 关键帧，发出前过核心层帧检查 |
 
@@ -207,8 +207,8 @@ python3 tools/run_3_0_host_tests.py
 
 ### 已实板验证（`v3.0.0-rc.5` 基线，PCB V1.0.1）
 
-- **阶段 1 离线基础项**：上电启动、ST7789 显示与背光（含 [#969](https://github.com/tangeai/xiaotai/pull/969) 片选前 Mode 2 预热）、FT5x06 触摸、GPIO0 BOOT 键及串口 AT 诊断全部通过。
-- **阶段 2 在线稳定项**：AI 语音对话 24/24 通过；活跃会话 NVS 调音持久化 20/20 通过；长稳内存观测 0 B 内存漂移 PASS。
+- **离线基础项**：上电启动、ST7789 显示与背光（含 [#969](https://github.com/tangeai/xiaotai/pull/969) 片选前 Mode 2 预热）、FT5x06 触摸、GPIO0 BOOT 键及串口 AT 诊断全部通过。
+- **在线稳定性项**：AI 语音对话 24/24 通过；活跃会话 NVS 调音持久化 20/20 通过；长稳内存观测 0 B 内存漂移 PASS。
 - **专项缺陷闭环验证**：[#969](https://github.com/tangeai/xiaotai/pull/969)（ST7789 预热）、[#1158](https://github.com/tangeai/xiaotai/pull/1158)（实时查看断网、并发状态查询与启动稳定性）、[#1183](https://github.com/tangeai/xiaotai/pull/1183)（绑定二维码 `/bind/qr/open?code=` 入口与六位码）、[#1221](https://github.com/tangeai/xiaotai/pull/1221)（来电抢占多人对讲保留房间分配）、[#1222](https://github.com/tangeai/xiaotai/pull/1222)（多人对讲开麦保留共享音频输出）均已完成实板验证。
 
 ### 待实板验证（`v3.0.0-rc.6` 镜像与未闭环项）

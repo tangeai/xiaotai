@@ -41,13 +41,17 @@ USB `0x303a:0x1001` is ESP32-S3 native USB Serial/JTAG and is not a unique board
 and verify the chip MAC with `esptool read-mac`. This board uses **Octal PSRAM + PCA9557**; never cross-flash
 M5Stack CoreS3-Lite (Quad PSRAM + AW9523) images.
 
-以下示例适用于 [esptool 4.8.1](https://github.com/espressif/esptool/blob/v4.8.1/esptool/__init__.py) 及以上版本。
-将 `PORT` 换成核对过的串口并关闭串口监视器。仅在确认原机为 `legacy-dual-ota` 布局且地址大小一致时使用下列偏移；
-其他布局请按读回的分区表调整。
+以下示例适用于 **esptool 5.x**（若使用 **esptool 4.x**，请将 `read-mac`、`read-flash`、`write-flash` 改为下划线子命令 `read_mac`、`read_flash`、`write_flash`）。
+将 `PORT` 换成核对过的串口并关闭串口监视器。仅在确认原机为 `legacy-dual-ota` 布局且偏移与大小一致时使用下列备份参数；其他布局请按读回的分区表调整。
 
 在仓外私有目录使用新文件名，确认分区表（`0x8000`，4 KiB / 4096 字节）、NVS（`0x9000`，24 KiB / 24576 字节）与
 `otadata`（`0x10000`，8 KiB / 8192 字节）备份成功后再写入。备份可能含凭据，不上传、不跨板恢复。
 macOS 请使用 `/dev/cu.*` 并在终端工具中关闭自动切换 DTR/RTS，避免打开串口时触发复位。
+
+The commands below target **esptool 5.x** (on **esptool 4.x**, replace `read-mac`, `read-flash`, and `write-flash` with `read_mac`, `read_flash`, and `write_flash`).
+Replace `PORT` with the verified serial port and close all serial monitors.
+
+Check the **installed** partition table first and use the offsets below **only** when the board matches the `legacy-dual-ota` layout; otherwise adjust to the readback table.
 
 Save fresh private backup files outside the repository and verify each size before flashing:
 partition table (`0x8000`, 4 KiB / 4096 bytes), NVS (`0x9000`, 24 KiB / 24576 bytes), and
@@ -72,5 +76,5 @@ Verify the release SHA-256, board model and backups first, replacing `<version>`
 python3 -m esptool --chip esp32s3 -p PORT write-flash --verify 0x0 <version>_lckfb-szpi-esp32s3_merged.bin
 ```
 
-不同版本 esptool 子命令参数可能略有差异，请先运行 `python3 -m esptool --help` 核对本机帮助。
-Check local help with `python3 -m esptool --help` if your esptool version differs.
+上述连字符子命令适用于 esptool 5.x；esptool 4.x 请改用 `read_mac` / `read_flash` / `write_flash`，并先运行 `python3 -m esptool --help` 核对本机帮助。
+Hyphenated subcommands require esptool 5.x; on 4.x use `read_mac` / `read_flash` / `write_flash`, and check local help with `python3 -m esptool --help`.

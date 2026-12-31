@@ -80,6 +80,8 @@ Run the printed commands in order: flash and verify the app first, then update `
 - **No rollback after confirmation**: Once confirmed—or after a `0x0` full-chip flash where `ota_seq=1` is set directly—the bootloader does not roll back.
 - **`has not confirmed itself yet`**: The running trial slot is not yet a valid fallback. Wait for `confirmed valid (rollback cancelled)` in serial logs before reading `otadata` again.
 
+Rollback relies on the board's rollback-enabled bootloader, which is enabled on 2.0.0+ 2.x firmware and the 3.0 `legacy-dual-ota` layout.
+
 ### First multi-file flash from a local build
 
 Early single-slot 3.0 boards may report `board has no app slot ota_0`; do not bypass that guard.
@@ -138,8 +140,8 @@ accidentally hitting RST and rebooting or entering download mode. See [XiaoTai i
 | Item | Parameters |
 |---|---|
 | Capture | ES7210, 16 kHz 16-bit, I2S0 4-slot TDM (MIC1, playback reference, MIC2, unused), MIC1/MIC2 gain 24 dB |
-| Playback | ES8311, 16 kHz 16-bit stereo, I2S0 standard mode (32-bit slot sharing BCLK with RX); volume 1–100 maps to −49.5–0 dB, 0 mutes |
-| External AEC | `esp-sr` 2.6.1 using MIC1 speech and MIC3 electrical playback reference; AEC state resides in internal SRAM for real-time headroom |
+| Playback | ES8311, 16 kHz 16-bit stereo, I2S0 standard mode (32-bit slot sharing BCLK with RX); volume 1–100 maps to −46.0–+3.5 dB (0.5 dB steps, including +3.5 dB PA compensation), 0 mutes (−95.5 dB) |
+| External AEC | `esp-sr` 2.6.1 using MIC1 speech and MIC3 electrical playback reference; this board uses `CONFIG_SPIRAM_MODE_OCT=y` (Octal PSRAM), and in current 3.0 (`port/esp-idf/audio_aec_sr.c`) the internal SRAM path is enabled only for Quad PSRAM boards, so AEC is allocated in external Octal PSRAM (`mem=external`) |
 | Memory headroom | 8 MiB Octal PSRAM (80 MHz) holds Wi-Fi/lwIP dynamic buffers and 2 camera framebuffers; internal RAM reserves 128 KiB (`CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072`), Wi-Fi static RX/TX pools and RX BA window are capped at 6, and camera DMA max block stays at 8 KiB to preserve contiguous internal DMA RAM during AV calls |
 | Camera & video | 320×240 YUV422, XCLK 20 MHz, 2 PSRAM framebuffers; software JPEG (`esp_new_jpeg`, 4:2:0, quality 60) produces standalone MJPEG keyframes validated by the core frame check |
 
@@ -222,8 +224,8 @@ Hardware validation is tracked per exact image; untested or open scenarios remai
 
 ### Hardware validated (`v3.0.0-rc.5` baseline, PCB V1.0.1)
 
-- **Stage 1 offline checks**: Boot, ST7789 display/backlight (including [#969](https://github.com/tangeai/xiaotai/pull/969) Mode 2 pre-CS warmup), FT5x06 touch, GPIO0 BOOT button, and serial AT diagnostics passed.
-- **Stage 2 online regression**: 24/24 AI conversations passed, 20/20 active NVS volume persistence rounds passed, and 0 B memory drift PASS.
+- **Offline baseline checks**: Boot, ST7789 display/backlight (including [#969](https://github.com/tangeai/xiaotai/pull/969) Mode 2 pre-CS warmup), FT5x06 touch, GPIO0 BOOT button, and serial AT diagnostics passed.
+- **Online stability checks**: 24/24 AI conversations passed, 20/20 active NVS volume persistence rounds passed, and 0 B memory drift PASS.
 - **Targeted fix closures**: [#969](https://github.com/tangeai/xiaotai/pull/969) (ST7789 warmup), [#1158](https://github.com/tangeai/xiaotai/pull/1158) (live view disconnect, concurrent status queries, boot stability), [#1183](https://github.com/tangeai/xiaotai/pull/1183) (QR binding `/bind/qr/open?code=` and 6-digit code), [#1221](https://github.com/tangeai/xiaotai/pull/1221) (keep room allocation when call preempts room), and [#1222](https://github.com/tangeai/xiaotai/pull/1222) (preserve shared audio output on room PTT) passed hardware validation.
 
 ### Pending hardware validation (`v3.0.0-rc.6` & remaining items)
