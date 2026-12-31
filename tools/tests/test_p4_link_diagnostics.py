@@ -31,7 +31,7 @@ class LinkDiagnostics(unittest.TestCase):
             'XIAOTAI_COPROCESSOR_PROTOCOL_VERSION',
             '"3.0.7"',
             'XIAOTAI_COPROCESSOR_APP_PROJECT',
-            '"eh_cp_wifi_sta"',
+            '"xiaotai_c6_cp"',
             'XIAOTAI_COPROCESSOR_PROVISIONING',
             '"factory-updater"',
         ):
@@ -41,7 +41,7 @@ class LinkDiagnostics(unittest.TestCase):
             'set(XIAOTAI_COPROCESSOR_TARGET "esp32c6")',
             'set(XIAOTAI_COPROCESSOR_STACK "esp-hosted")',
             'set(XIAOTAI_COPROCESSOR_PROTOCOL_VERSION "3.0.7")',
-            'set(XIAOTAI_COPROCESSOR_APP_PROJECT "eh_cp_wifi_sta")',
+            'set(XIAOTAI_COPROCESSOR_APP_PROJECT "xiaotai_c6_cp")',
             'set(XIAOTAI_COPROCESSOR_PROVISIONING "factory-updater")',
         ):
             self.assertIn(line, cmake)

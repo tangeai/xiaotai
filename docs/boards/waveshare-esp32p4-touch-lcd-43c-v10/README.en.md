@@ -1,12 +1,12 @@
 # Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3
 
-[ESP32 and BK7258 serial commands](../../development/SERIAL_COMMANDS.en.md)
+[3.0 AT quick reference](AT.md) · [Legacy serial commands](../../development/SERIAL_COMMANDS.en.md)
 
 [Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#waveshare-esp32p4-touch-lcd-43c-v10)
 
 [中文](README.md) · [English](README.en.md)
 
-Board ID: `waveshare-esp32p4-touch-lcd-43c-v10`. See [Downloads](../../downloads.en.md#waveshare-esp32p4-touch-lcd-43c-v10) for the current release. Hardware validation scope is recorded below and in the linked release notes.
+Board ID: `waveshare-esp32p4-touch-lcd-43c-v10`. This guide uses release candidate [v3.0.0-rc.3](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.3), not the stable image on the downloads page.
 
 ## Flashing
 
@@ -17,10 +17,9 @@ Plug a USB data cable into the Type-C port marked **USB TO UART**. Close any ser
 The full image overwrites saved Wi-Fi credentials, device binding and service-discovery settings in NVS. After flashing, configure Wi-Fi and bind the device again.
 
 1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Under **芯片平台** (chip platform), select **乐鑫 Espressif（ESP32 系列）**. Click **连接设备** (connect device) and select the board’s serial port in the browser prompt. If the connection fails, hold BOOT, press RESET, then release BOOT. Check that the tool detects ESP32-P4. If it shows ESP32-C6, check the connection.
-2. Under **小钛固件** (published firmware), choose **微雪开发板 · ESP32-P4（4.3寸屏）** under **开发板** (board), then choose the **固件版本** (version) entry labeled `xiaotai` that matches the release on the downloads page.
-   If you already have the BIN, choose **本地 BIN** (local BIN) and open the [release file](../../downloads.en.md#waveshare-esp32p4-touch-lcd-43c-v10) named `v<release-version>_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin`.
+2. Select **本地 BIN** (local BIN) and open `v3.0.0-rc.3_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin`.
 3. Confirm the complete image starts at `0x0` and click **开始烧录** (start flashing). Keep the board connected until **烧录过程** (flash log) reports completion.
-4. After reboot, open **串口日志** (serial log) at 115200 baud. Look for project name `xiaotai_esp32p4` and compare the reported firmware version with the embedded version in the release notes.
+4. Open **串口日志** (serial log) at 115200 baud. On first boot, `xiaotai_c6_factory_updater` runs from `factory` before the board reboots into `xiaotai_app` in `ota_0`. **Do not disconnect power, unplug USB or reset the board during the update.**
 
 ![XiaoTai Web Flasher with waveshare-esp32p4-touch-lcd-43c-v10 selected](../../images/flashing/xiaotai-waveshare-esp32p4-touch-lcd-43c-v10.png)
 
@@ -30,7 +29,7 @@ Compare its SHA-256 with the release notes. Use `Get-FileHash -Algorithm SHA256 
 
 ## First use
 
-Confirm the complete `_merged.bin` was flashed at `0x0` and the device rebooted, then configure Wi-Fi and bind.
+> **Wait with power connected.** After flashing the full image at `0x0`, the P4 checks the C6 firmware and updates it if needed. The UI and AT console may not be ready yet. Wait for `xiaotai_app`, then check the board ID and embedded version with `AT+VERSION` before provisioning. The project name alone does not identify the board.
 
 ### 1. Configure Wi-Fi
 
@@ -90,60 +89,17 @@ Match the full model, product number 33875, and PCB V1.0 markings. Use only conf
 
 ## Audio and video parameters
 
-The parameters and project paths below describe the 2.x release.
-
-All audio is mono, with 20 ms packets.
-
-| Scenario | Direction | Codec and sample rate | Packet size |
-|---|---|---|---|
-| AI conversation | Uplink; downlink | Uplink A-law / 16 kHz; downlink Opus / 16 kHz | 320-byte uplink; variable Opus size |
-| H5, device calls, group intercom, WeChat | Bidirectional | A-law / 8 kHz | 160 bytes |
-
-Project `main/media/media_tuning.h` defines video targets; actual throughput comes from hardware logs:
-
-| Feature | Device uplink | Device downlink | Capture and presentation |
-| --- | --- | --- | --- |
-| H5 live view | H.264 1280×960, 20 fps, target 3 Mbit/s | A-law talkback audio (stream 14) | Full 1280×960 capture; H5 rotates clockwise 270° as reported |
-| Device calls | MJPEG 640×480, 8 fps, JPEG quality 75, 4 Mbit/s send budget | MJPEG with P4 hardware JPEG decoding | Full 1280×960 capture scaled by half to UYVY; 640×480 canvas uses `contain`, default local 0° |
-| WeChat VoIP | H.264 Annex-B 320×240, 15 fps, target 200 kbit/s, GOP30 | MJPEG with P4 hardware JPEG decoding | Full 1280×960 capture scaled proportionally; local downlink clockwise 90°, `cover` |
-
-For device calls and WeChat, high/low congestion tiers retain the same encoding parameters within each feature. Sustained congestion may pause local video uplink while audio and downlink continue. The 4 Mbit/s value is a device-call JPEG payload send budget, not a fixed-quality JPEG encoder bitrate target.
-
-See the [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md#视频上行参数) for tier and pause conditions. Build.102/103 H.264 QVGA device-call downlink was historical experimentation, not the current MJPEG path.
-
-Audio first runs AEC at 16 kHz PCM. AI uplink then applies aggressive noise suppression (NS) and digital automatic gain control (AGC) targeting -3 dBFS before 16 kHz A-law encoding. Other 8 kHz call paths downsample, apply limited AGC with maximum 30 dB gain and target -1 dBFS, then encode A-law.
-
-Periodic logs report pre/post-AGC average amplitude, peaks, and failures; failed frames fall back to original PCM rather than undefined data. Settings provide matching minus/plus controls for volume and microphone sensitivity levels 1–5, default 4.
-
-Opus encoder and decoder workers each use a 40 KiB PSRAM stack and periodically report minimum remaining stack. This covers deep SILK/CELT calls and must not revert to the generic 6 KiB audio-task stack. See the [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md) for stream IDs.
-
-When a six-digit binding code appears, open `https://xiaotai.chat` in a browser, enter device binding, and submit the code.
-
-WeChat audio send/receive uses protocol stream 0; host tests check these constants.
-
-TODO: capture fresh outgoing/incoming call, first-uplink-packet, and bidirectional-call evidence in the next hardware regression. Release validation must tie results to the exact firmware hash.
+The ES7210 captures audio, the ES8311 handles playback and the OV5647 captures video.
+800×480 is the display resolution, not the uplink resolution. See the [media contract](../../product/MEDIA_CONTRACT.md)
+for sample rates, codecs and video settings. Measure actual frame rates and bit rates at both ends.
 
 ## Firmware configuration and layout
 
 For 3.0, see [Build and flash from source](#build-and-flash-from-source). The [application validation package (Chinese)](../../../firmware/esp-idf/common/chips/README.md#单板构建与验证包) does not contain the factory updater.
 
-### 2.x releases
-
-Flash the compact Waveshare P4 factory image at `0x0`. On first boot the dedicated factory updater verifies the on-board C6 and starts XiaoTai from `ota_0`.
-
-For online updates, distribute only `xiaotai_esp32p4.bin`. Devices of the same model with the earlier layout retain their partition table. Both layouts alternate between two 0x730000-byte application slots.
-
-Serial `ep-show` displays discovery overrides. `ep-set http://ep-open.tangeopen.com/pre` saves, reboots, and requests `/pre/services`; `ep-reset` clears the override. TiRTC uses the discovery response's `tirtc-srv`. Factory reset also clears the override. Save/clear failures must not report success.
-
 ## Display layout and font constraints
 
-The 3.0 [companion product](../../../products/companion/product.json) defaults to the LVGL companion UI. The runtime matches a theme to the display rather than selecting a layout by board variant.
-
-The 2.x firmware uses **800×480 landscape**, **`large`** layout, and a **24-pixel** font for body text, buttons, settings, contacts, and dynamic captions. Each firmware links only its selected size, with no different-size fallback for missing glyphs.
-
-`font_size_px` in `product/interaction/profiles.json` defines size, not the chip.
-
-Screen changes require registered resolution, orientation, and layout plus font, wrapping, and touch checks. Hardware IR/probes remain the evidence for display hardware; layout configuration is not hardware proof. See [Interaction profiles §1.3 (Chinese)](../../product/PRODUCT_INTERACTION_PROFILES.md#13-屏幕布局与字库约束).
+The 3.0 [companion product](../../../products/companion/product.json) selects **`lcd480` for this 800×480 landscape screen**. The theme name is not the screen width. Recheck fonts, wrapping and touch targets after changing displays.
 
 ## Environment and dependencies
 
@@ -155,15 +111,10 @@ Screen changes require registered resolution, orientation, and layout plus font,
 | TiRTC (3.0) | 2.6.3, `lib/libTiRTC.a` | `esp32p4-idf6.1` in the [official source manifest](../../../net/rtc/sources.json) | `b2340c660f902667acebda28b0f9216f7ae4482ca7f1d8019b14e8b6bbd2fff5` |
 | ESP-IDF components (3.0) | `esp_wifi_remote` 1.6.5, `esp_hosted` 3.0.7 | [P4 dependencies](../../../firmware/esp-idf/common/chips/esp32p4/main/idf_component.yml) | [Lockfile](../../../firmware/esp-idf/common/chips/esp32p4/dependencies.lock) |
 
-The 3.0 [board manifest](../../../boards/waveshare/esp32p4-touch-lcd-43c/board.json) specifies C6 protocol 3.0.7 (`eh_cp_wifi_sta`). The shared project uses the official TiRTC component above with `sdkconfig.tirtc` (newlib, 1000 Hz), not the legacy silicon-specific SDK directories.
+The [manifest](../../../boards/waveshare/esp32p4-touch-lcd-43c/board.json) specifies ESP-Hosted protocol 3.0.7. The C6 runs `xiaotai_c6_cp`, a separate project from the P4 factory updater.
 
-Legacy 2.x libraries and C6 firmware:
-
-| Dependency | Pinned version or file | Source | SHA-256 |
-| --- | --- | --- | --- |
-| TiRTC | 2.6.3, `lib/libTiRTC.a` | [rev < 3 SDK notes](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-lt3-idf6.1.1/README.md) | `6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d` |
-| TiRTC | 2.6.3, `lib/libTiRTC.a` | [rev ≥ 3.1 SDK notes](../../../platforms/esp-idf/third_party/tirtc/esp32p4/rev-ge3-idf6.1.1/README.md) | `a69998af384df2a8037c5b01ab46639ab47def42ca737007444bcfb393cbe68a` |
-| C6 slave firmware | 2.13.1, SDIO streaming, 4 MB. Rev v1.3 verified legacy C6 upgrade, version readback, provisioning and binding. Build.73 halts on an illegal instruction in TiRTC after binding | [Upstream firmware](https://github.com/espressif/esp-hosted-mcu/tree/v2.13.1/slave) | Application BIN: `37646ad5cd708ff207afc9012de964bfffce1cffc68c5e68dae3e89c70410c8b` |
+If the SHA-256 of `libTiRTC.a` is `6e3f319e83681be976d3bbb626f3a394878b6161af3a99be8a54f2011059523d`,
+it is the legacy rev < 3 library, not the 3.0 dependency above. Fetch the library again as described in the source build steps.
 
 ## Schematics and hardware sources
 
@@ -235,100 +186,12 @@ On hardware, cover display/touch orientation, C6 networking, camera keyframes, H
 
 ## Troubleshooting
 
-- Network failure: check C6 slave version, SDIO initialization, and ESP-Hosted status first.
-- Wrong video orientation/aspect ratio: check H5 H.264 1280×960, device MJPEG 640×480, and WeChat uplink H.264 320×240 separately. Device-call downlink starts at local 0°; WeChat uses `down_video_rotation=0` and local P4 `cw90`. Do not mix uplink/downlink rotation.
+- Offline: check `AT+NET`, then query the C6 with `AT+COMPANION LIVE`. If the query fails, inspect SDIO and ESP-Hosted startup logs. If `xiaotai_c6_cp` responds but the link drops, check connection attempts, address acquisition and losses with `AT+NET DIAG`.
+- Reboots after OTA: only pending images schedule `ota_confirm`. Look for `confirmed valid` under `xiaotai_app`. For `confirm failed`, `ota confirm task create failed` or `requesting rollback`, retain the partition, error code and preceding startup logs. A normal boot need not log confirmation.
+- Incorrect video orientation or aspect ratio: record the service, stream direction, capture orientation and displayed orientation separately.
 - One-way silence: check feature type, audio stream ID, subscriptions, and first-packet statistics. WeChat audio uses stream 0.
 - Problems after session exit: check rejection of old-generation callbacks and camera/audio resource release.
 
 ## Validation status and limitations
 
-Current source supports AI audio recognition: while idle, raw MIC2 16 kHz PCM detects sound, retains up to 5 seconds of pre-recording, and records 10 more seconds for upload. Cooldown is at least 60 seconds. Recognition pauses during calls, live view, AI conversation, and room activity.
-
-The home AI icon toggles it; background shows cooldown and text shows stage. Results scroll twice and are spoken. Release-specific hardware scope is in notes linked from [Downloads](../../downloads.en.md#waveshare-esp32p4-touch-lcd-43c-v10); source parameters alone are not validation.
-
-The validated `1.0.1+build.20` complete BIN SHA-256 is `f451b706940a551c1ddd4d7f5d164618e514f45495e7e95a14002d67e22dc4d1`. The user confirmed that build worked on P4, without itemized logs. Older performance data below therefore cannot establish build.20 frame rate, audio quality, or long-term stability.
-
-The project owner confirms PCB V1.0 has run on hardware. Validation applies only to recorded firmware and test scope, not builds from arbitrary commits.
-
-Two-device call logs for build.112 (ELF SHA-256 prefix `a14250e62`) show uplink about 6.3–6.6 fps and 2.67–3.30 Mbit/s; downlink about 8 fps received, 7.2 fps decoded, and 4.8 fps submitted for display, with zero decode failures and audio receive-buffer overflow.
-
-`presented` counts display-queue submissions, not actual LCD refresh or end-to-end latency.
-
-About 15 minutes of same-build logs show local video uplink paused under sustained congestion at about 75 KiB backlog, while audio/downlink continued. Manually reopening the camera restored uplink.
-
-Four-direction geometry logs were normal, but 90°/270° used center cropping under `cover`; build.14 changed this to `contain`.
-
-The historical first v1.0.0 firmware was build.113, application BIN SHA-256 `b46088f12733d76b202e01958392c0989448169b948a896b363a24a85008cd94`.
-
-User call logs show a 10-second uplink window at 7.9 fps with 80 frames sent and none dropped, zero audio receive overflow, and cumulative downlink counts of 776 received, 689 decoded, and 442 submitted for display. This is hardware execution evidence, not proof of LCD refresh rate or acceptance across all scenarios.
-
-Older build.87 and build.101/103 H.264 experiments are historical comparisons only. See [Call diagnostics (Chinese)](../../development/MEDIA_PIPELINE_DIAGNOSTICS.md) and [Video performance records (Chinese)](../../product/P4_VIDEO_PERFORMANCE.md) for paired logs, conditions, and limits.
-
-Board configuration is in `boards/waveshare/esp32p4-touch-lcd-43c/board.json`; [`hardware-ir.json`](hardware-ir.json) contains hardware facts and evidence grades.
-
-## Serial time-server configuration
-
-`ntp-show` displays the saved primary NTP override (`default` means no override).
-Use `ntp-set time.example.com` or `ntp-set 192.168.1.10` to save it;
-`ntp-reset` restores the default.
-
-Successful set/reset restarts the device
-and interrupts active calls. A save failure does not restart it.
-
-Accepts a DNS hostname or IPv4 address, up to 253 characters; no URL, port, path,
-spaces or IPv6. NTP uses UDP/123. Existing backup servers remain available, so
-this is a primary-server preference, not an exclusive time source.
-
-Factory reset
-clears the override. Confirm synchronization after reboot before testing calls.
-
-## Serial recovery during startup failures
-
-Recovery configuration commands open before media, UI, and networking initialization. They do not depend on
-Wi-Fi connectivity, binding, time synchronization, authentication, or platform availability.
-
-Use `wifi-set`, `wifi-clear`, `tirtc-clear`, `ntp-show/set/reset`, `ep-show/set/reset`, and `restart`
-with the arguments documented for your board. Prefix BK commands with `ap_cmd`; enter ESP32 commands directly.
-
-Until the local runtime is ready, `status` reports recovery mode; calls, media, and voice diagnostics return
-`Local runtime not ready`. Follow the command's restart message after a successful configuration change.
-
-A failed write must not report success or reboot the device.
-
-This entry cannot repair an unavailable serial driver, a system hang, or damaged Flash. If storage initialization
-fails, diagnostics and restart remain available, but saving configuration may fail.
-
-Validate unconfigured Wi-Fi, an unbound device, unreachable NTP, authentication failure, media initialization failure,
-and network reconnection.
-
-In each case query, change, reboot, and verify persistence. Host fault injection does not
-replace serial validation on hardware running the exact image.
-
-Use decimal NTP IPv4 addresses without leading zeroes, such as `10.0.0.1`; `010.0.0.1` is rejected.
-
-Successful `tirtc-set` / `tirtc-clear` blocks background binding writes until reboot; retry if storage is busy.
-Credentials use a versioned record, with legacy reads supported. Old keys are retired before publishing a new identity.
-Upgrading does not require rebinding.
-
-After changing credentials, clear binding in the current firmware before downgrading to firmware without the new record format.
-Rebind after downgrading to avoid loading stale legacy credentials.
-
-Wi-Fi SSID and password are saved as one record, with legacy reads supported.
-A failed save cannot combine a new SSID with an old password. A save attempt may migrate the format even if the final update fails;
-downgrading to firmware without this format requires Wi-Fi setup again.
-
-Volume, speaker/microphone mute, and other preferences also use one record with legacy reads supported.
-After migration, older firmware uses its defaults; check sound and mute settings again.
-
-After `wifi-set` / `wifi-clear` succeeds, background provisioning cannot overwrite that recovery before restart.
-If the portal saves configuration but cannot schedule a restart, it asks for a manual restart.
-Run `restart` or power-cycle the device.
-
-Factory reset blocks background configuration writes. Retry later if storage is busy or clearing fails.
-
-If asynchronous TiRTC startup exceeds 30 seconds, recovery commands remain available while business commands are disabled.
-Inspect or update configuration, then run `restart`. The firmware does not repeatedly initialize an SDK whose lifecycle state is unknown.
-
-## Updating to 2.0.0
-
-Install the full 2.0.0 package over USB once. Subsequent online updates use the application BIN. The initial layout is factory 0x10000, ota_0 0x200000, ota_1 0x930000 (0x730000 each). A new OTA image is confirmed after the platform accepts the device profile. Hardware rollback testing is pending.
+Button mapping awaits verification across PCB batches. Check the actual board. Hardware results apply only to the image and scope in the corresponding release notes. Host tests and manifests do not establish hardware acceptance.
