@@ -6,7 +6,9 @@ board project's asset directory.
 
 - `icons`: shared small/big alpha4 button artwork and SDK-neutral style definitions.
   Simple shapes and text remain drawn; PNG files are previews, not firmware inputs.
-- `audio/prompts`: 8 kHz, mono, signed 16-bit PCM acknowledgement prompts.
+- `audio/prompts`: 8 kHz, mono, signed 16-bit PCM acknowledgements and guidance.
+  `wechat_auth_guide_8k.wav` says “请先在小程序授权微信通话” for WeChat
+  call authorization. See the [synthesis record](../../THIRD_PARTY.en.md#wechat-call-authorization-prompt).
 - `audio/rings`: 8 kHz, mono, signed 16-bit PCM call tones.
 - `qr/wx_xiaotai.png`: audited source image for the XiaoTai WeChat QR code.
 - `models/nihaoxiaotai`: canonical user-provided wake-word model bundles.
