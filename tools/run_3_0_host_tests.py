@@ -37,7 +37,7 @@ def wsl_path(path: Path) -> str:
 
 
 def has_lvgl9() -> bool:
-    root = os.environ.get("XIAOTAI_HOST_LVGL9", "").strip()
+    root = os.environ.get("XIAOTAI_HOST_LVGL9", "")
     return bool(root) and (Path(root) / "lvgl.h").is_file()
 
 
@@ -50,11 +50,11 @@ def rerun_in_wsl(argv: list[str]) -> int:
     argv = [wsl_path(Path(value)) if DRIVE_PATH.match(value) else value for value in argv]
     command = [wsl, "-e", "python3", wsl_path(Path(__file__).resolve()), *argv]
     env = {**os.environ, "MSYS_NO_PATHCONV": "1"}
-    lvgl9 = env.get("XIAOTAI_HOST_LVGL9", "").strip()
+    lvgl9 = env.get("XIAOTAI_HOST_LVGL9", "")
     if lvgl9:
         suffix = "/p" if DRIVE_PATH.match(lvgl9) else ""
         wslenv = [part for part in env.get("WSLENV", "").split(":") if part]
-        if not any(part.split("/")[0] == "XIAOTAI_HOST_LVGL9" for part in wslenv):
+        if not any(part.split("/")[0].upper() == "XIAOTAI_HOST_LVGL9" for part in wslenv):
             wslenv.append(f"XIAOTAI_HOST_LVGL9{suffix}")
             env["WSLENV"] = ":".join(wslenv)
     return subprocess.run(command, env=env).returncode
@@ -69,10 +69,10 @@ def step(title: str, command: list[str], cwd: Path | None = None, verbose: bool 
 
 
 def run_pass(name: str, build: Path, sanitize: bool, args) -> tuple[set[str], int, str | None]:
+    lua_ui = sanitize and has_lvgl9()
     configure = ["cmake", "-S", str(SOURCE), "-B", str(build), "-G", args.generator,
-                 f"-DXIAOTAI_HOST_SANITIZE={'ON' if sanitize else 'OFF'}"]
-    if sanitize and has_lvgl9():
-        configure.append("-DXIAOTAI_HOST_LUA_UI=ON")
+                 f"-DXIAOTAI_HOST_SANITIZE={'ON' if sanitize else 'OFF'}",
+                 f"-DXIAOTAI_HOST_LUA_UI={'ON' if lua_ui else 'OFF'}"]
     if step(f"{name}: configure", configure, verbose=args.verbose).returncode != 0:
         return set(), 0, f"{name}: configure failed"
     if step(f"{name}: build", ["cmake", "--build", str(build), "--parallel", str(args.jobs)],
