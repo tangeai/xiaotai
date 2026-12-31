@@ -131,15 +131,20 @@ static xiaotai_err_t read_idle_pointer(void *ctx, xiaotai_ui_pointer_sample_t *o
 typedef struct {
     atomic_bool stop;
     atomic_uint injected;
+    xiaotai_signal_t ready;
     xiaotai_signal_t done;
 } swipe_injector_t;
 
 static void swipe_injector_task(void *arg)
 {
     swipe_injector_t *inj = arg;
+    xiaotai_signal_give(&inj->ready);
     while (!atomic_load_explicit(&inj->stop, memory_order_acquire)) {
         if (xiaotai_ui_swipe(0, 60, 40, 0, 0, 100) == XIAOTAI_OK) {
-            atomic_fetch_add_explicit(&inj->injected, 1U, memory_order_relaxed);
+            const unsigned n = atomic_fetch_add_explicit(&inj->injected, 1U, memory_order_relaxed) + 1U;
+            /* Yield after successful injections so foreground swipes also win
+             * scheduling windows on idle multi-core hosts. */
+            xiaotai_delay_ms((n & 255U) == 0U ? 1U : 0U);
         }
     }
     xiaotai_signal_give(&inj->done);
@@ -179,6 +184,7 @@ static void test_pointer_step_velocity_and_race(void)
     swipe_injector_t inj = {0};
     atomic_init(&inj.stop, false);
     atomic_init(&inj.injected, 0U);
+    assert(xiaotai_signal_init(&inj.ready) == XIAOTAI_OK);
     assert(xiaotai_signal_init(&inj.done) == XIAOTAI_OK);
     xiaotai_task_t handle;
     const xiaotai_task_config_t cfg = {
@@ -186,11 +192,22 @@ static void test_pointer_step_velocity_and_race(void)
         .stack_bytes = 8192U, .stack = XIAOTAI_MEM_INTERNAL, .priority = 2U, .core = XIAOTAI_CORE_ANY,
     };
     assert(xiaotai_task_create(&cfg, &handle) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&inj.ready, 5000U));
 
+    enum { MIN_ROUNDS = 6000U, MAX_ROUNDS = 60000U };
     uint32_t tick = 2000U;
     unsigned forward_done = 0, reverse_done = 0;
-    for (unsigned round = 0; round < 6000U; ++round) {
-        (void)xiaotai_ui_swipe(0, 0, 0, 60, 40, 200);
+    for (unsigned round = 0; round < MAX_ROUNDS; ++round) {
+        if (round >= MIN_ROUNDS && forward_done > 0U && reverse_done > 0U) break;
+        const bool yield_for_reverse = reverse_done == 0U &&
+            ((round >= MIN_ROUNDS && (round & 15U) == 15U) || (round & 255U) == 255U);
+        if (yield_for_reverse) {
+            /* Under heavy load the background injector can be starved; leave the
+             * slot idle briefly so it can race a reverse swipe in. */
+            xiaotai_delay_ms(1U);
+        } else {
+            (void)xiaotai_ui_swipe(0, 0, 0, 60, 40, 200);
+        }
         ui_pointer_step(&display, tick, false);
         tick += 250U;
         ui_pointer_step(&display, tick, false);
@@ -211,7 +228,9 @@ static void test_pointer_step_velocity_and_race(void)
     atomic_store_explicit(&inj.stop, true, memory_order_release);
     assert(xiaotai_signal_take(&inj.done, 5000U));
     xiaotai_signal_deinit(&inj.done);
+    xiaotai_signal_deinit(&inj.ready);
     assert(forward_done > 0U && reverse_done > 0U);
+    assert(atomic_load_explicit(&inj.injected, memory_order_acquire) >= reverse_done);
     ui_pointer_close(&display);
 }
 

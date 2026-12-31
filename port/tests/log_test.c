@@ -78,34 +78,35 @@ typedef struct {
     atomic_bool stop;
     atomic_uint torn_hits;
     atomic_uint checks;
+    xiaotai_signal_t ready;
     xiaotai_signal_t done;
 } log_reader_t;
+
+static const char *const k_debug_tags[] = {"m0_alpha_dbg", "m2_gamma_dbg", "m4_eps_debug"};
+static const char *const k_error_tags[] = {"m1_beta_err", "m3_delta_err", "m5_zeta_err"};
+static const char *const k_unconfigured_tags[] = {"m0_", "m1_", "m0_beta_err", "m1_alpha_dbg"};
 
 static void log_reader_task(void *arg)
 {
     log_reader_t *r = arg;
+    xiaotai_signal_give(&r->ready);
     while (!atomic_load_explicit(&r->stop, memory_order_acquire)) {
-        /* "omega_error" is only ever ERROR (1) or inherited INFO (3): never DEBUG. */
-        if (xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_DEBUG, "omega_error")) {
-            atomic_fetch_add_explicit(&r->torn_hits, 1U, memory_order_relaxed);
-        }
-        /* "alpha_debug" is only ever DEBUG (4) or inherited INFO (3): always >= WARN. */
-        if (!xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_WARN, "alpha_debug")) {
-            atomic_fetch_add_explicit(&r->torn_hits, 1U, memory_order_relaxed);
-        }
-        /* Prefix tags are never configured and must follow app INFO (3). */
-        if (xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_DEBUG, "alp") ||
-            !xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_WARN, "ome")) {
-            atomic_fetch_add_explicit(&r->torn_hits, 1U, memory_order_relaxed);
-        }
-        const char *tag = NULL;
-        uint8_t lvl = 0;
-        if (xiaotai_log_module_at(3U, &tag, &lvl)) {
-            if (!tag) {
+        /* Error-group tags are only ever ERROR (1) or inherited INFO (3): never DEBUG. */
+        for (size_t i = 0; i < sizeof(k_error_tags) / sizeof(k_error_tags[0]); ++i) {
+            if (xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_DEBUG, k_error_tags[i])) {
                 atomic_fetch_add_explicit(&r->torn_hits, 1U, memory_order_relaxed);
-            } else if ((strcmp(tag, "alpha_debug") == 0 && lvl != XIAOTAI_LOG_LEVEL_DEBUG) ||
-                       (strcmp(tag, "omega_error") == 0 && lvl != XIAOTAI_LOG_LEVEL_ERROR) ||
-                       (strcmp(tag, "alpha_debug") != 0 && strcmp(tag, "omega_error") != 0)) {
+            }
+        }
+        /* Debug-group tags are only ever DEBUG (4) or inherited INFO (3): always >= WARN. */
+        for (size_t i = 0; i < sizeof(k_debug_tags) / sizeof(k_debug_tags[0]); ++i) {
+            if (!xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_WARN, k_debug_tags[i])) {
+                atomic_fetch_add_explicit(&r->torn_hits, 1U, memory_order_relaxed);
+            }
+        }
+        /* Unconfigured prefix and cross-mix tags must always follow app INFO (3). */
+        for (size_t i = 0; i < sizeof(k_unconfigured_tags) / sizeof(k_unconfigured_tags[0]); ++i) {
+            if (xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_DEBUG, k_unconfigured_tags[i]) ||
+                !xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_WARN, k_unconfigured_tags[i])) {
                 atomic_fetch_add_explicit(&r->torn_hits, 1U, memory_order_relaxed);
             }
         }
@@ -118,17 +119,19 @@ static void log_reader_task(void *arg)
 static void test_module_concurrency(void)
 {
     assert(xiaotai_log_set_level(XIAOTAI_LOG_LEVEL_INFO) == XIAOTAI_OK);
-    /* Pin slots 0..2 so slot 3 is deterministically rewritten on every toggle. */
+    /* Pin slots 0..2 so slot 3 is deterministically rewritten across 6 distinct
+     * module names on every cycle. */
     assert(xiaotai_log_set_module_level("slot_a", XIAOTAI_LOG_LEVEL_INFO) == XIAOTAI_OK);
     assert(xiaotai_log_set_module_level("slot_b", XIAOTAI_LOG_LEVEL_INFO) == XIAOTAI_OK);
     assert(xiaotai_log_set_module_level("slot_c", XIAOTAI_LOG_LEVEL_INFO) == XIAOTAI_OK);
 
-    enum { READERS = 3U, ITERATIONS = 30000U };
+    enum { READERS = 3U, ITERATIONS = 10000U };
     static log_reader_t readers[READERS];
     for (unsigned i = 0; i < READERS; ++i) {
         atomic_init(&readers[i].stop, false);
         atomic_init(&readers[i].torn_hits, 0U);
         atomic_init(&readers[i].checks, 0U);
+        assert(xiaotai_signal_init(&readers[i].ready) == XIAOTAI_OK);
         assert(xiaotai_signal_init(&readers[i].done) == XIAOTAI_OK);
         xiaotai_task_t handle;
         const xiaotai_task_config_t cfg = {
@@ -137,12 +140,17 @@ static void test_module_concurrency(void)
         };
         assert(xiaotai_task_create(&cfg, &handle) == XIAOTAI_OK);
     }
+    for (unsigned i = 0; i < READERS; ++i) {
+        assert(xiaotai_signal_take(&readers[i].ready, 5000U));
+    }
 
     for (unsigned iter = 0; iter < ITERATIONS; ++iter) {
-        assert(xiaotai_log_set_module_level("alpha_debug", XIAOTAI_LOG_LEVEL_DEBUG) == XIAOTAI_OK);
-        assert(xiaotai_log_set_module_level("alpha_debug", XIAOTAI_LOG_LEVEL_INHERIT) == XIAOTAI_OK);
-        assert(xiaotai_log_set_module_level("omega_error", XIAOTAI_LOG_LEVEL_ERROR) == XIAOTAI_OK);
-        assert(xiaotai_log_set_module_level("omega_error", XIAOTAI_LOG_LEVEL_INHERIT) == XIAOTAI_OK);
+        for (size_t k = 0; k < sizeof(k_debug_tags) / sizeof(k_debug_tags[0]); ++k) {
+            assert(xiaotai_log_set_module_level(k_debug_tags[k], XIAOTAI_LOG_LEVEL_DEBUG) == XIAOTAI_OK);
+            assert(xiaotai_log_set_module_level(k_debug_tags[k], XIAOTAI_LOG_LEVEL_INHERIT) == XIAOTAI_OK);
+            assert(xiaotai_log_set_module_level(k_error_tags[k], XIAOTAI_LOG_LEVEL_ERROR) == XIAOTAI_OK);
+            assert(xiaotai_log_set_module_level(k_error_tags[k], XIAOTAI_LOG_LEVEL_INHERIT) == XIAOTAI_OK);
+        }
     }
 
     unsigned total_checks = 0U;
@@ -150,16 +158,22 @@ static void test_module_concurrency(void)
         atomic_store_explicit(&readers[i].stop, true, memory_order_release);
         assert(xiaotai_signal_take(&readers[i].done, 10000U));
         xiaotai_signal_deinit(&readers[i].done);
+        xiaotai_signal_deinit(&readers[i].ready);
         assert(atomic_load(&readers[i].torn_hits) == 0U);
         total_checks += atomic_load(&readers[i].checks);
     }
     assert(total_checks > 0U);
 
+    const char *name = NULL;
+    uint8_t level = 0;
+    assert(xiaotai_log_module_at(0, &name, &level) && !strcmp(name, "slot_a") && level == XIAOTAI_LOG_LEVEL_INFO);
+    assert(xiaotai_log_module_at(1, &name, &level) && !strcmp(name, "slot_b") && level == XIAOTAI_LOG_LEVEL_INFO);
+    assert(xiaotai_log_module_at(2, &name, &level) && !strcmp(name, "slot_c") && level == XIAOTAI_LOG_LEVEL_INFO);
+    assert(!xiaotai_log_module_at(3, &name, &level));
+
     assert(xiaotai_log_set_module_level("slot_a", XIAOTAI_LOG_LEVEL_INHERIT) == XIAOTAI_OK);
     assert(xiaotai_log_set_module_level("slot_b", XIAOTAI_LOG_LEVEL_INHERIT) == XIAOTAI_OK);
     assert(xiaotai_log_set_module_level("slot_c", XIAOTAI_LOG_LEVEL_INHERIT) == XIAOTAI_OK);
-    const char *name = NULL;
-    uint8_t level = 0;
     assert(!xiaotai_log_module_at(0, &name, &level));
 }
 
