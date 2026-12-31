@@ -105,8 +105,8 @@ static xiaotai_err_t write_dcs(jd9165_tx_t t, uint8_t cmd, const uint8_t *params
 static uint8_t build_madctl(bool bgr, bool mirror_x, bool mirror_y)
 {
     return (uint8_t)((bgr ? JD9165_MADCTL_BGR : 0U) |
-                     (mirror_x ? JD9165_MADCTL_GS : 0U) |
-                     (mirror_y ? JD9165_MADCTL_SS : 0U));
+                     (mirror_x ? JD9165_MADCTL_SS : 0U) |
+                     (mirror_y ? JD9165_MADCTL_GS : 0U));
 }
 
 static uint8_t lane_reg_value(uint8_t lanes)
@@ -146,9 +146,11 @@ static xiaotai_err_t leave(jd9165_t *d, jd9165_state_t next, xiaotai_err_t err)
     return err;
 }
 
-/* Switch an active-low backlight from GPIO-HIGH (idle OFF) into PWM mode only
- * once brightness > 0% is requested after frame_ready, so port PWM open()
- * (initial LOW) never flashes an active-low backlight during bring-up. */
+/* PWM 1.0 fallback only (when L7 lacks XIAOTAI_PWM_CONFIG): switch an
+ * active-low backlight from GPIO-HIGH (idle OFF) into PWM mode only once
+ * brightness > 0% is requested after frame_ready, so v1.0 pwm_ops->open()
+ * (initial LOW) never flashes an active-low backlight during bring-up. Note
+ * that v1.0 ports park pins physically LOW on pwm_ops->close(). */
 static xiaotai_err_t ensure_pwm_mode(jd9165_tx_t t)
 {
     jd9165_t *d = t.d;
@@ -160,7 +162,9 @@ static xiaotai_err_t ensure_pwm_mode(jd9165_tx_t t)
         d->bl_gpio = NULL;
     }
     xiaotai_err_t err = d->pwm_ops->open((uint32_t)c->backlight_pin, &d->bl_pwm);
-    if (err != XIAOTAI_OK && c->backlight_active_low && d->gpio_ops != NULL) {
+    if (err == XIAOTAI_OK) {
+        d->bl_pwm_closing = false;
+    } else if (c->backlight_active_low && d->gpio_ops != NULL) {
         (void)d->gpio_ops->open((uint32_t)c->backlight_pin, XIAOTAI_GPIO_OUTPUT, 1U,
                                 left_ms(t), &d->bl_gpio);
     }
@@ -175,6 +179,10 @@ static xiaotai_err_t apply_backlight(jd9165_tx_t t, uint8_t percent)
     if (c->backlight_pin < 0) return XIAOTAI_OK;
 
     if (c->backlight_hz > 0U) {
+        /* Per pwm.h, once close/close_at fails, only retry close/close_at; never call set(). */
+        if (d->bl_pwm != NULL && d->bl_pwm_closing) {
+            return XIAOTAI_OK;
+        }
         if (percent == 0U && d->bl_pwm == NULL && d->bl_gpio != NULL) {
             uint32_t ms = left_ms(t);
             if (t.ms != 0U && ms == 0U) return XIAOTAI_ERR_TIMEOUT;
@@ -186,17 +194,16 @@ static xiaotai_err_t apply_backlight(jd9165_tx_t t, uint8_t percent)
         }
         if (d->bl_pwm != NULL) {
             uint32_t on_ppm = (uint32_t)percent * 10000U;
-            uint32_t duty = c->backlight_active_low ? (PWM_FULL_PPM - on_ppm) : on_ppm;
+            /* PWM 1.1 handles active_low polarity natively (set takes logical active duty);
+             * PWM 1.0 fallback is always active-high so active-low duty is inverted here. */
+            uint32_t duty = (d->pwm_cfg_ops != NULL || !c->backlight_active_low)
+                                ? on_ppm
+                                : (PWM_FULL_PPM - on_ppm);
             uint32_t ahz = 0U, appm = 0U;
             xiaotai_err_t err = d->pwm_ops->set(d->bl_pwm, c->backlight_hz, duty, &ahz, &appm);
             if (err != XIAOTAI_OK) return err;
             if (ahz == 0U || appm > PWM_FULL_PPM || (percent == 0U && appm != duty)) {
                 return XIAOTAI_ERR_INVALID_RESPONSE;
-            }
-            if (percent == 0U && !c->backlight_active_low) {
-                err = d->pwm_ops->close(d->bl_pwm);
-                if (err != XIAOTAI_OK) return err;
-                d->bl_pwm = NULL;
             }
             return XIAOTAI_OK;
         }
@@ -310,35 +317,37 @@ static xiaotai_err_t release_handles(jd9165_t *d)
         else if (first == XIAOTAI_OK) first = e;
     }
     if (d->bl_pwm != NULL) {
-        if (d->cfg.backlight_hz > 0U) {
-            uint32_t off_duty = d->cfg.backlight_active_low ? PWM_FULL_PPM : 0U;
-            uint32_t ahz = 0U, appm = 0U;
-            xiaotai_err_t pe = d->pwm_ops->set(d->bl_pwm, d->cfg.backlight_hz, off_duty,
-                                               &ahz, &appm);
-            if (pe == XIAOTAI_OK && (ahz == 0U || appm != off_duty)) {
-                pe = XIAOTAI_ERR_INVALID_RESPONSE;
-            }
-            if (pe != XIAOTAI_OK && first == XIAOTAI_OK) first = pe;
+        d->bl_pwm_closing = true;
+        xiaotai_err_t e;
+        if (d->pwm_cfg_ops != NULL) {
+            e = d->pwm_cfg_ops->close_at(d->bl_pwm, d->cfg.backlight_active_low ? 1U : 0U);
+        } else {
+            e = d->pwm_ops->close(d->bl_pwm);
         }
-        xiaotai_err_t e = d->pwm_ops->close(d->bl_pwm);
-        if (e == XIAOTAI_OK) d->bl_pwm = NULL;
-        else if (first == XIAOTAI_OK) first = e;
+        if (e == XIAOTAI_OK) {
+            d->bl_pwm = NULL;
+            d->bl_pwm_closing = false;
+        } else if (first == XIAOTAI_OK) {
+            first = e;
+        }
     }
     if (d->bl_gpio != NULL) {
         xiaotai_err_t e = d->gpio_ops->close(d->bl_gpio);
         if (e == XIAOTAI_OK) d->bl_gpio = NULL;
         else if (first == XIAOTAI_OK) first = e;
     }
-    if (first == XIAOTAI_OK && !has_any_handle(d)) {
+    if (!has_any_handle(d)) {
         memset(&d->cfg, 0, sizeof(d->cfg));
         d->dsi_ops = NULL;
         d->gpio_ops = NULL;
         d->pwm_ops = NULL;
+        d->pwm_cfg_ops = NULL;
         d->madctl = 0U;
         d->brightness_percent = 0U;
         d->display_on = false;
         d->inverted = false;
         d->frame_ready = false;
+        d->bl_pwm_closing = false;
     }
     return first;
 }
@@ -385,25 +394,40 @@ static xiaotai_err_t jd9165_open(jd9165_t *d, xiaotai_chip_query_t query,
 
     const bool use_pwm = c->backlight_pin >= 0 && c->backlight_hz > 0U;
     const bool use_bl_gpio = c->backlight_pin >= 0 && c->backlight_hz == 0U;
-    const bool need_gpio = c->reset_pin >= 0 || use_bl_gpio || (use_pwm && c->backlight_active_low);
 
     const xiaotai_chip_cap_t *dsi_cap = query(XIAOTAI_CHIP_DSI);
-    const xiaotai_chip_cap_t *gpio_cap = need_gpio ? query(XIAOTAI_CHIP_GPIO) : NULL;
     const xiaotai_chip_cap_t *pwm_cap = use_pwm ? query(XIAOTAI_CHIP_PWM) : NULL;
 
     if (!valid_cap(dsi_cap, XIAOTAI_CHIP_DSI, sizeof(*d->dsi_ops), required_dsi_limit) ||
-        (need_gpio && !valid_cap(gpio_cap, XIAOTAI_CHIP_GPIO, sizeof(*d->gpio_ops), 0U)) ||
         (use_pwm && !valid_cap(pwm_cap, XIAOTAI_CHIP_PWM, sizeof(*d->pwm_ops), c->backlight_hz))) {
+        return leave(d, prev, XIAOTAI_ERR_NOT_SUPPORTED);
+    }
+
+    const xiaotai_pwm_ops_t *pwm_ops = pwm_cap ? (const xiaotai_pwm_ops_t *)pwm_cap->ops : NULL;
+    const xiaotai_pwm_config_ops_t *pwm_cfg_ops = NULL;
+    if (use_pwm && pwm_cap->minor >= 1U &&
+        (pwm_cap->features & XIAOTAI_PWM_CONFIG) != 0U &&
+        pwm_cap->ops_size >= sizeof(*pwm_cfg_ops)) {
+        const xiaotai_pwm_config_ops_t *cand = (const xiaotai_pwm_config_ops_t *)pwm_cap->ops;
+        if (cand->open_config != NULL && cand->close_at != NULL) {
+            pwm_cfg_ops = cand;
+        }
+    }
+
+    const bool need_gpio = c->reset_pin >= 0 || use_bl_gpio ||
+                           (use_pwm && c->backlight_active_low && pwm_cfg_ops == NULL);
+    const xiaotai_chip_cap_t *gpio_cap = need_gpio ? query(XIAOTAI_CHIP_GPIO) : NULL;
+    if (need_gpio && !valid_cap(gpio_cap, XIAOTAI_CHIP_GPIO, sizeof(*d->gpio_ops), 0U)) {
         return leave(d, prev, XIAOTAI_ERR_NOT_SUPPORTED);
     }
 
     const xiaotai_dsi_ops_t *dsi_ops = (const xiaotai_dsi_ops_t *)dsi_cap->ops;
     const xiaotai_gpio_ops_t *gpio_ops = gpio_cap ? (const xiaotai_gpio_ops_t *)gpio_cap->ops : NULL;
-    const xiaotai_pwm_ops_t *pwm_ops = pwm_cap ? (const xiaotai_pwm_ops_t *)pwm_cap->ops : NULL;
 
     if (dsi_ops->open == NULL || dsi_ops->write_dcs == NULL || dsi_ops->close == NULL ||
         (need_gpio && (gpio_ops->open == NULL || gpio_ops->write == NULL || gpio_ops->close == NULL)) ||
-        (use_pwm && (pwm_ops->open == NULL || pwm_ops->set == NULL || pwm_ops->close == NULL))) {
+        (use_pwm && (pwm_ops->set == NULL ||
+                     (pwm_cfg_ops == NULL && (pwm_ops->open == NULL || pwm_ops->close == NULL))))) {
         return leave(d, prev, XIAOTAI_ERR_NOT_SUPPORTED);
     }
 
@@ -416,32 +440,47 @@ static xiaotai_err_t jd9165_open(jd9165_t *d, xiaotai_chip_query_t query,
     d->dsi_ops = dsi_ops;
     d->gpio_ops = gpio_ops;
     d->pwm_ops = pwm_ops;
+    d->pwm_cfg_ops = pwm_cfg_ops;
     d->madctl = build_madctl(c->bgr, c->mirror_x, c->mirror_y);
     d->brightness_percent = 0U;
     d->display_on = false;
     d->inverted = c->invert;
     d->frame_ready = false;
+    d->bl_pwm_closing = false;
 
     jd9165_tx_t t = {d, timeout_ms, xiaotai_time_us()};
-    if (use_pwm && !c->backlight_active_low) {
-        err = pwm_ops->open((uint32_t)c->backlight_pin, &d->bl_pwm);
-        if (err == XIAOTAI_OK) err = apply_backlight(t, 0U);
-    } else if (c->backlight_pin >= 0) {
-        err = gpio_ops->open((uint32_t)c->backlight_pin, XIAOTAI_GPIO_OUTPUT,
-                             c->backlight_active_low ? 1U : 0U, left_ms(t), &d->bl_gpio);
+    if (expired(t)) err = XIAOTAI_ERR_TIMEOUT;
+    if (err == XIAOTAI_OK) {
+        if (use_pwm && pwm_cfg_ops != NULL) {
+            xiaotai_pwm_config_t pcfg;
+            memset(&pcfg, 0, sizeof(pcfg));
+            pcfg.active_low = c->backlight_active_low ? 1U : 0U;
+            err = pwm_cfg_ops->open_config((uint32_t)c->backlight_pin, &pcfg, &d->bl_pwm);
+        } else if (use_pwm && !c->backlight_active_low) {
+            err = pwm_ops->open((uint32_t)c->backlight_pin, &d->bl_pwm);
+            if (err == XIAOTAI_OK) err = apply_backlight(t, 0U);
+        } else if (c->backlight_pin >= 0) {
+            err = gpio_ops->open((uint32_t)c->backlight_pin, XIAOTAI_GPIO_OUTPUT,
+                                 c->backlight_active_low ? 1U : 0U, left_ms(t), &d->bl_gpio);
+        }
     }
+    if (err == XIAOTAI_OK && expired(t)) err = XIAOTAI_ERR_TIMEOUT;
     if (err == XIAOTAI_OK && c->reset_pin >= 0) {
         err = gpio_ops->open((uint32_t)c->reset_pin, XIAOTAI_GPIO_OUTPUT,
                              c->reset_active_high ? 0U : 1U, left_ms(t), &d->reset_gpio);
     }
+    if (err == XIAOTAI_OK && expired(t)) err = XIAOTAI_ERR_TIMEOUT;
     if (err == XIAOTAI_OK) err = dsi_ops->open(c->endpoint, &d->dsi);
+    if (err == XIAOTAI_OK && expired(t)) err = XIAOTAI_ERR_TIMEOUT;
     if (err == XIAOTAI_OK) err = reset_panel(t);
     if (err == XIAOTAI_OK) err = send_init_sequence(t, custom_cmds, custom_count);
     if (err == XIAOTAI_OK && expired(t)) err = XIAOTAI_ERR_TIMEOUT;
 
     if (err != XIAOTAI_OK) {
-        jd9165_tx_t off_tx = {d, 0U, xiaotai_time_us()};
-        (void)apply_backlight(off_tx, 0U);
+        if (d->pwm_cfg_ops == NULL) {
+            jd9165_tx_t off_tx = {d, 0U, xiaotai_time_us()};
+            (void)apply_backlight(off_tx, 0U);
+        }
         xiaotai_err_t rel = release_handles(d);
         return leave(d, (rel == XIAOTAI_OK && !has_any_handle(d)) ? JD9165_CLOSED : JD9165_FAULT,
                      err);
@@ -614,6 +653,6 @@ xiaotai_err_t jd9165_close(jd9165_t *d, uint32_t timeout_ms)
     }
 
     xiaotai_err_t rel_err = release_handles(d);
-    jd9165_state_t next = (rel_err == XIAOTAI_OK && !has_any_handle(d)) ? JD9165_CLOSED : JD9165_FAULT;
+    jd9165_state_t next = !has_any_handle(d) ? JD9165_CLOSED : JD9165_FAULT;
     return leave(d, next, rel_err != XIAOTAI_OK ? rel_err : shutdown_err);
 }

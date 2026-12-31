@@ -29,6 +29,12 @@ extern "C" {
  * - Anti-white-screen gate: open always leaves backlight OFF. Call
  *   jd9165_frame_ready after the first valid frame/clear is scanning out to
  *   enable backlight output without boot flash.
+ * - Backlight PWM: prefers PWM 1.1 (XIAOTAI_PWM_CONFIG) open_config/close_at
+ *   when advertised by L7 and holds the PWM handle across the full open..close
+ *   lifecycle for glitch-free active-high and active-low off parking. Falls
+ *   back to PWM 1.0 open/set/close otherwise; note that v1.0 ports park pins
+ *   physically LOW on pwm_ops->close, so active-low PWM backlights require a
+ *   PWM 1.1 port to stay OFF after jd9165_close.
  * - Timeout budget (timeout_ms) covers the full operation including hardware
  *   waits: 0 polls without blocking (any call requiring a wait returns
  *   XIAOTAI_ERR_TIMEOUT with zero delay), XIAOTAI_WAIT_FOREVER waits without
@@ -43,8 +49,8 @@ enum {
     JD9165_MAX_LANES = 4U,
     JD9165_MAX_BACKLIGHT_PERCENT = 100U,
     JD9165_PAGE_USER = 0x00U,        /* User / standard MIPI-DCS command page */
-    JD9165_MADCTL_GS = 0x01U,        /* Bit 0: Gate scan direction (mirror_x) */
-    JD9165_MADCTL_SS = 0x02U,        /* Bit 1: Source scan direction (mirror_y) */
+    JD9165_MADCTL_GS = 0x01U,        /* Bit 0: Gate scan direction (mirror_y) */
+    JD9165_MADCTL_SS = 0x02U,        /* Bit 1: Source scan direction (mirror_x) */
     JD9165_MADCTL_BGR = 0x08U,       /* Bit 3: BGR color filter order */
     JD9165_RESET_PRE_MS = 5U,        /* Inactive lead time before asserting HW reset */
     JD9165_RESET_HOLD_MS = 10U,      /* Minimum HW reset pulse width */
@@ -73,8 +79,8 @@ typedef struct {
     uint32_t backlight_hz;           /* 0 = GPIO on/off; > 0 = PWM frequency in Hz */
     bool backlight_active_low;       /* true = LOW turns backlight ON, HIGH turns it OFF */
     bool bgr;                        /* MADCTL.BGR: false = RGB, true = BGR */
-    bool mirror_x;                   /* MADCTL.GS (bit 0) initial horizontal mirror */
-    bool mirror_y;                   /* MADCTL.SS (bit 1) initial vertical mirror */
+    bool mirror_x;                   /* MADCTL.SS (bit 1) initial horizontal mirror */
+    bool mirror_y;                   /* MADCTL.GS (bit 0) initial vertical mirror */
     bool invert;                     /* Initial display inversion: INVON (0x21) vs INVOFF (0x20) */
     const jd9165_init_cmd_t *init_cmds; /* Optional custom vendor table, borrowed during open only */
     size_t init_cmds_count;          /* Entry count for init_cmds (must be 0 when init_cmds is NULL) */
@@ -100,6 +106,7 @@ typedef struct {
     const xiaotai_dsi_ops_t *dsi_ops;
     const xiaotai_gpio_ops_t *gpio_ops;
     const xiaotai_pwm_ops_t *pwm_ops;
+    const xiaotai_pwm_config_ops_t *pwm_cfg_ops;
     xiaotai_dsi_t *dsi;
     xiaotai_gpio_t *reset_gpio;
     xiaotai_gpio_t *bl_gpio;
@@ -109,6 +116,7 @@ typedef struct {
     bool display_on;
     bool inverted;
     bool frame_ready;
+    bool bl_pwm_closing;
 } jd9165_t;
 
 typedef struct {
@@ -138,7 +146,7 @@ xiaotai_err_t jd9165_set_backlight_percent(jd9165_t *dev, uint8_t percent, uint3
  * Idempotent when the display state already matches. */
 xiaotai_err_t jd9165_display(jd9165_t *dev, bool on, uint32_t timeout_ms);
 
-/* Updates MADCTL (0x36) horizontal/vertical mirror bits (GS/SS) while preserving BGR.
+/* Updates MADCTL (0x36) horizontal/vertical mirror bits (SS/GS) while preserving BGR.
  * Valid in ACTIVE state. */
 xiaotai_err_t jd9165_set_mirror(jd9165_t *dev, bool mirror_x, bool mirror_y, uint32_t timeout_ms);
 

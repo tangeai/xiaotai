@@ -69,17 +69,33 @@ static struct {
     bool hide_dsi;
     bool hide_gpio;
     bool hide_pwm;
+    bool pwm_v10_only;
+    bool pwm_no_feature;
+    bool pwm_short_ops;
     bool bad_dsi_cap_size;
     bool bad_dsi_major;
     bool bad_dsi_ops_size;
     bool null_dsi_write;
     bool null_gpio_write;
+    bool null_pwm_open;
     bool null_pwm_set;
+    bool null_pwm_close;
+    bool null_pwm_open_config;
+    bool null_pwm_close_at;
+    bool pwm_handle_active_low;
+    bool pwm_closing;
     xiaotai_err_t dsi_close_err;
     xiaotai_err_t pwm_set_err;
     xiaotai_err_t pwm_close_err;
     uint32_t pwm_corrupt_mode; /* 0=normal, 1=hz=0, 2=ppm>1e6, 3=ppm!=duty */
+    unsigned pwm_open_calls;
+    unsigned pwm_open_config_calls;
+    unsigned pwm_set_calls;
     unsigned pwm_close_calls;
+    unsigned pwm_close_at_calls;
+    uint32_t last_close_at_level;
+    unsigned advance_at_call;
+    int64_t advance_us;
 } m;
 
 int64_t xiaotai_time_us(void)
@@ -140,6 +156,9 @@ static xiaotai_err_t record(ev_kind_t kind, uint32_t a, uint32_t b, const uint8_
         assert_reentry_busy();
     }
     ++m.calls;
+    if (m.advance_at_call != 0U && m.calls == m.advance_at_call) {
+        s_now_us += m.advance_us;
+    }
     if (m.fail_at != 0U && m.calls == m.fail_at) {
         return m.fail_err != XIAOTAI_OK ? m.fail_err : XIAOTAI_FAIL;
     }
@@ -252,14 +271,38 @@ static xiaotai_err_t mock_gpio_close(xiaotai_gpio_t *pin)
 static xiaotai_err_t mock_pwm_open(uint32_t pin, xiaotai_pwm_t **out)
 {
     assert(pin == (uint32_t)PIN_BL);
+    ++m.pwm_open_calls;
     xiaotai_err_t e = record(EV_PWM_OPEN, pin, 0U, NULL, 0U);
     if (e != XIAOTAI_OK) {
         return e;
     }
     assert(m.pwm_live == 0 && m.bl_gpio_live == 0);
     ++m.pwm_live;
-    /* Port contract: pwm_open drives pin LOW initially before first set. */
+    m.pwm_handle_active_low = false;
+    m.pwm_closing = false;
+    /* Port contract (port/common/bus.c): pwm_open configures active_low=0 (LOW). */
     check_backlight_level(0);
+    *out = (xiaotai_pwm_t *)&s_pwm_tok;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t mock_pwm_open_config(uint32_t pin, const xiaotai_pwm_config_t *cfg,
+                                          xiaotai_pwm_t **out)
+{
+    assert(pin == (uint32_t)PIN_BL && cfg != NULL);
+    assert(cfg->active_low <= 1U && cfg->explicit_route == 0U &&
+           cfg->timer == 0U && cfg->channel == 0U && cfg->resolution_bits == 0U);
+    ++m.pwm_open_config_calls;
+    xiaotai_err_t e = record(EV_PWM_OPEN, pin, cfg->active_low, NULL, 0U);
+    if (e != XIAOTAI_OK) {
+        return e;
+    }
+    assert(m.pwm_live == 0 && m.bl_gpio_live == 0);
+    ++m.pwm_live;
+    m.pwm_handle_active_low = (cfg->active_low != 0U);
+    m.pwm_closing = false;
+    /* Port contract (pwm.h): open_config drives inactive before first set. */
+    check_backlight_level(m.pwm_handle_active_low ? 1 : 0);
     *out = (xiaotai_pwm_t *)&s_pwm_tok;
     return XIAOTAI_OK;
 }
@@ -269,18 +312,23 @@ static xiaotai_err_t mock_pwm_set(xiaotai_pwm_t *pwm, uint32_t hz, uint32_t duty
 {
     assert(pwm == (xiaotai_pwm_t *)&s_pwm_tok && m.pwm_live == 1);
     assert(hz > 0U && hz <= m.pwm_limit && duty_ppm <= 1000000U);
+    ++m.pwm_set_calls;
     xiaotai_err_t e = record(EV_PWM_SET, hz, duty_ppm, NULL, 0U);
     if (e != XIAOTAI_OK) {
         return e;
+    }
+    /* Port contract (port/common/bus.c): set() on a closing handle returns INVALID_STATE. */
+    if (m.pwm_closing) {
+        return XIAOTAI_ERR_INVALID_STATE;
     }
     if (m.pwm_set_err != XIAOTAI_OK) {
         return m.pwm_set_err;
     }
     m.last_pwm_ppm = duty_ppm;
     if (duty_ppm == 0U) {
-        check_backlight_level(0);
+        check_backlight_level(m.pwm_handle_active_low ? 1 : 0);
     } else if (duty_ppm == 1000000U) {
-        check_backlight_level(1);
+        check_backlight_level(m.pwm_handle_active_low ? 0 : 1);
     } else {
         check_backlight_level(2);
     }
@@ -299,24 +347,44 @@ static xiaotai_err_t mock_pwm_set(xiaotai_pwm_t *pwm, uint32_t hz, uint32_t duty
     return XIAOTAI_OK;
 }
 
-static xiaotai_err_t mock_pwm_close(xiaotai_pwm_t *pwm)
+static xiaotai_err_t mock_pwm_close_impl(xiaotai_pwm_t *pwm, uint32_t level, bool via_close_at)
 {
-    assert(pwm == (xiaotai_pwm_t *)&s_pwm_tok && m.pwm_live > 0);
+    assert(pwm == (xiaotai_pwm_t *)&s_pwm_tok && m.pwm_live > 0 && level <= 1U);
     ++m.pwm_close_calls;
+    if (via_close_at) {
+        ++m.pwm_close_at_calls;
+        m.last_close_at_level = level;
+    }
+    /* Port contract (port/common/bus.c): closing is latched before hardware teardown. */
+    m.pwm_closing = true;
     if (m.pwm_close_err != XIAOTAI_OK) {
-        (void)record(EV_PWM_CLOSE, 0U, 1U, NULL, 0U);
+        (void)record(EV_PWM_CLOSE, level, 1U, NULL, 0U);
         return m.pwm_close_err;
     }
-    xiaotai_err_t e = record(EV_PWM_CLOSE, 0U, 0U, NULL, 0U);
+    xiaotai_err_t e = record(EV_PWM_CLOSE, level, 0U, NULL, 0U);
     if (e == XIAOTAI_OK) {
         --m.pwm_live;
+        m.pwm_closing = false;
+        /* Port contract (port/common/bus.c): close hands off to GPIO at target level. */
+        check_backlight_level((int)level);
     }
     return e;
 }
 
+static xiaotai_err_t mock_pwm_close_at(xiaotai_pwm_t *pwm, uint32_t level)
+{
+    return mock_pwm_close_impl(pwm, level, true);
+}
+
+static xiaotai_err_t mock_pwm_close(xiaotai_pwm_t *pwm)
+{
+    /* Port contract (port/common/bus.c): base.close calls close_at(d, d->active_low). */
+    return mock_pwm_close_impl(pwm, m.pwm_handle_active_low ? 1U : 0U, false);
+}
+
 static xiaotai_dsi_ops_t s_dsi_ops;
 static xiaotai_gpio_ops_t s_gpio_ops;
-static xiaotai_pwm_ops_t s_pwm_ops;
+static xiaotai_pwm_config_ops_t s_pwm_ops;
 static xiaotai_chip_cap_t s_dsi_cap;
 static xiaotai_chip_cap_t s_gpio_cap;
 static xiaotai_chip_cap_t s_pwm_cap;
@@ -370,20 +438,26 @@ static const xiaotai_chip_cap_t *mock_query(uint32_t id)
         if (m.hide_pwm) {
             return NULL;
         }
-        s_pwm_ops = (xiaotai_pwm_ops_t){
-            mock_pwm_open,
-            m.null_pwm_set ? NULL : mock_pwm_set,
-            mock_pwm_close
+        s_pwm_ops = (xiaotai_pwm_config_ops_t){
+            {
+                m.null_pwm_open ? NULL : mock_pwm_open,
+                m.null_pwm_set ? NULL : mock_pwm_set,
+                m.null_pwm_close ? NULL : mock_pwm_close
+            },
+            m.null_pwm_open_config ? NULL : mock_pwm_open_config,
+            m.null_pwm_close_at ? NULL : mock_pwm_close_at
         };
+        const bool v11 = !m.pwm_v10_only;
         s_pwm_cap = (xiaotai_chip_cap_t){
             (uint32_t)sizeof(s_pwm_cap),
             XIAOTAI_CHIP_PWM,
             1U,
+            v11 ? 1U : 0U,
             0U,
-            0U,
-            0U,
+            (v11 && !m.pwm_no_feature) ? XIAOTAI_PWM_CONFIG : 0U,
             m.pwm_limit,
-            (uint32_t)sizeof(s_pwm_ops),
+            (v11 && !m.pwm_short_ops) ? (uint32_t)sizeof(xiaotai_pwm_config_ops_t)
+                                      : (uint32_t)sizeof(xiaotai_pwm_ops_t),
             &s_pwm_ops
         };
         return &s_pwm_cap;
@@ -658,8 +732,8 @@ static void test_default_init_lanes_reset_and_geometry(void)
         assert(colmod_i > (int)last_page0_idx && m.log[colmod_i].b == 1U &&
                m.log[colmod_i].data[0] == 0x55U);
         uint8_t expected_madctl = (uint8_t)((cfg.bgr ? JD9165_MADCTL_BGR : 0U) |
-                                            (cfg.mirror_x ? JD9165_MADCTL_GS : 0U) |
-                                            (cfg.mirror_y ? JD9165_MADCTL_SS : 0U));
+                                            (cfg.mirror_x ? JD9165_MADCTL_SS : 0U) |
+                                            (cfg.mirror_y ? JD9165_MADCTL_GS : 0U));
         assert(madctl_i > colmod_i && m.log[madctl_i].b == 1U &&
                m.log[madctl_i].data[0] == expected_madctl);
         assert(inv_i > madctl_i && m.log[inv_i].b == 0U);
@@ -737,50 +811,56 @@ static void test_swreset_custom_init_and_no_gpio_pwm(void)
 
 static void test_backlight_modes_and_first_frame_gate(void)
 {
-    /* 1. Active-low PWM: must start in GPIO-HIGH (OFF), never flash LOW before frame_ready */
+    /* 1a. PWM 1.1 (XIAOTAI_PWM_CONFIG) active-low: glitch-free open_config -> logical duty -> close_at(HIGH) */
     reset_env();
     m.active_low = true;
+    m.hide_gpio = true; /* PWM 1.1 active-low needs no GPIO cap when reset_pin == -1 */
     jd9165_config_t cfg = default_cfg();
+    cfg.reset_pin = -1;
     cfg.backlight_active_low = true;
 
     CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
     assert(!m.bl_ever_lit);
-    assert(m.bl_gpio_live == 1 && m.pwm_live == 0 && m.bl_pin_level == 1);
+    assert(m.pwm_open_config_calls == 1U && m.pwm_open_calls == 0U);
+    assert(m.bl_gpio_live == 0 && m.pwm_live == 1 && m.bl_pin_level == 1);
 
-    /* Setting >0% before frame_ready is forbidden; 0% is allowed without lighting */
+    /* Setting >0% before frame_ready is forbidden; 0% keeps pin HIGH (OFF) and retains handle */
     CHECK(jd9165_set_backlight_percent(&s_dev, 50U, 1000U), XIAOTAI_ERR_INVALID_STATE);
     CHECK(jd9165_set_backlight_percent(&s_dev, 0U, 1000U), XIAOTAI_OK);
-    assert(!m.bl_ever_lit && m.bl_gpio_live == 1 && m.pwm_live == 0);
+    assert(!m.bl_ever_lit && m.pwm_live == 1 && m.last_pwm_ppm == 0U && m.bl_pin_level == 1);
 
-    /* Unlock via frame_ready(75%): switches GPIO->PWM at 250000 ppm (inverted duty) */
+    /* Unlock via frame_ready(75%): logical active duty 750000 ppm (no double inversion) */
     m.allow_light_on = true;
     CHECK(jd9165_frame_ready(&s_dev, 75U, 1000U), XIAOTAI_OK);
-    assert(m.bl_gpio_live == 0 && m.pwm_live == 1 && m.last_pwm_ppm == 250000U);
+    assert(m.pwm_live == 1 && m.last_pwm_ppm == 750000U && m.bl_pin_level == 2);
 
-    /* Runtime 0% on active-low parks PWM at 1000000 ppm (idle HIGH) without closing PWM */
+    /* Runtime 0% parks logical 0 ppm (physical HIGH = OFF) while retaining PWM handle */
     m.allow_light_on = false;
     CHECK(jd9165_set_backlight_percent(&s_dev, 0U, 1000U), XIAOTAI_OK);
-    assert(m.pwm_live == 1 && m.last_pwm_ppm == 1000000U && m.bl_pin_level == 1);
+    assert(m.pwm_live == 1 && m.pwm_close_calls == 0U && m.last_pwm_ppm == 0U && m.bl_pin_level == 1);
 
-    /* Restore brightness to 100% -> 0 ppm (constant LOW = full ON for active-low) */
+    /* Restore brightness to 100% -> logical 1000000 ppm (physical LOW = full ON for active-low) */
     m.allow_light_on = true;
     CHECK(jd9165_set_backlight_percent(&s_dev, 100U, 1000U), XIAOTAI_OK);
-    assert(m.last_pwm_ppm == 0U && m.bl_pin_level == 0);
+    assert(m.pwm_open_config_calls == 1U && m.last_pwm_ppm == 1000000U && m.bl_pin_level == 0);
 
-    /* Close parks PWM at 1000000 ppm (HIGH = OFF) before pwm_close */
+    /* Close hands off via close_at(1) -> physical HIGH (OFF), zero flash */
     m.allow_light_on = false;
     CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
-    assert(m.last_pwm_ppm == 1000000U && m.bl_pin_level == 1);
+    assert(m.pwm_close_at_calls == 1U && m.last_close_at_level == 1U && m.bl_pin_level == 1);
     assert_zero_leaks();
 
-    /* 2. Active-high PWM: open closes PWM at 0%, runtime 0% closes PWM, off->on reopens */
+    /* 1b. PWM 1.1 active-high: holds PWM handle across open..close (no release/reopen at 0%) */
     reset_env();
     m.active_low = false;
+    m.null_pwm_open = true;  /* Verify v1.1 path does not require v1.0 base.open/base.close */
+    m.null_pwm_close = true;
     cfg = default_cfg();
     cfg.backlight_active_low = false;
 
     CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
-    assert(!m.bl_ever_lit && m.pwm_live == 0 && m.pwm_close_calls == 1U);
+    assert(!m.bl_ever_lit && m.pwm_open_config_calls == 1U && m.pwm_live == 1 &&
+           m.pwm_close_calls == 0U && m.bl_pin_level == 0);
 
     m.allow_light_on = true;
     CHECK(jd9165_frame_ready(&s_dev, 60U, 1000U), XIAOTAI_OK);
@@ -788,14 +868,102 @@ static void test_backlight_modes_and_first_frame_gate(void)
 
     m.allow_light_on = false;
     CHECK(jd9165_set_backlight_percent(&s_dev, 0U, 1000U), XIAOTAI_OK);
-    assert(m.pwm_live == 0 && m.last_pwm_ppm == 0U && m.pwm_close_calls == 2U);
+    assert(m.pwm_live == 1 && m.pwm_close_calls == 0U && m.last_pwm_ppm == 0U && m.bl_pin_level == 0);
 
     m.allow_light_on = true;
     CHECK(jd9165_set_backlight_percent(&s_dev, 40U, 1000U), XIAOTAI_OK);
-    assert(m.pwm_live == 1 && m.last_pwm_ppm == 400000U);
+    assert(m.pwm_live == 1 && m.pwm_open_config_calls == 1U && m.last_pwm_ppm == 400000U);
 
     m.allow_light_on = false;
     CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
+    assert(m.pwm_close_at_calls == 1U && m.last_close_at_level == 0U && m.bl_pin_level == 0);
+    assert_zero_leaks();
+
+    /* 2a. PWM 1.0 fallback active-low (also covers every v1.1 probe downgrade condition) */
+    for (unsigned mode = 0U; mode < 5U; ++mode) {
+        reset_env();
+        m.active_low = true;
+        if (mode == 0U) m.pwm_v10_only = true;
+        else if (mode == 1U) m.pwm_no_feature = true;
+        else if (mode == 2U) m.pwm_short_ops = true;
+        else if (mode == 3U) m.null_pwm_open_config = true;
+        else m.null_pwm_close_at = true;
+
+        cfg = default_cfg();
+        cfg.backlight_active_low = true;
+
+        /* v1.0 active-low needs GPIO for boot anti-flash; reject when GPIO is absent */
+        m.hide_gpio = true;
+        cfg.reset_pin = -1;
+        CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_ERR_NOT_SUPPORTED);
+        m.hide_gpio = false;
+        cfg.reset_pin = PIN_RESET;
+
+        CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
+        assert(!m.bl_ever_lit);
+        assert(m.pwm_open_config_calls == 0U && m.bl_gpio_live == 1 && m.pwm_live == 0 &&
+               m.bl_pin_level == 1);
+
+        CHECK(jd9165_set_backlight_percent(&s_dev, 50U, 1000U), XIAOTAI_ERR_INVALID_STATE);
+        CHECK(jd9165_set_backlight_percent(&s_dev, 0U, 1000U), XIAOTAI_OK);
+        assert(!m.bl_ever_lit && m.bl_gpio_live == 1 && m.pwm_live == 0);
+
+        /* Unlock via frame_ready(75%): switches GPIO->v1.0 PWM at inverted 250000 ppm */
+        m.allow_light_on = true;
+        CHECK(jd9165_frame_ready(&s_dev, 75U, 1000U), XIAOTAI_OK);
+        assert(m.pwm_open_calls == 1U && m.pwm_open_config_calls == 0U);
+        assert(m.bl_gpio_live == 0 && m.pwm_live == 1 && m.last_pwm_ppm == 250000U);
+
+        /* Runtime 0% parks v1.0 PWM at 1000000 ppm (physical HIGH = OFF) without closing */
+        m.allow_light_on = false;
+        CHECK(jd9165_set_backlight_percent(&s_dev, 0U, 1000U), XIAOTAI_OK);
+        assert(m.pwm_live == 1 && m.last_pwm_ppm == 1000000U && m.bl_pin_level == 1);
+
+        m.allow_light_on = true;
+        CHECK(jd9165_set_backlight_percent(&s_dev, 100U, 1000U), XIAOTAI_OK);
+        assert(m.last_pwm_ppm == 0U && m.bl_pin_level == 0);
+
+        /* v1.0 port contract: base.close parks physical LOW (known v1.0 active-low limitation) */
+        m.allow_light_on = true;
+        CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
+        assert(m.pwm_close_at_calls == 0U && m.pwm_close_calls == 1U);
+        assert(m.last_pwm_ppm == 1000000U && m.bl_pin_level == 0);
+        assert_zero_leaks();
+    }
+
+    /* 2b. PWM 1.0 fallback active-high: holds PWM handle across open..close (no release at 0%) */
+    reset_env();
+    m.pwm_v10_only = true;
+    m.active_low = false;
+    cfg = default_cfg();
+    cfg.backlight_active_low = false;
+
+    /* Missing base.open or base.close must be rejected on v1.0 fallback */
+    m.null_pwm_open = true;
+    CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_ERR_NOT_SUPPORTED);
+    m.null_pwm_open = false;
+    m.null_pwm_close = true;
+    CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_ERR_NOT_SUPPORTED);
+    m.null_pwm_close = false;
+
+    CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
+    assert(!m.bl_ever_lit && m.pwm_open_calls == 1U && m.pwm_live == 1 && m.pwm_close_calls == 0U);
+
+    m.allow_light_on = true;
+    CHECK(jd9165_frame_ready(&s_dev, 60U, 1000U), XIAOTAI_OK);
+    assert(m.pwm_live == 1 && m.last_pwm_ppm == 600000U);
+
+    m.allow_light_on = false;
+    CHECK(jd9165_set_backlight_percent(&s_dev, 0U, 1000U), XIAOTAI_OK);
+    assert(m.pwm_live == 1 && m.last_pwm_ppm == 0U && m.pwm_close_calls == 0U && m.bl_pin_level == 0);
+
+    m.allow_light_on = true;
+    CHECK(jd9165_set_backlight_percent(&s_dev, 40U, 1000U), XIAOTAI_OK);
+    assert(m.pwm_live == 1 && m.pwm_open_calls == 1U && m.last_pwm_ppm == 400000U);
+
+    m.allow_light_on = false;
+    CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
+    assert(m.pwm_close_calls == 1U && m.pwm_close_at_calls == 0U && m.bl_pin_level == 0);
     assert_zero_leaks();
 
     /* 3. GPIO-only backlight (active-high and active-low) */
@@ -871,16 +1039,26 @@ static void test_display_mirror_invert_and_power(void)
     assert(dispon_i >= 0);
     assert(m.last_pwm_ppm == 550000U);
 
-    /* Mirror preserves BGR bit (0x08) and toggles GS (0x01) / SS (0x02) */
+    /* Mirror preserves BGR bit (0x08) and maps mirror_x -> SS (0x02), mirror_y -> GS (0x01) */
     unsigned before_mirror = m.count;
     CHECK(jd9165_set_mirror(&s_dev, true, false, 1000U), XIAOTAI_OK);
     int m1 = find_dcs(before_mirror, 0x36U);
-    assert(m1 >= 0 && m.log[m1].data[0] == (JD9165_MADCTL_BGR | JD9165_MADCTL_GS));
+    assert(m1 >= 0 && m.log[m1].data[0] == (JD9165_MADCTL_BGR | JD9165_MADCTL_SS));
+
+    before_mirror = m.count;
+    CHECK(jd9165_set_mirror(&s_dev, false, true, 1000U), XIAOTAI_OK);
+    int m2 = find_dcs(before_mirror, 0x36U);
+    assert(m2 >= 0 && m.log[m2].data[0] == (JD9165_MADCTL_BGR | JD9165_MADCTL_GS));
+
+    before_mirror = m.count;
+    CHECK(jd9165_set_mirror(&s_dev, false, false, 1000U), XIAOTAI_OK);
+    int m3 = find_dcs(before_mirror, 0x36U);
+    assert(m3 >= 0 && m.log[m3].data[0] == JD9165_MADCTL_BGR);
 
     before_mirror = m.count;
     CHECK(jd9165_set_mirror(&s_dev, true, true, 1000U), XIAOTAI_OK);
-    int m2 = find_dcs(before_mirror, 0x36U);
-    assert(m2 >= 0 && m.log[m2].data[0] == (JD9165_MADCTL_BGR | JD9165_MADCTL_GS | JD9165_MADCTL_SS));
+    int m4 = find_dcs(before_mirror, 0x36U);
+    assert(m4 >= 0 && m.log[m4].data[0] == (JD9165_MADCTL_BGR | JD9165_MADCTL_SS | JD9165_MADCTL_GS));
 
     /* Inversion sends INVON (0x21) / INVOFF (0x20) */
     unsigned before_inv = m.count;
@@ -931,7 +1109,7 @@ static void test_display_mirror_invert_and_power(void)
     int on_i = find_dcs((unsigned)inv_i + 1U, 0x29U);
     assert(slpout_i >= 0 && col_i > slpout_i && mad_i > col_i && inv_i > mad_i && on_i > inv_i);
     assert(m.log[col_i].ts_us - m.log[slpout_i].ts_us >= 120000LL);
-    assert(m.log[mad_i].data[0] == (JD9165_MADCTL_BGR | JD9165_MADCTL_GS | JD9165_MADCTL_SS));
+    assert(m.log[mad_i].data[0] == (JD9165_MADCTL_BGR | JD9165_MADCTL_SS | JD9165_MADCTL_GS));
     assert(m.last_pwm_ppm == 550000U);
 
     /* Idempotent wake sends no extra events */
@@ -957,6 +1135,32 @@ static void test_display_mirror_invert_and_power(void)
     unsigned before_close = m.count;
     CHECK(jd9165_close(&s_dev, 1000U), XIAOTAI_OK);
     assert(find_dcs(before_close, 0x10U) == -1);
+    assert_zero_leaks();
+
+    /* Explicit MADCTL raw value matrix with BGR=false:
+     * (true,false)->0x02, (false,true)->0x01, (true,true)->0x03, (false,false)->0x00 */
+    reset_env();
+    cfg = default_cfg();
+    cfg.bgr = false;
+    CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
+    const struct {
+        bool mx;
+        bool my;
+        uint8_t expect;
+    } mirror_cases[4] = {
+        {true, false, 0x02U},
+        {false, true, 0x01U},
+        {true, true, 0x03U},
+        {false, false, 0x00U}
+    };
+    for (size_t i = 0U; i < 4U; ++i) {
+        unsigned mark = m.count;
+        CHECK(jd9165_set_mirror(&s_dev, mirror_cases[i].mx, mirror_cases[i].my, 1000U),
+              XIAOTAI_OK);
+        int idx = find_dcs(mark, 0x36U);
+        assert(idx >= 0 && m.log[idx].b == 1U && m.log[idx].data[0] == mirror_cases[i].expect);
+    }
+    CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
     assert_zero_leaks();
 }
 
@@ -1031,36 +1235,63 @@ static void test_timeout_contract(void)
     CHECK(jd9165_close(&s_dev, 0U), XIAOTAI_ERR_TIMEOUT);
     assert(m.delay_calls == 0U && s_dev.state == JD9165_CLOSED);
     assert_zero_leaks();
+
+    /* 9. open() short-circuits before opening reset_gpio / dsi once timeout budget expires */
+    reset_env();
+    cfg = default_cfg();
+    m.advance_at_call = 1U; /* Exhaust budget during backlight open */
+    m.advance_us = 60000LL;
+    CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 50U), XIAOTAI_ERR_TIMEOUT);
+    assert(s_dev.state == JD9165_CLOSED);
+    for (unsigned k = 0U; k < m.count; ++k) {
+        assert(m.log[k].kind != EV_GPIO_OPEN && m.log[k].kind != EV_DSI_OPEN);
+    }
+    assert_zero_leaks();
+
+    reset_env();
+    cfg = default_cfg();
+    m.advance_at_call = 2U; /* Exhaust budget during reset_gpio open */
+    m.advance_us = 60000LL;
+    CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 50U), XIAOTAI_ERR_TIMEOUT);
+    assert(s_dev.state == JD9165_CLOSED);
+    for (unsigned k = 0U; k < m.count; ++k) {
+        assert(m.log[k].kind != EV_DSI_OPEN);
+    }
+    assert_zero_leaks();
 }
 
 static void test_open_fault_injection_and_rollback(void)
 {
-    /* Measure total calls in a full open with active-low PWM and HW reset */
-    reset_env();
-    m.active_low = true;
-    jd9165_config_t cfg = default_cfg();
-    cfg.backlight_active_low = true;
-    CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
-    unsigned total_open_calls = m.calls;
-    CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
-    assert_zero_leaks();
-
-    /* Inject failure at EVERY call site of open(): verify 0 leaks, no flash, clean reopen */
-    for (unsigned step = 1U; step <= total_open_calls; ++step) {
+    /* Sweep BOTH PWM 1.1 and PWM 1.0 fallback active-low open() paths */
+    for (int v10 = 0; v10 <= 1; ++v10) {
         reset_env();
+        m.pwm_v10_only = (v10 != 0);
         m.active_low = true;
-        m.fail_at = step;
-        m.fail_err = XIAOTAI_FAIL;
-        CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_FAIL);
-        assert(!m.bl_ever_lit);
-        assert(s_dev.state == JD9165_CLOSED);
-        assert_zero_leaks();
-
-        /* Immediate reopen after rollback succeeds */
-        m.fail_at = 0U;
+        jd9165_config_t cfg = default_cfg();
+        cfg.backlight_active_low = true;
         CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
+        unsigned total_open_calls = m.calls;
         CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
         assert_zero_leaks();
+
+        /* Inject failure at EVERY call site of open(): verify 0 leaks, no flash, clean reopen */
+        for (unsigned step = 1U; step <= total_open_calls; ++step) {
+            reset_env();
+            m.pwm_v10_only = (v10 != 0);
+            m.active_low = true;
+            m.fail_at = step;
+            m.fail_err = XIAOTAI_FAIL;
+            CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_FAIL);
+            assert(!m.bl_ever_lit);
+            assert(s_dev.state == JD9165_CLOSED);
+            assert_zero_leaks();
+
+            /* Immediate reopen after rollback succeeds */
+            m.fail_at = 0U;
+            CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
+            CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
+            assert_zero_leaks();
+        }
     }
 }
 
@@ -1087,7 +1318,7 @@ static void test_runtime_fault_close_retry_and_reentry(void)
     CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
     assert_zero_leaks();
 
-    /* 2. Runtime I/O error latches FAULT and forces backlight OFF */
+    /* 2. Runtime I/O error latches FAULT and forces backlight OFF (PWM handle stays owned until close) */
     reset_env();
     CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
     m.allow_light_on = true;
@@ -1097,7 +1328,7 @@ static void test_runtime_fault_close_retry_and_reentry(void)
     m.allow_light_on = false;
     CHECK(jd9165_set_mirror(&s_dev, true, false, 1000U), XIAOTAI_ERR_TIMEOUT);
     assert(s_dev.state == JD9165_FAULT);
-    assert(m.pwm_live == 0 && m.last_pwm_ppm == 0U);
+    assert(m.pwm_live == 1 && m.last_pwm_ppm == 0U && m.bl_pin_level == 0);
 
     /* All runtime calls rejected while FAULT */
     uint16_t lw = 3U, lh = 4U;
@@ -1110,7 +1341,7 @@ static void test_runtime_fault_close_retry_and_reentry(void)
     m.fail_at = 0U;
     m.dsi_close_err = XIAOTAI_ERR_BUSY;
     CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_ERR_BUSY);
-    assert(s_dev.state == JD9165_FAULT && m.dsi_live == 1 && m.rst_live == 0);
+    assert(s_dev.state == JD9165_FAULT && m.dsi_live == 1 && m.rst_live == 0 && m.pwm_live == 0);
 
     /* Cannot reopen until retained DSI handle is closed */
     CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_ERR_INVALID_STATE);
@@ -1120,9 +1351,10 @@ static void test_runtime_fault_close_retry_and_reentry(void)
     assert(s_dev.state == JD9165_CLOSED);
     assert_zero_leaks();
 
-    /* 4. Close propagates PWM close error and recovers on retry */
+    /* 4a. PWM 1.1 close retry obeys pwm.h closing contract: NEVER calls pwm_ops->set() on retry */
     reset_env();
     m.active_low = true;
+    cfg = default_cfg();
     cfg.backlight_active_low = true;
     CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
     m.allow_light_on = true;
@@ -1130,15 +1362,58 @@ static void test_runtime_fault_close_retry_and_reentry(void)
     m.allow_light_on = false;
     m.pwm_close_err = XIAOTAI_ERR_BUSY;
     CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_ERR_BUSY);
-    assert(s_dev.state == JD9165_FAULT && m.pwm_live == 1 && m.dsi_live == 0);
+    assert(s_dev.state == JD9165_FAULT && m.pwm_live == 1 && m.pwm_closing && m.dsi_live == 0);
 
+    unsigned set_calls_before_retry = m.pwm_set_calls;
     m.pwm_close_err = XIAOTAI_OK;
     CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
-    assert(s_dev.state == JD9165_CLOSED);
+    assert(m.pwm_set_calls == set_calls_before_retry);
+    assert(s_dev.state == JD9165_CLOSED && m.bl_pin_level == 1 && m.last_close_at_level == 1U);
     assert_zero_leaks();
 
-    /* 5. Active-low ensure_pwm_mode failure restores GPIO-HIGH (OFF) and latches FAULT */
+    /* 4b. PWM 1.0 fallback close retry also obeys closing contract without calling set() */
     reset_env();
+    m.pwm_v10_only = true;
+    m.active_low = false;
+    cfg = default_cfg();
+    cfg.backlight_active_low = false;
+    CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
+    m.allow_light_on = true;
+    CHECK(jd9165_frame_ready(&s_dev, 50U, 1000U), XIAOTAI_OK);
+    m.allow_light_on = false;
+    m.pwm_close_err = XIAOTAI_ERR_BUSY;
+    CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_ERR_BUSY);
+    assert(s_dev.state == JD9165_FAULT && m.pwm_live == 1 && m.pwm_closing && m.dsi_live == 0);
+
+    set_calls_before_retry = m.pwm_set_calls;
+    m.pwm_close_err = XIAOTAI_OK;
+    CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
+    assert(m.pwm_set_calls == set_calls_before_retry);
+    assert(s_dev.state == JD9165_CLOSED && m.bl_pin_level == 0);
+    assert_zero_leaks();
+
+    /* 4c. pwm_ops->set() failure during close() reports shutdown_err AND still converges to CLOSED */
+    reset_env();
+    m.active_low = true;
+    cfg = default_cfg();
+    cfg.backlight_active_low = true;
+    CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
+    m.allow_light_on = true;
+    CHECK(jd9165_frame_ready(&s_dev, 60U, 1000U), XIAOTAI_OK);
+    m.allow_light_on = false;
+    m.pwm_set_err = XIAOTAI_FAIL;
+    CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_FAIL);
+    assert(s_dev.state == JD9165_CLOSED && m.bl_pin_level == 1);
+    assert_zero_leaks();
+    /* Reopen immediately succeeds because 0 handles remain and struct was cleared */
+    m.pwm_set_err = XIAOTAI_OK;
+    CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
+    CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
+    assert_zero_leaks();
+
+    /* 5. PWM 1.0 active-low ensure_pwm_mode failure restores GPIO-HIGH (OFF) and latches FAULT */
+    reset_env();
+    m.pwm_v10_only = true;
     m.active_low = true;
     cfg = default_cfg();
     cfg.backlight_active_low = true;
@@ -1159,11 +1434,11 @@ static void test_runtime_fault_close_retry_and_reentry(void)
     /* 6. Open failure with stuck dsi->close retains handle in FAULT until close retry */
     reset_env();
     cfg = default_cfg();
-    m.fail_at = 6U; /* Fail after dsi_open */
+    m.fail_at = 4U; /* Call 1: open_config, 2: reset_gpio open, 3: dsi_open, 4: reset write */
     m.fail_err = XIAOTAI_FAIL;
     m.dsi_close_err = XIAOTAI_ERR_BUSY;
     CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_FAIL);
-    assert(s_dev.state == JD9165_FAULT && m.dsi_live == 1 && m.rst_live == 0);
+    assert(s_dev.state == JD9165_FAULT && m.dsi_live == 1 && m.rst_live == 0 && m.pwm_live == 0);
     m.fail_at = 0U;
     m.dsi_close_err = XIAOTAI_OK;
     CHECK(jd9165_close(&s_dev, 2000U), XIAOTAI_OK);
@@ -1180,6 +1455,7 @@ static void test_100_cycle_stress(void)
         cfg.rotation = (uint16_t)((cycle % 4U) * 90U);
         cfg.backlight_active_low = (cycle % 2U == 1U);
         m.active_low = cfg.backlight_active_low;
+        m.pwm_v10_only = (!cfg.backlight_active_low && (cycle % 4U == 2U));
 
         CHECK(jd9165_driver.open(&s_dev, mock_query, &cfg, 2000U), XIAOTAI_OK);
         m.allow_light_on = true;
