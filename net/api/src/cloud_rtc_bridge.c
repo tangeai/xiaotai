@@ -267,6 +267,24 @@ xiaotai_err_t cloud_rtc_live_bind(uint64_t generation,
     return e;
 }
 
+void cloud_rtc_live_unbind(uint64_t generation)
+{
+    if (!generation)
+        return;
+    Run *r = pin_run(&live);
+    if (!r)
+        return;
+    xiaotai_critical_enter(&r->lock);
+    if (r->generation == generation && r->bridge_state == BRIDGE_BOUND &&
+        !r->cancel && r->phase != CLOSING && !r->done) {
+        r->bridge = (Options){0};
+        r->formats = (xiaotai_media_audio_pair_t){0};
+        r->bridge_state = BRIDGE_OPEN;
+    }
+    xiaotai_critical_exit(&r->lock);
+    run_gate_unpin(&live, &g_lock);
+}
+
 void cloud_rtc_live_set_notify(void (*notify)(void))
 {
     g_lock_ensure();
@@ -502,14 +520,16 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
     xiaotai_critical_enter(&r->lock);
     const bool bound = r->bridge_state == BRIDGE_BOUND;
     const bool ready = bound && r->phase == CONNECTED;
+    const Options bridge = r->bridge;
+    const xiaotai_audio_downlink_t down_fmt = r->formats.down;
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
     const bool can_stage = r->phase == DIALING || r->phase == CONNECTED;
-    const xiaotai_audio_downlink_t down = bound ? r->formats.down : r->live_formats.down;
+    const xiaotai_audio_downlink_t down = bound ? down_fmt : r->live_formats.down;
 #endif
     const bool audio_explicit = r->down_audio_explicit;
     const bool audio_sub = r->down_audio_subscribed;
     const uint8_t exp_stream = audio_explicit ? (uint8_t)r->down_audio_stream
-                                              : r->bridge.audio_stream;
+                                              : bridge.audio_stream;
     xiaotai_critical_exit(&r->lock);
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
     if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO && can_stage && r->turn) {
@@ -524,7 +544,7 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
         }
     }
 #endif
-    if (!ready || !r->bridge.downlink)
+    if (!ready || !bridge.downlink)
         return;
     Frame f = {.data = data, .size = size, .timestamp_ms = wire->timestamp_ms, .key = wire->key};
     if (wire->media == XIAOTAI_RTC_MEDIA_AUDIO) {
@@ -534,7 +554,7 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
         const bool audio_match = audio_explicit
             ? (audio_sub && ((XIAOTAI_FEATURE_LIVE_VIEW && r->mode == RTC(LISTEN)) || wire->stream == exp_stream))
             : (wire->stream == exp_stream);
-        if (!audio_match || !cloud_audio_down(r->formats.down, wire->codec, &f)) {
+        if (!audio_match || !cloud_audio_down(down_fmt, wire->codec, &f)) {
             const uint32_t n = ++r->audio_rx_dropped;
             if (n <= 3U || (n % 100U) == 0U) {
                 XIAOTAI_LOGW("rtc",
@@ -549,16 +569,16 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
             r->audio_received = true;
             XIAOTAI_LOGI("rtc", "first audio rx stream_id=%u bytes=%u", (unsigned)wire->stream, (unsigned)size);
         }
-        r->bridge.downlink(r->generation, &f);
+        bridge.downlink(r->generation, &f);
 #if CLOUD_VIDEO
-    } else if (wire->media == XIAOTAI_RTC_MEDIA_VIDEO && wire->stream == r->bridge.video_stream) {
+    } else if (wire->media == XIAOTAI_RTC_MEDIA_VIDEO && wire->stream == bridge.video_stream) {
         if (!data || !size || (r->down_need_key && !wire->key) ||
             (wire->codec != XIAOTAI_RTC_VIDEO_H264 && wire->codec != XIAOTAI_RTC_VIDEO_MJPEG)) {
             r->down_need_key = true;
             return;
         }
         f.format = wire->codec == XIAOTAI_RTC_VIDEO_H264 ? XIAOTAI_FRAME_H264 : XIAOTAI_FRAME_MJPEG;
-        Result result = valid_video(&f) ? r->bridge.downlink(r->generation, &f) : XIAOTAI_FRAME_INVALID;
+        Result result = valid_video(&f) ? bridge.downlink(r->generation, &f) : XIAOTAI_FRAME_INVALID;
         video_result(&r->down_need_key, &f, result);
 #endif
     }
@@ -602,13 +622,15 @@ static void deliver_turn(Run *r)
     }
     if (t->count) {
         xiaotai_critical_enter(&r->lock);
-        bool ready = r->bridge_state == BRIDGE_BOUND && r->phase == CONNECTED;
+        const bool ready = r->bridge_state == BRIDGE_BOUND && r->phase == CONNECTED;
         const bool subscribed = !r->down_audio_explicit || r->down_audio_subscribed;
         const uint8_t stream = r->down_audio_explicit ? (uint8_t)r->down_audio_stream : r->bridge.audio_stream;
+        const xiaotai_frame_sink_t downlink = r->bridge.downlink;
+        const xiaotai_audio_downlink_t down_fmt = r->formats.down;
         xiaotai_critical_exit(&r->lock);
         if (!ready) return;
-        turn_submit(t, r->generation, subscribed ? r->bridge.downlink : NULL,
-                    xiaotai_time_us(), stream, r->formats.down);
+        turn_submit(t, r->generation, subscribed ? downlink : NULL,
+                    xiaotai_time_us(), stream, down_fmt);
     }
     if (!t->count && t->end_size) {
         cloud_rtc_notify(r, r->conn, false, 0, t->end_word, t->end_data, t->end_size);

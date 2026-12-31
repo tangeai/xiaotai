@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 /* Host regression tests for L4a generation-scoped media frame pump
  * (net/api/src/live_pump.c + net/api/src/cloud_rtc.c):
  *   1. Single bind per generation on the business worker thread.
@@ -998,7 +1001,7 @@ int main(void)
     assert(pump.stop(3) == XIAOTAI_OK);
     assert(pump.stop(3) == XIAOTAI_ERR_INVALID_STATE);
 
-    /* ---- Case 6: task_create failure cleanup ---- */
+    /* ---- Case 6: task_create failure cleanup & clean retry ---- */
     assert(CS(rtc_start)(s, RTC(LISTEN), 4) == XIAOTAI_OK);
     expect_rtc(4, RTC(READY));
     atomic_store(&s_fail_next_pump_task, true);
@@ -1013,6 +1016,49 @@ int main(void)
     xiaotai_delay_ms(20);
     assert(atomic_load(&s_submit_calls) == submit_before_gen4);
     assert(pump.stop(4) == XIAOTAI_ERR_INVALID_STATE);
+    uint64_t unbound_ticket = 0;
+    assert(CS(rtc_hold_audio)(4, &unbound_ticket) == XIAOTAI_ERR_INVALID_STATE && unbound_ticket == 0U);
+
+    /* A second task_create failure while already CONNECTED must also unbind
+     * cleanly without leaving the RTC bridge stuck in BRIDGE_BOUND. */
+    atomic_store(&s_fail_next_pump_task, true);
+    assert(pump.start(4, 6, 12) == XIAOTAI_ERR_NO_MEM);
+    atomic_store(&s_down_audio_stream, 6U);
+    atomic_store(&s_inject_down_audio, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    xiaotai_delay_ms(20);
+    assert(atomic_load(&s_submit_calls) == submit_before_gen4);
+    assert(pump.stop(4) == XIAOTAI_ERR_INVALID_STATE);
+    assert(CS(rtc_hold_audio)(4, &unbound_ticket) == XIAOTAI_ERR_INVALID_STATE && unbound_ticket == 0U);
+
+    /* Retrying start(4) after rollback must succeed and restore full audio/video
+     * uplink, downlink and hold/resume controls. */
+    assert(pump.start(4, 6, 12) == XIAOTAI_OK);
+    const unsigned sent_audio_before_g4 = atomic_load(&s_sent_audio);
+    atomic_store(&s_take_supply_audio, true);
+    wait_u32(&s_sent_audio, sent_audio_before_g4 + 1U);
+    assert(atomic_load(&s_last_sent_audio_stream) == 6U);
+
+    const unsigned submit_audio_before_g4 = atomic_load(&s_submit_audio);
+    atomic_store(&s_down_audio_stream, 6U);
+    atomic_store(&s_inject_down_audio, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    wait_u32(&s_submit_audio, submit_audio_before_g4 + 1U);
+    assert(atomic_load(&s_last_submit_gen) == 4U);
+
+    const unsigned submit_video_before_g4 = atomic_load(&s_submit_video);
+    atomic_store(&s_down_video_stream, 12U);
+    atomic_store(&s_inject_down_video, true);
+    s_rtc_cfg.wake(s_rtc_cfg.wake_ctx);
+    wait_u32(&s_submit_video, submit_video_before_g4 + 1U);
+    assert(atomic_load(&s_last_submit_gen) == 4U);
+
+    uint64_t retry_ticket = 0;
+    assert(CS(rtc_hold_audio)(4, &retry_ticket) == XIAOTAI_OK && retry_ticket != 0U);
+    assert(CS(rtc_resume_audio)(4, retry_ticket) == XIAOTAI_OK);
+    assert(pump.stop(4) == XIAOTAI_OK);
+    assert(pump.stop(4) == XIAOTAI_ERR_INVALID_STATE);
+    assert(pump.start(4, 6, 12) == XIAOTAI_ERR_INVALID_STATE);
     stop_rtc_and_drain(s, 4);
     expect_rtc(4, RTC(ENDED));
     expect_rtc(4, RTC(CLOSED));

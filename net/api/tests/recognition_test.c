@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "xiaotai/cloud_recognition.h"
 #include "../src/cloud_internal.h"
 #include "xiaotai_http_host.h"
@@ -43,6 +46,10 @@ static bool block;
 static unsigned posts;
 static const char *expected;
 static int http_status;
+#if defined(REC_LINK_WRAP)
+static atomic_bool hold_respond;
+static xiaotai_signal_t respond_entered, respond_release, respond_left;
+#endif
 
 static void uploaded(void *ctx, const uint8_t *bytes, size_t count)
 {
@@ -69,6 +76,13 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
     r->status = http_status;
     if (block) r->block_stage = XIAOTAI_HTTP_STAGE_RECEIVE;
     atomic_store(&arrived, true);
+#if defined(REC_LINK_WRAP)
+    if (atomic_exchange(&hold_respond, false)) {
+        xiaotai_signal_give(&respond_entered);
+        assert(xiaotai_signal_take(&respond_release, 3000));
+        xiaotai_signal_give(&respond_left);
+    }
+#endif
 }
 
 static void basics(void)
@@ -343,7 +357,152 @@ static void cancel_after_transfer(void)
     assert(!xiaotai_cloud_recognition_close(&r));
     assert(xiaotai_mem_host_outstanding() == before);
 }
+
+static atomic_bool trap_http_cancel;
+static atomic_uint http_cancel_calls;
+static xiaotai_signal_t http_cancel_entered, http_cancel_release;
+void __real_xiaotai_http_cancel(xiaotai_http_t *client);
+void __wrap_xiaotai_http_cancel(xiaotai_http_t *client)
+{
+    atomic_fetch_add(&http_cancel_calls, 1U);
+    if (atomic_exchange(&trap_http_cancel, false)) {
+        xiaotai_signal_give(&http_cancel_entered);
+        assert(xiaotai_signal_take(&http_cancel_release, 3000));
+    }
+    __real_xiaotai_http_cancel(client);
+}
+
+typedef struct {
+    Request *r;
+    atomic_bool done;
+    atomic_int rc;
+} ExecStatusArg;
+
+static void *exec_status(void *arg)
+{
+    ExecStatusArg *a = arg;
+    xiaotai_err_t rc = xiaotai_cloud_recognition_execute(a->r, NULL, 0, 5000);
+    atomic_store(&a->rc, (int)rc);
+    atomic_store(&a->done, true);
+    return NULL;
+}
+
+static void cancel_in_flight_pins_http(void)
+{
+    int64_t before = xiaotai_mem_host_outstanding();
+    assert(!xiaotai_signal_init(&respond_entered));
+    assert(!xiaotai_signal_init(&respond_release));
+    assert(!xiaotai_signal_init(&respond_left));
+    assert(!xiaotai_signal_init(&http_cancel_entered));
+    assert(!xiaotai_signal_init(&http_cancel_release));
+
+    Query q = {.id = key, .op = XIAOTAI_RECOGNITION_STATUS, .request_id = "order_9"};
+    expected = "https://service.test/v1/recognition/requests/order_9";
+    body = task;
+    block = false;
+    Request *r = NULL;
+    assert(!xiaotai_cloud_recognition_open(&session, &q, &r));
+
+    ExecStatusArg exec_arg = {.r = r};
+    atomic_store(&hold_respond, true);
+    pthread_t exec_th, cancel_th;
+    assert(!pthread_create(&exec_th, NULL, exec_status, &exec_arg));
+    assert(xiaotai_signal_take(&respond_entered, 3000));
+
+    atomic_store(&http_cancel_calls, 0U);
+    atomic_store(&trap_http_cancel, true);
+    assert(!pthread_create(&cancel_th, NULL, cancel_late, r));
+    assert(xiaotai_signal_take(&http_cancel_entered, 3000));
+
+    /* A duplicate cancel while the first is in flight must stay idempotent and
+     * must not invoke xiaotai_http_cancel() a second time. */
+    assert(!xiaotai_cloud_recognition_cancel(r, key));
+    assert(atomic_load(&http_cancel_calls) == 1U);
+
+    /* Let xiaotai_http_perform() return while xiaotai_http_cancel() is still
+     * paused in flight. finish_transfer() must wait for cancel to unwind so
+     * execute() cannot complete and close() cannot destroy r->http early. */
+    xiaotai_signal_give(&respond_release);
+    assert(xiaotai_signal_take(&respond_left, 3000));
+    for (int i = 0; i < 30 && !atomic_load(&exec_arg.done); ++i) xiaotai_delay_ms(1);
+    const bool finished_early = atomic_load(&exec_arg.done);
+    const xiaotai_err_t close_rc = xiaotai_cloud_recognition_close(&r);
+
+    xiaotai_signal_give(&http_cancel_release);
+    assert(!pthread_join(cancel_th, NULL));
+    assert(!pthread_join(exec_th, NULL));
+
+    assert(!finished_early);
+    assert(close_rc == XIAOTAI_ERR_BUSY && r != NULL);
+    assert(atomic_load(&exec_arg.done));
+    assert(atomic_load(&exec_arg.rc) == XIAOTAI_ERR_INVALID_STATE);
+    assert(atomic_load(&http_cancel_calls) == 1U);
+    xiaotai_cloud_recognition_info info;
+    assert(!xiaotai_cloud_recognition_read(r, &info) && info.error == XIAOTAI_ERR_INVALID_STATE);
+    assert(!xiaotai_cloud_recognition_close(&r) && !r);
+
+    xiaotai_signal_deinit(&http_cancel_release);
+    xiaotai_signal_deinit(&http_cancel_entered);
+    xiaotai_signal_deinit(&respond_left);
+    xiaotai_signal_deinit(&respond_release);
+    xiaotai_signal_deinit(&respond_entered);
+    assert(xiaotai_mem_host_outstanding() == before);
+}
 #endif
+
+typedef struct {
+    Request *r;
+    xiaotai_cloud_recognition_id id;
+    atomic_int rc;
+} StressExecArg;
+
+static void *stress_exec(void *arg)
+{
+    StressExecArg *a = arg;
+    atomic_store(&a->rc, (int)xiaotai_cloud_recognition_execute(a->r, NULL, 0, 5000));
+    return NULL;
+}
+
+static void *stress_cancel(void *arg)
+{
+    StressExecArg *a = arg;
+    assert(!xiaotai_cloud_recognition_cancel(a->r, a->id));
+    return NULL;
+}
+
+static void cancel_execute_stress(void)
+{
+    int64_t before = xiaotai_mem_host_outstanding();
+    expected = "https://service.test/v1/recognition/requests/order_9";
+    body = task;
+    block = false;
+    for (unsigned round = 0; round < 100U; ++round) {
+        Query q = {.id = {key.epoch, key.serial + 100U + round},
+                   .op = XIAOTAI_RECOGNITION_STATUS,
+                   .request_id = "order_9"};
+        Request *r = NULL;
+        assert(!xiaotai_cloud_recognition_open(&session, &q, &r));
+        StressExecArg arg = {.r = r, .id = q.id, .rc = XIAOTAI_FAIL};
+        pthread_t exec_th, cancel1_th, cancel2_th;
+        assert(!pthread_create(&exec_th, NULL, stress_exec, &arg));
+        assert(!pthread_create(&cancel1_th, NULL, stress_cancel, &arg));
+        assert(!pthread_create(&cancel2_th, NULL, stress_cancel, &arg));
+        assert(!pthread_join(exec_th, NULL));
+        assert(!pthread_join(cancel1_th, NULL));
+        assert(!pthread_join(cancel2_th, NULL));
+        const xiaotai_err_t rc = (xiaotai_err_t)atomic_load(&arg.rc);
+        assert(rc == XIAOTAI_OK || rc == XIAOTAI_ERR_INVALID_STATE);
+        xiaotai_cloud_recognition_info info;
+        assert(!xiaotai_cloud_recognition_read(r, &info) && info.error == rc);
+        if (rc == XIAOTAI_OK) {
+            xiaotai_cloud_recognition_result item;
+            assert(info.result_count == 2 && !xiaotai_cloud_recognition_result_at(r, 0, &item));
+            assert(!strcmp(item.item_id, "a"));
+        }
+        assert(!xiaotai_cloud_recognition_close(&r) && !r);
+    }
+    assert(xiaotai_mem_host_outstanding() == before);
+}
 
 static void replace_field(char *dst, size_t bytes, const char *source, const char *match, const char *value)
 {
@@ -472,7 +631,9 @@ int main(void)
     cancelling();
 #if defined(REC_LINK_WRAP)
     cancel_after_transfer();
+    cancel_in_flight_pins_http();
 #endif
+    cancel_execute_stress();
     names_and_policy();
     responses();
     xiaotai_mutex_deinit(&session.ticket.mutex);

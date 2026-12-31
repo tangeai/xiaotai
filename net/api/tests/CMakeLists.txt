@@ -89,10 +89,10 @@ xiaotai_host_test(net_recognition SOURCES recognition_test.c ../src/cloud_recogn
     ../src/recognition_json.c LINK xiaotai_api)
 target_compile_definitions(net_recognition PRIVATE XIAOTAI_CLOUD_RECOGNITION=1)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    # Exercise concurrent cancellation at the parse/return boundary without
-    # a hook or timing dependency in any production source.
+    # Exercise concurrent cancellation at the HTTP cancel and parse/return
+    # boundaries without a hook or timing dependency in any production source.
     target_compile_definitions(net_recognition PRIVATE REC_LINK_WRAP=1)
-    target_link_options(net_recognition PRIVATE -Wl,--wrap=rec_parse_response)
+    target_link_options(net_recognition PRIVATE -Wl,--wrap=rec_parse_response -Wl,--wrap=xiaotai_http_cancel)
 endif()
 set(rtc_sources ../src/cloud_rtc.c ../src/cloud_rtc_bridge.c)
 set_source_files_properties(${rtc_sources} PROPERTIES COMPILE_DEFINITIONS XIAOTAI_RTC_SEPARATE_BRIDGE=1)
