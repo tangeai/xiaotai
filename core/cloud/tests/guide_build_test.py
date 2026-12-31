@@ -13,6 +13,7 @@ import generate_3_0_config as gen  # noqa: E402
 BOARD = ROOT / "firmware/linux/xiaotai-linux-sample/manifest/linux-virtual-v3/board.json"
 RECORDING = (ROOT / "product/assets/audio/prompts/wechat_auth_guide_8k.wav").read_bytes()
 FLAG = "XIAOTAI_LOCAL_WECHAT_GUIDE"
+AP_RECORDING = (ROOT / "product/assets/audio/prompts/ap_provisioning_guide_8k.wav").read_bytes()
 
 
 def exercise(work, idf, cmake, generator):
@@ -34,12 +35,17 @@ def exercise(work, idf, cmake, generator):
                         ("-UXIAOTAI_GENERATED_DIR" if directory is None else
                          f"-DXIAOTAI_GENERATED_DIR={directory}")], check=True)
 
-    def check(name, enabled):
+    def check(name, enabled, ap=False):
         subprocess.run([cmake, "--build", build, "--target", "xiaotai_live_start",
                         "--parallel", "3"], check=True)
         archive, definitions = (build / "target.txt").read_text().splitlines()
         flags = [d for d in definitions.split(";") if d.startswith(FLAG)]
-        copies = Path(archive).read_bytes().count(RECORDING)
+        contents = Path(archive).read_bytes()
+        copies = contents.count(RECORDING)
+        if (("XIAOTAI_LOCAL_AP_GUIDE=1" in definitions.split(";")) != ap or
+                contents.count(AP_RECORDING) != int(ap) or
+                asset.with_name("ap_guide_data.h").exists() != ap):
+            raise RuntimeError(f"{name}: unexpected AP guide selection")
         if (flags != ([FLAG + "=1"] if enabled else []) or
                 copies != int(enabled) or asset.exists() != enabled):
             raise RuntimeError(f"{name}: {flags=}, {copies=}, header={asset.exists()}")
@@ -50,6 +56,11 @@ def exercise(work, idf, cmake, generator):
     check("enabled", True)
     # Vary one selector at a time without manually rerunning configure.
     selected = config.read_bytes()
+    config.write_bytes(re.sub(rb'(?m)^#define XIAOTAI_AP_GUIDE_PROMPT +.+$',
+                              b'#define XIAOTAI_AP_GUIDE_PROMPT "ap_provisioning_guide_8k.wav"', selected))
+    check("both guides", True, ap=True)
+    config.write_bytes(selected)
+    check("only WeChat restored", True)
     for key, value in ((b"XIAOTAI_PRODUCT_INTERACTION", b'"touch-full"'),
                        (b"XIAOTAI_FEATURE_WECHAT", b"0")):
         config.write_bytes(re.sub(rb"(?m)^#define " + key + rb" +.+$",
@@ -70,7 +81,7 @@ def exercise(work, idf, cmake, generator):
         check("explicit directory", True)
     for product in ("companion", "doorbell", "elderly-care"):
         select(product)
-        check(product, False)
+        check(product, False, ap=product == "companion")
 
 
 if __name__ == "__main__":

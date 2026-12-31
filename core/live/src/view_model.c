@@ -412,6 +412,7 @@ xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding)
     }
     live_publish_locked();
     live_lock_release();
+    if (binding->state == XIAOTAI_UI_BIND_WAITING && xiaotai_on_owner()) live_guide_cancel_owner();
     if (contact_epoch) live_contact_derive_salt(contact_epoch);
     if (revoke) live_sess_revoke_owner();
     live_sess_schedule_passive_view_reconcile();

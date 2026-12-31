@@ -467,6 +467,39 @@ static void sleeping_capture(void)
     assert(frame() != list);
 }
 
+/* NOTICE renders one centred mint title and one white value. Compare all
+ * four strings against those glyphs, independent of the AP layout code. */
+static uint32_t text_hash(int x, int y)
+{
+    return region_hash(x - 55, y - 10, x + 55, y + 10);
+}
+
+static void check_ap(uint32_t waiting)
+{
+    run(owner, &(xiaotai_view_t){.kind = XIAOTAI_VIEW_NOTICE, .title = "Wi-Fi AP", .text = "XiaoTai-A1B2"});
+    frame();
+    const uint32_t wifi = text_hash(80, 80), ssid = text_hash(240, 80);
+    run(owner, &(xiaotai_view_t){.kind = XIAOTAI_VIEW_NOTICE, .title = "Browser", .text = "192.168.6.1"});
+    frame();
+    const uint32_t browser = text_hash(80, 80), ip = text_hash(240, 80);
+
+    strcpy(snap.setup_name, "XiaoTai-A1B2");
+    strcpy(snap.setup_address, "http://192.168.6.1");
+    const uint32_t ap = project("setup.ap");
+    CHECK(ap != waiting);
+    CHECK(text_hash(80, 66) == wifi && text_hash(80, 94) == ssid);
+    CHECK(text_hash(240, 66) == browser && text_hash(240, 94) == ip);
+    CHECK(xiaotai_mutex_lock(&lock, XIAOTAI_WAIT_FOREVER));
+    CHECK(panel[32][192] != 0xffff);
+    xiaotai_mutex_unlock(&lock);
+
+    strcpy(snap.setup_address, "192.168.6.1");
+    CHECK(project("setup.ap") == ap);
+    strcpy(snap.setup_address, "192.168.4.1");
+    CHECK(project("setup.ap") != ap);
+    CHECK(text_hash(80, 94) == ssid && text_hash(240, 94) != ip);
+}
+
 static void replay(bool no_touch, const xiaotai_companion_ui_config_t *config)
 {
     const uint32_t keys = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN |
@@ -505,16 +538,7 @@ static void replay(bool no_touch, const xiaotai_companion_ui_config_t *config)
     assert(info.ready && !strcmp(info.theme, "dual_eye"));
     const uint32_t waiting = frame();
     assert(project("setup.progress") == waiting);
-    strcpy(snap.setup_address, "192.168.4.1");
-    strcpy(snap.setup_name, "Setup-1234");
-    assert(project("setup.ap") != waiting);
-#if LV_USE_QRCODE
-    assert(xiaotai_mutex_lock(&lock, XIAOTAI_WAIT_FOREVER));
-    /* Version 1, three pixels per module, 16-pixel white quiet zone. */
-    assert(panel[32][192] == 0xffff && panel[48][208] == 0 &&
-           panel[51][211] == 0xffff && panel[54][214] == 0);
-    xiaotai_mutex_unlock(&lock);
-#endif
+    check_ap(waiting);
     snap.provisioning = XIAOTAI_UI_SETUP_OFF;
     snap.net_fault = XIAOTAI_LIVE_NET_FAULT_NO_LINK;
     snap.actions = 0;

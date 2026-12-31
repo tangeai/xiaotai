@@ -21,6 +21,7 @@
 #define XIAOTAI_PRODUCT_HOME           "companion"
 #define XIAOTAI_PRODUCT_FEATURES       "ai_talk,call,wechat,room"
 #define XIAOTAI_PRODUCT_PLUGINS        ""
+#define XIAOTAI_AP_GUIDE_PROMPT        "ap_provisioning_guide_8k.wav"
 #define XIAOTAI_PRODUCT_INTERACTION    "touch-full"
 #define XIAOTAI_PRODUCT_LAYOUT         "compact"
 #define XIAOTAI_PRODUCT_VOICE_CONTROL  1

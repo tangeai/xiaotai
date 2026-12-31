@@ -23,7 +23,7 @@ ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 TIER_ORDER = {"T1": 1, "T2": 2, "T3": 3}
 
 REQUIRED = {"schema_version", "id", "applications", "home", "required_features", "optional_features", "interaction"}
-OPTIONAL = {"arbitration", "plugins"}
+OPTIONAL = {"arbitration", "plugins", "ap_guide_prompt"}
 INTERACTION_FIELDS = {"profile", "layout", "voice_control", "display_content"}
 DISPLAY_CONTENT = ("full", "status", "eyes", "custom", "none")
 ARBITRATION_FIELDS = {"policy", "ring_timeout_s"}
@@ -124,6 +124,8 @@ def validate_product(
         errors.append(f"P1 缺少字段：{'、'.join(missing)}")
     if unknown:
         errors.append(f"P1 不认识的字段：{'、'.join(unknown)}")
+    if not product_policy.valid_ap_guide_prompt(data.get("ap_guide_prompt", "")):
+        errors.append("P1 ap_guide_prompt 必须为空或为 product/assets/audio/prompts 中的 WAV 文件名")
     if type(version) is not int or version not in SCHEMA_VERSIONS:
         errors.append("P1 schema_version 必须是 2 或 3")
     product_id = data.get("id")
@@ -313,6 +315,7 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
                                              "touch-full": "full"}[ui["profile"]])
     supplied = data.get("branding", {}).get("network_defaults", {})
     return {**data, **policy, "tier": tier, "features": features, "plugins": plugins, "interaction": ui,
+            "ap_guide_prompt": data.get("ap_guide_prompt", ""),
             "interaction_policy": policy_ui, "network_fields": tuple(supplied),
             "has_ring_timeout_s": "ring_timeout_s" in data.get("arbitration" if legacy else "call_policy", {}),
             "has_headless_min_volume_pct": "headless_min_volume_pct" in data.get("binding", {})}

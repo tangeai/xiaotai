@@ -71,6 +71,34 @@ class UiAssembly(unittest.TestCase):
         env = dict(os.environ, XT_LVGL_DIR=str(lvgl) if stack == "lvgl" else "")
         return configure, env, gen, build, lvgl
 
+    def test_cloud_local_guide_reconfigure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            board = ROOT / "boards/lckfb/bk7258/board.json"
+            configure, env, gen, build, _ = self.prepare_probe(Path(tmp).resolve(), board, "status")
+            config = gen / "xiaotai_product_config.h"
+            original = config.read_text(encoding="utf-8")
+            omitted = "".join(line for line in original.splitlines(keepends=True)
+                              if not line.startswith("#define XIAOTAI_AP_GUIDE_PROMPT "))
+            header = build / "xiaotai_cloud/xiaotai_cloud_prompts/ap_guide_data.h"
+            wav = ROOT / "product/assets/audio/prompts/ap_provisioning_guide_8k.wav"
+            empty = omitted + '#define XIAOTAI_AP_GUIDE_PROMPT ""\n'
+            for content, enabled in ((empty, False), (original, True), (omitted, False)):
+                config.write_text(content, encoding="utf-8")
+                subprocess.run(configure, env=env, check=True, stdout=subprocess.PIPE)
+                entries = json.loads((build / "compile_commands.json").read_text(encoding="utf-8"))
+                flags = next(shlex.split(c["command"]) for c in entries
+                             if c["file"].endswith("/core/cloud/assembly/live_start.c"))
+                self.assertEqual("-DXIAOTAI_LOCAL_AP_GUIDE=1" in flags, enabled)
+                self.assertEqual(f"-I{header.parent}" in flags, enabled)
+                self.assertEqual(header.exists(), enabled)
+                if enabled:
+                    wrapper = build / "xiaotai_components/xiaotai_cloud/CMakeLists.txt"
+                    body = wrapper.read_text(encoding="utf-8")
+                    self.assertIn('/core/cloud/assembly/local_guide.cmake")', body)
+                    self.assertIn(f'xiaotai_target_local_guide(${{COMPONENT_LIB}} "{gen}")', body)
+                    data = header.read_text(encoding="utf-8").split("{", 1)[1].split("}", 1)[0]
+                    self.assertEqual(bytes(int(b, 16) for b in data.split(",") if b), wav.read_bytes())
+
     def test_single_panel_lvgl_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

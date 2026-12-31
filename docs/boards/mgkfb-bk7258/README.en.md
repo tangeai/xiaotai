@@ -4,7 +4,9 @@
 
 [中文](README.md) · [English](README.en.md)
 
-`mgkfb-bk7258` has 8 MiB Flash, dual round displays and physical buttons without touch. Device calls, WeChat, rooms and browser live view depend on the 3.0 build. Older feature limits apply to their original firmware. Read the [call risks](#validation-status-and-limitations).
+The default XiaoTai 3.0 [companion product](../../../products/companion/product.json) supports device-to-device calls, WeChat calls, AI voice dialing, web-managed group intercom and browser live view. See [call risks](#validation-status-and-limitations).
+
+The `dual_eye` theme uses two 160×160 GC9D01 round displays for expressions and status. Neither screen shows incoming video. With the optional GC2145 and a compatible peer, calls support one-way video from this board with two-way audio. Without the camera, calls are audio only.
 
 ## Flashing
 
@@ -13,6 +15,31 @@ For 3.0, get `v3.0.0-rc.4_mgkfb-bk7258_all-app.bin` from the [rc.4 release](http
 **Back up factory firmware and radio frequency (RF) calibration first.** Use BKFIL at `0x0`, keeping calibration and factory data. Avoid chip erase and esptool. Communication processor (CP) `0x11000` and application processor (AP) `0x165000` are offsets inside the image.
 
 After reboot, check the board ID and `3.0.0-rc.4` (build 4) in the serial log. If the handshake fails, check UART0 and the data cable, close other serial terminals and reset as prompted. The browser selection below covers the [2.x release](../../downloads.en.md#mgkfb-bk7258).
+
+### Identify the board before flashing
+
+| Board ID in the filename | Display and input |
+|---|---|
+| `mgkfb-bk7258` | Two GC9D01 displays, S1/S2/S3, no touch |
+| [`lckfb-bk7258`](../lckfb-bk7258/README.en.md) | One ST7789V2 display with FT6336 touch |
+
+The boards have different wiring. Never swap their images.
+
+### Back up the original 8 MiB Flash
+
+Close the serial monitor and connect UART0. Use the [Beken BKFIL command line](https://docs.riselink.ai/arminodoc/bk_idk/bk7258/en/v_ai_2.0.1/developer-guide/config_tools/bk_tool_bkfil.html) in a new folder.
+
+Replace `7` with your COM port number (COM7 here). Check that `--help` lists `read -f` range support. Reset when prompted.
+
+```text
+bk_loader --help
+bk_loader read -p 7 -f 0-800000
+bk_loader read -p 7 -f 7fe000-1000,7ff000-1000
+```
+
+Ranges use hexadecimal start addresses and lengths. Save the full dump (8,388,608 bytes) and both 4,096-byte sectors separately. Compare each sector with the same offset in the dump. Stop before writing if a read fails or sizes or contents differ.
+
+`0x7fe000` holds RF calibration (`sys_rf`). `0x7ff000` holds system network data (`sys_net`). Keep backups private and specific to this board.
 
 ### Flash with the browser
 
@@ -81,11 +108,31 @@ The picture identifies the three buttons. In this orientation, S1 is nearest the
 
 ![MGKFB BK7258 buttons: S1 by communication Type-C, S2 center, S3 by mounting hole](images/button-locations.png)
 
-The [3.0 defaults](../../../products/companion/product.json) use S2 as the main key and S1/S3 for volume up/down.
+### Buttons in XiaoTai 3.0
 
-Double-click S2 while idle for an audio call. The shortcut prefers the first WeChat contact in platform order when available. Otherwise, if device calls are enabled, it tries the first device not marked offline.
+| State | Button | Result |
+|---|---|---|
+| Idle | Press S2 once / twice | Start AI / make a quick voice call |
+| AI connecting | Double-press S2 | Cancel connection |
+| AI speaking | Press S2 once | Interrupt playback and keep listening |
+| AI listening, thinking or speaking | Hold S2 for at least 0.7 s | End AI and return to idle |
+| AI active | Double-press S2 | Switch to a quick voice call. An empty contact list leaves AI active |
+| Outgoing call | Press S2 once | Cancel |
+| Incoming call | Press S2 once / twice or hold for 0.7 s | Answer with one press. Reject with two presses or a hold |
+| In a call | Press S2 once | Hang up |
+| Browser live view | Press S2 once | Stop talkback if active, otherwise close the view |
+| Connected to a room | Hold S2 / release | Push to talk (PTT) / mute and listen |
+| Any of these states | Press S1 / S3 once | Raise / lower volume by 10 percentage points |
+| Idle | Hold S1 for 3 s | Set up Wi-Fi again and keep the binding. Holding S2 for 3 s does nothing |
+| Idle | Hold S2 for 10 s or hold S1 and S3 together for 5 s | Factory reset. The combination suppresses Wi-Fi setup |
 
-If reading contacts fails, wait for synchronization and retry. In a room, hold the main key to speak and release to listen. Double-click has no default join action. Holding S1 for setup and limiting S2 calls to WeChat apply only to the corresponding 2.x firmware.
+**Factory reset clears Wi-Fi and local binding data.** The reset request fires at the threshold. Release any buttons held during startup before using them.
+
+Quick calls prefer the first available WeChat contact in platform order, then the first device not marked offline. If contacts fail to load, wait for sync. To call by name, start AI and say “Call Alex” using a saved name.
+
+### Group intercom
+
+On the web, go to **My Devices → Group Intercom** (我的设备 → 多人对讲) to create a room, assign the board or remove it. Wait for connection before using S2. The board cannot create rooms locally or join or leave by button. The `dual_eye` theme has no room details page or paginated member list.
 
 ## Specifications
 
@@ -189,7 +236,9 @@ Check the command list below. If `AT+LOGLEVEL` appears, record the original valu
 - **Volume or audio problems.** Try S1/S3, then check GPIO52 power and GPIO50 amplifier enable.
 - **Quick call fails.** Confirm binding, contact synchronization and enabled call types.
 
-On a 3.0 build with the console enabled, send the first line at 115200 baud on the CP port. `ap_cmd` routes to the AP and `xt` forwards to XiaoTai. `ap_cmd xiaotai AT+HELP` is equivalent. Only use queries listed in the reply.
+For a cold boot, monitor CP UART0 at 115200 baud and power-cycle the board. Look for `armino app init` and `AP boot board=mgkfb-bk7258 product=companion`. With the console enabled, send the first line below and use only listed queries. Compare `AT+VERSION` with the embedded release version.
+
+`ap_cmd` routes to the AP and `xt` forwards to XiaoTai. To restart, enter `reboot` directly at the CP prompt. This build omits `AT+RESTART` and `AT+INTENT`.
 
 ```text
 ap_cmd xt AT+HELP
@@ -198,34 +247,12 @@ ap_cmd xt AT+NET
 ap_cmd xt AT+CALL
 ```
 
-If you only see CP help, check both prefixes. For missing commands, check the image and build options. The 3.0 aliases omit `ota-check` and `ota-status`. See the [serial guide](../../development/SERIAL_COMMANDS.en.md).
+If you only see CP help, check both prefixes. For missing commands, check the image and build options. See the [serial guide](../../development/SERIAL_COMMANDS.en.md).
 
 ## Validation status and limitations
 
-rc.4 was built and awaits hardware validation. Frequent WeChat voice answers may time out. Repeated hangups may reset the board. If this occurs, stop repeating the sequence and record the version, steps, timestamps and reset cause in a redacted log.
+Device-to-device calls and AI voice dialing passed on this board with XiaoTai 3.0. Room controls and reset gestures still need hardware validation.
+
+Frequent WeChat voice answers may time out. Repeated hangups may reset the board. If this occurs, stop repeating the sequence and record the version, steps, timestamps and reset cause in a redacted log.
 
 [Earlier hardware records (Chinese)](VALIDATION.md) cover their specific builds. Long runs, weak networks, double-talk echo control, volume persistence and dual-screen recovery need hardware tests. Confirm the PCB revision, flash device ID, reference resistor and amplifier timing on the board.
-
-### Serial time-server configuration
-
-The following time-server and OTA instructions apply only to **legacy 2.x builds**. Check their own help first.
-
-`ap_cmd ntp-show` displays the saved primary NTP override (fallback output states that the override may be missing, unreadable, or corrupt).
-Use `ap_cmd ntp-set time.example.com` or `ap_cmd ntp-set 192.168.1.10` to save it;
-`ap_cmd ntp-reset` restores the default.
-
-Successful set/reset restarts the device
-and interrupts active calls. A save failure does not restart it.
-
-Accepts a DNS hostname or IPv4 address, up to 253 characters; no URL, port, path,
-spaces or IPv6. NTP uses UDP/123. Existing backup servers remain available, so
-this is a primary-server preference, not an exclusive time source.
-
-Factory reset
-clears the override. Confirm synchronization after reboot before testing calls.
-
-Use decimal NTP IPv4 addresses without leading zeroes, such as `10.0.0.1`; `010.0.0.1` is rejected.
-
-### OTA for 2.0.0
-
-Install the full 2.0.0 image once over USB to initialize the staging partition. Subsequent updates use the board-specific OTA file. Keep the full image for USB recovery if installation fails.

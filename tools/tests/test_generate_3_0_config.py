@@ -65,6 +65,53 @@ def legacy_product(*, voice, ring):
 
 
 class PolicyGenerationTest(unittest.TestCase):
+    def test_ap_guide_opt_in(self):
+        enabled = gen.render(REPO, SZPI_BOARD, P4_PRODUCT)
+        self.assertRegex(enabled[gen.HEADER_NAME], rb'#define XIAOTAI_AP_GUIDE_PROMPT +"ap_provisioning_guide_8k.wav"')
+        data = gen.read_json(P4_PRODUCT)
+        data.pop("ap_guide_prompt")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "product.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            disabled = gen.render(REPO, SZPI_BOARD, path)
+        self.assertRegex(disabled[gen.HEADER_NAME], rb'#define XIAOTAI_AP_GUIDE_PROMPT +""')
+        self.assertEqual(enabled[gen.POLICY_NAME], disabled[gen.POLICY_NAME])
+        self.assertNotIn(b"AP_GUIDE_PROMPT", enabled[gen.CMAKE_NAME])
+
+    @unittest.skipUnless(shutil.which("cmake"), "requires CMake")
+    def test_ap_guide_cmake_include_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            module = Path("core/cloud/assembly/local_guide.cmake")
+            (root / module).parent.mkdir(parents=True)
+            shutil.copyfile(REPO / module, root / module)
+            wav = root / "product/assets/audio/prompts/test.wav"
+            wav.parent.mkdir(parents=True)
+            wav.write_bytes(b"RIFF")
+            (root / gen.HEADER_NAME).write_text(
+                '#define XIAOTAI_AP_GUIDE_PROMPT "test.wav"\n', encoding="utf-8")
+            (root / "CMakeLists.txt").write_text("""
+cmake_minimum_required(VERSION 3.16)
+project(guide C)
+function(import_guide)
+    include(core/cloud/assembly/local_guide.cmake)
+endfunction()
+import_guide()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/probe.c" "")
+add_library(probe OBJECT "${CMAKE_CURRENT_BINARY_DIR}/probe.c")
+xiaotai_target_local_guide(probe "${CMAKE_CURRENT_SOURCE_DIR}")
+""", encoding="utf-8")
+            command = ["cmake", "-S", str(root), "-B", str(root / "build")]
+            result = subprocess.run(command, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            header = root / "build/probe_prompts/ap_guide_data.h"
+            self.assertIn(b"0x52,0x49,0x46,0x46,", header.read_bytes())
+            wav.unlink()
+            wav.mkdir()
+            result = subprocess.run(command, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"invalid local guide recording", result.stderr)
+
     def test_generated_policy_checkout_keeps_lf(self):
         for _, _, directory in gen.TARGETS:
             path = (Path(directory) / gen.POLICY_NAME).as_posix()
@@ -2335,7 +2382,8 @@ class DeclarativeBoardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve() / "repo"
             for name in ("tools/build.py", "tools/build_3_0.py", "tools/generate_3_0_config.py",
-                         gen.VERSION_FILE, gen.NEEDS_HEADER, gen.COMPANION, "product/interaction/profiles.json"):
+                         gen.VERSION_FILE, gen.NEEDS_HEADER, gen.COMPANION, "product/interaction/profiles.json",
+                         "product/assets/audio/prompts/ap_provisioning_guide_8k.wav"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO / name, root / name)
             for name in ("tools/firmware", "boards/schema", "firmware/esp-idf/app",
