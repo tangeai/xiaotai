@@ -421,8 +421,79 @@ static void test_rejected_session_start(void)
     atomic_store(&refuse_foreground, false);
 }
 
+static void check_passive_retry(bool ok, unsigned line)
+{
+    if (!ok) {
+        fprintf(stderr, "passive view retry check failed at %s:%u\n", __FILE__, line);
+        abort();
+    }
+}
+
+static void expect_passive_retry(unsigned seconds)
+{
+    const unsigned starts = g_cloud.rtc_start_calls;
+    xiaotai_os_host_advance_us(seconds * 1000000LL - 200000);
+    settle();
+    check_passive_retry(g_cloud.rtc_start_calls == starts, __LINE__);
+    xiaotai_os_host_advance_us(300000);
+    settle();
+    check_passive_retry(g_cloud.rtc_start_calls == starts + 1U &&
+                        g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN, __LINE__);
+}
+
+static void test_passive_retry_after_hangup(void)
+{
+    const xiaotai_ui_binding_t bound = {
+        .state = XIAOTAI_UI_BOUND, .delivery = XIAOTAI_UI_DELIVERY_CONFIRMED,
+    };
+    boot_env(300, 300);
+    g_cloud.auto_rtc_connect = false;
+    g_cloud.rtc_start_err = XIAOTAI_ERR_BUSY;
+    check_passive_retry(xiaotai_live_set_binding(&bound) == XIAOTAI_OK, __LINE__);
+    settle();
+    check_passive_retry(g_cloud.rtc_start_calls == 1U, __LINE__);
+    const unsigned delays[] = {1, 2, 4, 8, 16, 30, 30};
+    for (size_t i = 0; i < sizeof delays / sizeof delays[0]; ++i) {
+        expect_passive_retry(delays[i]);
+    }
+
+    boot_env(300, 300);
+    g_cloud.auto_rtc_connect = false;
+    const xiaotai_cloud_service_contact peer = {
+        .source = XIAOTAI_CLOUD_SERVICE_CONTACT_DEVICE, .id = "peer", .online_known = true, .online = true,
+    };
+    check_passive_retry(xiaotai_live_set_contacts(&peer, 1) == XIAOTAI_OK, __LINE__);
+    check_passive_retry(xiaotai_live_set_binding(&bound) == XIAOTAI_OK, __LINE__);
+    settle();
+    for (unsigned i = 0; i < 5; ++i) {
+        view_post(XIAOTAI_UI_DIAL, snap_now().contacts_generation);
+        check_passive_retry(snap_now().call.state == XIAOTAI_UI_CALL_DIALING, __LINE__);
+        const unsigned starts = g_cloud.rtc_start_calls;
+        g_cloud.rtc_start_err = XIAOTAI_ERR_BUSY;
+        view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+        check_passive_retry(snap_now().call.state == XIAOTAI_UI_CALL_IDLE &&
+                            g_cloud.rtc_start_calls == starts + 1U, __LINE__);
+        g_cloud.rtc_start_err = XIAOTAI_OK;
+        expect_passive_retry(1);
+        live_lock_acquire();
+        check_passive_retry(g_live.view.passive_retry_count == 1U, __LINE__);
+        live_lock_release();
+        const xiaotai_cloud_service_rtc_event ready = {
+            .generation = g_cloud.last_rtc_gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_READY, .result = XIAOTAI_OK,
+        };
+        check_passive_retry(xiaotai_live_feed_rtc_event(&ready) == XIAOTAI_OK, __LINE__);
+        settle();
+        live_lock_acquire();
+        check_passive_retry(g_live.view.passive_retry_count == 0U, __LINE__);
+        live_lock_release();
+    }
+    xiaotai_live_reset();
+    xiaotai_framework_reset();
+}
+
 static void test_view_start(void)
 {
+    test_passive_retry_after_hangup();
     boot_env(300, 300);
     g_cloud.auto_rtc_connect = false;
     g_media.check_view = true;
