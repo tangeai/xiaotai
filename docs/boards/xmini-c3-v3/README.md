@@ -166,7 +166,7 @@ python3 tools/run_3_0_host_tests.py
 
 - 通讯录默认留 16 个设备和 16 个微信联系人，上限可通过构建选项 `XIAOTAI_DESK_CONTACTS_MAX` 调整（16～64，两类各算）。
 - 单色屏仅占 1 KB 页缓冲（驱动内）加状态屏 8 行 RGB565 条带（2 KB，运行时申请），没有整帧彩色缓冲；无触摸 T1 同时关闭中文字库。
-- `core/media/src/pipeline.h` 已按无外部内存将 AI 突发放音队列缩减为 400 ms（`BURST_BYTES_INTERNAL = 3,200` PCMA 字节，约 6.4 KiB），`port/esp-idf/` 亦按 C3 硬件数量收缩了 I2C 与 GPIO 静态常驻表（节省 3,200 B 内部 SRAM）。
+- `core/media/src/pipeline.h` 已按无外部内存将 AI 突发放音队列缩减为 400 ms（`BURST_BYTES_INTERNAL = 3,200` 个 `uint16_t` 槽位，即 `6,400 B` / `6.25 KiB`）。
 - **硬性瓶颈**：`net/rtc/sources.json` 当前锁定的官方 `esp32c3-idf6.1` TiRTC 2.6.3 Mini 库固定为 3 条各 `32,768 B` 的 `rtc_thread` 线程栈（仅三线程栈即需 `98,304 B`，另含 `tg_taskq` 与运行堆）。在无 PSRAM 的 ESP32-C3（384 KiB 主 D/IRAM）上，即便收紧应用层内存，创建第 3 条固定 32 KiB 线程栈时仍因内部连续内存不足而 OOM，导致当前 3.0 候选版无法正常建立 AI 语音或通话会话。
 
 ## 排查
@@ -181,7 +181,7 @@ python3 tools/run_3_0_host_tests.py
 ## 验证状态与已知限制
 
 - **`v3.0.0-rc.6`（build 6）**：已编译并完成主机验包（ESP-IDF v6.1.1、TiRTC 2.6.3），整片安装、显示、物理按键与全新配网/绑定**待实板验证**；语音测试**跳过**。`boards/xmini/c3-v3/board.json` 保持 `status: bring-up`。
-- **历史实板观察（早于 `v3.0.0-rc.6`，PR #1156 仅写 `factory` 应用槽基线）**：已实板观察到 OLED 首帧日志、沿用已有 Wi-Fi 与绑定联网、登录、联系人同步与 MQTT 心跳正常；未做物理按键与全新配网验收；`AT+AI START` 因官方 TiRTC 2.6.3 固定 32 KiB `rtc_thread` 线程栈内存不足失败并回到待机。该结果不替代 `v3.0.0-rc.6` 整片包的实板验收。
+- **历史实板观察（`3.1` 分支 PR #1156 仅写 `factory` 应用槽实板记录，非 `3.0` / `v3.0.0-rc.6` 基线）**：该次 `3.1` 实板观察到 OLED 首帧日志、沿用已有 Wi-Fi 与绑定联网、登录、联系人同步与 MQTT 心跳正常，未做物理按键与全新配网验收；`AT+AI START` 仍因官方 TiRTC 2.6.3 固定 32 KiB `rtc_thread` 线程栈内存不足失败并回到待机。PR #1156 的 C3 I2C/GPIO 静态表收缩仅合入 `3.1` 分支、不在 `3.0` / `v3.0.0-rc.6` 中，该记录不替代 `v3.0.0-rc.6` 整片包的实板验收。
 - **芯片指纹状态**：`boards/xmini/c3-v3/board-identity.json` 仅记录来自清单、配置与历史合入实测的脱敏硬件事实，芯片硅版次与 Flash JEDEC ID 待实机 `esptool` 探针补录。
 - 设备和微信联系人默认各留 16 个，按平台返回顺序截取。未留下的联系人不能从本板拨出；未留下的设备仍可呼入，来电显示设备号。
 - 仅支持 V3 接线；早期接线（功放在 Flash 供电脚 GPIO11）不支持。

@@ -1,6 +1,6 @@
 # Xmini-C3 V3 3.0 AT
 
-[中文指南](README.md) · [English guide](README.en.md) · [ESP32 与 BK7258 串口命令](../../development/SERIAL_COMMANDS.md)
+[中文指南](README.md) · [English guide](README.en.md) · [ESP32 与 BK7258 串口命令](../../development/SERIAL_COMMANDS.md) · [Serial commands (EN)](../../development/SERIAL_COMMANDS.en.md)
 
 115200 8N1。等待串口日志出现控制台就绪后，一行一条发送，先发 `AT+HELP`，不需要 `starter>` 前缀。
 本文仅适用 3.0 共享工程（`xmini-c3-v3`），不含 2.x 旧命令。以下按用法列出常用示例，不是固定的注册数量；实际命令集以运行中固件 `AT+HELP` 输出为准，尖括号替换为实参。
@@ -16,17 +16,17 @@ Start with the first row. Other rows can initiate real calls, change state, or r
 | --- | --- |
 | 状态与内存 / Status and memory | `AT+HELP` · `AT+CLI` · `AT+VERSION` · `AT+STATE` · `AT+STATUS` · `AT+MEM` · `AT+LOG` · `AT+LOG TOPICS` · `AT+LOG STATS` · `AT+NET` · `AT+BIND` · `AT+AI` · `AT+CALL` · `AT+ROOM` |
 | 配网与网络 / Network and provisioning | `AT+NET WIFI <ssid-hex> <password-hex\|->` · `AT+NET STORE <ssid-hex> <password-hex\|->` · `AT+NET RETRY` · `AT+NET DISCONNECT` · `AT+NET SCAN` · `AT+NET LIST` · `AT+NET DIAG` · `AT+NET PROBE` |
-| 绑定 / Binding | `AT+BIND CONFIRM`（仅限本机确认 / on-device only） · `AT+BIND RETRY` · `AT+BIND CANCEL` |
+| 绑定 / Binding | `AT+BIND`（外部串口仅支持查询 / query-only over external serial）；`AT+BIND CONFIRM` · `AT+BIND RETRY` · `AT+BIND CANCEL`（三条均仅限本机触发 / all three on-device only） |
 | 对话 / AI | `AT+AI START` · `AT+AI SUBMIT` · `AT+AI STOP` |
 | 通话 / Calls | `AT+CALL WECHAT AUDIO` · `AT+CALL INDEX <n>` · `AT+CALL FIND <id>` · `AT+CALL DIAL <id>` · `AT+CALL ANSWER` · `AT+CALL REJECT` · `AT+CALL HANGUP` |
 | 对讲 / Room | `AT+ROOM REFRESH` · `AT+ROOM START` · `AT+ROOM JOIN <code>,<pin>` · `AT+ROOM TALK` · `AT+ROOM LISTEN` · `AT+ROOM LEAVE` |
 | 日志与重启 / Logging and restart | `AT+LOG FOLLOW 0` · `AT+LOG FOLLOW 1` · `AT+LOGLEVEL` · `AT+LOGLEVEL APP <0..4>` · `AT+RESTART` |
 
-- 按安全策略，从外部串口执行 `AT+BIND CONFIRM` 会返回 `ERROR: NOT_ALLOWED`，请在设备上完成绑定确认。
+- 按安全策略，`AT+BIND` 仅支持外部串口查询；`AT+BIND CONFIRM`、`AT+BIND RETRY`、`AT+BIND CANCEL` 三条均仅限本机触发，经外部串口执行一律返回 `ERROR: NOT_ALLOWED`，请在设备上操作。
 - 本板为 T1 单色 OLED 状态屏（`status_panel`，未编入 LVGL `xiaotai_ui_core`）、无协处理器、无摄像头，因此不注册 AT+UI、AT+UI PERF、AT+COMPANION，也不存在仅限桌面样例的 AT+HAL；视频呼叫参数不适用于本板。
 - 当前 3.0 候选版使用官方 TiRTC 2.6.3 Mini 库时，ESP32-C3（无 PSRAM）因内部连续堆不足会跳过语音测试，`AT+AI START` / 语音通话在当前 3.0 候选版中不可正常建立会话。
 
-- For security, `AT+BIND CONFIRM` over an external serial connection returns `ERROR: NOT_ALLOWED`; confirm binding on the device.
+- For security, `AT+BIND` is query-only over external serial; `AT+BIND CONFIRM`, `AT+BIND RETRY`, and `AT+BIND CANCEL` are all on-device only and return `ERROR: NOT_ALLOWED` over an external serial connection.
 - This board is a T1 monochrome OLED target (`status_panel`, without LVGL `xiaotai_ui_core`), with no coprocessor and no camera. It does not register AT+UI, AT+UI PERF, AT+COMPANION, or desktop-only AT+HAL, and video call options do not apply.
 - On current 3.0 release candidates with official TiRTC 2.6.3 Mini, ESP32-C3 (no PSRAM) skips voice tests due to insufficient contiguous internal RAM; `AT+AI START` and voice calls cannot establish a normal session on current 3.0 candidates.
 

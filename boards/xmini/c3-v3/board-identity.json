@@ -35,7 +35,7 @@
       },
       {
         "method": "historical_boot_log",
-        "result": "Historical bring-up (PR #1156, app-only factory flash) verified OLED first-frame log, existing Wi-Fi/binding, login, contacts and MQTT heartbeat; AI voice OOM on TiRTC 2.6.3 fixed 32 KiB thread stacks; live esptool chip/flash_id and USB VID:PID probe pending"
+        "result": "Historical 3.1 branch bring-up (PR #1156, app-only factory flash; C3 static-table reduction is 3.1-only and not in 3.0/v3.0.0-rc.6) verified OLED first-frame log, existing Wi-Fi/binding, login, contacts and MQTT heartbeat; AI voice OOM on TiRTC 2.6.3 fixed 32 KiB thread stacks; live esptool chip/flash_id and USB VID:PID probe pending"
       }
     ]
   }

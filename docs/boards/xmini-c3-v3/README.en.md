@@ -178,7 +178,7 @@ Current 3.0 memory reductions and voice bottleneck (#422):
 
 - Contacts default to 16 devices and 16 WeChat contacts (`XIAOTAI_DESK_CONTACTS_MAX`, range 16–64 each).
 - The monochrome OLED uses only a 1 KB driver page buffer plus a 2 KB runtime 8-row RGB565 strip, with no full color framebuffer and no CJK font on non-touch T1.
-- `core/media/src/pipeline.h` reduces the no-PSRAM AI burst playback queue to 400 ms (`BURST_BYTES_INTERNAL = 3,200` PCMA bytes, ~6.4 KiB), and `port/esp-idf/` shrinks static C3 I2C/GPIO tables to save 3,200 B of internal SRAM.
+- `core/media/src/pipeline.h` reduces the no-PSRAM AI burst playback queue to 400 ms (`BURST_BYTES_INTERNAL = 3,200` `uint16_t` slots, i.e., `6,400 B` / `6.25 KiB`).
 - **Hard bottleneck**: The official `esp32c3-idf6.1` TiRTC 2.6.3 Mini archive pinned in `net/rtc/sources.json` allocates three fixed `32,768 B` `rtc_thread` stacks (`98,304 B` for the three stacks alone, plus `tg_taskq` and runtime heap). On ESP32-C3 without PSRAM (384 KiB main D/IRAM), creating the third 32 KiB thread stack runs out of contiguous internal RAM even with application-layer reductions, so AI voice and calls cannot establish normally on current 3.0 release candidates.
 
 ## Troubleshooting
@@ -193,7 +193,7 @@ Current 3.0 memory reductions and voice bottleneck (#422):
 ## Validation status and known limitations
 
 - **`v3.0.0-rc.6` (build 6)**: Compiled and host-package verified (ESP-IDF v6.1.1, TiRTC 2.6.3). Full-chip installation, display, physical button, and fresh provisioning/binding are **pending hardware validation**; voice tests are **skipped**. `boards/xmini/c3-v3/board.json` remains `status: bring-up`.
-- **Historical hardware observation (pre-`v3.0.0-rc.6`, PR #1156 app-only `factory` baseline)**: Observed OLED first-frame log, existing Wi-Fi/binding reconnect, login, contact sync, and MQTT heartbeat; physical button and fresh provisioning were not tested; `AT+AI START` failed with OOM on TiRTC 2.6.3 fixed 32 KiB `rtc_thread` stacks and returned to idle. This does not replace full-image hardware validation of `v3.0.0-rc.6`.
+- **Historical hardware observation (`3.1` branch PR #1156 app-only `factory` baseline, not `3.0` / `v3.0.0-rc.6`)**: That `3.1` bring-up observed OLED first-frame log, existing Wi-Fi/binding reconnect, login, contact sync, and MQTT heartbeat; physical button and fresh provisioning were not tested; `AT+AI START` still failed with OOM on TiRTC 2.6.3 fixed 32 KiB `rtc_thread` stacks and returned to idle. PR #1156's C3 I2C/GPIO static-table reduction landed only on `3.1` (not in `3.0` / `v3.0.0-rc.6`), and this record does not replace full-image hardware validation of `v3.0.0-rc.6`.
 - **Board identity status**: `boards/xmini/c3-v3/board-identity.json` records only anonymized hardware facts verified from manifests, chip config, and merged bring-up history; silicon revision and flash JEDEC ID remain pending live `esptool` probe backfill.
 - Contacts default to 16 devices and 16 WeChat contacts in platform order; omitted contacts cannot be dialed out, while omitted devices can still ring in showing their device ID.
 - Supports V3 wiring only; earlier wiring with PA on flash supply pin GPIO11 is unsupported.
