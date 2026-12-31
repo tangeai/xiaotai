@@ -30,33 +30,6 @@ static bool run_is_cancelled(Run *r)
     return cancel;
 }
 
-static int run_phase_get(Run *r)
-{
-    xiaotai_critical_enter(&r->lock);
-    const int phase = r->phase;
-    xiaotai_critical_exit(&r->lock);
-    return phase;
-}
-
-static void run_phase_set(Run *r, int phase)
-{
-    xiaotai_critical_enter(&r->lock);
-    r->phase = phase;
-    xiaotai_critical_exit(&r->lock);
-}
-
-static bool run_phase_cas(Run *r, int expected, int desired)
-{
-    bool ok = false;
-    xiaotai_critical_enter(&r->lock);
-    if (r->phase == expected) {
-        r->phase = desired;
-        ok = true;
-    }
-    xiaotai_critical_exit(&r->lock);
-    return ok;
-}
-
 static void run_bridge_set(Run *r, int st)
 {
     xiaotai_critical_enter(&r->lock);
@@ -1011,7 +984,7 @@ static void system_event(void *ctx, xiaotai_rtc_system_t event, int detail)
     } else {
         /* Check before clearing the handle: a timely result can precede
          * STOPPED in the very same poll, before drive advances the phase. */
-        if (!r->ended && !run_is_cancelled(r)) {
+        if (r->attempt != RETIRING_DIAL && !r->ended && !run_is_cancelled(r)) {
             int phase = run_phase_get(r);
             if (((phase == STARTING && !r->started) || (phase == DIALING && !r->conn)) &&
                 !left_ms(r->deadline))
@@ -1019,8 +992,10 @@ static void system_event(void *ctx, xiaotai_rtc_system_t event, int detail)
             r->result = XIAOTAI_FAIL;
             capture_dial_stop(r, detail, r->result);
         }
-        run_bridge_set(r, BRIDGE_CLOSED);
-        cloud_rtc_live_notify();
+        if (r->attempt != RETIRING_DIAL) {
+            run_bridge_set(r, BRIDGE_CLOSED);
+            cloud_rtc_live_notify();
+        }
         r->stopped = true;
         r->conn = 0;
         r->reject_count = 0;
@@ -1034,25 +1009,6 @@ static xiaotai_err_t reason_error(xiaotai_rtc_end_t reason)
     if (reason == XIAOTAI_RTC_END_TIMEOUT) return XIAOTAI_ERR_TIMEOUT;
     if (reason == XIAOTAI_RTC_END_LOCAL || reason == XIAOTAI_RTC_END_REMOTE) return XIAOTAI_OK;
     return XIAOTAI_FAIL;
-}
-
-static void connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason,
-                      int detail)
-{
-    Run *r = ctx;
-    if (request != 1 || r->mode != RTC(DIAL) || r->stopped || r->conn ||
-        conn_index(closing_ids, closing_count, conn) < closing_count) return;
-    awaiting_answer = false;
-    /* Keep even a late handle for disconnect. Timestamp the upcall, not
-     * the return of poll, which can deliver other events in the same batch. */
-    if (!left_ms(r->deadline)) r->expired = true;
-    r->conn = conn;
-    if (!conn) {
-        r->ended = true;
-        r->end_reason = reason;
-        r->result = reason_error(reason);
-        capture_dial_stop(r, detail, r->result);
-    }
 }
 
 static void inbound(void *ctx, xiaotai_rtc_conn_t conn)
@@ -1071,6 +1027,29 @@ static void inbound(void *ctx, xiaotai_rtc_conn_t conn)
         r->reject_conns[r->reject_count++] = conn;
     else
         XIAOTAI_LOGW("rtc", "reject queue full gen=%llu", (unsigned long long)r->generation);
+}
+
+static void connected(void *ctx, uint32_t request, xiaotai_rtc_conn_t conn, xiaotai_rtc_end_t reason,
+                      int detail)
+{
+    Run *r = ctx;
+    if (request != (uint32_t)r->attempt) {
+        if (conn && r->mode == RTC(DIAL) && conn != r->conn) inbound(ctx, conn);
+        return;
+    }
+    if (r->mode != RTC(DIAL) || r->stopped || r->conn ||
+        conn_index(closing_ids, closing_count, conn) < closing_count) return;
+    awaiting_answer = false;
+    /* Keep even a late handle for disconnect. Timestamp the upcall, not
+     * the return of poll, which can deliver other events in the same batch. */
+    if (!left_ms(r->deadline)) r->expired = true;
+    r->conn = conn;
+    if (!conn) {
+        r->ended = true;
+        r->end_reason = reason;
+        r->result = reason_error(reason);
+        capture_dial_stop(r, detail, r->result);
+    }
 }
 
 static void disconnect_once(Run *r, xiaotai_rtc_backend_t b, xiaotai_rtc_conn_t conn)
@@ -1153,6 +1132,7 @@ static xiaotai_err_t emit(Run *r, State state)
 static void drive(Run *r, xiaotai_rtc_backend_t b)
 {
     int detail = 0;
+    int64_t probe_deadline = 0;
     while (!stopping(r)) {
         if (r->started && !r->delivery_failed)
             execute(r, b);
@@ -1177,16 +1157,25 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
                 break;
             continue;
         }
-        if (phase == PENDING) {
+        if ((phase == PENDING || phase == DIALING) && !outgoing_current(r)) break;
+        if (phase == PENDING || (phase == DIALING && r->attempt == SECOND_DIAL &&
+                                 r->started && !awaiting_answer && !r->conn)) {
 #if XIAOTAI_FEATURE_WECHAT
             if (r->invitation) XIAOTAI_LOGI("rtc", "WHIP READY rtc=%llu", (unsigned long long)r->generation);
 #endif
             run_phase_set(r, DIALING);
-            r->deadline = after_ms(r->session->data->opts.http_ms);
+            if (phase == PENDING) r->deadline = after_ms(r->session->data->opts.http_ms);
+            if (stopping(r)) break;
+            if (!left_ms(r->deadline)) {
+                r->result = XIAOTAI_ERR_TIMEOUT;
+                break;
+            }
             xiaotai_err_t (*dial)(void *, const char *, const char *, uint32_t, int *) =
                 r->device ? b.ops->connect : b.ops->connect_service;
+            if (r->outgoing_voip && !r->device && r->attempt == FIRST_DIAL)
+                probe_deadline = after_ms(5500);
             awaiting_answer = true;
-            xiaotai_err_t e = dial ? dial(b.self, r->data->access.peer, r->data->access.token, 1, &detail)
+            xiaotai_err_t e = dial ? dial(b.self, r->data->access.peer, r->data->access.token, r->attempt, &detail)
                                    : XIAOTAI_FAIL;
             if (e) {
                 awaiting_answer = false;
@@ -1211,6 +1200,12 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             r->result = XIAOTAI_ERR_TIMEOUT;
             break;
         }
+        /* Only on_connected completes a pending request, regardless of backend. */
+        if (probe_deadline && awaiting_answer && !r->delivery_failed && !left_ms(probe_deadline)) {
+            r->attempt = RETIRING_DIAL;
+            if (b.ops->cancel && !b.ops->cancel(b.self, FIRST_DIAL)) awaiting_answer = false;
+            break;
+        }
         if (run_phase_get(r) == CONNECTED) {
             flush_early(r, false);
             if (!r->delivery_failed)
@@ -1224,7 +1219,10 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
         if (r->delivery_failed || stopping(r))
             break;
         const bool pending_tx = run_phase_get(r) == CONNECTED && cloud_rtc_pending_tx(r);
-        if (!progress && !pending_tx) (void)xiaotai_signal_take(&r->wake, 20);
+        if (!progress && !pending_tx) {
+            const uint32_t left = phase == DIALING && !r->conn ? left_ms(r->deadline) : 20;
+            (void)xiaotai_signal_take(&r->wake, left < 20 ? left : 20);
+        }
     }
 }
 
@@ -1232,7 +1230,8 @@ static void drain(Run *r, xiaotai_rtc_backend_t b)
 {
     /* A late answer and all rejected links share one grace period. Only
      * STOPPED permits uninit, even after the grace period has elapsed. */
-    const int64_t deadline = after_ms(250);
+    int64_t deadline = after_ms(250);
+    if (awaiting_answer && r->outgoing_voip && r->deadline < deadline) deadline = r->deadline;
     bool stopping_sent = false;
     while (!r->stopped) {
         if (r->conn) {
@@ -1297,9 +1296,29 @@ static void owner(void *arg)
                                 .on_ended = ended};
     int detail = 0;
     r->deadline = after_ms(s->data->opts.http_ms);
-    xiaotai_err_t e = b.ops ? b.ops->start(b.self, &options, &up, &detail) : XIAOTAI_FAIL;
-    if (e) r->result = left_ms(r->deadline) ? mapped(e) : XIAOTAI_ERR_TIMEOUT;
-    else drive(r, b);
+    r->attempt = FIRST_DIAL;
+    xiaotai_err_t e;
+    for (;;) {
+        e = b.ops ? b.ops->start(b.self, &options, &up, &detail) : XIAOTAI_FAIL;
+        if (e) {
+            r->result = left_ms(r->deadline) ? mapped(e) : XIAOTAI_ERR_TIMEOUT;
+            break;
+        }
+        drive(r, b);
+        if (r->attempt != RETIRING_DIAL) break;
+        /* Even without pending cancellation, STOPPED/uninit retires the
+         * first request. Retain ownership and the original deadline. */
+        drain(r, b);
+        if (!outgoing_current(r) || stopping(r)) break;
+        if (!left_ms(r->deadline)) {
+            r->result = XIAOTAI_ERR_TIMEOUT;
+            break;
+        }
+        r->attempt = SECOND_DIAL;
+        r->started = r->stopped = false;
+        XIAOTAI_LOGW("rtc", "WHIP retry rtc=%llu remaining_ms=%u",
+                     (unsigned long long)r->generation, (unsigned)left_ms(r->deadline));
+    }
     capture_dial_stop(r, e ? detail : 0, e);
     if (dial_stop.source) {
         const int64_t start = r->deadline - (int64_t)s->data->opts.http_ms * 1000;
@@ -1319,7 +1338,7 @@ static void owner(void *arg)
     }
     seal(r);
 #if XIAOTAI_FEATURE_WECHAT
-    if (!e) hangup_voip(r, b);
+    if (!e && r->attempt != RETIRING_DIAL) hangup_voip(r, b);
 #endif
     if (r->delivery_failed) r->result = XIAOTAI_FAIL;
     /* Never erase the command while the caller is pinning its access. */
@@ -1334,7 +1353,7 @@ static void owner(void *arg)
         xiaotai_signal_take(&r->wake, 20);
     }
     emit(r, RTC(ENDED));
-    if (!e) drain(r, b);
+    if (!e && r->attempt != RETIRING_DIAL) drain(r, b);
 #if XIAOTAI_FEATURE_WECHAT
     if (r->reply) release_reply(r->reply);
     if (r->invitation) {
@@ -1551,7 +1570,10 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
 #if XIAOTAI_FEATURE_WECHAT
         stale = s->voip_access_id && s->voip_access_id != s->data->signals.outgoing.id &&
                 s->voip_access_id != s->data->signals.incoming.id;
-        if (!stale) s->data->signals.rtc_invitation = s->voip_access_id;
+        if (!stale) {
+            s->data->signals.rtc_invitation = s->voip_access_id;
+            r->outgoing_voip = s->voip_access_id && s->voip_access_id == s->data->signals.outgoing.id;
+        }
 #endif
 #if XIAOTAI_FEATURE_ROOM
         stale = stale || (!s->device_access && *s->data->access_room &&
