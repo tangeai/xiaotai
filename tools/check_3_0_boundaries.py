@@ -293,14 +293,21 @@ TIER_ORDER = {"T1": 1, "T2": 2, "T3": 3}
 SKILL_OVERVIEW = "docs/skills/Skill清单与推荐指南总览.md"
 
 PUBLIC_DOC_GLOBS = (
-    "README.3.0.md",
+    "README.md", "README.en.md",
+    "ARCHITECTURE.md", "ARCHITECTURE.en.md",
+    "CONTRIBUTING.md", "CONTRIBUTING.en.md",
+    "AGENTS.md",
+    "docs/README*.md",
+    "docs/collaboration.md",
+    "docs/licensing*.md",
     "docs/architecture/*.md",
-    "docs/framework/*.md",
+    "docs/framework/**/*.md",
     "docs/skills/*.md",
     "docs/ROADMAP.draft.md",
     "skills/*/SKILL.md",
     ".github/CODEOWNERS",
     ".github/pull_request_template.md",
+    ".github/release_notes_template.md",
     ".github/ISSUE_TEMPLATE/*.yml",
     "app/README.md", "core/README.md", "net/README.md", "hal/README.md",
     "port/README.md", "common/README.md", "products/README.md",

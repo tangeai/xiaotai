@@ -26,13 +26,14 @@ description: 小钛 3.0 总控把关。提 PR 前、合入前、或现场出现�
 
 | 路径 | 归属 |
 |---|---|
-| `AGENTS.md`、`**/AGENTS.md`、`skills/`、`docs/framework/architecture/`、`docs/adr/`、`README.3.0.md`、`tools/check_3_0_boundaries.py`、`tools/3_0_boundary_exceptions.json`、`tools/3_0_policy.json` | 规则本身（受保护） |
-| `app/contract/` | 界面契约（受保护） |
+| `AGENTS.md`、`**/AGENTS.md`、`skills/`、`docs/framework/architecture/`（含 PRD v2.1 与评审基线）、`docs/adr/`、`.github/`、`tools/github_guardrails.py`、`tools/check_3_0_boundaries.py`、`tools/3_0_boundary_exceptions.json`、`tools/3_0_policy.json` | 规则本身（受保护） |
+| `app/contract/`、`docs/framework/ui-contract/` | 规划中的界面契约路径，已列入保护规则 |
+| `common/framework/include/xiaotai/ui_contract.h` | 当前界面契约，按公共头保护 |
 | `app/`（其余目录） | ① 界面与交互 |
 | `products/` | 产品清单 |
-| `core/`（非媒体目录） | ② 业务 |
 | `core/media/` | ④b 独立媒体管线（过渡位置） |
 | `core/media_plugins/<name>/` | ④b 可选图像分析插件，具名独立编译 |
+| `core/`（其余目录） | ② 业务 |
 | `common/framework/` | 公共基础（`framework.h` 维持归公共基础；其中仲裁实现按 ③ 检查） |
 | `net/rtc/tirtc/` | ④a TiRTC 薄适配（唯一允许引用 TiRTC 头与 `TiRtc*` 符号） |
 | `net/`（其余目录） | ④a 云服务与传输 |
@@ -41,10 +42,15 @@ description: 小钛 3.0 总控把关。提 PR 前、合入前、或现场出现�
 | `boards/` | ⑤ 板级硬件事实 |
 | `port/include/` | ⑦ 公开芯片接口（受保护） |
 | `port/`（其余目录） | ⑦ 芯片移植实现 |
-| `firmware/` | ⑦ 启动装配与最小原厂工程（已取消整体豁免） |
+| `assembly/` | 从 `live_start.c` 连接公开接口，检查装配依赖与反向链接 |
+| `firmware/<平台>/app/` | ⑦ 共享工程。按 ESP-IDF、Beken、Linux 各自的入口核对启动与板表。Byle 目录是最小启动工程 |
+| `firmware/`（其余目录） | 按构建目标区分平台公共组件、旧工程和样例，均无目录级豁免 |
 | `common/`、`tools/` | 公共基础与构建校验 |
-| `product/`、`platforms/` | 2.x 待迁移代码 |
+| `product/assets/`、`platforms/` 中共享的依赖 | 按实际构建引用检查所有使用方，含 3.0 |
+| `product/`、`platforms/` 的旧运行时与适配代码 | 2.x 维护范围 |
 | `tests/`、其余 `docs/` | 跟随被测或被描述的模块 |
+
+用[架构导览](../../ARCHITECTURE.md#目录导览)定位实现，再按 [CODEOWNERS](../../.github/CODEOWNERS) 与 `tools/github_guardrails.py` 核对保护范围。公开文档扫描与受保护路径分别判定。根目录双语首页和架构导览按普通文档评审。
 
 对不上任何一条的路径，列为「未归层」，结论记「待验证」，请作者说明。
 
@@ -74,7 +80,8 @@ description: 小钛 3.0 总控把关。提 PR 前、合入前、或现场出现�
 ## 第四步：全链路检查
 
 1. **依赖矩阵与混合头**：对照 PRD 第 1.4 节，以头文件实际目录判层并解析相对路径 `#include`。不在白名单内的引用、`port/http.h` 或 `port/mqtt.h` 离开 ④a、② 引用 `xiaotai/api.h`、④a 引用 `xiaotai/media.h`、`firmware/` 在启动装配许可模式之外引用上层头 → **打回**。
-   - 图像分析插件只引用本插件内部头（仅引号）、允许的 C 标准头（引号或尖括号，不含信号与线程接口）、`xiaotai/media_analysis.h` 和 `xiaotai/port/mem.h` 的公开类型与函数。观测值由分析头引入，插件不直接引用 `media_observation.h`，不使用宿主机测试接口。禁止添加私有搜索根、跨插件引用、访问控制口及硬件。按头文件真实路径检查所有子目录，私有头仅在本插件内解析，不得覆盖共享头、系统或原厂头。函数原型（含省略 extern 的写法）与外部对象声明必须对应本插件定义或获准的公开契约。禁止创建线程、访问进程、动态库、文件或网络。`tests`、`src`、`include`、`internal` 不作插件名。
+   - 图像分析插件只引用本插件内部头（仅引号）、允许的 C 标准头（引号或尖括号，不含信号与线程接口）、`xiaotai/media_analysis.h` 和 `xiaotai/port/mem.h` 的公开类型与函数。
+   - 观测值由分析头引入，插件不直接引用 `media_observation.h`，不使用宿主机测试接口。禁止添加私有搜索根、跨插件引用、访问控制口及硬件。按头文件真实路径检查所有子目录，私有头仅在本插件内解析，不得覆盖共享头、系统或原厂头。函数原型（含省略 extern 的写法）与外部对象声明必须对应本插件定义或获准的公开契约。禁止创建线程、访问进程、动态库、文件或网络。`tests`、`src`、`include`、`internal` 不作插件名。
    - 通用媒体管线通过分析契约调用插件，禁止反向依赖私有头。② 只接收数值事件，禁止引用分析头。`products/` 只放产品清单，不放源码和头文件。
 2. **铁律**：①②③ 出现芯片/器件型号或原厂 API；④a 之外自拼云路径、MQTT Topic 或调用裸透传符号；TiRTC 头或 `TiRtc*` 符号离开 `net/rtc/tirtc/`；⑥ 层任意子目录引入原厂 SDK/RTOS 头或 `boards/` 手写 `board.c`；⑤⑦ 公开头泄露原厂类型名；① 层或 Lua 越过界面契约直调文件/网络/外设 → **打回**。
 3. **例外台账**：`tools/3_0_boundary_exceptions.json` 以 `origin/3.0` 为受信基线，只许删减或下调次数，禁止新增、等量替换、增长或重引入已退役条目；存量清除后须同步删除台账项 → 违者**打回**。
@@ -82,7 +89,7 @@ description: 小钛 3.0 总控把关。提 PR 前、合入前、或现场出现�
 5. **规则与检查同步**：改了规则却没改对应 Skill（或反过来）→ **打回**。
 6. **验证状态**：把「已编译」写成实板通过 → **打回**。
 7. **公开文档与干净提交历史**：`docs/` 或 `**/README*.md` 新增行写入内部跟踪/排期/复查清单/本机路径或相对断链，或提交历史携带超限大文件/未登记二进制、与 `origin/3.0` 存在合并冲突 → **打回**。
-8. **2.x 路径**：`product/`、`platforms/` 里的越层问题记为「待迁移」提示；新代码必须写进 3.0 目录。
+8. **2.x 路径**：旧运行时与适配代码的越层问题记为「待迁移」提示。新代码按层归位。变更共享资源或平台依赖前，核对 3.0 工程的构建引用并覆盖相应回归。
 
 提交与追加返修提交前，先运行第一道一键自查命令：
 

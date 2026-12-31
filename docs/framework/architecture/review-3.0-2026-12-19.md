@@ -1,6 +1,6 @@
 # 小钛（xiaotai）`3.0` 分支七层架构评审与框架设计评估报告
 
-[目录索引](README.md) · [架构产品需求文档（PRD v2.1）](prd-framework-architecture.md) · [3.0 架构入口](../../../README.3.0.md)
+[目录索引](README.md) · [架构产品需求文档（PRD v2.1）](prd-framework-architecture.md) · [3.0 架构入口](../../../ARCHITECTURE.md)
 
 ## 评审元信息
 

@@ -52,7 +52,6 @@ PROTECTED_GLOBS = (
     "tools/arch_metrics_thresholds.json",
     "AGENTS.md",
     "**/AGENTS.md",
-    "README.3.0.md",
     "LICENSE",
     "DCO",
     "THIRD_PARTY.md",
