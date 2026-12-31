@@ -13,6 +13,7 @@ static const char *now_case = "";
 
 static size_t live;
 static char last_log[256];
+static char log_seq[1024];
 static char why[256];
 
 static void *count_alloc(void *c, void *p, size_t n)
@@ -41,6 +42,12 @@ static void log_cb(void *c, const char *s)
 {
     (void)c;
     snprintf(last_log, sizeof last_log, "%s", s);
+    const size_t have = strlen(log_seq), add = strlen(s);
+    if (have + add + 2 < sizeof log_seq) {
+        memcpy(log_seq + have, s, add);
+        log_seq[have + add] = '|';
+        log_seq[have + add + 1] = 0;
+    }
 }
 
 static lua_ui_host_t make_host(bool touch, uint32_t keys)
@@ -71,6 +78,7 @@ static void before(void)
     live0 = live;
     anims0 = lv_anim_count_running();
     last_log[0] = 0;
+    log_seq[0] = 0;
     why[0] = 0;
 }
 
@@ -333,6 +341,22 @@ static void t_key_layouts(void)
         after();
     }
 
+    /* 仅声明 aux1 + main：aux1 单键向后循环 */
+    {
+        const lua_ui_host_t h = make_host(false, LUA_UI_KEYS_TOLD | LUA_UI_KEY_BIT(LUA_UI_KEY_MAIN) |
+                                          LUA_UI_KEY_BIT(LUA_UI_KEY_AUX1));
+        before();
+        OK(mount_src(&h, src) == LUA_UI_OK);
+        OK(focused_is("A"));
+        lua_ui_key(ui, LUA_UI_KEY_AUX1, LUA_UI_KEY_TAP);
+        OK(focused_is("B"));
+        lua_ui_key(ui, LUA_UI_KEY_AUX1, LUA_UI_KEY_TAP);
+        OK(focused_is("A"));
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_TAP);
+        OK(!strcmp(last_log, "A"));
+        after();
+    }
+
     /* 无 main，仅 vol_up + vol_down + call：call 激活 */
     {
         const lua_ui_host_t h = make_host(false, LUA_UI_KEYS_TOLD | LUA_UI_KEY_BIT(LUA_UI_KEY_CALL) |
@@ -343,6 +367,20 @@ static void t_key_layouts(void)
         lua_ui_key(ui, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_TAP);
         OK(focused_is("B"));
         lua_ui_key(ui, LUA_UI_KEY_CALL, LUA_UI_KEY_TAP);
+        OK(!strcmp(last_log, "B"));
+        after();
+    }
+
+    /* 无 main/call，仅 vol_down + ptt：ptt 回退激活 */
+    {
+        const lua_ui_host_t h = make_host(false, LUA_UI_KEYS_TOLD | LUA_UI_KEY_BIT(LUA_UI_KEY_PTT) |
+                                          LUA_UI_KEY_BIT(LUA_UI_KEY_VOL_DOWN));
+        before();
+        OK(mount_src(&h, src) == LUA_UI_OK);
+        OK(focused_is("A"));
+        lua_ui_key(ui, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_TAP);
+        OK(focused_is("B"));
+        lua_ui_key(ui, LUA_UI_KEY_PTT, LUA_UI_KEY_TAP);
         OK(!strcmp(last_log, "B"));
         after();
     }
@@ -656,6 +694,258 @@ static void t_scroll_and_yielding_key(void)
     after();
 }
 
+/* 9. P0-1 回归：按住无 on_release 的焦点节点期间隐藏/禁用/删除/换页及双键叠加松手均立即自动关话筒且不重复发 */
+static void t_hold_no_release_auto_mic_off(void)
+{
+    const uint32_t keys = LUA_UI_KEYS_TOLD | LUA_UI_KEY_BIT(LUA_UI_KEY_MAIN) |
+                          LUA_UI_KEY_BIT(LUA_UI_KEY_VOL_DOWN) | LUA_UI_KEY_BIT(LUA_UI_KEY_PTT);
+    const lua_ui_host_t h = make_host(false, keys);
+
+    /* 9a. 隐藏、禁用、删除、换页（无动画与有动画）四场景 */
+    static const char *const triggers[] = {
+        "b1:show(false)",
+        "b1:set{ on_press=false }",
+        "b1:remove()",
+        "p:go('b', 'none')",
+        "p:go('b', 'left', 200)",
+    };
+    for (size_t i = 0; i < sizeof triggers / sizeof *triggers; ++i) {
+        char src[1024];
+        snprintf(src, sizeof src,
+            "local p, b1 "
+            "return { api=1, id='m', name='m', uses={ actions={'room_talk'} }, mount=function(ui) "
+            "  p = ui.pages{ start='a', "
+            "    a=function() "
+            "      b1 = ui.box{ w=60, h=30, on_press='room_talk', ui.text{ 'M1' } } "
+            "      return ui.box{ w='fill', h='fill', flex='row', b1, "
+            "        ui.box{ w=60, h=30, on_tap=function() print('M2') end, ui.text{ 'M2' } } } "
+            "    end, "
+            "    b=function() return ui.box{ w='fill', h='fill', ui.box{ w=60, h=30, on_tap=function() end, ui.text{ 'B1' } } } end } "
+            "  ui.after(100, function() %s end) "
+            "  return p "
+            "end }", triggers[i]);
+        before();
+        kit_state(KIT_ROOM);
+        OK(mount_src(&h, src) == LUA_UI_OK);
+        OK(focused_is("M1"));
+        const unsigned posts = kit_posts();
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_PRESS);
+        OK(kit_posts() == posts + 1 && kit_last_post().action == XIAOTAI_UI_ROOM_TALK);
+        /* 保持 main 按住不松，触发隐藏/禁用/删除/换页 -> 立即自动补发 room_listen */
+        kit_run(140);
+        OK(kit_posts() == posts + 2 && kit_last_post().action == XIAOTAI_UI_ROOM_LISTEN &&
+           kit_last_post().generation == 31);
+        /* 转场结束后再松开 main -> 绝不重复发 room_listen */
+        kit_run(260);
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_RELEASE);
+        OK(kit_posts() == posts + 2);
+        OK(lua_ui_fault(ui, NULL) == LUA_UI_OK);
+        after();
+    }
+
+    /* 9b. 双键叠加交错松手（main 按住开麦 + vol_down 叠加按住，先松 main 立即关麦，再松 vol_down 不重复发） */
+    {
+        static const char src[] =
+            "return { api=1, id='m2', name='m2', uses={ actions={'room_talk'} }, mount=function(ui) "
+            "  return ui.box{ w='fill', h='fill', flex='row', "
+            "    ui.box{ w=60, h=30, on_press='room_talk', ui.text{ 'M1' } }, "
+            "    ui.box{ w=60, h=30, on_tap=function() end, ui.text{ 'M2' } } } "
+            "end }";
+        before();
+        kit_state(KIT_ROOM);
+        OK(mount_src(&h, src) == LUA_UI_OK);
+        unsigned posts = kit_posts();
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_PRESS);
+        OK(kit_posts() == posts + 1 && kit_last_post().action == XIAOTAI_UI_ROOM_TALK);
+        lua_ui_key(ui, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_PRESS);
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_RELEASE);
+        OK(kit_posts() == posts + 2 && kit_last_post().action == XIAOTAI_UI_ROOM_LISTEN);
+        lua_ui_key(ui, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_RELEASE);
+        OK(kit_posts() == posts + 2);
+
+        /* 先按 vol_down、再按 main、先松 vol_down 保持持麦、后松 main 关麦 */
+        posts = kit_posts();
+        lua_ui_key(ui, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_PRESS);
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_PRESS);
+        OK(kit_posts() == posts + 1 && kit_last_post().action == XIAOTAI_UI_ROOM_TALK);
+        lua_ui_key(ui, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_RELEASE);
+        OK(kit_posts() == posts + 1);
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_RELEASE);
+        OK(kit_posts() == posts + 2 && kit_last_post().action == XIAOTAI_UI_ROOM_LISTEN);
+        after();
+    }
+
+    /* 9c. 独立非焦点持麦键（app.key 监听 ptt 开麦）不被焦点节点隐藏误关 */
+    {
+        static const char src[] =
+            "local b1 "
+            "return { api=1, id='m3', name='m3', uses={ actions={'room_talk','room_listen'} }, mount=function(ui) "
+            "  b1 = ui.box{ w=60, h=30, on_press=function() b1:show(false) end, ui.text{ 'M1' } } "
+            "  return ui.box{ w='fill', h='fill', flex='row', b1, ui.box{ w=60, h=30, on_tap=function() end, ui.text{ 'M2' } } } "
+            "end, key=function(ui, k, e) "
+            "  if k == 'ptt' then ui.post(e == 'press' and 'room_talk' or 'room_listen') return true end "
+            "end }";
+        before();
+        kit_state(KIT_ROOM);
+        OK(mount_src(&h, src) == LUA_UI_OK);
+        const unsigned posts = kit_posts();
+        lua_ui_key(ui, LUA_UI_KEY_PTT, LUA_UI_KEY_PRESS);
+        OK(kit_posts() == posts + 1 && kit_last_post().action == XIAOTAI_UI_ROOM_TALK);
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_PRESS);
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_RELEASE);
+        OK(kit_posts() == posts + 1); /* ptt 独立持麦仍保持 */
+        lua_ui_key(ui, LUA_UI_KEY_PTT, LUA_UI_KEY_RELEASE);
+        OK(kit_posts() == posts + 2 && kit_last_post().action == XIAOTAI_UI_ROOM_LISTEN);
+        after();
+    }
+}
+
+/* 10. P0-2 回归：on_press 隐藏自身并构建 > LUA_UI_TURN_NODES 个节点触发分拍，零同步重入乱序 */
+static void t_yielding_press_no_sync_reentry(void)
+{
+    static const char src[] =
+        "local b1, tray "
+        "return { api=1, id='yp', name='yp', mount=function(ui) "
+        "  tray = ui.box{ flex='row_wrap' } "
+        "  b1 = ui.box{ w=60, h=30, "
+        "    on_press=function() "
+        "      print('P_START') "
+        "      b1:show(false) "
+        "      for i = 1, 16 do tray:add(ui.box{ w=10, h=10, ui.text{ 'X' } }) end "
+        "      print('P_END') "
+        "    end, "
+        "    on_release=function() "
+        "      print('REL_START') "
+        "      for i = 1, 12 do tray:add(ui.box{ w=8, h=8 }) end "
+        "      print('REL_END') "
+        "    end, "
+        "    ui.text{ 'B1' } } "
+        "  return ui.box{ w='fill', h='fill', flex='column', b1, "
+        "    ui.box{ w=60, h=30, on_tap=function() print('B2') end, ui.text{ 'B2' } }, tray } "
+        "end }";
+    const uint32_t keys = LUA_UI_KEYS_TOLD | LUA_UI_KEY_BIT(LUA_UI_KEY_MAIN) | LUA_UI_KEY_BIT(LUA_UI_KEY_VOL_DOWN);
+    const lua_ui_host_t h = make_host(false, keys);
+    before();
+    OK(mount_src(&h, src) == LUA_UI_OK);
+    OK(focused_is("B1"));
+
+    lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_PRESS);
+    /* 首拍挂起时，绝不可提前重入 on_release */
+    OK(strstr(log_seq, "REL_START") == NULL);
+    kit_run(240);
+    OK(!strcmp(log_seq, "P_START|P_END|REL_START|REL_END|"));
+    OK(focused_is("B2"));
+    /* 后续松手不应重复触发 on_release */
+    lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_RELEASE);
+    kit_run(64);
+    OK(!strcmp(log_seq, "P_START|P_END|REL_START|REL_END|"));
+    OK(lua_ui_fault(ui, NULL) == LUA_UI_OK);
+    after();
+}
+
+/* 11. P0-3 回归：app.key 分拍删除/隐藏正按住节点并返回 false/nil（含 on_release 自身分拍），默认走框不丢失 */
+static void t_yielding_app_key_focus_pending(void)
+{
+    const uint32_t keys = LUA_UI_KEYS_TOLD | LUA_UI_KEY_BIT(LUA_UI_KEY_MAIN) | LUA_UI_KEY_BIT(LUA_UI_KEY_VOL_DOWN);
+    const lua_ui_host_t h = make_host(false, keys);
+
+    /* 4 种组合：{删除(lu_late), 隐藏(lu_focus_sync)} x {同步 on_release, 分拍 on_release} */
+    for (int mode = 0; mode < 4; ++mode) {
+        const bool hide = (mode & 1) != 0;
+        const bool split_rel = (mode & 2) != 0;
+        char src[1400];
+        snprintf(src, sizeof src,
+            "local b1, tray "
+            "return { api=1, id='yk', name='yk', mount=function(ui) "
+            "  tray = ui.box{ flex='row_wrap' } "
+            "  b1 = ui.box{ w=60, h=30, "
+            "    on_press=function() print('PRESS') end, "
+            "    on_release=function() print('REL_IN') %s print('REL_OUT') end, "
+            "    ui.text{ 'B1' } } "
+            "  return ui.box{ w='fill', h='fill', flex='column', b1, "
+            "    ui.box{ w=60, h=30, on_tap=function() print('B2') end, ui.text{ 'B2' } }, "
+            "    ui.box{ w=60, h=30, on_tap=function() print('B3') end, ui.text{ 'B3' } }, tray } "
+            "end, "
+            "key=function(ui, k, e) "
+            "  if k == 'vol_down' and e == 'tap' then "
+            "    print('KEY_IN') "
+            "    %s "
+            "    for i = 1, 14 do tray:add(ui.box{ w=8, h=8 }) end "
+            "    print('KEY_OUT') "
+            "    return %s "
+            "  end "
+            "end }",
+            split_rel ? "for i = 1, 14 do tray:add(ui.box{ w=6, h=6 }) end" : "",
+            hide ? "b1:show(false)" : "b1:remove()",
+            (mode & 1) ? "nil" : "false");
+        before();
+        OK(mount_src(&h, src) == LUA_UI_OK);
+        OK(focused_is("B1"));
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_PRESS);
+        OK(!strcmp(log_seq, "PRESS|"));
+        /* app.key 分拍隐藏/删掉 B1 并放行 vol_down tap：B1 释放后首焦点落到 B2，再执行被挂起的 vol_down tap 移到 B3 */
+        lua_ui_key(ui, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_TAP);
+        kit_run(320);
+        OK(!strcmp(log_seq, "PRESS|KEY_IN|KEY_OUT|REL_IN|REL_OUT|"));
+        OK(focused_is("B3"));
+        lua_ui_key(ui, LUA_UI_KEY_MAIN, LUA_UI_KEY_RELEASE);
+        kit_run(64);
+        OK(lua_ui_fault(ui, NULL) == LUA_UI_OK);
+        after();
+    }
+}
+
+/* 12. P2 回归：call/ptt 长按防误派、异常重复 PRESS 清理旧按住态 */
+static void t_fallback_long_and_press_cleanup(void)
+{
+    static const char src[] =
+        "local a "
+        "return { api=1, id='p2', name='p2', mount=function(ui) "
+        "  a = ui.box{ w=60, h=30, on_press=function() print('PA') end, on_long=function() print('LA') end, ui.text{ 'A' } } "
+        "  return ui.box{ w='fill', h='fill', flex='row', a, "
+        "    ui.box{ w=60, h=30, on_long=function() print('LB') end, on_tap=function() print('TB') end, ui.text{ 'B' } } } "
+        "end }";
+
+    const lua_ui_key_t act_keys[] = {LUA_UI_KEY_CALL, LUA_UI_KEY_PTT};
+    for (size_t i = 0; i < sizeof act_keys / sizeof *act_keys; ++i) {
+        const lua_ui_key_t ak = act_keys[i];
+        const lua_ui_host_t h = make_host(false, LUA_UI_KEYS_TOLD | LUA_UI_KEY_BIT(ak) |
+                                          LUA_UI_KEY_BIT(LUA_UI_KEY_VOL_DOWN));
+        before();
+        OK(mount_src(&h, src) == LUA_UI_OK);
+        OK(focused_is("A"));
+
+        /* 正常按住原焦点 A 后触发 LONG -> 命中 A 的 on_long */
+        lua_ui_key(ui, ak, LUA_UI_KEY_PRESS);
+        lua_ui_key(ui, ak, LUA_UI_KEY_LONG);
+        OK(!strcmp(log_seq, "PA|LA|"));
+        lua_ui_key(ui, ak, LUA_UI_KEY_RELEASE);
+
+        /* 按住 A 期间中途用 vol_down 切焦到 B 再触发 LONG -> 绝不误派给 B */
+        log_seq[0] = 0;
+        lua_ui_key(ui, ak, LUA_UI_KEY_PRESS);
+        lua_ui_key(ui, LUA_UI_KEY_VOL_DOWN, LUA_UI_KEY_TAP);
+        OK(focused_is("B"));
+        lua_ui_key(ui, ak, LUA_UI_KEY_LONG);
+        OK(!strcmp(log_seq, "PA|"));
+
+        /* 异常连续 PRESS（未先 RELEASE）：覆盖 focus_held 前清理旧节点 A 的 LV_STATE_PRESSED */
+        lv_obj_t *a_obj = find_label_parent(root, "A");
+        lv_obj_t *b_obj = find_label_parent(root, "B");
+        OK(a_obj != NULL && lv_obj_has_state(a_obj, LV_STATE_PRESSED));
+        lua_ui_key(ui, ak, LUA_UI_KEY_PRESS);
+        OK(a_obj != NULL && !lv_obj_has_state(a_obj, LV_STATE_PRESSED));
+        OK(b_obj != NULL && lv_obj_has_state(b_obj, LV_STATE_PRESSED));
+        /* 现在 B 是当前按住目标，LONG 正常命中 B */
+        lua_ui_key(ui, ak, LUA_UI_KEY_LONG);
+        OK(!strcmp(log_seq, "PA|LB|"));
+        lua_ui_key(ui, ak, LUA_UI_KEY_RELEASE);
+        OK(b_obj != NULL && !lv_obj_has_state(b_obj, LV_STATE_PRESSED));
+        OK(lua_ui_fault(ui, NULL) == LUA_UI_OK);
+        after();
+    }
+}
+
 int main(void)
 {
     static const struct { const char *name; void (*fn)(void); } cases[] = {
@@ -667,6 +957,10 @@ int main(void)
         {"undeclared_and_touch_unchanged", t_undeclared_and_touch_unchanged},
         {"hello_example_nontouch", t_hello_example_nontouch},
         {"scroll_and_yielding_key", t_scroll_and_yielding_key},
+        {"hold_no_release_auto_mic_off", t_hold_no_release_auto_mic_off},
+        {"yielding_press_no_sync_reentry", t_yielding_press_no_sync_reentry},
+        {"yielding_app_key_focus_pending", t_yielding_app_key_focus_pending},
+        {"fallback_long_and_press_cleanup", t_fallback_long_and_press_cleanup},
     };
     setvbuf(stdout, NULL, _IOLBF, 0);
     kit_open(320, 240);

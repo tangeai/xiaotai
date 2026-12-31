@@ -153,6 +153,7 @@ struct lua_ui {
     bool focus_dirty, focus_style_ready;
     uint8_t keys;     /* physical keys now down, one bit each */
     uint8_t mic;      /* action that closes the microphone opened during this hold, 0 = none */
+    bool mic_focus;   /* true when mic was opened by a focused-node press, not an independent key */
     uint64_t mic_generation;
     void *scratch;    /* LU_SCRATCH bytes, lives until the outermost callback ends */
     uint64_t use_states, use_actions;

@@ -227,10 +227,14 @@ static void mic_track(lua_ui_t *ui, const xiaotai_ui_request_t *r)
     switch (r->action) {
     case XIAOTAI_UI_ROOM_TALK: case XIAOTAI_UI_AI_START:
         close_forget();
-        if (ui->held || ui->keys) { ui->mic = r->action == XIAOTAI_UI_ROOM_TALK ? XIAOTAI_UI_ROOM_LISTEN : XIAOTAI_UI_AI_STOP; ui->mic_generation = r->action == XIAOTAI_UI_ROOM_TALK ? r->generation : ui->press.ai; }
+        if (ui->held || ui->keys) {
+            ui->mic = r->action == XIAOTAI_UI_ROOM_TALK ? XIAOTAI_UI_ROOM_LISTEN : XIAOTAI_UI_AI_STOP;
+            ui->mic_generation = r->action == XIAOTAI_UI_ROOM_TALK ? r->generation : ui->press.ai;
+            ui->mic_focus = ui->pressed && lu_focus_enabled(ui) && (ui->held || ui->late);
+        }
         break;
-    case XIAOTAI_UI_ROOM_LISTEN: case XIAOTAI_UI_ROOM_LEAVE: if (ui->mic == XIAOTAI_UI_ROOM_LISTEN) ui->mic = 0; break;
-    case XIAOTAI_UI_AI_SUBMIT: case XIAOTAI_UI_AI_STOP: if (ui->mic == XIAOTAI_UI_AI_STOP) ui->mic = 0; break;
+    case XIAOTAI_UI_ROOM_LISTEN: case XIAOTAI_UI_ROOM_LEAVE: if (ui->mic == XIAOTAI_UI_ROOM_LISTEN) { ui->mic = 0; ui->mic_focus = false; } break;
+    case XIAOTAI_UI_AI_SUBMIT: case XIAOTAI_UI_AI_STOP: if (ui->mic == XIAOTAI_UI_AI_STOP) { ui->mic = 0; ui->mic_focus = false; } break;
     default: break;
     }
 }
@@ -257,7 +261,7 @@ void lu_mic_off(lua_ui_t *ui)
 {
     if (!ui->mic) return;
     const bool ai = ui->mic == XIAOTAI_UI_AI_STOP; /* its number comes after the press, mic_generation is the one before */
-    const xiaotai_ui_request_t r = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof r, .action = ui->mic, .generation = ai ? 0 : ui->mic_generation}; ui->mic = 0;
+    const xiaotai_ui_request_t r = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof r, .action = ui->mic, .generation = ai ? 0 : ui->mic_generation}; ui->mic = 0; ui->mic_focus = false;
     close_later(&r, ai ? ui->mic_generation : 0); if (close_try()) close_forget();
 }
 int lu_post(lua_State *L, int arg)

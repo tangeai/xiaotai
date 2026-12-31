@@ -1136,13 +1136,14 @@ static bool fire(lu_node_t *n, int e)
     else { lua_rawgeti(L, LUA_REGISTRYINDEX, ui->ui_ref); lua_pushvalue(L, top + 1); over = lu_run(ui, 2, true); }
     ui->pressed = false; lu_owner_back(ui, owner); lua_settop(L, top); return over;
 }
-void lu_heard(lua_ui_t *ui) { if (!ui->held && !ui->keys && !ui->job.heard) ui->mic = 0; } /* its choice stands; another release may still be half told */
+void lu_heard(lua_ui_t *ui) { if (!ui->held && !ui->job.heard && (!ui->keys || ui->mic_focus)) { ui->mic = 0; ui->mic_focus = false; } } /* its choice stands; another release may still be half told */
 void lu_late(lua_ui_t *ui)
 {
     lu_node_t *n = ui->late; if (!n) return;
     ui->late = NULL; const bool heard = !ui->fault && n->cb[LU_EV_RELEASE] != LUA_NOREF;
     if (heard && !fire(n, LU_EV_RELEASE)) ui->job.heard = true;
-    else if (ui->keys) {} else if (heard) ui->mic = 0; else lu_mic_off(ui); /* nobody wrote what a release means: close it */
+    else if (heard) { if (!ui->keys || ui->mic_focus) { ui->mic = 0; ui->mic_focus = false; } }
+    else if (!ui->keys || ui->mic_focus) lu_mic_off(ui); /* nobody wrote what a release means: close it */
     drop(n);
 }
 /* Press, long and release come as a set: who did not hear the first does not hear the others. */
@@ -1152,7 +1153,7 @@ static void node_now(lu_node_t *n, int e)
     lua_ui_t *ui = n->ui; if (ui->held != n && (e == LU_EV_RELEASE || (e == LU_EV_LONG && in_set(n)))) return;
     if (e == LU_EV_PRESS) { ui->press = lu_gens(&ui->now); ui->held = n; } else if (e == LU_EV_RELEASE) ui->held = NULL;
     const bool heard = n->cb[LU_EV_RELEASE] != LUA_NOREF, over = fire(n, e); if (e != LU_EV_RELEASE) return;
-    if (!over) ui->job.heard = true; else if (heard) lu_heard(ui); else if (!ui->held && !ui->keys) lu_mic_off(ui); /* nobody wrote what a release means: close it */
+    if (!over) ui->job.heard = true; else if (heard) lu_heard(ui); else if (!ui->held && (!ui->keys || ui->mic_focus)) lu_mic_off(ui); /* nobody wrote what a release means: close it */
 }
 void lu_node_key_event(lu_node_t *n, int e) { node_now(n, e); }
 

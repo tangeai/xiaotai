@@ -211,6 +211,9 @@ static void picture(lua_ui_t *ui, bool hold)
 /* The callback is through, or it failed. */
 static void over(lua_ui_t *ui)
 {
+    const bool pending = ui->job.focus_pending;
+    const uint8_t fk = ui->job.focus_key, fe = ui->job.focus_event;
+    ui->job.focus_pending = false;
     ui->busy = false;
     if (!ui->fault) { lu_hold_new(ui, false); if (ui->unwrapped) lu_settle(ui, true); if (ui->turns && (ui->torn || !ui->has_old)) picture(ui, false); }
     counted(ui, ui->turns + 1);
@@ -218,11 +221,16 @@ static void over(lua_ui_t *ui)
     lu_sweep(ui); if (ui->job.heard) { ui->job.heard = false; lu_heard(ui); }
     lu_late(ui);
     lu_focus_sync(ui);
-    if (ui->job.focus_pending) {
-        const uint8_t fk = ui->job.focus_key, fe = ui->job.focus_event;
-        ui->job.focus_pending = false;
-        if (!ui->fault && !ui->closing && !ui->parting) lu_focus_key(ui, fk, fe);
+    if (pending && !ui->fault && !ui->closing && !ui->parting) {
+        if (ui->busy) {
+            ui->job.focus_pending = true;
+            ui->job.focus_key = fk;
+            ui->job.focus_event = fe;
+        } else {
+            lu_focus_key(ui, fk, fe);
+        }
     }
+    if (!ui->busy && !ui->keys && !ui->held && !ui->late && !ui->job.heard && ui->mic_focus) lu_mic_off(ui);
 }
 static bool rest_of_it(lua_ui_t *ui) /* give the LVGL task back, go on in its next loop */
 {
@@ -642,12 +650,14 @@ void lu_key(lua_ui_t *ui, int k, int e)
     if (e == LUA_UI_KEY_PRESS) { if (!ui->held && !ui->keys) ui->press = lu_gens(&ui->now); ui->keys |= (uint8_t)(1U << k); } else if (e == LUA_UI_KEY_RELEASE) ui->keys &= (uint8_t)~(1U << k);
     if (ui->key_ref == LUA_REFNIL) {
         if (!ui->parting) lu_focus_key(ui, k, e);
+        if (e == LUA_UI_KEY_RELEASE && !ui->keys && !ui->held && !ui->late && !ui->job.heard && !ui->busy && ui->mic_focus) lu_mic_off(ui);
         return;
     }
     lua_State *L = ui->L; if (!lua_checkstack(L, 4)) return;
     lua_pushcfunction(L, key); lua_pushinteger(L, k); lua_pushinteger(L, e); int tops = 0; lu_node_t *top = ui->holder ? top_pages(ui->holder, NULL, &tops) : NULL, *owner = lu_owner(ui, tops == 1 ? top : NULL);
     if (ui->parting) invoke(ui, 2, true, ui->host.steps_max, LUA_UI_CALLBACK_US); else split(ui, 2, true, false);
     lu_owner_back(ui, owner);
+    if (e == LUA_UI_KEY_RELEASE && !ui->keys && !ui->held && !ui->late && !ui->job.heard && !ui->busy && ui->mic_focus) lu_mic_off(ui);
 }
 void lua_ui_key(lua_ui_t *ui, lua_ui_key_t k, lua_ui_key_event_t e)
 {

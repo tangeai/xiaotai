@@ -38,6 +38,7 @@ void lu_focus_close(lua_ui_t *ui)
     ui->focus = NULL;
     ui->focus_held = NULL;
     ui->focus_dirty = false;
+    ui->mic_focus = false;
     if (ui->focus_style_ready) {
         lv_style_reset(&ui->focus_style);
         ui->focus_style_ready = false;
@@ -163,12 +164,14 @@ void lu_focus_release_key(lua_ui_t *ui, int k)
 
 void lu_focus_sync(lua_ui_t *ui)
 {
-    if (!ui || ui->closing || ui->fault || !ui->holder || !lu_focus_enabled(ui)) return;
+    if (!ui || ui->closing || ui->fault || ui->busy || ui->depth || !ui->holder || !lu_focus_enabled(ui)) return;
     if (ui->focus_held && !node_visible_and_enabled(ui, ui->focus_held)) {
         lu_node_t *held = ui->focus_held;
         ui->focus_held = NULL;
         if (held->obj) lv_obj_remove_state(held->obj, LV_STATE_PRESSED);
         if (ui->held == held) lu_node_key_event(held, LU_EV_RELEASE);
+        else if (ui->mic_focus && !ui->held && !ui->late && !ui->job.heard) lu_mic_off(ui);
+        if (ui->busy || ui->fault || ui->closing || !ui->holder) return;
     }
     if (ui->focus && !node_visible_and_enabled(ui, ui->focus)) {
         blur_focus(ui);
@@ -230,12 +233,15 @@ void lu_focus_key(lua_ui_t *ui, int k, int e)
     if (k != activate_key(ui)) return;
     lu_node_t *n = ui->focus;
     if (e == LUA_UI_KEY_PRESS) {
+        lu_focus_release_held(ui);
         if (n->obj) lv_obj_add_state(n->obj, LV_STATE_PRESSED);
         ui->focus_held = n;
         ui->focus_hold_key = (uint8_t)k;
         lu_node_key_event(n, LU_EV_PRESS);
         lu_focus_sync(ui);
     } else if (e == LUA_UI_KEY_LONG) {
+        if (ui->focus_held ? (ui->focus_held != n || ui->focus_hold_key != (uint8_t)k) : ((ui->keys >> k) & 1U) != 0)
+            return;
         if (n->cb[LU_EV_LONG] != LUA_NOREF) {
             if (!ui->held && !ui->keys) ui->press = lu_gens(&ui->now);
             lu_node_key_event(n, LU_EV_LONG);
