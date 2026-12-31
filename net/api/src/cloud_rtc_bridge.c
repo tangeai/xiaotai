@@ -339,8 +339,12 @@ static Result enqueue_video(Run *r, Lane *lane, const Frame *f)
     xiaotai_critical_enter(&r->lock);
     const bool need_key = lane->need_key;
     const bool full = lane->full;
+    const int64_t resume_us = lane->resume_us;
     xiaotai_critical_exit(&r->lock);
-    if (full || (need_key && !f->key))
+    /* AGAIN retires this picture and tells media_take to request a fresh
+     * key. Don't copy stale IDRs into a queue that is still draining. */
+    if (full || (need_key && !f->key) ||
+        (f->format == XIAOTAI_FRAME_H264 && resume_us && xiaotai_time_us() < resume_us))
         return XIAOTAI_FRAME_AGAIN;
     uint8_t *copy = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, f->size);
     if (!copy)
@@ -619,6 +623,28 @@ static void deliver_turn(Run *r)
 #endif
 
 #if CLOUD_VIDEO
+/* A local budget rejection happens after the producer has returned.
+ * Leave audio running and pace new IDRs, never retry the borrowed frame.
+ * The first pause is two 20 fps intervals, capped at the camera's 500 ms
+ * key request interval. Keep immediate recovery for other SDK transients. */
+static void video_send_result(Run *r, xiaotai_err_t err, int detail)
+{
+    Lane *lane = &r->video;
+    const bool pressure = err == XIAOTAI_ERR_BUSY && !detail;
+    const int64_t now = pressure ? xiaotai_time_us() : 0;
+    xiaotai_critical_enter(&r->lock);
+    if (err) lane->need_key = true;
+    if (pressure) {
+        const unsigned delay = lane->backoff_ms ? 2U * lane->backoff_ms : 100U;
+        lane->backoff_ms = delay < 500U ? delay : 500U;
+        lane->resume_us = now + 1000LL * lane->backoff_ms;
+    } else {
+        lane->backoff_ms = 0;
+        lane->resume_us = 0;
+    }
+    xiaotai_critical_exit(&r->lock);
+}
+
 static void discard(Run *r, Lane *lane)
 {
     if (lane_is_full(r, lane)) {
@@ -680,11 +706,8 @@ static void transmit_frame(Run *r, xiaotai_rtc_backend_t b, const uint64_t *audi
     /* Subscription may lag connection. Drop this frame without stalling the next one. */
     const bool transient = err == XIAOTAI_ERR_BUSY || err == XIAOTAI_ERR_TIMEOUT;
 #if CLOUD_VIDEO
-    if (transient && frame->codec == XIAOTAI_RTC_VIDEO_H264) {
-        xiaotai_critical_enter(&r->lock);
-        r->video.need_key = true;
-        xiaotai_critical_exit(&r->lock);
-    }
+    if (!audio && ((transient && frame->codec == XIAOTAI_RTC_VIDEO_H264) || (!err && frame->key)))
+        video_send_result(r, err, detail);
 #endif
     int64_t *warning = audio ? &r->next_send_warning : &r->next_video_warning;
     if (err && (!transient || !current(r, r->conn))) {

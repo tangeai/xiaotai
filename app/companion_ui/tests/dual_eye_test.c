@@ -12,7 +12,13 @@
 #include "xiaotai_mem_host.h"
 #undef NDEBUG
 #include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+#define CHECK(expr) do { \
+    if (!(expr)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); abort(); } \
+} while (0)
 
 extern const xiaotai_theme_t xiaotai_theme_dual_eye;
 
@@ -112,7 +118,7 @@ static uint32_t frame_min(unsigned min_lit)
             const int dx = x % 160 - 80, dy = y - 80;
             const size_t i = 2 * (y * WIDTH + x);
             if (panel[y][x] || cap.pixels[i] || cap.pixels[i + 1])
-                assert(dx * dx + dy * dy <= 72 * 72);
+                CHECK(dx * dx + dy * dy <= 72 * 72);
             /* A pair of empty, dark backplates cannot pass as content. */
             if (panel[y][x] >= 0x3000) ++lit[x / 160];
             hash = hash * 31U + panel[y][x];
@@ -190,6 +196,50 @@ static uint32_t region_hash(int x0, int y0, int x1, int y1)
             hash = hash * 31U + panel[y][x];
     xiaotai_mutex_unlock(&lock);
     return hash;
+}
+
+/* BLUE and WHITE both have blue=255. Compare the actual glyphs against
+ * a centred white reference, ignoring the other two colour channels. */
+static uint32_t glyphs(int cx, int cy)
+{
+    uint32_t hash = 0;
+    CHECK(xiaotai_mutex_lock(&lock, XIAOTAI_WAIT_FOREVER));
+    for (int y = cy - 8; y < cy + 8; ++y)
+        for (int x = cx - 48; x < cx + 48; ++x)
+            hash = hash * 31U + (panel[y][x] & 31U);
+    xiaotai_mutex_unlock(&lock);
+    return hash;
+}
+
+static void live_view(uint32_t home)
+{
+    run(owner, &(xiaotai_view_t){.kind = XIAOTAI_VIEW_NOTICE, .title = "Live view", .text = "In call"});
+    frame();
+    const uint32_t in_call = glyphs(240, 80);
+    run(owner, &(xiaotai_view_t){.kind = XIAOTAI_VIEW_NOTICE, .title = "Live view", .text = "Connecting"});
+    const uint32_t connecting = frame();
+    run(owner, &(xiaotai_view_t){.kind = XIAOTAI_VIEW_NOTICE, .title = "Live view", .text = "Streaming"});
+    const uint32_t streaming = frame();
+    CHECK(connecting != streaming);
+    snap.view_video = true;
+    snap.view.generation = 4;
+    snap.view.state = XIAOTAI_UI_SESSION_CONNECTING;
+    CHECK(project("live.view") == connecting);
+    snap.view.state = XIAOTAI_UI_SESSION_ACTIVE;
+    CHECK(project("live.view") == streaming);
+    snap.view.state = XIAOTAI_UI_SESSION_IDLE;
+    snap.view_video = false;
+    CHECK(project("home") == home);
+    snap.call.state = XIAOTAI_UI_CALL_TALKING;
+    ++snap.call.generation;
+    const uint32_t voice = project("call.active");
+    CHECK(voice != streaming && glyphs(80, 68) == in_call);
+    snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_SENDRECV;
+    snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_SENDRECV;
+    CHECK(project("call.active") == voice && glyphs(80, 68) == in_call);
+    snap.call_video_dir = snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
+    snap.call.state = XIAOTAI_UI_CALL_IDLE;
+    CHECK(project("home") == home);
 }
 
 static void long_text_clipping(void)
@@ -527,6 +577,7 @@ static void replay(bool no_touch, const xiaotai_companion_ui_config_t *config)
     key(XIAOTAI_LIVE_KEY_PRESSED, XIAOTAI_LIVE_KEY_RELEASED, XIAOTAI_UI_HANGUP);
     snap.call.state = XIAOTAI_UI_CALL_IDLE;
     assert(project("home") == home);
+    live_view(home);
     long_text_clipping();
     non_ascii_fallback();
     views_and_indicators();

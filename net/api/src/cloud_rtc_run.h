@@ -49,6 +49,10 @@ typedef struct {
 typedef struct {
     bool producing, full;
     bool need_key;
+#if CLOUD_VIDEO
+    unsigned backoff_ms;
+    int64_t resume_us;
+#endif
     xiaotai_rtc_frame_t frame;
     uint8_t *data;
     size_t size;

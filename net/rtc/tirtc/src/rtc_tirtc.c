@@ -128,20 +128,27 @@ typedef struct {
 #endif
 } command_cell_t;
 
-#if defined(XIAOTAI_TIRTC_HAS_JITTER) && (XIAOTAI_TIRTC_HAS_JITTER == 0)
-/* Constrained/mini SDK profile: 256 KiB total send buffer (224 KiB video +
- * 32 KiB audio reserve) keeps H.264 keyframes flowing without heap exhaustion. */
-#define TIRTC_EXTERNAL_SEND_BUFFER_BYTES (256U * 1024U)
-#else
-/* Full external-memory profile: 2 MiB total send buffer (1792 KiB video +
- * 256 KiB audio reserve). */
-#define TIRTC_EXTERNAL_SEND_BUFFER_BYTES (2U * 1024U * 1024U)
-#endif
-
 enum {
     TIRTC_DEFAULT_SEND_BUFFER_BYTES = 100U * 1024U,
+    TIRTC_VIDEO_SEND_BUFFER_BYTES = 1024U * 1024U,
     TIRTC_AUDIO_ALAW_MAX_PACKET = 8192U,
 };
+
+static uint32_t send_buffer_cap(void)
+{
+    if (!xiaotai_mem_has_external()) return 0; /* leave the small SDK default alone */
+#if defined(XIAOTAI_TIRTC_HAS_JITTER) && (XIAOTAI_TIRTC_HAS_JITTER == 0)
+    /* The mini package's audio capabilities say nothing about free video
+     * memory. Sample once before init, allowing at most a quarter of free
+     * bulk memory for the larger cap. Preserve the old cap if unknown. */
+    xiaotai_mem_stats_t bulk;
+    xiaotai_mem_stats(XIAOTAI_MEM_BULK, &bulk);
+    return bulk.free >= 4U * TIRTC_VIDEO_SEND_BUFFER_BYTES ? TIRTC_VIDEO_SEND_BUFFER_BYTES : 256U * 1024U;
+#else
+    return 2U * 1024U * 1024U;
+#endif
+}
+
 _Static_assert(XIAOTAI_RTC_TIRTC_FRAME_MAX > 0U &&
                XIAOTAI_RTC_TIRTC_FRAME_MAX <= TIRTC_AUDIO_ALAW_MAX_PACKET,
                "audio chunk limit must be in 1..TIRTC_AUDIO_ALAW_MAX_PACKET");
@@ -1156,7 +1163,7 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         return xiaotai_rtc_tirtc_err(code);
     }
     size_t send_limit = TIRTC_DEFAULT_SEND_BUFFER_BYTES;
-    uint32_t max_send = xiaotai_mem_has_external() ? TIRTC_EXTERNAL_SEND_BUFFER_BYTES : 0U;
+    uint32_t max_send = send_buffer_cap();
 #if XIAOTAI_RTC_EXTENDED_SDK
     /* A terminal with a video pool uses unified memory. Preserve its 1 MiB
      * limit and use that same value for the audio reservation below. */
@@ -1428,12 +1435,11 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
         else return XIAOTAI_ERR_NOT_SUPPORTED;
         fi.flags = frame->key ? TIRTC_FRAME_FLAG_KEY_FRAME : 0U;
         if (s.audio_conn == conn) {
-            /* Reserve 1/8 of the active send buffer limit for audio
-             * (256 KiB of 2 MiB on full external-RAM profile, 128 KiB of 1 MiB
-             * with the unified-memory video pool, 32 KiB of 256 KiB
-             * on constrained/mini profile, 12.5 KiB of 100 KiB otherwise). */
+            /* Always leave 1/8 for audio. On large queues stop dependent
+             * pictures earlier so a recovery IDR can fit before a full drain. */
             const size_t limit = s.send_buffer_limit ? s.send_buffer_limit : TIRTC_DEFAULT_SEND_BUFFER_BYTES;
-            const size_t budget = (limit / 8U) * 7U;
+            const bool delta = frame->codec == XIAOTAI_RTC_VIDEO_H264 && !frame->key;
+            const size_t budget = (limit / 8U) * (delta && limit >= TIRTC_VIDEO_SEND_BUFFER_BYTES ? 6U : 7U);
             const size_t used = TiRtcGetSendBufferUsed((tirtc_conn_t)conn);
             if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
             if (used >= budget || size > budget - used) return XIAOTAI_ERR_BUSY;
