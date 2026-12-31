@@ -22,6 +22,7 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai_net_host.h"
 
+#undef NDEBUG
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -548,6 +549,23 @@ static uint8_t g_last_mac[6];
 static atomic_uint g_reprov_done_events;
 static atomic_int g_reprov_done_req_id;
 static atomic_int g_reprov_done_err;
+static xiaotai_signal_t g_mac_event_sig;
+static xiaotai_signal_t g_reprov_done_sig;
+static xiaotai_signal_t g_owner_sync_sig;
+
+static void give_owner_sync(void *ctx)
+{
+    xiaotai_signal_give((xiaotai_signal_t *)ctx);
+}
+
+static void settle_live_engine(void)
+{
+    assert(xiaotai_run(give_owner_sync, &g_owner_sync_sig) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_owner_sync_sig, 3000U));
+    assert(xiaotai_net_host_sync(3000U) == XIAOTAI_OK);
+    assert(xiaotai_run(give_owner_sync, &g_owner_sync_sig) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_owner_sync_sig, 3000U));
+}
 
 static void on_live_mac_event(const xiaotai_event_t *event, void *ctx)
 {
@@ -555,6 +573,7 @@ static void on_live_mac_event(const xiaotai_event_t *event, void *ctx)
     if (event && event->data && event->size == sizeof(g_last_mac)) {
         memcpy(g_last_mac, event->data, sizeof(g_last_mac));
         atomic_fetch_add(&g_mac_events, 1U);
+        xiaotai_signal_give(&g_mac_event_sig);
     }
 }
 
@@ -569,6 +588,7 @@ static void on_live_reprov_done_event(const xiaotai_event_t *event, void *ctx)
     }
     atomic_store(&g_reprov_done_err, code);
     atomic_fetch_add(&g_reprov_done_events, 1U);
+    xiaotai_signal_give(&g_reprov_done_sig);
 }
 
 static xiaotai_err_t mac_observer_init(void)
@@ -645,10 +665,14 @@ static void test_live_module_provider(void)
         .module_count = 2U,
         .available_needs = XIAOTAI_NEED_NETWORK,
     };
+    assert(xiaotai_signal_init(&g_mac_event_sig) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_reprov_done_sig) == XIAOTAI_OK);
+    assert(xiaotai_signal_init(&g_owner_sync_sig) == XIAOTAI_OK);
     assert(xiaotai_framework_start(&fw) == XIAOTAI_OK);
     xiaotai_module_t out2 = sentinel;
     assert(xiaotai_net_live_module("https://ep.example.test/services", &out2) == XIAOTAI_ERR_INVALID_STATE);
     assert(memcmp(&out2, &sentinel, sizeof(out2)) == 0);
+    settle_live_engine();
 
     xiaotai_net_status_t fake_up = {
         .state = XIAOTAI_NET_UP,
@@ -657,9 +681,7 @@ static void test_live_module_provider(void)
         .mac = {0x12U, 0x34U, 0x56U, 0x78U, 0x9AU, 0xBCU},
     };
     assert(xiaotai_event_emit(XIAOTAI_EVENT_NET_UP, NULL, &fake_up, sizeof(fake_up)) == XIAOTAI_OK);
-    for (unsigned i = 0U; i < 100U && atomic_load(&g_mac_events) == 0U; ++i) {
-        xiaotai_delay_ms(5U);
-    }
+    assert(xiaotai_signal_take(&g_mac_event_sig, 3000U));
     assert(atomic_load(&g_mac_events) == 1U);
     assert(memcmp(g_last_mac, fake_up.mac, sizeof(fake_up.mac)) == 0);
 
@@ -680,9 +702,7 @@ static void test_live_module_provider(void)
     assert(xiaotai_net_has_saved_credentials());
 
     assert(xiaotai_intent_post("net.live.reprovision", &rep_args) == XIAOTAI_OK);
-    for (unsigned i = 0U; i < 200U && atomic_load(&g_reprov_done_events) == 0U; ++i) {
-        xiaotai_delay_ms(5U);
-    }
+    assert(xiaotai_signal_take(&g_reprov_done_sig, 3000U));
     assert(atomic_load(&g_reprov_done_events) == 1U);
     assert(atomic_load(&g_reprov_done_req_id) == 77);
     assert(atomic_load(&g_reprov_done_err) == (int)XIAOTAI_OK);
@@ -691,6 +711,9 @@ static void test_live_module_provider(void)
     xiaotai_net_reset();
     xiaotai_framework_reset();
     xiaotai_net_host_reset();
+    xiaotai_signal_deinit(&g_owner_sync_sig);
+    xiaotai_signal_deinit(&g_reprov_done_sig);
+    xiaotai_signal_deinit(&g_mac_event_sig);
 }
 
 int main(void)
