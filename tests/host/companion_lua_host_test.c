@@ -900,10 +900,49 @@ int main(void)
         ok = wait_status_contains("active=0", "mounted=0", &rb);
         assert(ok);
 
-        /* Any key sent while unmounted must not sit in key_q and fire on next LOAD water. */
-        (void)run_at("AT+LUA KEY main tap", &rb);
-        (void)run_at("AT+LUA KEY main tap", &rb);
+        /* Any key sent while unmounted must return XIAOTAI_ERR_BUSY and never sit in key_q. */
+        err = run_at("AT+LUA KEY main tap", &rb);
+        assert(err == XIAOTAI_ERR_BUSY);
+        assert(strstr(rb.buf, "queued=0") != NULL);
+        err = run_at("AT+LUA KEY main tap", &rb);
+        assert(err == XIAOTAI_ERR_BUSY);
+        assert(strstr(rb.buf, "queued=0") != NULL);
 
+        run_console("AT+LUA LOAD water", &rb);
+        assert(strstr(rb.buf, "script=water ok=1") != NULL);
+        xiaotai_delay_ms(80U);
+        run_console("AT+LUA STOP", &rb);
+        err = run_at("AT+LUA SAVES", &rb);
+        assert(err == XIAOTAI_OK);
+        assert(strstr(rb.buf, "cups=") == NULL);
+
+        /* P2-1: Switching scripts via CMD_LOAD must clear any pending keys queued for previous script. */
+        run_console("AT+LUA LOAD hello", &rb);
+        assert(strstr(rb.buf, "script=hello ok=1") != NULL);
+        for (int i = 0; i < 4; ++i) {
+            err = run_at("AT+LUA KEY main tap", &rb);
+            assert(err == XIAOTAI_OK);
+            assert(strstr(rb.buf, "queued=1") != NULL);
+        }
+        run_console("AT+LUA LOAD water", &rb);
+        assert(strstr(rb.buf, "script=water ok=1") != NULL);
+        xiaotai_delay_ms(80U);
+        run_console("AT+LUA STOP", &rb);
+        err = run_at("AT+LUA SAVES", &rb);
+        assert(err == XIAOTAI_OK);
+        assert(strstr(rb.buf, "cups=") == NULL);
+
+        /* P2-1: Switching via CMD_FAULT also clears pending keys before fault exit / next LOAD. */
+        run_console("AT+LUA LOAD hello", &rb);
+        assert(strstr(rb.buf, "script=hello ok=1") != NULL);
+        for (int i = 0; i < 4; ++i) {
+            err = run_at("AT+LUA KEY main tap", &rb);
+            assert(err == XIAOTAI_OK);
+            assert(strstr(rb.buf, "queued=1") != NULL);
+        }
+        run_console("AT+LUA FAULT script", &rb);
+        assert(strstr(rb.buf, "fault_name=script") != NULL);
+        assert(strstr(rb.buf, "active=0") != NULL);
         run_console("AT+LUA LOAD water", &rb);
         assert(strstr(rb.buf, "script=water ok=1") != NULL);
         xiaotai_delay_ms(80U);

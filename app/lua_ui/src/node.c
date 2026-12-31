@@ -697,8 +697,14 @@ int lu_refresh(lua_State *L, int status, lua_KContext at)
             lua_rawgeti(L, LUA_REGISTRYINDEX, r->ref); if (!bind_changed(ui, lua_touserdata(L, -1))) { lua_settop(L, 0); continue; }
             ui->owner = r->owner; bind_eval(L, 1);
             if (!r->dead && r->node->obj) {
+                const bool is_nil = lua_isnil(L, 2);
+                if (is_nil) lua_pushlightuserdata(L, r); else lua_pushvalue(L, 2);
                 lua_rawgeti(L, LUA_REGISTRYINDEX, r->last_ref);
-                if (!lua_rawequal(L, -1, -2)) { lua_pushvalue(L, -2); lua_rawseti(L, LUA_REGISTRYINDEX, r->last_ref); if (!lua_isnil(L, -2)) apply(L, r->node, r->prop, 2, r->selector); }
+                if (!lua_rawequal(L, -1, -2)) {
+                    lua_pop(L, 1);
+                    lua_rawseti(L, LUA_REGISTRYINDEX, r->last_ref);
+                    if (!is_nil) apply(L, r->node, r->prop, 2, r->selector);
+                }
             }
             lua_settop(L, 0); if (lua_isyieldable(L) && lu_turn_over(ui)) { ui->torn = true; return lua_yieldk(L, 0, (lua_KContext)r, lu_refresh); }
         }

@@ -1226,14 +1226,23 @@ static void t_example_habits(void) /* 日常打卡：多分辨率、4 项打卡�
     press(s, "=统计");
     spin(s, 300);
     OK(showing(root, "=100%") && showing(root, "今日已完成 4 / 4") && showing(root, "累计达标 1 天"));
-    /* 切回列表页后销毁并校验持久化 */
+    /* 切回列表页后取消再重勾，同日不得重复 +1 */
     press(s, "=返回");
     spin(s, 300);
     OK(showing(root, "=4/4"));
+    press(s, "早睡复盘");
+    OK(showing(root, "=3/4"));
+    press(s, "早睡复盘");
+    OK(showing(root, "=4/4") && chimes[LUA_UI_CHIME_DONE] == 1);
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "=100%") && showing(root, "累计达标 1 天"));
+    press(s, "=返回");
+    spin(s, 300);
     ui_switch_destroy(s);
-    OK(stored("hb_mask") == 15 && stored("hb_days") == 1 && stored("hb_day") == 20000);
+    OK(stored("hb_mask") == 15 && stored("hb_days") == 1 && stored("hb_day") == 20000 && stored("hb_done") == 1);
 
-    /* 重启恢复 -> 来电覆盖恢复 -> 统计页重置今日 -> 跨日重置保留累计达标 */
+    /* 重启恢复 -> 来电覆盖恢复 -> 统计页重置今日 -> 同日重集齐4项不得重复 +1 */
     s = ui_switch_create(root, 320, 240, &c_face);
     OK(ui_switch_to_lua(s, &h, src, n, "habits") == LUA_UI_OK);
     spin(s, 200);
@@ -1251,12 +1260,110 @@ static void t_example_habits(void) /* 日常打卡：多分辨率、4 项打卡�
     press(s, "=返回");
     spin(s, 300);
     press(s, "晨间拉伸");
-    OK(showing(root, "=1/4"));
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    press(s, "早睡复盘");
+    OK(showing(root, "=4/4") && chimes[LUA_UI_CHIME_DONE] == 1);
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "=100%") && showing(root, "累计达标 1 天"));
+    /* 同日再次重置并重启，重集齐 4 项仍不得重复 +1 */
+    press(s, "=重置今日");
+    OK(showing(root, "=0%") && showing(root, "累计达标 1 天"));
+    ui_switch_destroy(s);
+    OK(stored("hb_mask") == 0 && stored("hb_days") == 1 && stored("hb_done") == 1);
+
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(ui_switch_to_lua(s, &h, src, n, "habits") == LUA_UI_OK);
+    spin(s, 200);
+    OK(showing(root, "=0/4"));
+    press(s, "晨间拉伸");
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    press(s, "早睡复盘");
+    OK(showing(root, "=4/4") && chimes[LUA_UI_CHIME_DONE] == 1);
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "累计达标 1 天"));
+    press(s, "=返回");
+    spin(s, 300);
+    /* 跨日重置后（day=20001），重新集齐 4 项应正常 +1 至累计达标 2 天 */
     wall += 86400;
     spin(s, 2200);
     OK(showing(root, "=0/4"));
+    press(s, "晨间拉伸");
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    press(s, "早睡复盘");
+    OK(showing(root, "=4/4") && chimes[LUA_UI_CHIME_DONE] == 2);
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "累计达标 2 天"));
     ui_switch_destroy(s);
-    OK(stored("hb_mask") == 0 && stored("hb_days") == 1 && stored("hb_day") == 20001);
+    OK(stored("hb_mask") == 15 && stored("hb_days") == 2 && stored("hb_day") == 20001 && stored("hb_done") == 1);
+
+    /* 重启进入新一天（day=20002）自动清零 mask 与 hb_done，集齐 4 项正常 +1 至 3 天 */
+    wall += 86400;
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(ui_switch_to_lua(s, &h, src, n, "habits") == LUA_UI_OK);
+    spin(s, 200);
+    OK(showing(root, "=0/4"));
+    press(s, "晨间拉伸");
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    press(s, "早睡复盘");
+    OK(showing(root, "=4/4") && chimes[LUA_UI_CHIME_DONE] == 3);
+    ui_switch_destroy(s);
+    OK(stored("hb_mask") == 15 && stored("hb_days") == 3 && stored("hb_day") == 20002 && stored("hb_done") == 1);
+
+    /* 旧存档兼容（无 hb_done 键、同日已全选 hb_mask=15）：取消重勾与重置重勾均不重复 +1 */
+    memset(store, 0, sizeof store);
+    store_save(NULL, "hb_mask", 15);
+    store_save(NULL, "hb_days", 4);
+    store_save(NULL, "hb_day", 20005);
+    wall = 20005LL * 86400 + 9 * 3600;
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(ui_switch_to_lua(s, &h, src, n, "habits") == LUA_UI_OK);
+    spin(s, 200);
+    OK(showing(root, "=4/4"));
+    press(s, "晨间拉伸");
+    press(s, "晨间拉伸");
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "累计达标 4 天"));
+    press(s, "=重置今日");
+    press(s, "=返回");
+    spin(s, 300);
+    press(s, "晨间拉伸");
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    press(s, "早睡复盘");
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "累计达标 4 天"));
+    ui_switch_destroy(s);
+    OK(stored("hb_days") == 4 && stored("hb_done") == 1);
+
+    /* 损坏/越界存档兼容：负值/越界 mask、days、day、hb_done 不崩溃且可正常打卡 */
+    memset(store, 0, sizeof store);
+    store_save(NULL, "hb_mask", -99);
+    store_save(NULL, "hb_days", -5);
+    store_save(NULL, "hb_day", -1);
+    store_save(NULL, "hb_done", 77);
+    wall = 20010LL * 86400 + 9 * 3600;
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(ui_switch_to_lua(s, &h, src, n, "habits") == LUA_UI_OK);
+    spin(s, 200);
+    OK(showing(root, "=0/4"));
+    press(s, "晨间拉伸");
+    press(s, "阅读 20 分");
+    press(s, "户外散步");
+    press(s, "早睡复盘");
+    press(s, "=统计");
+    spin(s, 300);
+    OK(showing(root, "累计达标 1 天"));
+    ui_switch_destroy(s);
+    OK(stored("hb_mask") == 15 && stored("hb_days") == 1 && stored("hb_day") == 20010 && stored("hb_done") == 1);
     wall_ok = false;
     close_ui();
 }
@@ -1608,6 +1715,112 @@ static void t_stale_rescue_and_edges(void)
     feed();
     kit_run(120);
     OK(showing(root, "=shown")); /* muted=true -> 绑定返回 false -> 必须显现 */
+    close_ui();
+
+    /* 5. P1-1: 活跃脚本态触发 ui_switch_rescue 后、未 tick 前调用 ui_switch_to_lua 失败路径，下一拍必须仍退回内置界面 */
+    before();
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(s && c_up == 1);
+    OK(show(s, &h, "mount=function(ui) return ui.box{ w=40, h=40 } end") == LUA_UI_OK);
+    OK(ui_switch_lua_active(s) && c_up == 0);
+    {
+        const uint32_t fb0 = ui_switch_report(s).fallbacks;
+        ui_switch_rescue(s);
+        OK(ui_switch_to_lua(s, &h, "", 0, "bad.lua") == LUA_UI_BAD_SOURCE);
+        OK(show(s, &h, "mount=function(ui) error('boom') end") != LUA_UI_OK);
+        OK(ui_switch_lua_active(s));
+        ui_switch_tick(s);
+        OK(!ui_switch_lua_active(s) && c_up == 1);
+        OK(ui_switch_report(s).reason == LUA_UI_ABORTED && ui_switch_report(s).fallbacks == fb0 + 1);
+    }
+    ui_switch_destroy(s);
+    close_ui();
+
+    /* 6. P1-1: 活跃脚本态触发 ui_switch_rescue 后、未 tick 前调用 ui_switch_to_lua 正常脚本路径，不得吞掉救援 */
+    before();
+    s = ui_switch_create(root, 320, 240, &c_face);
+    OK(s && c_up == 1);
+    OK(show(s, &h, "mount=function(ui) return ui.box{ w=40, h=40 } end") == LUA_UI_OK);
+    OK(ui_switch_lua_active(s) && c_up == 0);
+    {
+        const uint32_t fb0 = ui_switch_report(s).fallbacks;
+        ui_switch_rescue(s);
+        OK(show(s, &h, "mount=function(ui) return ui.box{ w=80, h=80, bg='#0f0' } end") == LUA_UI_ABORTED);
+        ui_switch_tick(s);
+        OK(!ui_switch_lua_active(s) && c_up == 1);
+        OK(ui_switch_report(s).reason == LUA_UI_ABORTED && ui_switch_report(s).fallbacks == fb0 + 1);
+        /* 退回内置界面后（!s->lua && !s->dead），再次加载正常脚本仍可恢复 */
+        OK(show(s, &h, "mount=function(ui) return ui.box{ w=40, h=40 } end") == LUA_UI_OK);
+        spin(s, 32);
+        OK(ui_switch_lua_active(s) && c_up == 0);
+    }
+    ui_switch_destroy(s);
+    close_ui();
+
+    /* 7. P1-2: lu_refresh 中 nil->nil 刷新后立刻创建 ui.after，再切回 false 并触发定时器，注册表槽位零冲突 */
+    before();
+    kit_state(KIT_IDLE);
+    kit_snap()->muted = 0;
+    kit_snap()->volume_percent = 50;
+    kit_bump();
+    OK(run_text(
+        "mount=function(ui) "
+        "  local b = ui.box{ w=60, h=30, hidden=ui.bind({ 'muted', 'volume_percent' }, function(m) if m then return false end end), ui.text{ 'slot_a' } } "
+        "  return ui.box{ w='fill', h='fill', b } "
+        "end, "
+        "update=function(ui) "
+        "  if ui.state.volume_percent == 51 and not ui.state.muted then "
+        "    ui.after(120, function() print('after_nil_nil_ok') end) "
+        "  end "
+        "end") == LUA_UI_OK);
+    feed();
+    kit_run(32);
+    /* nil -> nil 刷新并在紧随其后的 update 中立刻 luaL_ref 分配 ui.after 回调 */
+    kit_snap()->volume_percent = 51;
+    kit_bump();
+    feed();
+    kit_run(32);
+    /* 在定时器触发前让绑定由 nil -> false，若槽位复用了 r->last_ref 将覆写 ui.after 回调 */
+    kit_snap()->muted = 1;
+    kit_bump();
+    feed();
+    kit_run(160);
+    OK(fault() == LUA_UI_OK);
+    OK(showing(root, "=slot_a"));
+    OK(!strcmp(last_log, "after_nil_nil_ok"));
+    close_ui();
+
+    /* 8. P1-2: lu_refresh 中 false->nil 刷新后立刻创建 ui.after，再切回 false 并触发定时器，注册表槽位零冲突 */
+    before();
+    kit_state(KIT_IDLE);
+    kit_snap()->muted = 1;
+    kit_bump();
+    OK(run_text(
+        "mount=function(ui) "
+        "  local b = ui.box{ w=60, h=30, hidden=ui.bind('muted', function(m) if m then return false end end), ui.text{ 'slot_b' } } "
+        "  return ui.box{ w='fill', h='fill', b } "
+        "end, "
+        "update=function(ui) "
+        "  if not ui.state.muted then "
+        "    ui.after(120, function() print('after_false_nil_ok') end) "
+        "  end "
+        "end") == LUA_UI_OK);
+    feed();
+    kit_run(32);
+    OK(showing(root, "=slot_b"));
+    /* false -> nil 刷新并在紧随其后的 update 中立刻创建 ui.after */
+    kit_snap()->muted = 0;
+    kit_bump();
+    feed();
+    kit_run(32);
+    /* 定时器触发前再切回 false，不得覆写定时器回调 */
+    kit_snap()->muted = 1;
+    kit_bump();
+    feed();
+    kit_run(160);
+    OK(fault() == LUA_UI_OK);
+    OK(showing(root, "=slot_b"));
+    OK(!strcmp(last_log, "after_false_nil_ok"));
     close_ui();
 }
 

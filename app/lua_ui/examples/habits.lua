@@ -11,7 +11,12 @@ return {
     local mask = ui.load("hb_mask", 0)
     local days = ui.load("hb_days", 0)
     local day = ui.load("hb_day", 0)
+    local done_raw = ui.load("hb_done", 0)
     if mask < 0 or mask > ALL_MASK then mask = 0 end
+    if days < 0 then days = 0 end
+    if day < 0 then day = 0 end
+    local done_today = done_raw == 1 or mask == ALL_MASK
+    if done_today and done_raw ~= 1 then ui.save("hb_done", 1) end
     local pages, refresh_list, refresh_stats
 
     local function has_bit(m, i)
@@ -24,10 +29,10 @@ return {
     end
     local function toggle_item(i)
       local bit = BITS[i]
-      local was_all = mask == ALL_MASK
       mask = has_bit(mask, i) and (mask - bit) or (mask + bit)
       ui.save("hb_mask", mask)
-      if not was_all and mask == ALL_MASK then
+      if not done_today and mask == ALL_MASK then
+        done_today = true; ui.save("hb_done", 1)
         days = days + 1; ui.save("hb_days", days); ui.chime("done")
       else
         ui.chime("tap")
@@ -100,7 +105,10 @@ return {
     local function today()
       local c = ui.state.clock
       if not c.valid or c.day == day then return end
-      if day ~= 0 then mask = 0; ui.save("hb_mask", 0) end
+      if day ~= 0 then
+        mask = 0; ui.save("hb_mask", 0)
+        done_today = false; ui.save("hb_done", 0)
+      end
       day = c.day; ui.save("hb_day", day)
       if refresh_list then refresh_list() end
       if refresh_stats then refresh_stats() end
