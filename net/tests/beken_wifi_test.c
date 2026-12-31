@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG /* The driver keeps its release flags. Always check the replay. */
+#endif
 #include "net_platform.h"
 #include "xiaotai/net_driver.h"
 #include "beken_sdk.h"
@@ -16,6 +19,16 @@ ip_addr_t servers[2];
 static const xiaotai_net_driver_t *driver;
 static xiaotai_net_driver_event_t last;
 static unsigned emitted;
+int status_rc, status_state = WIFI_LINKSTATE_STA_GOT_IP, config_rc;
+int scan_start_rc, scan_stop_rc, scan_result_rc;
+unsigned status_calls;
+char ipc_log[160];
+static unsigned restarts;
+static int64_t now;
+
+int64_t __real_xiaotai_time_us(void);
+int64_t __wrap_xiaotai_time_us(void) { return now ? now : __real_xiaotai_time_us(); }
+void net_restart_required(void) { ++restarts; }
 
 xiaotai_err_t xiaotai_net_driver_register(const xiaotai_net_driver_t *d)
 {
@@ -30,8 +43,140 @@ static void emit(void *ctx, const xiaotai_net_driver_event_t *e)
     ++emitted;
 }
 
-int main(void)
+static void sample(int rc, unsigned seconds)
 {
+    now += seconds * INT64_C(1000000);
+    status_rc = rc;
+    int8_t dbm = 0;
+    xiaotai_err_t result = driver->signal(driver->self, &dbm);
+    if (rc == BK_OK && status_state == WIFI_LINKSTATE_STA_GOT_IP)
+        assert(result == XIAOTAI_OK && dbm == -54);
+    else
+        assert(result == XIAOTAI_ERR_INVALID_STATE);
+}
+
+static void diagnostic(void *ctx, const char *line)
+{
+    (void)ctx;
+    assert(strstr(line, "disconnected"));
+}
+
+static void ipc_retry(void)
+{
+    /* DHCP loss cancels signal sampling. Now only join retries reach CP.
+     * Rapid retries must not turn a short stall into a reset. */
+    now += INT64_C(600000000);
+    sample(BK_ERR_TIMEOUT, 0);
+    const xiaotai_net_credentials_t credentials = {.ssid = "one"};
+    config_rc = BK_ERR_TIMEOUT;
+    for (unsigned i = 1; i <= 6; ++i)
+        assert(driver->join(driver->self, i, &credentials, 0) == XIAOTAI_FAIL);
+    assert(!restarts);
+    now += INT64_C(180000000);
+    assert(driver->join(driver->self, 7, &credentials, 0) == XIAOTAI_FAIL);
+    assert(restarts == 1 && strstr(ipc_log, "action=restart") && strstr(ipc_log, "timeouts=8"));
+    assert(driver->join(driver->self, 8, &credentials, 0) == XIAOTAI_FAIL);
+    assert(restarts == 1);
+}
+
+static void ipc_boot(void)
+{
+    for (int i = 0; i < 9; ++i) sample(BK_ERR_TIMEOUT, 60);
+    assert(!restarts && strstr(ipc_log, "action=cooldown"));
+    sample(BK_ERR_TIMEOUT, 60);
+    assert(restarts == 1 && strstr(ipc_log, "action=restart"));
+}
+
+static void ipc_strict(const char *scenario)
+{
+    const xiaotai_net_credentials_t creds = {.ssid = "one", .password = "test-password"};
+    const unsigned flags = XIAOTAI_NET_JOIN_REQUIRE_WPA2;
+    void *w = driver->self;
+    now += INT64_C(600000000);
+    const bool stopping = !strcmp(scenario, "scan_stop");
+    if (stopping) {
+        assert(driver->scan(w, 1) == XIAOTAI_OK);
+        assert(driver->scan_cancel(w) == XIAOTAI_OK);
+        scan_stop_rc = BK_ERR_TIMEOUT;
+        for (unsigned i = 0; i < 7; ++i) {
+            now += INT64_C(60000000);
+            assert(driver->scan(w, 2 + i) == XIAOTAI_FAIL);
+        }
+        assert(!restarts && !ipc_log[0] && scan_stops == 7);
+    } else if (!strcmp(scenario, "scan_result")) {
+        /* The first unconfirmed command is the result read. On the next
+         * attempt the frozen CP no longer confirms even the scan start. */
+        scan_result_rc = BK_ERR_TIMEOUT;
+    } else {
+        scan_start_rc = BK_ERR_TIMEOUT;
+    }
+    for (unsigned i = 0; i < 5; ++i) {
+        assert(driver->join(w, 10 + i, &creds, flags) == XIAOTAI_FAIL);
+        if (!stopping) scan_start_rc = BK_ERR_TIMEOUT;
+    }
+    assert(!restarts && strstr(ipc_log, "action=backoff"));
+    now += INT64_C(179000000);
+    assert(driver->join(w, 15, &creds, flags) == XIAOTAI_FAIL);
+    assert(!restarts && strstr(ipc_log, "action=cooldown") && strstr(ipc_log, "timeouts=6"));
+    now += INT64_C(1000000);
+    assert(driver->join(w, 16, &creds, flags) == XIAOTAI_FAIL);
+    assert(restarts == 1 && !starts && !emitted && strstr(ipc_log, "action=restart"));
+    assert(strstr(ipc_log, stopping ? "op=join_scan_stop " : "op=join_scan "));
+}
+
+static void ipc_recovery(void)
+{
+    /* A retained RTC can start well above zero after a warm reset. */
+    const int64_t boot = now;
+    for (int i = 0; i < 6; ++i) sample(BK_ERR_TIMEOUT, 60);
+    assert(!restarts && strstr(ipc_log, "action=cooldown"));
+    now = boot + INT64_C(599000000);
+    sample(BK_ERR_TIMEOUT, 0);
+    assert(!restarts);
+    sample(BK_OK, 60);
+    ipc_log[0] = 0;
+    status_rc = BK_ERR_TIMEOUT;
+    const xiaotai_reply_t reply = {.write = diagnostic};
+    for (int i = 0; i < 8; ++i) {
+        now += INT64_C(60000000);
+        driver->report(driver->self, &reply);
+    }
+    assert(!restarts && !ipc_log[0]);
+    for (int i = 0; i < 327; ++i) sample(BK_OK, 30);
+    for (int i = 0; i < 8; ++i) {
+        sample(BK_ERR_TIMEOUT, 30);
+        sample(BK_ERR_TIMEOUT, 30);
+        sample(i % 2 ? BK_OK : BK_ERR_WIFI_STA_NOT_STARTED, 30);
+    }
+    status_state = WIFI_LINKSTATE_STA_DISCONNECTED;
+    for (int i = 0; i < 8; ++i) sample(BK_OK, 30);
+    status_state = WIFI_LINKSTATE_STA_GOT_IP;
+    assert(!restarts && !ipc_log[0]);
+
+    for (int i = 0; i < 3; ++i) sample(BK_ERR_TIMEOUT, 30);
+    assert(strstr(ipc_log, "action=backoff") && strstr(ipc_log, "timeouts=3") && strstr(ipc_log, "rc=-4102"));
+    unsigned calls = status_calls;
+    sample(BK_ERR_TIMEOUT, 59);
+    assert(status_calls == calls);
+    sample(BK_OK, 1);
+    assert(status_calls == calls + 1 && !restarts);
+
+    /* A different confirmed IPC also breaks a streak. */
+    for (int i = 0; i < 5; ++i) sample(BK_ERR_TIMEOUT, 60);
+    uint8_t mac[6];
+    assert(driver->mac(driver->self, mac) == XIAOTAI_OK);
+    for (int i = 0; i < 5; ++i) sample(BK_ERR_TIMEOUT, 60);
+    assert(!restarts);
+    sample(BK_ERR_TIMEOUT, 60);
+    assert(restarts == 1 && strstr(ipc_log, "action=restart") && strstr(ipc_log, "timeouts=6") &&
+           strstr(ipc_log, "recoveries=4"));
+    for (int i = 0; i < 48; ++i) sample(BK_ERR_TIMEOUT, 60);
+    assert(restarts == 1 && !emitted && !stops);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2) now = INT64_C(10000000000);
     net_platform_register_drivers();
     const xiaotai_net_driver_t *d = driver;
     assert(d && d->kind == XIAOTAI_NETWORK_WIFI);
@@ -40,6 +185,13 @@ int main(void)
     xiaotai_net_driver_start_t config = {
         .emit = emit, .fallback_dns = "10.1.1.1", .fallback_dns_rule = XIAOTAI_NET_DNS_FALLBACK_SLOT_EMPTY};
     assert(d->start(w, &part, &config) == XIAOTAI_OK);
+    if (argc == 2) {
+        if (!strcmp(argv[1], "retry")) ipc_retry();
+        else if (!strcmp(argv[1], "boot")) ipc_boot();
+        else if (!strncmp(argv[1], "scan_", 5)) ipc_strict(argv[1]);
+        else ipc_recovery();
+        return 0;
+    }
     assert(d->scan(w, 0) == XIAOTAI_ERR_INVALID_ARG);
     assert(d->scan(w, 11) == XIAOTAI_OK);
     assert(d->scan_cancel(w) == XIAOTAI_OK);

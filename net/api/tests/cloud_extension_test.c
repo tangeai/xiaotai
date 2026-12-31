@@ -253,6 +253,8 @@ static void *reply_ctx;
 static atomic_bool pin, closed_lost;
 static _Thread_local bool owner_thread, yielded;
 static _Thread_local int64_t now;
+static _Thread_local bool frame_producer;
+static atomic_int_fast64_t frame_us;
 static xiaotai_frame_sink_t hangup_sink;
 static unsigned hangups;
 static int64_t hangup_at;
@@ -277,6 +279,8 @@ static struct {
 int64_t __real_xiaotai_time_us(void);
 int64_t __wrap_xiaotai_time_us(void)
 {
+    const int64_t stamp = frame_us;
+    if (stamp && (owner_thread || frame_producer)) return stamp;
     return owner_thread ? now : __real_xiaotai_time_us();
 }
 static _Thread_local bool offline;
@@ -1048,7 +1052,7 @@ static xiaotai_err_t send_frame(void *self, xiaotai_rtc_conn_t c, const xiaotai_
         assert(xiaotai_signal_take(&resume, 3000));
     }
     if (f->media == XIAOTAI_RTC_MEDIA_VIDEO && video_error) {
-        *d = -43210;
+        *d = frame_us ? 0 : -43210;
         return atomic_exchange(&video_error, 0);
     }
     if (atomic_exchange(&fatal_send, false)) return XIAOTAI_ERR_INVALID_STATE;
@@ -3019,6 +3023,36 @@ static void bridge_cases(Session *s)
         wait_count(&sent, 9 + 2 * i);
         assert(!CS(rtc_request_key)(s, 32, 9));
     }
+    /* Local send budget full. Media consumes AGAIN and requests a new IDR.
+     * Advance the two frame endpoints together, independent of host timing. */
+    static uint8_t large[24U * 1024U];
+    memcpy(large, idr, sizeof idr);
+    v.data = large;
+    v.size = sizeof large;
+    frame_us = 1000;
+    frame_producer = true;
+    const unsigned pauses[] = {100, 200, 400, 500, 500};
+    unsigned delivered = sent;
+    for (unsigned i = 0; i < sizeof pauses / sizeof pauses[0]; ++i) {
+        video_error = XIAOTAI_ERR_BUSY;
+        ASSERT_VOIP(sink(32, i ? &v : &delta) == XIAOTAI_FRAME_OK);
+        for (int k = 0; k < 500 && video_error; ++k) xiaotai_delay_ms(1);
+        ASSERT_VOIP(!video_error && !CS(rtc_request_key)(s, 32, 9));
+        ASSERT_VOIP(sink(32, &delta) == XIAOTAI_FRAME_AGAIN);
+        frame_us += pauses[i] * 1000U - 1U;
+        ASSERT_VOIP(sink(32, &v) == XIAOTAI_FRAME_AGAIN);
+        ASSERT_VOIP(sink(32, &voice_frame) == XIAOTAI_FRAME_OK);
+        wait_count(&sent, ++delivered);
+        ++frame_us;
+    }
+    ASSERT_VOIP(sink(32, &v) == XIAOTAI_FRAME_OK);
+    wait_count(&sent, ++delivered);
+    ASSERT_VOIP(!CS(rtc_request_key)(s, 32, 9));
+    ASSERT_VOIP(sink(32, &delta) == XIAOTAI_FRAME_OK);
+    wait_count(&sent, ++delivered);
+    ASSERT_VOIP(!CS(rtc_request_key)(s, 32, 9) && sent == delivered && keys == 1);
+    frame_producer = false;
+    frame_us = 0;
     lose_key = true;
     assert(!CS(rtc_request_key)(s, 32, 9));
     expect(32, RTC(ENDED));

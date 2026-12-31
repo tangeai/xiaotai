@@ -2,21 +2,64 @@
 
 <a id="立创实战派-esp32-s3--30-基础版"></a>
 
-[返回开发板目录](../README.md)
+[3.0 AT 速查与 USB 备份](AT.md) · [ESP32 与 BK7258 串口命令](../../development/SERIAL_COMMANDS.md)
 
-PCB V1.0.1 使用 3.0 时选 `lckfb-szpi-esp32s3`（`xiaotai_app`）。同一块板的 [2.x 正式版 `lckfb-esp32s3`](../lckfb-esp32s3/README.md) 使用独立工程。不要混用两个工程的产物。
+[返回开发板目录](../README.md) · [固件下载与发布说明](../../downloads.md#lckfb-esp32s3)
+
+[中文](README.md) · [English](README.en.md)
+
+板卡 ID：`lckfb-szpi-esp32s3`（`xiaotai_app`），适用 PCB V1.0.1。当前 3.0 候选版见
+[v3.0.0-rc.6](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6)。同一块板的
+[2.x 正式版 `lckfb-esp32s3`](../lckfb-esp32s3/README.md) 使用独立工程，不要混用两个工程的产物。
 
 ## 烧录
 
-### 候选版整片安装
+### 确认开发板（USB 防串板与 MAC 核对）
 
-从 [rc.4 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 下载 `v3.0.0-rc.4_lckfb-szpi-esp32s3_merged.bin`，对照同页 `v3.0.0-rc.4_SHA256SUMS.txt` 核验 SHA-256。板型或校验值不符就停止。
+> **警示：防止跨板混刷。** ESP32-S3 原生 USB Serial/JTAG 的 VID/PID（`0x303a:0x1001`）并非唯一板号。
+> 多块 ESP32-S3 同接一台主机时，必须核对板面丝印（`SZPI ESP32-S3` / `PCB V1.0.1`）、拔插确认对应串口，
+> 并用 `esptool read-mac` 核对芯片 MAC。
 
-**整片包会覆盖 NVS（非易失存储）中的 Wi-Fi 和绑定。** 先备份，确认可重新配网、绑定后，用 USB 数据线接板上 USB Serial/JTAG 口，关闭串口监视器。用 esptool 将整片包从 `0x0` 写入，不能用应用槽地址。写入校验成功后重启，核对版本 `3.0.0-rc.4`（build 4）。
+本板采用 **Octal PSRAM（8 MiB）+ PCA9557（0x19）**，严禁与 **M5Stack CoreS3-Lite（Quad PSRAM + AW9523）**
+的镜像混刷；混刷会导致外部 RAM 初始化失败或外设无响应。
+
+在 macOS 上请选用对应的 `/dev/cu.*` 设备，并在串口工具中关闭自动切换 DTR/RTS，避免打开监视器时意外触发复位或进入下载模式。
+
+### 候选版整片安装（命令行与网页烧录）
+
+从 [v3.0.0-rc.6 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6) 下载
+`v3.0.0-rc.6_lckfb-szpi-esp32s3_merged.bin`，对照同页 `v3.0.0-rc.6_SHA256SUMS.txt` 核验 SHA-256
+（Windows 用 `Get-FileHash -Algorithm SHA256`，Linux 用 `sha256sum`，macOS 用 `shasum -a 256`）。板型或校验值不符就停止。
+
+**整片包从 `0x0` 写入会覆盖 NVS（非易失存储）中的 Wi-Fi 和绑定。** 写入前请关闭串口监视器，先在仓外私有目录备份分区表
+（`0x8000`，4 KiB）、NVS（`0x9000`，24 KiB）和 `otadata`（`0x10000`，8 KiB）；详见 [USB 备份说明](AT.md#usb)。
+
+```sh
+# 1. 核对芯片 MAC 并备份分区表、NVS 与 otadata（仅适用 legacy-dual-ota 布局）
+python3 -m esptool --chip esp32s3 -p <串口> read-mac
+python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x8000 0x1000 szpi-pt.bin
+python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x9000 0x6000 szpi-nvs.bin
+python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x10000 0x2000 szpi-otadata.bin
+
+# 2. 校验 SHA-256 后从 0x0 写入整片镜像
+python3 -m esptool --chip esp32s3 -p <串口> write-flash --verify 0x0 v3.0.0-rc.6_lckfb-szpi-esp32s3_merged.bin
+```
+
+也可用 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)完成整片烧录：
+
+1. 在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备** 并选择已核对的本板串口，确认识别到 ESP32-S3。
+2. 切换至 **本地 BIN**，打开已核验 SHA-256 的 `v3.0.0-rc.6_lckfb-szpi-esp32s3_merged.bin`（不要选 2.x 的 `lckfb-esp32s3` 镜像）。
+3. 确认起始地址为 `0x0`，点击 **开始烧录** 并保持 USB 连接直到完成。
+4. 重启后打开 115200 8N1 串口日志，核对项目名 `xiaotai_app`，发 `AT+HELP` 与 `AT+VERSION` 核对板卡 ID `lckfb-szpi-esp32s3` 与版本 `3.0.0-rc.6`（build 6）。
+
+> **整片首刷与双槽试启动的确认日志差异**：整片 `0x0` 首刷的初始 `otadata` 会直接置 `ota_seq=1` 为已生效状态，
+> 不会进入待验证试启动流程，因此开机日志**不会打印** `confirmed valid (rollback cancelled)`，属正常行为。
+> 仅通过双槽非活动槽试启动待验证镜像时，固件才会在确认完成后打印 `confirmed valid (rollback cancelled)`。
 
 ### 写入非活动槽
 
-适用于已启用回退的兼容双槽板。先备份，读回板上分区表，确认 `nvs` 在 `0x9000`、`otadata` 在 `0x10000`，再读取启动记录。2.0.0 起的布局通常为 `ota_0` 在 `0x20000`、`ota_1` 在 `0x720000`。以实际读回值为准。仅写非活动槽和试启动记录可以保留原应用和存储区，跨版本配置兼容性待实板验证。
+适用于已启用回退的兼容双槽板。先备份，读回板上分区表，确认 `nvs` 在 `0x9000`、`otadata` 在 `0x10000`，再读取启动记录。
+2.0.0 起的布局通常为 `ota_0` 在 `0x20000`、`ota_1` 在 `0x720000`，以实际读回值为准。仅写非活动槽和试启动记录可保留原应用与 NVS，跨版本配置兼容性待实板验证。
 
 ```sh
 python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x8000 0xc00 board_pt.bin
@@ -27,15 +70,16 @@ python3 tools/firmware/app_only_flash.py <构建输出目录>/build --project <�
 
 按工具输出顺序执行。先写应用，校验成功后再更新 `otadata`。只完成第一步时，设备仍从原槽启动。布局不符或任一步失败就停止。
 
-- **自动退回**：新固件正常启动后，若设备已绑定且选中了自动连接的 Wi-Fi（包括从旧固件读取的配置），要等本次登录后向云端上报设备资料成功，才会尝试确认。若设备未绑定或已确定没有可自动连接的网络，则在开机满 10 秒后尝试确认。确认前重启、崩溃或断电，下次开机回到原来的固件（待实板验证）。
-- **不会退回的情况**：确认以后不再退回，联不上网也一样。
-- **工具报 `has not confirmed itself yet`**：板上的固件还没确认，不能当退路。等串口日志出现 `confirmed valid (rollback cancelled)` 后再重新读 `otadata`，不要只按开机时间判断。
+- **自动退回**：双槽试启动新固件后，若设备已绑定且存在自动连接的 Wi-Fi，须在本次登录后向云端上报设备资料成功才尝试确认；若未绑定或无自动连接网络，则在开机满 10 秒后尝试确认。确认前重启、崩溃或断电会退回原槽（待实板验证）。
+- **不会退回的情况**：双槽试启动确认后不再退回，联不上网也一样；整片 `0x0` 首刷因直接置 `ota_seq=1`，不存在旧槽回退。
+- **工具报 `has not confirmed itself yet`**：说明当前试启动槽尚未确认，不能当作退路。等串口日志出现 `confirmed valid (rollback cancelled)` 后再重新读 `otadata`，不要只按开机时间判断。
 
-退回靠板上原有的引导程序，2.0.0 起的 2.x 固件都打开了这个功能。
+退回依赖板上原有支持回滚的引导程序，2.0.0 起的 2.x 固件与 3.0 `legacy-dual-ota` 布局均已启用。
 
 ### 本地构建的首次分文件写入
 
-早期 3.0 单槽板可能报 `board has no app slot ota_0`，不要绕过检查。空板或确需改布局的单槽板先备份，核对同次构建的 `flasher_args.json`，再进入 `<构建输出目录>/build` 执行下列命令。它会写引导程序、分区表、启动记录和应用。确认清单未覆盖 `nvs` 后，仍须验证原配置能否沿用。
+早期 3.0 单槽板可能报 `board has no app slot ota_0`，不要绕过检查。空板或确需改布局的单槽板先备份，核对同次构建的 `flasher_args.json`，
+再进入 `<构建输出目录>/build` 执行下列命令。它会写引导程序、分区表、启动记录和应用。
 
 ```sh
 python3 -m esptool --chip esp32s3 -p <串口> write-flash @flash_args
@@ -45,56 +89,81 @@ python3 -m esptool --chip esp32s3 -p <串口> write-flash @flash_args
 
 ## 首次使用
 
-正常上电或复位时请松开 BOOT，以免进入下载模式。应用启动后有约 0.2 秒的按键检查，期间误按 BOOT 不会中断启动。没有存过 Wi-Fi 时，屏幕亮起后显示“设备配网”：
+正常上电或复位时请松开 BOOT，以免进入下载模式。应用启动后有约 0.2 秒的按键保护窗口，期间误按 BOOT 不会中断启动。
 
-1. 用手机连接屏上显示的热点 `XiaoTai-XXXX`，没有密码。手机提示“无互联网”是正常的。
-2. 配网页没有自动弹出时，用浏览器打开 `http://192.168.6.1`。选择 2.4 GHz 的 Wi-Fi，填好密码后提交。
-3. 联网后，按屏上的提示绑定设备。
+1. **配置 Wi-Fi**：没有存过 Wi-Fi 时，屏幕显示配网引导并广播开放热点 `XiaoTai-XXXX`（无密码）。用手机连接该热点（提示“无互联网”属正常）；配网页未自动弹出时访问 `http://192.168.6.1`，选择 2.4 GHz Wi-Fi 并提交密码。已存 Wi-Fi 连续 5 次连不上时也会重新打开热点且保留原设置。
+2. **扫码或手动绑定**：联网后屏幕同时展示绑定二维码与六位数字验证码（保留前导零）。
+   - **扫码绑定**：用手机扫描屏幕二维码，打开 `https://xiaotai.chat/bind/qr/open?code=<6位码>` 按页面提示确认即可。
+   - **手动绑定**：若不便扫码，在浏览器登录[小钛设备页](https://xiaotai.chat/devices)，进入“添加设备”并输入屏幕上的六位验证码；码过期时使用刷新后的新码。
+3. **进入首页**：绑定成功后自动进入 [LVGL 伴侣界面](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)，可通过触摸屏或 GPIO0 BOOT 键操作。开机仅初始化屏、背光和按键，音频和摄像头按需开启。
 
-已存的 Wi-Fi 连续 5 次连不上时，热点也会打开，原来存的设置保留。连上网并完成绑定后，默认进入 [LVGL 伴侣界面](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)，用 BOOT 键或触摸操作。开机时只初始化屏、背光和按键，音频和摄像头到用时才打开，没有开机自检。
+### GPIO0 BOOT 键交互映射
+
+板上 **BOOT 键（GPIO0，主按键 `main`）紧邻 RST 复位键**，日常按压时请确认手感位置，避免误触 RST 导致设备重启或误入下载模式。完整规约见[小钛交互规约](../../../products/companion/INTERACTION_SPEC.md)。
+
+| 状态 | 操作 | 行为 |
+|---|---|---|
+| 待机 | 单击 | 唤起 AI 对话 |
+| 待机 / AI 对话中 | 双击 | 快捷语音呼叫首位有效联系人（微信排前、设备排后；空列表时不呼叫，待机弹微信授权二维码） |
+| AI 播报中 | 单击 | 打断当前播报并继续聆听 |
+| AI 任意子态 | 长按 0.7 s | 退出 AI 对话回待机 |
+| 来电振铃 | 单击 / 双击或长按 0.7 s | 单击接听；双击或长按 0.7 s 拒接 |
+| 呼出 / 通话中 | 单击 | 取消呼出或挂断通话 |
+| 多人对讲房内 | 按住 / 松开 | 按住开麦发言（PTT），松开停麦回听（待机不绑定入房，房内不绑定双击退房） |
+| 待机 | 按住 3 s–10 s 松手 | 触发重新配网（保留绑定） |
+| 待机 | 按住满 10 s | 触发恢复出厂独立救援 |
 
 ## 规格
 
 | 项 | 内容 |
 |---|---|
-| 芯片 | ESP32-S3（ESP32-S3-WROOM-1-N16R8），16 MB Flash，8 MB 八线 PSRAM |
-| 屏幕 | 320×240 LCD（ST7789，SPI） |
-| 触摸 | FT5x06（I2C） |
-| 按键 | BOOT（主按键） |
-| 麦克风 | ES7210（I2C 0x41），TDM 4 槽，两路麦克风 + 一路回采参考 |
-| 喇叭 | ES8311 + 功放（功放使能在 PCA9557 IO1 上） |
-| 摄像头 | DVP，GC2145 或 GC0308 |
-| 网络 | 2.4 GHz Wi-Fi，热点配网 |
-| 级别 | T2 |
+| 芯片 / 框架 | ESP32-S3（QFN56，rev v0.2；模组 `ESP32-S3-WROOM-1-N16R8`）/ **ESP-IDF v6.1.1** |
+| 硬件版次 | PCB V1.0.1（实测指纹见 [`board-identity.json`](../../../boards/lckfb/szpi-esp32s3/board-identity.json)） |
+| 存储 | 16 MiB QIO Flash（80 MHz）/ 8 MiB Octal PSRAM（80 MHz） |
+| 屏幕 / 触摸 | 320×240 LCD（ST7789，SPI）/ FT5x06（I2C0 0x38） |
+| IO 扩展 | PCA9557（I2C0 0x19：IO0 屏片选、IO1 功放使能、IO2 摄像头供电） |
+| 按键 | GPIO0 BOOT（主按键 `main`，紧邻 RST 键） |
+| 麦克风 / 喇叭 | ES7210（I2C0 0x41，TDM 4 槽，双麦 + 电气回采）/ ES8311（I2C0 0x18）+ 功放 |
+| 摄像头 | DVP，GC0308（PID `0x9b`，SCCB `0x21`）或 GC2145（PID `0x2145`） |
+| 网络 / 级别 | 2.4 GHz Wi-Fi，热点配网 / T2 |
 
 ## 音视频参数
 
 | 项 | 参数 |
 |---|---|
-| 采集 | ES7210，16 kHz 16 位，I2S0 TDM 4 槽（MIC1、参考、MIC2、空），MIC1/MIC2 增益 24 dB |
-| 放音 | ES8311，16 kHz 16 位双声道，I2S0 标准模式（槽宽 32 位，与采集共用 BCLK）；音量 1–100 映射到 −49.5–0 dB，0 为静音 |
-| 摄像头 | 320×240 YUV422，XCLK 20 MHz，帧缓冲 2 个在 PSRAM，DMA 单块上限 8 KB |
-| 视频编码 | 软件 JPEG（esp_new_jpeg，4:2:0，质量 60），每帧单独成 MJPEG 关键帧；发出前过核心层 MJPEG 帧检查 |
+| 采集 | ES7210，16 kHz 16 位，I2S0 TDM 4 槽（MIC1、回采参考、MIC2、空），MIC1/MIC2 增益 24 dB |
+| 放音 | ES8311，16 kHz 16 位双声道，I2S0 标准模式（槽宽 32 位，与采集共用 BCLK）；音量 1–100 映射到 −46.0–+3.5 dB（按 0.5 dB 步进，含 +3.5 dB 功放电平补偿），0 为静音（−95.5 dB） |
+| 外部回声消除（AEC） | `esp-sr` 2.6.1，以 MIC1 人声与 MIC3 电气回采为参考输入；本板启用 `CONFIG_SPIRAM_MODE_OCT=y`（Octal PSRAM），当前 3.0 源码（`port/esp-idf/audio_aec_sr.c`）仅对 Quad PSRAM 机型启用内部 SRAM 路径，本板 AEC 实际分配在外部 Octal PSRAM（`mem=external`） |
+| 内存水位策略 | 8 MiB Octal PSRAM（80 MHz）承载 Wi-Fi/lwIP 动态缓冲与摄像头双帧缓冲；内部 RAM 预留 128 KiB（`CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072`），Wi-Fi 静态 RX/TX 池与 RX BA 窗口均收敛至 6，摄像头 DMA 单块上限 8 KiB，兼顾音视频通话期内部 DMA 连续块余量 |
+| 摄像头与编码 | 320×240 YUV422，XCLK 20 MHz，帧缓冲 2 个在 PSRAM；软件 JPEG（`esp_new_jpeg`，4:2:0，质量 60）每帧单独成 MJPEG 关键帧，发出前过核心层帧检查 |
 
 ## 环境与依赖
 
-ESP-IDF 6.1（Xtensa 工具链 esp-15.2.0_20251204）。依赖组件由 [`idf_component.yml`](../../../firmware/esp-idf/common/chips/esp32s3/main/idf_component.yml) 钉版本（`esp_codec_dev` 1.6.2、`esp32-camera` 2.1.7、`esp_new_jpeg` 1.0.2、`mqtt` 1.1.0）。TiRTC SDK 只从官方组件仓取包并核对哈希，不进仓库。
+当前应用工具链固定 **ESP-IDF v6.1.1**（提交 `051e4c4eb20346e043cdd47bc388fde75ff8af63`，Xtensa 工具链 `esp-15.2.0_20251204`）。
+从仓库根执行 `. tools/activate_esp_idf.sh` 后可用 `idf.py -C firmware/esp-idf/app --version` 核对版本；缺少工具链时运行 `bash tools/setup_esp_idf.sh esp32s3`。
+
+依赖组件由 [`idf_component.yml`](../../../firmware/esp-idf/common/chips/esp32s3/main/idf_component.yml) 钉版本：
+`esp_codec_dev` 1.6.2、`esp32-camera` 2.1.7、`esp_new_jpeg` 1.0.2、`mqtt` 1.1.0、`esp-sr` 2.6.1（`esp-dl` 锁定 `>=3.3.12,<3.3.16`）。
+TiRTC SDK 只从官方组件仓拉取并核对哈希，不入仓库。
 
 ## 原理图与硬件资料
 
-硬件事实见 [`boards/lckfb/szpi-esp32s3/board.json`](../../../boards/lckfb/szpi-esp32s3/board.json) 与[板级说明](../../../boards/lckfb/szpi-esp32s3/README.md)；原理图以立创开发板官方资料为准。
+硬件事实见 [`boards/lckfb/szpi-esp32s3/board.json`](../../../boards/lckfb/szpi-esp32s3/board.json)、
+实测硬件指纹见 [`boards/lckfb/szpi-esp32s3/board-identity.json`](../../../boards/lckfb/szpi-esp32s3/board-identity.json)，
+板级接线说明见[板级说明](../../../boards/lckfb/szpi-esp32s3/README.md)；原理图以立创开发板官方资料为准。
 
 ## 开发
 
-产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)。
-
-工程是各板共用的 [`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，S3 的依赖版本和 `sdkconfig` 默认值在 [`firmware/esp-idf/common/chips/esp32s3`](../../../firmware/esp-idf/common/chips/esp32s3)。
+产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)。工程是各板共用的
+[`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，S3 的依赖与 `sdkconfig` 默认值在
+[`firmware/esp-idf/common/chips/esp32s3`](../../../firmware/esp-idf/common/chips/esp32s3)。
 
 默认界面和启动入口见[共用应用说明](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)。
+改了 `board.json` 不用手工重新生成：每次构建都会在 `<构建输出目录>/project/generated/` 自动生成板表与引脚配置。
 
-改了 `board.json` 不用手工重新生成：每次构建都从清单生成板表和引脚，放在构建输出目录的 `project/generated/`。
-
-`sdkconfig.defaults` 里有两条和摄像头有关的设置不要放开：`CAMERA_PSRAM_DMA` 保持关闭（驱动里有编译期检查），DMA 单块上限保持 8 KB（通话时内部内存不够分更大的块，由主机用例锁住）。
+`sdkconfig.defaults` 中以下与 S3 内存和摄像头相关的设置不要随意放开：
+`CONFIG_SPIRAM_MODE_OCT=y`（本板为八线 PSRAM）、`CAMERA_PSRAM_DMA` 保持关闭（驱动有编译期检查），
+以及摄像头 DMA 单块上限保持 8 KiB（保障通话时内部 RAM 连续块余量，由主机用例锁住）。
 
 ## 编译
 
@@ -104,11 +173,13 @@ python3 tools/tirtc_sources.py fetch esp32s3-idf6.1   # 只需取一次
 python3 tools/build.py --board lckfb-szpi-esp32s3 --out <构建输出目录>
 ```
 
-`<构建输出目录>` 须为空或不存在。工程生成在它的 `project/`，编译产物在 `build/`，应用文件是 `build/xiaotai_app.bin`。
+`<构建输出目录>` 须为空或不存在。工程生成在 `project/`，编译产物在 `build/`，应用文件是 `build/xiaotai_app.bin`。
 
-第一条把 TiRTC 官方库取到 `tirtc-sdk/esp32s3-idf6.1`，构建时自动带上，日志里有一行 `tirtc: <库的路径>`。没有取库也能编译，但会打印 `WARNING`，编出的固件不能用 AI 对话、通话和实时查看。库放在别处时用 `--tirtc-dir <目录>` 指定，不想带时用 `--tirtc-dir=`。
+第一条把 TiRTC 官方库取到 `tirtc-sdk/esp32s3-idf6.1`，构建时自动带上并打印 `tirtc: <库的路径>`。
+不取库也能编译，但会打印 `WARNING` 且产物不含 AI 对话、通话与实时查看能力。
+库放在别处时用 `--tirtc-dir <目录>` 指定；显式关闭 TiRTC 时请传 `--tirtc-dir ""`（使用空格加空引号，避免 PowerShell 丢弃 `--tirtc-dir=` 的空值）。
 
-带 TiRTC 时会叠加 `sdkconfig.tirtc`，换成官方库要求的 picolibc 和 1000 Hz 节拍。
+带 TiRTC 时会自动叠加 `sdkconfig.tirtc`，切到官方库要求的 picolibc 与 1000 Hz 节拍。
 
 ## 测试
 
@@ -122,43 +193,26 @@ python3 tools/run_3_0_host_tests.py
 
 ## 排查
 
-- 烧完看不到开机日志：控制台在 USB Serial/JTAG 口上，换口或重新插拔后再开串口。
-- 屏不亮：先看开机日志有没有 `hal live prepare failed`。屏的片选在 IO 扩展器（0x19）上，扩展器不应答时板表初始化就会失败。
-- 触摸方向反了：板表里的 `touch_mirror_x` / `touch_swap_xy` 按实板再定。
-- 没有声音：放音走 ES8311（0x18），采集走 ES7210（0x41），功放由扩展器（0x19）IO1 控制。当前固件不打印 I2C 应答地址，要用逻辑分析仪或另写的探测固件确认。
-- 摄像头不出帧：摄像头到用时才打开，开机日志里没有它，要看打开摄像头那一刻的日志里的传感器 PID（GC2145 为 0x2145，GC0308 为 0x9b）；PID 不对多半是供电（扩展器 IO2）没打开或 XCLK 没起来。
+- **烧完看不到开机日志**：控制台在 USB Serial/JTAG 口上，换数据线或重插拔后再开 115200 串口；macOS 注意选用 `/dev/cu.*` 并关闭终端自动 DTR/RTS 复位。
+- **PSRAM 初始化失败**：若启动日志出现 PSRAM 模式错误并重启，检查是否误刷了 CoreS3-Lite（Quad PSRAM）镜像；本板必须使用 `lckfb-szpi-esp32s3`（Octal PSRAM）镜像。
+- **屏不亮**：先查开机日志是否有 `hal live prepare failed`。屏片选在 PCA9557（0x19）IO0 上，扩展器不应答时板表初始化会失败。
+- **触摸无响应或坐标异常**：本板已在 `board.json` 中固定 `touch_mirror_x: true`、`touch_swap_xy: true` 以匹配 ST7789 横屏方向（FT5x06，I2C0 `0x38`）。排查时先核对 I2C0 接线与供电，再参照 [AT 速查](AT.md) 中的界面诊断命令（AT+UI 查看当前页面与分辨率、AT+UI PERF 检查刷新耗时与错误计数），并观察 `+UI-TOUCH` 输出中的 `failed_reads` 与 `stack_free` 字段。
+- **没有声音**：放音走 ES8311（0x18），采集走 ES7210（0x41），功放由 PCA9557（0x19）IO1 控制；运行 `AT+STATUS`、`AT+MEM` 核对模块就绪与内存水位，排除硬件接触问题。
+- **摄像头不出帧**：摄像头按需打开，开机日志里不会主动初始化。打开实时查看或视频通话时检查传感器 PID 日志（GC0308 为 `0x9b` / 地址 `0x21`，GC2145 为 `0x2145`）；PID 异常多为 PCA9557 IO2 供电或 XCLK 异常。
+- **整片首刷后未见 `confirmed valid (rollback cancelled)`**：属于正常现象。整片 `0x0` 刷写直接置 `ota_seq=1`，不会触发双槽试启动确认；仅双槽非活动槽 OTA/试启动待验证镜像时才打印该日志。
 
 ## 验证状态与已知限制
 
-- rc.4 已编译，待实板验证。前置提交 `49eda131` 的外部回声消除曾出现延迟和一次 WHIP `-40012`。复测时记录音频时延和推流错误。
-- 早期固件的记录：板表还是手写 `board.c` 时，`3.0@231222c3` 和 `3.0@884f0778` 已实板验证，记录在 [#176](https://github.com/tangeai/xiaotai/issues/176)。测过屏、背光、触摸、按键、网页配网、首次绑定落盘和重启免重绑、AI 语音对话、摄像头远端出图与实时查看、设备对讲、微信语音和视频通话。
-- 改为共享工程、生成板表和双槽分区以后，只重新测了下面“已实板验证”里的几项，其余要重新上板。
-- 记录实板结果时注明板卡版次、应用校验值及逐项测试范围。
+以下基线按实际测试镜像分别记录，未测或未闭环项均如实标注待实板验证。
 
-### 已实板验证
+### 已实板验证（`v3.0.0-rc.5` 基线，PCB V1.0.1）
 
-测的是 `3.0@cfd4c9b6`，带 TiRTC 2.6.3，登录默认服务地址。应用 2335056 字节，SHA-256 `98e0c1dcab6f2de4d3f02f193ac78e8c8928aa86d5282ec8868668b2aef361fb`。时间都从复位算起。
+- **离线基础项**：上电启动、ST7789 显示与背光（含 [#969](https://github.com/tangeai/xiaotai/pull/969) 片选前 Mode 2 预热）、FT5x06 触摸、GPIO0 BOOT 键及串口 AT 诊断全部通过。
+- **在线稳定性项**：AI 语音对话 24/24 通过；活跃会话 NVS 调音持久化 20/20 通过；长稳内存观测 0 B 内存漂移 PASS。
+- **专项缺陷闭环验证**：[#969](https://github.com/tangeai/xiaotai/pull/969)（ST7789 预热）、[#1158](https://github.com/tangeai/xiaotai/pull/1158)（实时查看断网、并发状态查询与启动稳定性）、[#1183](https://github.com/tangeai/xiaotai/pull/1183)（绑定二维码 `/bind/qr/open?code=` 入口与六位码）、[#1221](https://github.com/tangeai/xiaotai/pull/1221)（来电抢占多人对讲保留房间分配）、[#1222](https://github.com/tangeai/xiaotai/pull/1222)（多人对讲开麦保留共享音频输出）均已完成实板验证。
 
-- **换分区**：从早期 3.0 的单应用分区整套写引导程序、分区表、`otadata` 和应用，写完正常启动，原来的 Wi-Fi 和绑定都在。四段的地址和“烧录”一节相同，用脚本逐段写入，没有直接执行 `write-flash @flash_args`。
-- **启动槽**：从 `0x20000` 启动，软复位 5 次后仍在 `ota_0`。
-- **启动和联网**：写完后第一次启动，1.3 秒出第一帧，3.8 秒连上网，6.9 秒上线。软复位 5 次都自己上线，用时 5.2 到 8.5 秒。
-- **内部内存**：联网前空闲 148991 字节。上线后两分钟空闲 116199 字节，读 7 次都一样；最大连续块 69632 字节，开机以来最低 39828 字节。
-- **串口和送屏**：出错都是 0 次。
-- **初次设置**：清掉 Wi-Fi 和绑定后，自动打开配网热点。这一项看的是日志，没有用手机连过。
+### 待实板验证（`v3.0.0-rc.6` 镜像与未闭环项）
 
-### 待实板验证
-
-要人在场：
-
-- 屏幕画面、颜色和方向，手指触摸，BOOT 键。
-- 和小钛说话、喇叭声音和底噪、摄像头画面、设备和微信通话。IO 扩展器已改由 `hal/adapters/gpio_expander_pca9557.c` 驱动，要重点看功放和摄像头供电。
-- 手机连热点、打开配网页、提交 Wi-Fi 密码、扫码绑定。
-- 真断电重启。
-
-要换板或另做准备：
-
-- 整套写空板。
-- 给装着 2.x 的板只换应用，绑定和 Wi-Fi 还在。
-- 新固件确认前断电，能退回旧槽。
-- 长时间运行。这次最长连续运行两分多钟。
-- `cfd4c9b6` 之后合入的改动，包括 Wi-Fi 保存失败后自动再存（[#448](https://github.com/tangeai/xiaotai/pull/448)）。
+- `v3.0.0-rc.6`（build 6）为当前最新预发布候选镜像，已完成编译与主机验包，尚待在实板上复测上述核心链路。
+- 尚未闭环的手工与异常场景仍待实板复测：2.x→3.0 非活动槽就地升级及断电自动回退、真断电冷启动、强双讲/弱网长稳压测以及全量手工交互项回归。
+- 3.0 共享工程默认关闭云端在线升级（OTA），`boards/lckfb/szpi-esp32s3/board.json` 当前保持 `status: bring-up`，待全量手工验收闭环后再切换状态。

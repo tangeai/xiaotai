@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bus_idf.h"
 #include "panel_fake.h"
 #include "i2c_bus_esp.h"
 #include "xiaotai/board_ops.h"
@@ -58,7 +59,18 @@ static struct {
     unsigned touch_removes, draws;
     int gpio42_level;
     unsigned gpio42_configs;
+    unsigned bl_shutdown_calls;
+    int bl_shutdown_pin;
+    bool bl_shutdown_active_low;
 } s_hw;
+
+int bus_register_backlight_shutdown(int pin, bool active_low)
+{
+    ++s_hw.bl_shutdown_calls;
+    s_hw.bl_shutdown_pin = pin;
+    s_hw.bl_shutdown_active_low = active_low;
+    return XIAOTAI_OK;
+}
 
 xiaotai_err_t xiaotai_i2c_bus_open(const xiaotai_i2c_bus_config_t *config, xiaotai_i2c_bus_t **out)
 {
@@ -319,10 +331,12 @@ int main(void)
     memset(&s_hw, 0, sizeof(s_hw));
     memset(&s_cam_config, 0xff, sizeof(s_cam_config));
     s_hw.gpio42_level = -1;
+    s_hw.bl_shutdown_pin = -1;
     s_hw.pca_config = 0xffu; /* as the chip powers up: all inputs, polarity inverted on IO4..7 */
     s_hw.pca_invert = 0xf0u;
     int rc = board->init(NULL);
     assert(rc == XIAOTAI_OK);
+    assert(s_hw.bl_shutdown_calls == 1u && s_hw.bl_shutdown_pin == 42 && s_hw.bl_shutdown_active_low);
     assert(s_hw.pca_output == 0x05u && s_hw.pca_config == 0xf8u && s_hw.pca_invert == 0u);
     /* The configuration goes to all inputs first, for a restart without a power cycle. */
     assert(s_hw.pca_output_writes == 1u && s_hw.pca_config_writes == 2u);

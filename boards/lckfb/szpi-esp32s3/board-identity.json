@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "declared": {
+    "vendor": "LCKFB",
+    "model": "立创·实战派 ESP32-S3",
+    "hardware_revision": "PCB V1.0.1"
+  },
+  "observed": {
+    "target": "esp32s3",
+    "module": "ESP32-S3 (QFN56, rev v0.2; 16 MiB QIO Flash 0x46:0x4018 @ 80 MHz, 8 MiB Octal PSRAM AP 0x0d gen3 @ 80 MHz)",
+    "flash_mb": 16,
+    "psram_mb": 8,
+    "components": [
+      {
+        "kind": "usb_serial_jtag",
+        "model": "USB 0x303a:0x1001 (ESP32-S3 native USB-Serial/JTAG; non-unique board ID)"
+      },
+      {
+        "kind": "display",
+        "model": "ST7789 (320x240, SPI)"
+      },
+      {
+        "kind": "touch",
+        "model": "FT5x06 (I2C 0x38)"
+      },
+      {
+        "kind": "gpio_expander",
+        "model": "PCA9557 (I2C 0x19)"
+      },
+      {
+        "kind": "audio_codec",
+        "model": "ES7210 (I2C 0x41, 4-slot TDM) + ES8311 (I2C 0x18, PA via PCA9557 IO1)"
+      },
+      {
+        "kind": "camera",
+        "model": "GC0308 (DVP, 320x240, PID=0x9b, I2C/SCCB 0x21; board also supports GC2145 PID=0x2145)"
+      }
+    ],
+    "probes": [
+      {
+        "method": "usb_enumeration",
+        "result": "USB 0x303a:0x1001 (ESP32-S3 native USB-Serial/JTAG)"
+      },
+      {
+        "method": "esptool_chip_flash_id",
+        "result": "ESP32-S3 (QFN56) rev v0.2, 16 MiB QIO Flash (0x46:0x4018 @ 80 MHz)"
+      },
+      {
+        "method": "boot_log",
+        "result": "PCB V1.0.1, 8 MiB Octal PSRAM (AP 0x0d gen3 @ 80 MHz), ST7789 + PCA9557 (0x19) + FT5x06 (0x38) + ES7210 (0x41) + ES8311 (0x18) + GC0308 (PID=0x9b, addr=0x21)"
+      }
+    ]
+  }
+}

@@ -6,17 +6,17 @@ Match the model, display and printed circuit board (PCB) revision before opening
 
 [3.0 release candidate rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) has 11 packages for 10 boards. Match the 3.0 board ID in the filename and compare its SHA-256 digest with `v3.0.0-rc.4_SHA256SUMS.txt` on that page. If it differs, stop and download again.
 
-The LCKFB S3 has two projects for one board. Use [`lckfb-esp32s3`](lckfb-esp32s3/README.en.md) for 2.x or [`lckfb-szpi-esp32s3` (Chinese)](lckfb-szpi-esp32s3/README.md) for 3.0. The 10 models in the table below have 11 manifests.
+The LCKFB S3 has two projects for one board. Use [`lckfb-esp32s3`](lckfb-esp32s3/README.en.md) for 2.x or [`lckfb-szpi-esp32s3`](lckfb-szpi-esp32s3/README.en.md) for 3.0. The 10 models in the table below have 11 manifests.
 
 | Model and guide | Hardware | Stable | 3.0 board ID | rc.4 installation |
 |---|---|---|---|---|
-| [LCKFB S3 (Chinese)](lckfb-szpi-esp32s3/README.md) | PCB V1.0.1 · ST7789 · 16 MB Flash / 8 MB PSRAM | [2.x](../downloads.en.md#lckfb-esp32s3) | `lckfb-szpi-esp32s3` | esptool `_merged.bin` @ `0x0` |
+| [LCKFB S3](lckfb-szpi-esp32s3/README.en.md) | PCB V1.0.1 · ST7789 · 16 MB Flash / 8 MB PSRAM | [2.x](../downloads.en.md#lckfb-esp32s3) | `lckfb-szpi-esp32s3` | esptool `_merged.bin` @ `0x0` |
 | [M5Stack CoreS3-Lite](m5stack-cores3-lite/README.en.md) | K128-Lite · ILI9342C · 16 MB Flash / 8 MB PSRAM | [2.x](../downloads.en.md#m5stack-cores3-lite) | `m5stack-cores3-lite` | esptool `_merged.bin` @ `0x0` |
-| [Waveshare P4 3.5″ (Chinese)](waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md) | rev3 · ST7796 · 16 MB Flash / 32 MB PSRAM | — | `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | esptool `_merged.bin` @ `0x0` |
+| [Waveshare P4 3.5″](waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.en.md) | rev3 · ST7796 · 16 MB Flash / 32 MB PSRAM | — | `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | esptool `_merged.bin` @ `0x0` |
 | [Waveshare P4 4.3C](waveshare-esp32p4-touch-lcd-43c-v10/README.en.md) | PCB V1.0 · ST7701 · 32 MB Flash / 32 MB PSRAM | [2.x](../downloads.en.md#waveshare-esp32p4-touch-lcd-43c-v10) | `waveshare-esp32p4-touch-lcd-43c-v10` | esptool `_merged.bin` @ `0x0` |
-| [Waveshare C6 1.8″ (Chinese)](waveshare-esp32-c6-touch-amoled-1-8-v2/README.md) | V2 · CST820 · 16 MB Flash / no PSRAM | — | `waveshare-esp32-c6-touch-amoled-1-8-v2` | esptool `_merged.bin` @ `0x0` |
-| [Xmini C3 V3 (Chinese)](xmini-c3-v3/README.md) | SSD1306 · 16 MB Flash / no PSRAM | — | `xmini-c3-v3` | esptool `_merged.bin` @ `0x0` |
-| [Espressif Mosaico S31 (Chinese)](espressif-esp-mosaico-v3/README.md) | V1.0 / V1.2 · 480×480 | — | `espressif-esp-mosaico-v3` | `_app.bin` @ `0x210000` / `.irisfw` |
+| [Waveshare C6 1.8″](waveshare-esp32-c6-touch-amoled-1-8-v2/README.en.md) | V2 · CST820 · 16 MB Flash / no PSRAM | — | `waveshare-esp32-c6-touch-amoled-1-8-v2` | esptool `_merged.bin` @ `0x0` |
+| [Xmini C3 V3](xmini-c3-v3/README.en.md) | SSD1306 · 16 MB Flash / no PSRAM | — | `xmini-c3-v3` | esptool `_merged.bin` @ `0x0` |
+| [Espressif Mosaico S31](espressif-esp-mosaico-v3/README.en.md) | V1.0 / V1.2 · 480×480 | — | `espressif-esp-mosaico-v3` | `_app.bin` @ `0x210000` / `.irisfw` |
 | [LCKFB BK7258](lckfb-bk7258/README.en.md) | FT6336 · 8 MiB Flash / 16 MiB PSRAM | [2.x](../downloads.en.md#lckfb-bk7258) | `lckfb-bk7258` | BKFIL `_all-app.bin` @ `0x0` |
 | [MGKFB BK7258](mgkfb-bk7258/README.en.md) | 2 × GC9D01 · 8 MiB Flash / 16 MiB PSRAM | [2.x](../downloads.en.md#mgkfb-bk7258) | `mgkfb-bk7258` | BKFIL `_all-app.bin` @ `0x0` |
 | [Luckfox Pico Ultra W](luckfox-pico-ultra-w/README.en.md) | RV1106 · eMMC · MIS5001 | — | `luckfox-pico-ultra-w` | Windows first install `_usb.zip` |

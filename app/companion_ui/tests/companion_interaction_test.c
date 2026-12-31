@@ -43,11 +43,22 @@ xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *req)
 }
 
 static xiaotai_ui_ota_snapshot_t ota;
-static xiaotai_timer_fn_t poll_tick;
+static xiaotai_timer_fn_t poll_tick, tail_tick;
+static bool refuse_tail;
+static unsigned tail_arms;
 
 xiaotai_err_t fixture_timer(uint32_t delay, xiaotai_timer_fn_t fn, void *ctx, uint32_t *id)
 {
-    assert(delay && !ctx);
+    CHECK(delay);
+    if (ctx) {
+        CHECK(ctx == companion_ui_state());
+        CHECK((delay >= 300 && delay <= 400) || delay == 10);
+        ++tail_arms;
+        if (refuse_tail) return XIAOTAI_ERR_NO_MEM;
+        tail_tick = fn;
+        *id = UINT32_MAX;
+        return XIAOTAI_OK;
+    }
     *id = 1;
     poll_tick = fn;
     return XIAOTAI_OK;
@@ -326,12 +337,15 @@ static void verify(void *arg)
     posts = 0;
     size_t n;
     for (unsigned i = 0; i < 2; ++i) {
-        assert(!xiaotai_companion_ui_poll_keys(XIAOTAI_LIVE_KEY_PRESSED, gesture_ms += 50, &n));
-        CHECK(n == 1 && last.action == XIAOTAI_UI_ROOM_TALK && last.generation == 8);
-        assert(!xiaotai_companion_ui_poll_keys(XIAOTAI_LIVE_KEY_RELEASED, gesture_ms += 50, &n));
-        CHECK(n == 1 && last.action == XIAOTAI_UI_ROOM_LISTEN && last.generation == 8);
+        CHECK(!xiaotai_companion_ui_poll_keys(XIAOTAI_LIVE_KEY_PRESSED, gesture_ms += 50, &n));
+        CHECK(posts == 1 && last.action == XIAOTAI_UI_ROOM_TALK && last.generation == 8);
+        snap.ptt = 1;
+        CHECK(!xiaotai_companion_ui_poll_keys(XIAOTAI_LIVE_KEY_RELEASED, gesture_ms += 50, &n));
+        CHECK(posts == 1 && tail_tick);
     }
-    CHECK(posts == 4);
+    if (tail_tick) tail_tick(companion_ui_state());
+    CHECK(posts == 2 && last.action == XIAOTAI_UI_ROOM_LISTEN && last.generation == 8);
+    snap.ptt = 0;
     snap.room.state = XIAOTAI_UI_SESSION_IDLE;
     snap.view.state = XIAOTAI_UI_SESSION_ACTIVE;
     main_key(1, XIAOTAI_UI_VIEW_CLOSE);
@@ -675,8 +689,22 @@ static void verify_members(void)
     enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
     CHECK(posts == 1);
     enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_RELEASE);
-    CHECK(posts == 2 && last.action == XIAOTAI_UI_ROOM_LISTEN && last.generation == 73);
+    CHECK(posts == 1 && last.action == XIAOTAI_UI_ROOM_TALK);
+    const unsigned arms = tail_arms;
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_RELEASE);
+    CHECK(posts == 1 && tail_arms == arms);
+    snap.ptt = 1;
+    operate(NULL, 0);
     enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
+    CHECK(posts == 1 && last.action == XIAOTAI_UI_ROOM_TALK);
+    refuse_tail = true; /* No owner timer available: fail closed. */
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_RELEASE);
+    refuse_tail = false;
+    CHECK(posts == 2 && last.action == XIAOTAI_UI_ROOM_LISTEN && last.generation == 73);
+    snap.ptt = 0;
+    operate(NULL, 0);
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
+    enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_RELEASE);
     CHECK(posts == 3 && last.action == XIAOTAI_UI_ROOM_TALK);
     ++snap.room.generation;
     operate(NULL, 0);
@@ -831,7 +859,14 @@ static void verify_keys(void *arg)
     edge(0, 260);
     CHECK(last.action == XIAOTAI_UI_ROOM_TALK);
     edge(XIAOTAI_LIVE_KEY_RELEASED, 20);
-    CHECK(last.action == XIAOTAI_UI_ROOM_LISTEN);
+    CHECK(last.action == XIAOTAI_UI_ROOM_TALK && tail_tick);
+    busy_listen = true;
+    if (tail_tick) tail_tick(companion_ui_state());
+    CHECK(last.action == XIAOTAI_UI_ROOM_LISTEN && !busy_listen);
+    const unsigned attempts = posts;
+    if (tail_tick) tail_tick(companion_ui_state());
+    edge(0, 20);
+    CHECK(posts == attempts + 1 && last.action == XIAOTAI_UI_ROOM_LISTEN);
     xiaotai_signal_give(&done);
 }
 
@@ -1018,6 +1053,11 @@ static void verify_touch(void)
     posts = 0;
     enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_PRESS);
     CHECK(posts == 1 && last.action == XIAOTAI_UI_ROOM_TALK);
+    /* Cover both a held touch and a pending release when the overlay arrives. */
+    if (companion_ui_state()->cfg.declared_keys & XIAOTAI_LIVE_KEY_CAP_MAIN) {
+        enter_text(COMP_INTENT_ROOM_PTT, XIAOTAI_ARG_RELEASE);
+        CHECK(posts == 1);
+    }
     snap.call.state = XIAOTAI_UI_CALL_RINGING;
     ++snap.call.generation;
     busy_listen = true;

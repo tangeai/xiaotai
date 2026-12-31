@@ -20,6 +20,7 @@
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_private/esp_gpio_reserve.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -56,8 +57,13 @@ static struct {
     int reset_calls[64];
     uint32_t level[64];
     bool held[64];
+    uint32_t held_pad_level[64];
+    int hold_en_calls[64];
+    int hold_dis_calls[64];
+    bool strict_hold_pair;
     esp_err_t next_config_err;
     esp_err_t next_set_level_err;
+    esp_err_t next_hold_dis_err;
     gpio_int_type_t intr_type[64];
     gpio_isr_t isr_fn[64];
     void *isr_arg[64];
@@ -86,6 +92,56 @@ static struct {
     esp_err_t next_ledc_duty_err;
     esp_err_t next_ledc_stop_err;
 } s_gpio;
+
+enum { MOCK_SHUTDOWN_SLOTS = 5 };
+static struct {
+    shutdown_handler_t handlers[MOCK_SHUTDOWN_SLOTS];
+    int register_calls;
+    int active_count;
+    esp_err_t next_register_err;
+} s_sys;
+
+esp_err_t esp_register_shutdown_handler(shutdown_handler_t handle)
+{
+    assert(handle != NULL);
+    ++s_sys.register_calls;
+    if (s_sys.next_register_err != ESP_OK) {
+        esp_err_t rc = s_sys.next_register_err;
+        s_sys.next_register_err = ESP_OK;
+        return rc;
+    }
+    for (int i = 0; i < MOCK_SHUTDOWN_SLOTS; ++i) {
+        if (s_sys.handlers[i] == handle) return ESP_ERR_INVALID_STATE;
+    }
+    for (int i = 0; i < MOCK_SHUTDOWN_SLOTS; ++i) {
+        if (s_sys.handlers[i] == NULL) {
+            s_sys.handlers[i] = handle;
+            ++s_sys.active_count;
+            return ESP_OK;
+        }
+    }
+    return ESP_ERR_NO_MEM;
+}
+
+esp_err_t esp_unregister_shutdown_handler(shutdown_handler_t handle)
+{
+    for (int i = 0; i < MOCK_SHUTDOWN_SLOTS; ++i) {
+        if (s_sys.handlers[i] == handle) {
+            s_sys.handlers[i] = NULL;
+            --s_sys.active_count;
+            return ESP_OK;
+        }
+    }
+    return ESP_ERR_INVALID_STATE;
+}
+
+static void sim_esp_restart(void)
+{
+    /* Mirrors ESP-IDF esp_system.c: invokes registered shutdown handlers in reverse order. */
+    for (int i = MOCK_SHUTDOWN_SLOTS - 1; i >= 0; --i) {
+        if (s_sys.handlers[i]) s_sys.handlers[i]();
+    }
+}
 
 uint64_t esp_gpio_reserve(uint64_t gpio_mask)
 {
@@ -131,13 +187,23 @@ esp_err_t gpio_config(const gpio_config_t *cfg)
 
 esp_err_t gpio_hold_en(gpio_num_t pin)
 {
-    assert(!s_gpio.held[pin]);
+    assert(pin >= 0 && pin < 64);
+    if (s_gpio.strict_hold_pair) assert(!s_gpio.held[pin]);
+    ++s_gpio.hold_en_calls[pin];
     s_gpio.held[pin] = true;
+    s_gpio.held_pad_level[pin] = s_gpio.level[pin];
     return ESP_OK;
 }
 esp_err_t gpio_hold_dis(gpio_num_t pin)
 {
-    assert(s_gpio.held[pin]);
+    assert(pin >= 0 && pin < 64);
+    if (s_gpio.strict_hold_pair) assert(s_gpio.held[pin]);
+    ++s_gpio.hold_dis_calls[pin];
+    if (s_gpio.next_hold_dis_err != ESP_OK) {
+        esp_err_t rc = s_gpio.next_hold_dis_err;
+        s_gpio.next_hold_dis_err = ESP_OK;
+        return rc;
+    }
     s_gpio.held[pin] = false;
     return ESP_OK;
 }
@@ -819,12 +885,203 @@ static void test_idf_pwm_gpio_reserve(void)
     assert(s_gpio.ledc_last_duty[7] == 255);
     assert(!pwm->set(ch, 100000, 0, &hz, &ppm) && s_gpio.ledc_last_idle[7] == 0);
     assert(!pwm->set(ch, 100000, 1000000, &hz, &ppm) && s_gpio.ledc_last_idle[7] == 1);
+    s_gpio.strict_hold_pair = true;
     s_gpio.next_config_err = ESP_FAIL;
     assert(pwm->close(ch) == XIAOTAI_FAIL && s_gpio.held[pin]);
     assert(pwm->open(pin, &other) == XIAOTAI_ERR_BUSY);
     assert(!ext->close_at(ch, 1) && !s_gpio.held[pin]);
+    s_gpio.strict_hold_pair = false;
     assert(s_gpio.level[pin] == 1 && !esp_gpio_is_reserved(bit));
     assert(!s_gpio.gpio_reserve_conflicts && !s_gpio.ledc_reserve_conflicts);
+}
+
+static void test_idf_backlight_shutdown(void)
+{
+    const xiaotai_gpio_ops_t *gpio = (const xiaotai_gpio_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_GPIO)->ops;
+    const xiaotai_pwm_ops_t *pwm = (const xiaotai_pwm_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_PWM)->ops;
+    const xiaotai_pwm_config_ops_t *pwm_ext = (const xiaotai_pwm_config_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_PWM)->ops;
+
+    s_gpio.gpio_reserve_conflicts = 0;
+    s_gpio.ledc_reserve_conflicts = 0;
+
+    /* 1. No-backlight configuration (pin < 0): safe no-op, touches no GPIO or shutdown slot. */
+    assert(bus_register_backlight_shutdown(-1, true) == XIAOTAI_OK);
+    assert(bus_register_backlight_shutdown(-1, false) == XIAOTAI_OK);
+    assert(s_sys.register_calls == 0 && s_sys.active_count == 0);
+
+    /* 2. Invalid or input-only pins rejected without registering shutdown handler. */
+    assert(bus_register_backlight_shutdown(35, true) == XIAOTAI_ERR_INVALID_ARG);
+    assert(bus_register_backlight_shutdown(64, false) == XIAOTAI_ERR_INVALID_ARG);
+    assert(s_sys.register_calls == 0 && s_sys.active_count == 0);
+
+    /* 3. Shutdown slot exhaustion propagates NO_MEM, stays unarmed, and STILL releases
+     *    any cross-reboot pad hold so the board never stays permanently dark. */
+    s_gpio.held[26] = true;
+    s_gpio.held_pad_level[26] = 1U;
+    s_sys.next_register_err = ESP_ERR_NO_MEM;
+    assert(bus_register_backlight_shutdown(26, true) == XIAOTAI_ERR_NO_MEM);
+    assert(!s_gpio.held[26] && s_gpio.level[26] == 1U && !esp_gpio_is_reserved(UINT64_C(1) << 26));
+    assert(s_sys.active_count == 0);
+    const int hold_en_before_unarmed = s_gpio.hold_en_calls[26];
+    sim_esp_restart();
+    assert(!s_gpio.held[26] && s_gpio.hold_en_calls[26] == hold_en_before_unarmed);
+
+    /* 4. Active-low PWM backlight (Waveshare P4 4.3C GPIO26):
+     *    Boot 1 releases prior soft-reboot pad hold cleanly while keeping pin HIGH (OFF),
+     *    registers exactly one shutdown handler, allows ST7701 GPIO->PWM bring-up with
+     *    zero reserve conflicts, ignores duplicate registration while PWM is live, and on
+     *    esp_restart() disconnects LEDC, drives HIGH (OFF), and latches gpio_hold_en(26). */
+    const uint32_t pin43c = 26U;
+    const uint64_t bit43c = UINT64_C(1) << pin43c;
+    s_gpio.held[pin43c] = true;
+    s_gpio.held_pad_level[pin43c] = 1U;
+    s_gpio.level[pin43c] = 0U; /* simulate stale latch before preloading OFF */
+    const int dis_before_43c = s_gpio.hold_dis_calls[pin43c];
+
+    assert(bus_register_backlight_shutdown((int)pin43c, true) == XIAOTAI_OK);
+    assert(s_gpio.level[pin43c] == 1U);
+    assert(!s_gpio.held[pin43c] && s_gpio.hold_dis_calls[pin43c] == dis_before_43c + 1);
+    assert(!esp_gpio_is_reserved(bit43c));
+    assert(s_sys.active_count == 1);
+    assert(s_gpio.gpio_reserve_conflicts == 0);
+
+    /* ST7701 bring-up: GPIO HIGH (OFF) until first frame, then PWM 80% active-low (200000 ppm). */
+    xiaotai_gpio_t *bl_gpio = NULL;
+    assert(gpio->open(pin43c, XIAOTAI_GPIO_OUTPUT, 1U, 100U, &bl_gpio) == XIAOTAI_OK && bl_gpio != NULL);
+    assert(s_gpio.level[pin43c] == 1U && !s_gpio.held[pin43c]);
+    assert(gpio->close(bl_gpio) == XIAOTAI_OK);
+
+    xiaotai_pwm_t *bl_pwm = NULL;
+    uint32_t hz = 0U, ppm = 0U;
+    assert(pwm->open(pin43c, &bl_pwm) == XIAOTAI_OK && bl_pwm != NULL);
+    assert(pwm->set(bl_pwm, 5000U, 200000U, &hz, &ppm) == XIAOTAI_OK && hz == 5000U);
+    assert(s_gpio.level[pin43c] == 0U && !s_gpio.held[pin43c]);
+
+    /* Duplicate registration for the same (pin, active_low) during live PWM is a safe no-op. */
+    const int cfg_before_dup = s_gpio.config_calls[pin43c];
+    const int reg_before_dup = s_sys.register_calls;
+    assert(bus_register_backlight_shutdown((int)pin43c, true) == XIAOTAI_OK);
+    assert(s_gpio.config_calls[pin43c] == cfg_before_dup);
+    assert(s_sys.register_calls == reg_before_dup && s_sys.active_count == 1);
+
+    /* Soft reboot (esp_restart): disconnects LEDC -> GPIO OUTPUT HIGH (OFF) -> gpio_hold_en(26). */
+    const int hold_en_43c = s_gpio.hold_en_calls[pin43c];
+    sim_esp_restart();
+    assert(s_gpio.level[pin43c] == 1U);
+    assert(s_gpio.last_cfg[pin43c].mode == GPIO_MODE_OUTPUT);
+    assert(s_gpio.held[pin43c] && s_gpio.held_pad_level[pin43c] == 1U);
+    assert(s_gpio.hold_en_calls[pin43c] == hold_en_43c + 1);
+    assert(s_gpio.gpio_reserve_conflicts == 0 && s_gpio.ledc_reserve_conflicts == 0);
+
+    /* Re-invoking shutdown while unarmed is a safe one-shot no-op. */
+    sim_esp_restart();
+    assert(s_gpio.hold_en_calls[pin43c] == hold_en_43c + 1);
+
+    /* Next boot after soft reboot: bus_register_backlight_shutdown() releases the latched pad
+     * hold BEFORE the display driver initializes GPIO/PWM so backlight lights up after first frame. */
+    assert(bus_register_backlight_shutdown((int)pin43c, true) == XIAOTAI_OK);
+    assert(s_gpio.level[pin43c] == 1U && !s_gpio.held[pin43c]);
+    assert(!esp_gpio_is_reserved(bit43c));
+    assert(s_sys.active_count == 1);
+
+    /* Clean up previous simulated boot's host PWM handle, then verify next-boot bring-up succeeds. */
+    assert(pwm->close(bl_pwm) == XIAOTAI_OK);
+    assert(gpio->open(pin43c, XIAOTAI_GPIO_OUTPUT, 1U, 100U, &bl_gpio) == XIAOTAI_OK && bl_gpio != NULL);
+    assert(s_gpio.level[pin43c] == 1U && !s_gpio.held[pin43c]);
+    assert(gpio->close(bl_gpio) == XIAOTAI_OK);
+    assert(pwm->open(pin43c, &bl_pwm) == XIAOTAI_OK && bl_pwm != NULL);
+    assert(pwm->set(bl_pwm, 5000U, 200000U, &hz, &ppm) == XIAOTAI_OK);
+    assert(!s_gpio.held[pin43c]);
+    assert(pwm->close(bl_pwm) == XIAOTAI_OK);
+    assert(s_gpio.gpio_reserve_conflicts == 0 && s_gpio.ledc_reserve_conflicts == 0);
+
+    /* 5. Active-high PWM backlight (Waveshare P4 3.5 GPIO28):
+     *    OFF level is LOW (0); shutdown handler drives LOW and holds LOW; next boot unlocks hold. */
+    const uint32_t pin35 = 28U;
+    s_gpio.held[pin35] = true;
+    s_gpio.held_pad_level[pin35] = 0U;
+    s_gpio.level[pin35] = 1U;
+    assert(bus_register_backlight_shutdown((int)pin35, false) == XIAOTAI_OK);
+    assert(s_gpio.level[pin35] == 0U && !s_gpio.held[pin35]);
+    assert(s_sys.active_count == 1); /* reuses single shutdown handler slot */
+
+    xiaotai_pwm_config_t p35_cfg = {.active_low = 0U, .explicit_route = 1U,
+                                    .timer = 1U, .channel = 1U, .resolution_bits = 10U};
+    xiaotai_pwm_t *p35_pwm = NULL;
+    assert(pwm_ext->open_config(pin35, &p35_cfg, &p35_pwm) == XIAOTAI_OK && p35_pwm != NULL);
+    assert(pwm->set(p35_pwm, 5000U, 800000U, &hz, &ppm) == XIAOTAI_OK);
+    s_gpio.level[pin35] = 1U; /* active-high ON before reboot */
+    sim_esp_restart();
+    assert(s_gpio.level[pin35] == 0U);
+    assert(s_gpio.last_cfg[pin35].mode == GPIO_MODE_OUTPUT);
+    assert(s_gpio.held[pin35] && s_gpio.held_pad_level[pin35] == 0U);
+
+    assert(bus_register_backlight_shutdown((int)pin35, false) == XIAOTAI_OK);
+    assert(s_gpio.level[pin35] == 0U && !s_gpio.held[pin35]);
+    assert(pwm_ext->close_at(p35_pwm, 0U) == XIAOTAI_OK);
+    assert(s_gpio.gpio_reserve_conflicts == 0 && s_gpio.ledc_reserve_conflicts == 0);
+
+    /* 6. Active-low GPIO-only backlight (SZPI-S3 style): ON is LOW, reboot holds HIGH (OFF). */
+    const uint32_t pin_gpio_al = 25U;
+    assert(bus_register_backlight_shutdown((int)pin_gpio_al, true) == XIAOTAI_OK);
+    assert(s_gpio.level[pin_gpio_al] == 1U && !s_gpio.held[pin_gpio_al]);
+    xiaotai_gpio_t *g_al = NULL;
+    assert(gpio->open(pin_gpio_al, XIAOTAI_GPIO_OUTPUT, 1U, 100U, &g_al) == XIAOTAI_OK);
+    assert(gpio->write(g_al, 0U, 100U) == XIAOTAI_OK && s_gpio.level[pin_gpio_al] == 0U);
+    sim_esp_restart();
+    assert(s_gpio.level[pin_gpio_al] == 1U && s_gpio.held[pin_gpio_al] && s_gpio.held_pad_level[pin_gpio_al] == 1U);
+    assert(bus_register_backlight_shutdown((int)pin_gpio_al, true) == XIAOTAI_OK);
+    assert(s_gpio.level[pin_gpio_al] == 1U && !s_gpio.held[pin_gpio_al]);
+    assert(gpio->write(g_al, 0U, 100U) == XIAOTAI_OK && s_gpio.level[pin_gpio_al] == 0U && !s_gpio.held[pin_gpio_al]);
+    assert(gpio->close(g_al) == XIAOTAI_OK);
+
+    /* 7. Active-high GPIO-only backlight: ON is HIGH, reboot holds LOW (OFF). */
+    const uint32_t pin_gpio_ah = 24U;
+    assert(bus_register_backlight_shutdown((int)pin_gpio_ah, false) == XIAOTAI_OK);
+    assert(s_gpio.level[pin_gpio_ah] == 0U && !s_gpio.held[pin_gpio_ah]);
+    xiaotai_gpio_t *g_ah = NULL;
+    assert(gpio->open(pin_gpio_ah, XIAOTAI_GPIO_OUTPUT, 0U, 100U, &g_ah) == XIAOTAI_OK);
+    assert(gpio->write(g_ah, 1U, 100U) == XIAOTAI_OK && s_gpio.level[pin_gpio_ah] == 1U);
+    sim_esp_restart();
+    assert(s_gpio.level[pin_gpio_ah] == 0U && s_gpio.held[pin_gpio_ah] && s_gpio.held_pad_level[pin_gpio_ah] == 0U);
+    assert(bus_register_backlight_shutdown((int)pin_gpio_ah, false) == XIAOTAI_OK);
+    assert(s_gpio.level[pin_gpio_ah] == 0U && !s_gpio.held[pin_gpio_ah]);
+    assert(gpio->write(g_ah, 1U, 100U) == XIAOTAI_OK && s_gpio.level[pin_gpio_ah] == 1U && !s_gpio.held[pin_gpio_ah]);
+    assert(gpio->close(g_ah) == XIAOTAI_OK);
+
+    /* 8. ESP_ERR_NOT_SUPPORTED from gpio_hold_dis is tolerated; unexpected errors propagate. */
+    s_gpio.next_hold_dis_err = ESP_ERR_NOT_SUPPORTED;
+    assert(bus_register_backlight_shutdown(23, false) == XIAOTAI_OK);
+    s_gpio.next_hold_dis_err = ESP_FAIL;
+    assert(bus_register_backlight_shutdown(22, false) == XIAOTAI_FAIL);
+
+    /* 9. Atomic single-word state overwrite: switching both pin and polarity while
+     *    already armed updates (armed, off_level, pin) in one release store; shutdown
+     *    atomically exchanges to 0u, driving only the latest pin and disarming once. */
+    const uint32_t pin_old = 21U;
+    const uint32_t pin_new = 20U;
+    assert(bus_register_backlight_shutdown((int)pin_old, true) == XIAOTAI_OK);
+    assert(s_gpio.level[pin_old] == 1U && !s_gpio.held[pin_old]);
+    /* Simulate pin_old turned ON (LOW) and pin_new turned ON (HIGH) before overwrite. */
+    assert(gpio_set_level((gpio_num_t)pin_old, 0U) == ESP_OK);
+    assert(bus_register_backlight_shutdown((int)pin_new, false) == XIAOTAI_OK);
+    assert(s_gpio.level[pin_new] == 0U && !s_gpio.held[pin_new]);
+    assert(gpio_set_level((gpio_num_t)pin_new, 1U) == ESP_OK);
+    const int new_holds_before = s_gpio.hold_en_calls[pin_new];
+    const int old_holds_before = s_gpio.hold_en_calls[pin_old];
+    sim_esp_restart();
+    assert(s_gpio.hold_en_calls[pin_new] == new_holds_before + 1);
+    assert(s_gpio.hold_en_calls[pin_old] == old_holds_before);
+    assert(s_gpio.held[pin_new] && s_gpio.level[pin_new] == 0U && s_gpio.held_pad_level[pin_new] == 0U);
+    assert(!s_gpio.held[pin_old] && s_gpio.level[pin_old] == 0U);
+    /* Second restart after atomic consume must be a strict no-op. */
+    sim_esp_restart();
+    assert(s_gpio.hold_en_calls[pin_new] == new_holds_before + 1);
+    assert(s_gpio.hold_en_calls[pin_old] == old_holds_before);
+    /* Next boot releases hold on pin_new cleanly. */
+    assert(bus_register_backlight_shutdown((int)pin_new, false) == XIAOTAI_OK);
+    assert(!s_gpio.held[pin_new] && s_gpio.level[pin_new] == 0U);
+    assert(s_gpio.gpio_reserve_conflicts == 0 && s_gpio.ledc_reserve_conflicts == 0);
 }
 
 typedef struct {
@@ -1180,6 +1437,7 @@ int main(void)
     test_idf_gpio_pull();
     test_idf_gpio_watch_unwatch_guards();
     test_idf_pwm_gpio_reserve();
+    test_idf_backlight_shutdown();
     test_idf_kv_ro();
     atomic_store(&s_mock_stop, true);
     if (s_irq_thread_started) {

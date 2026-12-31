@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "declared": {
+    "vendor": "Waveshare",
+    "model": "ESP32-C6-Touch-AMOLED-1.8",
+    "hardware_revision": "V2"
+  },
+  "observed": {
+    "target": "esp32c6",
+    "module": "ESP32-C6 (16 MiB Flash XM25QH128D per schematic, 512 KiB internal SRAM, no PSRAM; silicon revision and flash JEDEC ID pending live probe)",
+    "flash_mb": 16,
+    "psram_mb": 0,
+    "components": [
+      {
+        "kind": "usb_serial_jtag",
+        "model": "ESP32-C6 native USB-Serial/JTAG console (CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y; non-unique board ID; USB VID/PID pending host probe)"
+      },
+      {
+        "kind": "display",
+        "model": "CO5300 (368x448 RGB565 AMOLED, QSPI host 1 @ 40 MHz, SCLK GPIO0, D0-D3 GPIO1-4, CS GPIO5, gap_x 16, switch-only, 4-row transfer strip 1472 px)"
+      },
+      {
+        "kind": "touch",
+        "model": "CST820 (shared I2C0 0x15 @ 400 kHz, SDA GPIO8 / SCL GPIO7, polling; INT GPIO15 unused)"
+      },
+      {
+        "kind": "gpio_expander",
+        "model": "TCA9554PWR (shared I2C0 0x20; P4 panel reset active-low, P5 touch reset active-low, P7 NS4150B PA enable active-high; P3 AXP2101 SYS_OUT unread)"
+      },
+      {
+        "kind": "audio_codec",
+        "model": "ES8311 (shared I2C0 0x18 @ 400 kHz, I2S0 16 kHz 16-bit 2-slot, MCLK 19 / BCLK 20 / WS 22 / DIN 21 / DOUT 23, DMA 4x160 frames, mic gain 24 dB, NS4150B PA via TCA9554 P7)"
+      },
+      {
+        "kind": "buttons",
+        "model": "GPIO9 BOOT button (main key, active-low, internal pull-up, 80 ms debounce); PWR key via AXP2101/TCA9554 P3 (software_readable=false)"
+      }
+    ],
+    "probes": [
+      {
+        "method": "manifest_and_hardware_ir",
+        "result": "Verified against boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json, board_hooks.c, docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/hardware-ir.json, and firmware/esp-idf/common/chips/esp32c6/sdkconfig.defaults (ESP32-C6, 16 MiB Flash, 512 KiB SRAM, no PSRAM, single-slot factory at 0x10000, USB-Serial/JTAG console); live esptool chip/flash_id, USB VID:PID, and boot-log probes pending hardware validation"
+      }
+    ]
+  }
+}

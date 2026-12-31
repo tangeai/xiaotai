@@ -2,6 +2,7 @@
 /* TiRTC backend (xiaotai/rtc_tirtc.h). The only file that includes TiRTC. */
 #include "xiaotai/rtc_tirtc.h"
 
+#include <stdarg.h>
 #include <string.h>
 
 #include "tirtc/tiRTC.h"
@@ -16,6 +17,13 @@
 #include "xiaotai/media_frame.h"
 #endif
 
+#if __has_include("tirtc/tgtrp.h")
+#include "tirtc/tgtrp.h"
+#else
+/* TiRTC 2.6.3 ESP exports the same SDK ABI without shipping tgtrp.h. */
+void tgtrp_set_log_callback(void (*callback)(const char *, va_list));
+void tgtrp_set_log_level(int level);
+#endif
 extern size_t TiRtcGetSendBufferUsed(tirtc_conn_t conn);
 
 #ifndef XIAOTAI_RTC_EXTENDED_SDK
@@ -128,20 +136,27 @@ typedef struct {
 #endif
 } command_cell_t;
 
-#if defined(XIAOTAI_TIRTC_HAS_JITTER) && (XIAOTAI_TIRTC_HAS_JITTER == 0)
-/* Constrained/mini SDK profile: 256 KiB total send buffer (224 KiB video +
- * 32 KiB audio reserve) keeps H.264 keyframes flowing without heap exhaustion. */
-#define TIRTC_EXTERNAL_SEND_BUFFER_BYTES (256U * 1024U)
-#else
-/* Full external-memory profile: 2 MiB total send buffer (1792 KiB video +
- * 256 KiB audio reserve). */
-#define TIRTC_EXTERNAL_SEND_BUFFER_BYTES (2U * 1024U * 1024U)
-#endif
-
 enum {
     TIRTC_DEFAULT_SEND_BUFFER_BYTES = 100U * 1024U,
+    TIRTC_VIDEO_SEND_BUFFER_BYTES = 1024U * 1024U,
     TIRTC_AUDIO_ALAW_MAX_PACKET = 8192U,
 };
+
+static uint32_t send_buffer_cap(void)
+{
+    if (!xiaotai_mem_has_external()) return 0; /* leave the small SDK default alone */
+#if defined(XIAOTAI_TIRTC_HAS_JITTER) && (XIAOTAI_TIRTC_HAS_JITTER == 0)
+    /* The mini package's audio capabilities say nothing about free video
+     * memory. Sample once before init, allowing at most a quarter of free
+     * bulk memory for the larger cap. Preserve the old cap if unknown. */
+    xiaotai_mem_stats_t bulk;
+    xiaotai_mem_stats(XIAOTAI_MEM_BULK, &bulk);
+    return bulk.free >= 4U * TIRTC_VIDEO_SEND_BUFFER_BYTES ? TIRTC_VIDEO_SEND_BUFFER_BYTES : 256U * 1024U;
+#else
+    return 2U * 1024U * 1024U;
+#endif
+}
+
 _Static_assert(XIAOTAI_RTC_TIRTC_FRAME_MAX > 0U &&
                XIAOTAI_RTC_TIRTC_FRAME_MAX <= TIRTC_AUDIO_ALAW_MAX_PACKET,
                "audio chunk limit must be in 1..TIRTC_AUDIO_ALAW_MAX_PACKET");
@@ -161,8 +176,9 @@ static struct {
     struct {
         uint32_t request;
         unsigned rx, tx;
-        int last_event;
-        bool saw_four, ice_udp;
+        int64_t four_us;
+        int last_event, log_event;
+        bool saw_four, log_four, ice_udp;
     } whip;
     unsigned admission; /* GATE_OPEN or GATE_STOPPED, plus producer pins for both rings */
     bool polling;
@@ -205,70 +221,17 @@ __attribute__((constructor)) static void rtc_tirtc_lock_ctor(void)
 }
 #endif
 
-/* SDK lines can contain credentials and are not necessarily NUL-terminated.
- * Keep only known numeric state and progress markers. Never forward text. */
-static void on_sdk_log(const char *log, uint32_t length)
-{
-    static const char state[] = "peer_connection state change e=";
-    static const char udp[] = "ice_udp";
-    if (!log) return;
-    int event = -1;
-    bool ice = false;
-    for (uint32_t i = 0; i < length; ++i) {
-        if (log[i] == 'p' && length - i >= sizeof state && !memcmp(log + i, state, sizeof state - 1)) {
-            const char digit = log[i + sizeof state - 1];
-            if (digit >= '0' && digit <= '9') event = digit - '0';
-        }
-        if (log[i] == 'i' && length - i >= sizeof udp - 1 && !memcmp(log + i, udp, sizeof udp - 1))
-            ice = true;
-    }
-    if (event < 0 && !ice) return;
-    xiaotai_critical_enter(&s.lock);
-    if (s.whip.request) {
-        if (event >= 0) s.whip.last_event = event;
-        if (event == 4) s.whip.saw_four = true;
-        if (ice) s.whip.ice_udp = true;
-    }
-    xiaotai_critical_exit(&s.lock);
-}
-
-/* Owner consumes each attempt once, before local stop can generate e=7.
- * Counts are adapter media/command progress, not ICE datagrams. The SDK
- * exposes no independent HTTP status or SDP completion callback. */
-static void whip_finish(uint32_t request, const char *result, int detail)
-{
-    xiaotai_critical_enter(&s.lock);
-    if (!s.whip.request || (request && request != s.whip.request)) {
-        xiaotai_critical_exit(&s.lock);
-        return;
-    }
-    s.whip.request = 0;
-    const unsigned rx = s.audio_received + s.video_received + s.commands_received - s.whip.rx;
-    const unsigned tx = s.audio_sent + s.video_sent + s.commands_sent - s.whip.tx;
-    const int event = s.whip.last_event;
-    const int four = s.whip.saw_four, ice = s.whip.ice_udp;
-    xiaotai_critical_exit(&s.lock);
-    if (detail == TIRTC_E_HTTP_TIMEOUT) result = "http_timeout";
-    if (detail == TIRTC_E_HTTP_NOMEM) result = "http_no_memory";
-    if (result)
-        XIAOTAI_LOGW("tirtc", "WHIP result=%s detail=%d last_e=%d saw_e4=%d ice_udp_seen=%d rx=%u tx=%u sdp=unknown",
-                     result, detail, event, four, ice, rx, tx);
-}
+#include "rtc_tirtc_whip.h"
 
 /* TiRTC levels: 1=error, 2=warn, 3=ok, 4=info, 5=verbose. Never inherit
  * verbose defaults or >10 transport diagnostic levels. */
-static int sdk_log_level(void)
-{
-    if (xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_DEBUG, "tirtc")) return 4;
-    if (xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_WARN, "tirtc")) return 2;
-    if (xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_ERROR, "tirtc")) return 1;
-    return 0;
-}
-
 static void install_sdk_log(void)
 {
     TiRtcLogSetCallback(on_sdk_log);
-    TiRtcLogSetLevel(sdk_log_level());
+    const int level = xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_DEBUG, "tirtc") ? 4 :
+                      xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_WARN, "tirtc") ? 2 :
+                      xiaotai_log_enabled(XIAOTAI_LOG_LEVEL_ERROR, "tirtc") ? 1 : 0;
+    TiRtcLogSetLevel(level);
 }
 
 #define TEXT_(x) #x
@@ -1156,7 +1119,7 @@ static xiaotai_err_t op_start(void *self, const xiaotai_rtc_start_t *options, co
         return xiaotai_rtc_tirtc_err(code);
     }
     size_t send_limit = TIRTC_DEFAULT_SEND_BUFFER_BYTES;
-    uint32_t max_send = xiaotai_mem_has_external() ? TIRTC_EXTERNAL_SEND_BUFFER_BYTES : 0U;
+    uint32_t max_send = send_buffer_cap();
 #if XIAOTAI_RTC_EXTENDED_SDK
     /* A terminal with a video pool uses unified memory. Preserve its 1 MiB
      * limit and use that same value for the audio reservation below. */
@@ -1317,13 +1280,7 @@ static xiaotai_err_t op_connect_service(void *self, const char *service, const c
     *detail = 0;
     if (!service || !service[0] || !token || !token[0] || !request) return XIAOTAI_ERR_INVALID_ARG;
     if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
-    xiaotai_critical_enter(&s.lock);
-    s.whip.request = request;
-    s.whip.rx = s.audio_received + s.video_received + s.commands_received;
-    s.whip.tx = s.audio_sent + s.video_sent + s.commands_sent;
-    s.whip.last_event = -1;
-    s.whip.saw_four = s.whip.ice_udp = false;
-    xiaotai_critical_exit(&s.lock);
+    whip_begin(request);
     const int code = TiRtcWhipConnect(service, token, on_connect_result, (void *)(uintptr_t)request);
     if (code < 0) {
         whip_finish(request, "failed", code);
@@ -1428,12 +1385,11 @@ static xiaotai_err_t op_send(void *self, xiaotai_rtc_conn_t conn, const xiaotai_
         else return XIAOTAI_ERR_NOT_SUPPORTED;
         fi.flags = frame->key ? TIRTC_FRAME_FLAG_KEY_FRAME : 0U;
         if (s.audio_conn == conn) {
-            /* Reserve 1/8 of the active send buffer limit for audio
-             * (256 KiB of 2 MiB on full external-RAM profile, 128 KiB of 1 MiB
-             * with the unified-memory video pool, 32 KiB of 256 KiB
-             * on constrained/mini profile, 12.5 KiB of 100 KiB otherwise). */
+            /* Always leave 1/8 for audio. On large queues stop dependent
+             * pictures earlier so a recovery IDR can fit before a full drain. */
             const size_t limit = s.send_buffer_limit ? s.send_buffer_limit : TIRTC_DEFAULT_SEND_BUFFER_BYTES;
-            const size_t budget = (limit / 8U) * 7U;
+            const bool delta = frame->codec == XIAOTAI_RTC_VIDEO_H264 && !frame->key;
+            const size_t budget = (limit / 8U) * (delta && limit >= TIRTC_VIDEO_SEND_BUFFER_BYTES ? 6U : 7U);
             const size_t used = TiRtcGetSendBufferUsed((tirtc_conn_t)conn);
             if (!accepts_work()) return XIAOTAI_ERR_INVALID_STATE;
             if (used >= budget || size > budget - used) return XIAOTAI_ERR_BUSY;

@@ -49,6 +49,9 @@ void TiRtcLogSetLevel(int level)
     ++fake_tirtc.log_level_calls;
 }
 
+void tgtrp_set_log_level(int level) { fake_tirtc.transport_level = level; }
+void tgtrp_set_log_callback(void (*cb)(const char *, va_list)) { fake_tirtc.transport_cb = cb; }
+
 int TiRtcInit(void)
 {
     log_call("init");
@@ -125,8 +128,9 @@ int TiRtcStop(void)
     log_call("stop");
     if (fake_tirtc.stop_result) return fake_tirtc.stop_result;
     ++fake_tirtc.stops;
+    if (fake_tirtc.on_stop) fake_tirtc.on_stop();
 #ifdef FAKE_TIRTC_LISTEN_ONLY
-    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    if (!fake_tirtc.defer_stop) fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
 #endif
     return 0;
 }
@@ -205,6 +209,7 @@ int TiRtcWhipConnect(const char *service_desc, const char *token, TIRTCCONNECTCA
 {
     (void)token;
     log_call("whip");
+    ++fake_tirtc.dials;
     if (fake_tirtc.whip_result) return fake_tirtc.whip_result;
     snprintf(fake_tirtc.service, sizeof fake_tirtc.service, "%s", service_desc);
     fake_tirtc.connect_cb = cb;

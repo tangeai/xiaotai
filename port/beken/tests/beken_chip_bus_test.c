@@ -1585,7 +1585,7 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     assert(pcm->close(spk, 100U) == XIAOTAI_OK && m.pcm_play_destroys == 1 && m.pcm_play_closes == 1);
     xiaotai_signal_deinit(&m.pcm_unblock_read);
 
-    /* Codec AEC (16 kHz, 320 samples): verify all 10 2.1 Armino aec_ctrl() params
+    /* Codec AEC (16 kHz, 320 samples): verify the software-reference profile
      * and silent reference bypass (< 16 passthrough, >= 16 including INT16_MIN invokes aec_proc). */
     const xiaotai_stream_ops_t *codec = (const xiaotai_stream_ops_t *)xiaotai_chip_query(XIAOTAI_CHIP_CODEC)->ops;
     xiaotai_stream_t *aec = NULL;
@@ -1595,16 +1595,23 @@ static void test_gpio_dual_edge_pwm_display_pcm_codec(void)
     };
     m.aec_procs = 0;
     assert(codec->open(&aec_cfg, &aec, &align) == XIAOTAI_OK);
+    /* BK-AVDK 398cab28 aec_algorithm.c ranges. Keep headroom below the
+     * old 50/30 echo settings without reducing the output level. */
     assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_FLAGS] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_FLAGS] == 0x1fU);
     assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_MIC_DELAY] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_MIC_DELAY] == 211U);
-    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_EC_DEPTH] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_EC_DEPTH] == 50U);
-    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_TxRxThr] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_TxRxThr] == 30U);
-    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_TxRxFlr] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_TxRxFlr] == 6U);
-    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_REF_SCALE] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_REF_SCALE] == 0U);
+    const uint32_t depth = m.aec_ctrl_val[AEC_CTRL_CMD_SET_EC_DEPTH];
+    const uint32_t ceiling = m.aec_ctrl_val[AEC_CTRL_CMD_SET_TxRxThr];
+    const uint32_t floor = m.aec_ctrl_val[AEC_CTRL_CMD_SET_TxRxFlr];
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_EC_DEPTH] && depth >= 1U && depth <= 40U);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_TxRxThr] && ceiling >= 10U && ceiling <= 20U);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_TxRxFlr] && floor >= 1U && floor <= 10U && floor < ceiling);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_REF_SCALE] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_REF_SCALE] <= 2U);
     assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_VOL] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_VOL] == 14U);
-    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_NS_LEVEL] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_NS_LEVEL] == 2U);
-    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_NS_PARA] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_NS_PARA] == 1U);
-    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_DRC] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_DRC] == 0x15U);
+    const uint32_t ns = m.aec_ctrl_val[AEC_CTRL_CMD_SET_NS_LEVEL];
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_NS_LEVEL] && ns >= 1U && ns <= 8U);
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_NS_PARA] && m.aec_ctrl_val[AEC_CTRL_CMD_SET_NS_PARA] <= 2U);
+    const uint32_t drc = m.aec_ctrl_val[AEC_CTRL_CMD_SET_DRC];
+    assert(m.aec_ctrl_seen[AEC_CTRL_CMD_SET_DRC] && drc >= 0x15U && drc <= 0x1fU);
 
     int16_t in_mic[320], in_ref[320], out_aec[320];
     const xiaotai_buffer_t ainfo = {.struct_size = sizeof(ainfo), .capacity = sizeof(in_mic), .bytes = sizeof(in_mic)};

@@ -49,6 +49,10 @@ typedef struct {
 typedef struct {
     bool producing, full;
     bool need_key;
+#if CLOUD_VIDEO
+    unsigned backoff_ms;
+    int64_t resume_us;
+#endif
     xiaotai_rtc_frame_t frame;
     uint8_t *data;
     size_t size;
@@ -101,7 +105,7 @@ typedef struct CloudRtc {
     xiaotai_rtc_end_t end_reason;
     int phase;
     /* Published together by WRITING -> PENDING. */
-    bool device;
+    bool device, outgoing_voip;
     uint64_t invitation, invitation_epoch;
 #if XIAOTAI_FEATURE_WECHAT
     struct RejectReply *reply; /* RTC owner through callback completion or backend uninit */
@@ -138,6 +142,7 @@ typedef struct CloudRtc {
     CloudAudioTxStats audio_tx;
     int64_t next_send_warning, next_video_warning;
     unsigned count;
+    enum { FIRST_DIAL = 1, SECOND_DIAL, RETIRING_DIAL } attempt;
     bool started, stopped, ended, expired;
     int64_t deadline;
     xiaotai_rtc_conn_t conn;
@@ -158,6 +163,55 @@ static inline void retire_uplink(Run *r)
 static inline bool session_draining(Session *s)
 {
     return (atomic_load_explicit(&s->gate, memory_order_acquire) & DRAINING) != 0U;
+}
+
+static inline int run_phase_get(Run *r)
+{
+    xiaotai_critical_enter(&r->lock);
+    const int phase = r->phase;
+    xiaotai_critical_exit(&r->lock);
+    return phase;
+}
+
+static inline void run_phase_set(Run *r, int phase)
+{
+    xiaotai_critical_enter(&r->lock);
+    r->phase = phase;
+    xiaotai_critical_exit(&r->lock);
+}
+
+static inline bool run_phase_cas(Run *r, int expected, int desired)
+{
+    bool ok = false;
+    xiaotai_critical_enter(&r->lock);
+    if (r->phase == expected) {
+        r->phase = desired;
+        ok = true;
+    }
+    xiaotai_critical_exit(&r->lock);
+    return ok;
+}
+
+/* Recheck the outgoing slot and peer cancellation fence before redial,
+ * including after STOPPED and the asynchronous second STARTED. */
+static inline bool outgoing_current(Run *r)
+{
+#if XIAOTAI_FEATURE_WECHAT
+    if (r->outgoing_voip) {
+        Session *s = r->session;
+        signal_lock(s);
+        const bool active = r->invitation_epoch == online_generation(s) &&
+                            s->data->signals.outgoing.id == r->invitation &&
+                            s->data->signals.rtc_invitation == r->invitation;
+        if (!active) r->end_reason = s->data->signals.rtc_invitation == r->invitation ?
+                                     XIAOTAI_RTC_END_LOCAL : XIAOTAI_RTC_END_REMOTE;
+        signal_unlock(s);
+        return active;
+    }
+#else
+    (void)r;
+#endif
+    return true;
 }
 
 static inline bool run_is_done(Run *r)

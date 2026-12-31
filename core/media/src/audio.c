@@ -319,7 +319,6 @@ static void capture_backoff(media_session_t *s, unsigned epoch, xiaotai_err_t er
 static bool publish_capture_locked(media_session_t *s, const uint8_t *data, uint32_t stamp)
 {
     media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_AUDIO];
-    const unsigned capacity = sizeof s->capture_frames / sizeof s->capture_frames[0];
     if (s->capture_count == s->capture_limit) {
         media_add(&s->diag.audio_drops, 1);
         if (s->shared_ptt) media_add(lane->busy ? &s->ptt.pinned : &s->ptt.replaced, 1);
@@ -327,7 +326,7 @@ static bool publish_capture_locked(media_session_t *s, const uint8_t *data, uint
         if (lane->busy) return false;
         media_pop_capture_locked(s);
     }
-    const unsigned tail = (s->capture_head + s->capture_count) % capacity;
+    const unsigned tail = (s->capture_head + s->capture_count) % s->capture_limit;
     if (data) memcpy(s->capture_frames[tail].bytes, data, XIAOTAI_PCMA_UP_BYTES);
     else memset(s->capture_frames[tail].bytes, xiaotai_media_alaw_encode_sample(0), XIAOTAI_PCMA_UP_BYTES);
     s->capture_frames[tail].stamp = stamp;
