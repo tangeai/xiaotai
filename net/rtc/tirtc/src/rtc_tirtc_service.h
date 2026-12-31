@@ -26,7 +26,7 @@ static void service_reply(const char *body, void *user)
 {
     if (!enter_callback(false)) return;
     const uintptr_t id = (uintptr_t)user;
-    service_t reply = {0};
+    service_t reply = {.id = 0};
     size_t n = 0;
     while (body && n < EARLY_BODY_BYTES && body[n]) ++n;
     xiaotai_critical_enter(&s.lock);
@@ -43,7 +43,7 @@ static void service_reply(const char *body, void *user)
             if (services[i].id != id) continue;
             ++service_callbacks;
             reply = services[i];
-            services[i] = (service_t){0};
+            services[i] = (service_t){.id = 0};
             break;
         }
     }
@@ -71,7 +71,7 @@ static void finish_services(bool cancel)
         const service_t pending = services[i];
         const bool stopped = cancel || !(s.admission & GATE_OPEN);
         const bool done = stopped || pending.expires <= now;
-        if (done) services[i] = (service_t){0};
+        if (done) services[i] = (service_t){.id = 0};
         else if (!next_expiry || pending.expires < next_expiry) next_expiry = pending.expires;
         xiaotai_critical_exit(&s.lock);
         if (done && pending.callback)

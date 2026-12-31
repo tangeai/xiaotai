@@ -764,7 +764,7 @@ static void hw_send_defaults(Run *r, xiaotai_rtc_backend_t b)
     /* Detach a finite batch. The backend may deliver new commands inline. */
     xiaotai_critical_enter(&r->lock);
     HwQueue batch = r->hw_acks;
-    r->hw_acks = (HwQueue){0};
+    r->hw_acks = (HwQueue){.head = NULL};
     xiaotai_critical_exit(&r->lock);
     HwDelivery *item;
     while ((item = hw_pop(&batch))) {

@@ -990,7 +990,7 @@ static xiaotai_err_t voip_call_entered(Session *s, const xiaotai_cloud_service_v
         /* A woken receiver can retire the outgoing slot before emit_wx
          * returns. Keep its terminal event ordered after this answer
          * without holding the signal mutex across either publication. */
-        WxEvent terminal = {0};
+        WxEvent terminal = {.online_gen = 0};
         bool publishing = pending.event.attempt && pending.event.kind == CLOUD(VOIP_ANSWERED);
         if (publishing) s->data->signals.after_answer = &terminal;
         signal_unlock(s);

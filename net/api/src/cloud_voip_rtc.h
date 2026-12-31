@@ -96,12 +96,12 @@ static void idle_system(void *ctx, xiaotai_rtc_system_t event, int detail)
 static xiaotai_err_t idle_rejection(Session *s, const char *body)
 {
     if (!cloud_rtc_acquire()) return XIAOTAI_ERR_BUSY;
-    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&(xiaotai_rtc_tirtc_config_t){0});
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&(xiaotai_rtc_tirtc_config_t){.wake = NULL});
     if (!xiaotai_rtc_service_request_op(b.ops)) {
         cloud_rtc_release();
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
-    IdleStack stack = {0};
+    IdleStack stack = {.started = false};
     const xiaotai_rtc_upcalls_t up = {.ctx = &stack, .on_system = idle_system};
     const xiaotai_rtc_start_t options = start_options(s);
     const int64_t deadline = rejection_deadline(s);

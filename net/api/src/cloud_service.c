@@ -871,7 +871,7 @@ xiaotai_err_t xiaotai_cloud_service_online_generation(Session *s, uint64_t *out)
 xiaotai_err_t xiaotai_cloud_service_connection_snapshot(Session *s, xiaotai_cloud_service_connection *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
-    *out = (xiaotai_cloud_service_connection){0};
+    *out = (xiaotai_cloud_service_connection){.online_generation = 0};
     xiaotai_err_t e = cloud_enter(s, BUSINESS);
     if (e) return e;
     if (!s->online_ready || !atomic_load(&s->receiving))

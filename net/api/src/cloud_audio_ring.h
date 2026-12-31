@@ -85,7 +85,7 @@ static inline bool cloud_audio_ring_pop(xiaotai_critical_t *lock, CloudAudioRing
     if (q->count > 0U && (!ticket || !q->held)) {
         if (ticket) *ticket = q->ticket;
         *out = slots[q->head];
-        slots[q->head] = (CloudAudioSlot){0};
+        slots[q->head] = (CloudAudioSlot){.data = NULL};
         q->head = (uint8_t)((q->head + 1U) % CLOUD_RTC_AUDIO_SLOTS);
         --q->count;
         ok = true;
@@ -108,7 +108,7 @@ static inline void cloud_audio_ring_reset(xiaotai_critical_t *lock, CloudAudioRi
 {
     cloud_audio_ring_discard(lock, q, slots);
     xiaotai_critical_enter(lock);
-    *q = (CloudAudioRing){0};
+    *q = (CloudAudioRing){.ticket = 0};
     xiaotai_critical_exit(lock);
 }
 
