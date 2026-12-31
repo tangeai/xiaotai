@@ -65,6 +65,36 @@ class S31ProfileTest(unittest.TestCase):
                      ".reset_pin = s_i2c == s_probe_bus ? 42 : 44"):
             self.assertIn(fact, code)
 
+    def test_s31_psram_dma_split_and_size_defaults(self):
+        project = self.generate(BOARD, "dma-split")
+        lines = (project / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines()
+        values = dict(line.split("=", 1) for line in lines if line.startswith("CONFIG_") and "=" in line)
+        expected = {
+            "CONFIG_COMPILER_OPTIMIZATION_SIZE": "y",
+            "CONFIG_SPIRAM": "y",
+            "CONFIG_SPIRAM_MODE_OCT": "y",
+            "CONFIG_SPIRAM_SPEED_200M": "y",
+            "CONFIG_SPIRAM_XIP_FROM_PSRAM": "y",
+            "CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL": "64",
+            "CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL": "131072",
+            "CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY": "y",
+            "CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM": "y",
+            "CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC": "y",
+            "CONFIG_MBEDTLS_DYNAMIC_BUFFER": "y",
+            "CONFIG_MBEDTLS_HARDWARE_GCM": "n",
+            "CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP": "y",
+            "CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM": "6",
+            "CONFIG_ESP_WIFI_RX_BA_WIN": "6",
+            "CONFIG_ESP_WIFI_STATIC_TX_BUFFER": "y",
+            "CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM": "6",
+        }
+        for key, want in expected.items():
+            self.assertEqual(values.get(key), want, key)
+        self.assertNotIn("CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC", values)
+        for option in ("ESP_WIFI_IRAM_OPT", "ESP_WIFI_RX_IRAM_OPT",
+                       "ESP_WIFI_EXTRA_IRAM_OPT", "ESP_WIFI_SLP_IRAM_OPT"):
+            self.assertIn(f"# CONFIG_{option} is not set", lines)
+
     def test_s31_independent_polling_touch(self):
         # Exercise a supported display separately from its onboard touch controller.
         board = build.gen.read_json(BOARD)
