@@ -16,6 +16,7 @@ if(ESP_PLATFORM)
              "${dir}/es8389/es8389.c"
              "${dir}/pca9557/pca9557.c" "${dir}/es8311/es8311.c" "${dir}/st7789/st7789.c"
              "${dir}/st7701/st7701.c" "${dir}/../adapters/display_st7701.c"
+             "${dir}/jd9165/jd9165.c"
              "${dir}/ft6336/ft6336.c"
              "${dir}/ov5647/ov5647.c"
              "${dir}/cst820/cst820.c"
@@ -78,6 +79,8 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_st7789 SOURCES st7789/tests/contract.c st7789/st7789.c
                       pca9557/pca9557.c LINK xiaotai_port)
     xiaotai_host_test(hal_st7701 SOURCES st7701/tests/contract.c st7701/st7701.c LINK xiaotai_port)
+    xiaotai_host_test(hal_jd9165 SOURCES jd9165/tests/contract.c jd9165/jd9165.c
+                      INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_aw9523 SOURCES aw9523/tests/contract.c aw9523/aw9523.c LINK xiaotai_port)
     xiaotai_host_test(hal_pca9557 SOURCES pca9557/tests/contract.c pca9557/pca9557.c LINK xiaotai_port)
     xiaotai_host_test(hal_tca9554 SOURCES tca9554/tests/contract.c tca9554/tca9554.c LINK xiaotai_port)
