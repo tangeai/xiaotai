@@ -379,10 +379,43 @@ static void t_nest_midway(void)
     OK(fine()); OK(said("b|c|b|c|b|c|b|c|b|c|b|c|完|")); OK(lua_ui_stats(ui).turns_peak > 2); close_ui();
 }
 
+static void t_mount_partial_fail(void) /* lua_ui_mount 部分分配失败后 close（含先删 root 场景）：不得悬垂或 double-free */
+{
+    static const char s[] = "return { api=1, id='m', name='m', uses={states={'clock.minute'}}, mount=function(ui) return ui.box{ w=50, h=50 } end }";
+    const lua_ui_host_t h = host();
+    for (int mode = 0; mode < 3; ++mode) for (int root_first = 0; root_first < 2; ++root_first) {
+        before();
+        OK(lua_ui_open(&ui, &h, s, sizeof s - 1, "t.lua", why, sizeof why) == LUA_UI_OK);
+        if (mode == 0) no_timer = 1;       /* ui->worker 失败 */
+        else if (mode == 1) no_timer = 2;  /* ui->ticker 失败 */
+        else no_decoder = 1;               /* ui->cells 失败 */
+        OK(lua_ui_mount(ui, root, 320, 240) == LUA_UI_MEMORY);
+        OK(!no_timer && !no_decoder);
+        OK(lv_obj_get_child_count(root) == 0);
+        lv_obj_t *probe1 = NULL, *probe2 = NULL;
+        if (root_first) {
+            lv_obj_delete(root);
+            root = NULL;
+            probe1 = lv_obj_create(lv_screen_active());
+            probe2 = lv_obj_create(lv_screen_active());
+            OK(probe1 != NULL && probe2 != NULL);
+        }
+        OK(lua_ui_close(ui));
+        ui = NULL;
+        if (probe1 || probe2) {
+            OK(lv_obj_is_valid(probe1));
+            OK(lv_obj_is_valid(probe2));
+            if (lv_obj_is_valid(probe2)) lv_obj_delete(probe2);
+            if (lv_obj_is_valid(probe1)) lv_obj_delete(probe1);
+        }
+        close_ui();
+    }
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*fn)(void); } all[] = {{"go_everywhere", t_go_everywhere}, {"add", t_add}, {"old_page_lives", t_old_page_lives}, {"lines_last", t_lines_last}, {"call_midway", t_call_midway}, {"keys_midway", t_keys_midway}, {"release_midway", t_release_midway}, {"press_midway", t_press_midway}, {"tap_midway", t_tap_midway}, {"go_again_midway", t_go_again_midway},
-        {"slide_midway", t_slide_midway}, {"timers_midway", t_timers_midway}, {"close_midway", t_close_midway}, {"cover_midway", t_cover_midway}, {"still_limited", t_still_limited}, {"open_slowly", t_open_slowly}, {"long_to_write", t_long_to_write}, {"small_is_whole", t_small_is_whole}, {"no_clock", t_no_clock}, {"first_update", t_first_update}, {"random", t_random}, {"no_leak", t_no_leak}, {"no_object", t_no_object}, {"nest_midway", t_nest_midway}};
+        {"slide_midway", t_slide_midway}, {"timers_midway", t_timers_midway}, {"close_midway", t_close_midway}, {"cover_midway", t_cover_midway}, {"still_limited", t_still_limited}, {"open_slowly", t_open_slowly}, {"long_to_write", t_long_to_write}, {"small_is_whole", t_small_is_whole}, {"no_clock", t_no_clock}, {"first_update", t_first_update}, {"random", t_random}, {"no_leak", t_no_leak}, {"no_object", t_no_object}, {"nest_midway", t_nest_midway}, {"mount_partial_fail", t_mount_partial_fail}};
     setvbuf(stdout, NULL, _IOLBF, 0); kit_open(320, 240); int ran = 0, part = 0, parts = 1; if (getenv("PART")) sscanf(getenv("PART"), "%d/%d", &part, &parts);
     for (unsigned i = 0; i < sizeof all / sizeof *all; ++i) { if ((argc > 1 && strncmp(all[i].name, argv[1], strlen(argv[1]))) || (int)(i % (unsigned)parts) != part) continue; now_case = all[i].name; const int was = bad; all[i].fn(); printf("%s %s\n", bad == was ? "通过" : "失败", now_case); ++ran; }
     printf("%d 个用例，%d 项检查，%d 项不对\n", ran, checks, bad); return bad ? 1 : ran ? 0 : 2;

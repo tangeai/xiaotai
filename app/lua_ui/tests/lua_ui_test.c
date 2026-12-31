@@ -1297,6 +1297,21 @@ static void t_open_fail_cleanup(void) /* 打开失败时，顶层创建的 saver
     OK(saves == 1);
     OK(fault() == LUA_UI_OK);
     close_ui();
+
+    /* 6. 顶层 ui.after / ui.every + 合法脚本：未 mount 前推进 timer 不得提前触发，mount 后正常执行 */
+    before();
+    OK(open_text("local a, e = 0, 0\n"
+                 "ui.after(50, function() a = a + 1 print('a=' .. a .. ',e=' .. e) end)\n"
+                 "ui.every(50, function() e = e + 1 print('a=' .. a .. ',e=' .. e) end)\n"
+                 "return { api=1, id='t', name='t', mount=function(ui) return ui.box{} end }") == LUA_UI_OK);
+    OK(ui != NULL);
+    kit_run(200);
+    OK(!last_log[0]);
+    OK(lua_ui_mount(ui, root, 320, 240) == LUA_UI_OK);
+    kit_run(200);
+    OK(strstr(last_log, "a=1,e=") != NULL && strcmp(last_log, "a=1,e=0") != 0);
+    OK(fault() == LUA_UI_OK);
+    close_ui();
 }
 
 static void t_page_line_gap(void) /* 分页文本负行距：lh == 0 不除零，lh < 0 不出负高度或正向错滚，动态改回照常翻页 */
@@ -1324,6 +1339,7 @@ static void t_page_line_gap(void) /* 分页文本负行距：lh == 0 不除零�
             OK(lv_obj_get_style_height(paged, 0) >= 0);
             OK(lv_obj_get_y(label) == 0);
         }
+        OK(timer_count() == timers0 + 1); /* 仅 ui->worker，锁死 n->pager == NULL */
         close_ui();
         OK(timer_count() == timers0);
     }
