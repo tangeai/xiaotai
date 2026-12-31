@@ -33,7 +33,7 @@ xiaotai_err_t xiaotai_cloud_contacts_decode(const char *text, size_t length,
     xiaotai_json_view_iter_t iter;
     xiaotai_json_view_iter(&contacts, &iter);
     while (xiaotai_json_view_next(&iter, NULL, &item)) {
-        xiaotai_cloud_service_contact entry = {0};
+        xiaotai_cloud_service_contact entry = {.source = 0};
         if (!cloud_contact_entry(item, &entry) || stored(out, &entry)) {
             increment(&out->skipped);
             continue;

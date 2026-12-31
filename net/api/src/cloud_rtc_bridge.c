@@ -238,7 +238,7 @@ xiaotai_err_t cloud_rtc_live_bind(uint64_t generation,
                                   CloudLiveUplink *out_uplink)
 {
     if (out_uplink)
-        *out_uplink = (CloudLiveUplink){0};
+        *out_uplink = (CloudLiveUplink){.submit = NULL};
     if (!generation || !options || !out_uplink)
         return XIAOTAI_ERR_INVALID_ARG;
     Run *r = pin_run(&live);
@@ -277,8 +277,8 @@ void cloud_rtc_live_unbind(uint64_t generation)
     xiaotai_critical_enter(&r->lock);
     if (r->generation == generation && r->bridge_state == BRIDGE_BOUND &&
         !r->cancel && r->phase != CLOSING && !r->done) {
-        r->bridge = (Options){0};
-        r->formats = (xiaotai_media_audio_pair_t){0};
+        r->bridge = (Options){.audio_stream = 0};
+        r->formats = (xiaotai_media_audio_pair_t){.up = 0};
         r->bridge_state = BRIDGE_OPEN;
     }
     xiaotai_critical_exit(&r->lock);

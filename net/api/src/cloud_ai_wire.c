@@ -191,7 +191,7 @@ static const char *const wrappers[] = {"data", "arguments", "args", "input", "pa
 
 static View pick_tool_payload(View params)
 {
-    if (params.type != XIAOTAI_JSON_OBJECT) return (View){0};
+    if (params.type != XIAOTAI_JSON_OBJECT) return (View){.text = NULL};
     for (size_t i = 0U; i < sizeof(wrappers) / sizeof(wrappers[0]); ++i) {
         const View nested = field(params, wrappers[i]);
         if (nested.type == XIAOTAI_JSON_OBJECT) return nested;
@@ -555,7 +555,7 @@ static void parse_method_tool(View root, View method, xiaotai_cloud_ai_method *o
 static xiaotai_cloud_ai_sound_status sound_value(View params, const char *action, const char *field_name,
                                                   View *value)
 {
-    View payload = {0};
+    View payload = {.text = NULL};
     bool selected = false;
     for (int level = 0; level < 2; ++level) {
         View object = level ? payload : params;
@@ -603,7 +603,7 @@ xiaotai_cloud_ai_sound_status xiaotai_cloud_ai_sound_args(const xiaotai_cloud_ai
     const bool unmute = !strcmp(action, "unmute");
     if (!volume && !mute && !unmute && strcmp(action, "set_mute")) return XIAOTAI_CLOUD_AI_SOUND_NONE;
     if (method->action_count != 1) return XIAOTAI_CLOUD_AI_SOUND_CONFLICT;
-    View params = {0}, value = {0};
+    View params = {.text = NULL}, value = {.text = NULL};
     if (method->raw_params_size &&
         xiaotai_json_view_parse(method->raw_params_json, method->raw_params_size, NULL, &params))
         return XIAOTAI_CLOUD_AI_SOUND_TYPE;

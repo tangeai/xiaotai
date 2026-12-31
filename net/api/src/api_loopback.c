@@ -306,7 +306,8 @@ static bool replay_base(const char *url, char *out)
 static bool replay_addresses(Replay *w, const Session *s, const xiaotai_cloud_service_session_options *opts)
 {
     if (s) {
-        unsigned state = atomic_load(&s->discovery);
+        /* C11 reads of const atomic members retain atomic_load's seq_cst order. */
+        unsigned state = s->discovery;
         if (state == DISCOVERY_FAILED)
             return false;
         if (state == DISCOVERY_READY) {
@@ -347,7 +348,7 @@ static xiaotai_err_t replay_contacts(Replay *w)
         return e;
     if (xiaotai_json_parse(r->body, n, r->tokens, sizeof r->tokens / sizeof *r->tokens, &count, &r->doc))
         return XIAOTAI_ERR_INVALID_RESPONSE;
-    ContactStats stats = {0};
+    ContactStats stats = {.count = 0};
     e = read_contacts(&r->doc, w->book.items, 4, &stats);
     if (!e)
         w->book.stats = stats;
@@ -467,7 +468,7 @@ xiaotai_err_t xiaotai_cloud_service_selftest(const Session *s, const xiaotai_clo
                   field(opts->builtin_url, sizeof opts->builtin_url, false))))
         return XIAOTAI_ERR_INVALID_SIZE;
     if (s) {
-        unsigned gate = atomic_load(&s->gate);
+        unsigned gate = s->gate;
         if (gate & DRAINING)
             return XIAOTAI_ERR_INVALID_STATE;
         if (gate & EXCLUSIVE)
