@@ -478,6 +478,15 @@ static void home_controls(lcd_state_t *s, lcd_layer_t *out, const xiaotai_view_t
                 const lcd_box_t hint = caption_box(s, view);
                 box.height = hint.y + hint.height - box.y;
             }
+            /* On a large square home screen the start hint sits below the face.
+             * Extend only its hit area, behind the phone key. Keep conversation
+             * captions, custom actors and footer controls out of this path. */
+            const xiaotai_ui_surface_t *display = xiaotai_ui_host_display(s->host);
+            if (view->kind == XIAOTAI_VIEW_HOME && !talk_over_face(view) && !total &&
+                view->text && view->text[0] && view->speaker == XIAOTAI_SPEAKER_NONE &&
+                !lcd_face_live_acted(s) && display && display->width == display->height &&
+                display->pixel_format == XIAOTAI_UI_SURFACE_PIXEL_XRGB8888)
+                box.height = s->layout.height - box.y;
             has_face = true;
             lcd_control_update(control, box, NULL, NULL, true, usable, LCD_TONE_QUIET);
             lv_obj_set_style_bg_opa(control->obj, LV_OPA_TRANSP, LV_STATE_PRESSED);

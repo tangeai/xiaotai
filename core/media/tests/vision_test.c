@@ -69,6 +69,11 @@ static void screen_sizes(void)
         }
     }
 }
+xiaotai_err_t xiaotai_hal_audio_open_unprocessed(const xiaotai_audio_input_t *p)
+{
+    (void)p;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
 xiaotai_err_t xiaotai_hal_audio_discard(const xiaotai_audio_output_t *p)
 {
     (void)p;
@@ -97,6 +102,11 @@ void xt_local_prepare(uint64_t g, const xiaotai_media_config_t *cfg)
     (void)cfg;
 }
 void xt_local_start(void) {}
+bool xt_local_scoring(uint64_t g)
+{
+    (void)g;
+    return false;
+}
 bool xt_local_enabled(uint64_t g)
 {
     (void)g;

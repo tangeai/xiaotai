@@ -74,7 +74,14 @@ void xt_wake_feed(const SensePcmFrame *frame,xiaotai_media_wake_status_t *v)
     wake.count+=n;
     wake.hop+=n;
     v->valid_samples=rec_add(v->valid_samples,n);
-    if (wake.count<KWS_FEATURE_PCM_SAMPLES || wake.hop<2560) return;
+    /* Keep the original decision and cooldown. Some short utterances
+     * fall between consecutive 160 ms windows in high sensitivity. */
+    size_t hop=2560u;
+#ifdef XT_WAKE_HIGH_HOP_MS
+    if (v->threshold_ppm==700000u)
+        hop=KWS_FEATURE_SAMPLE_RATE*XT_WAKE_HIGH_HOP_MS/1000u;
+#endif
+    if (wake.count<KWS_FEATURE_PCM_SAMPLES || wake.hop<hop) return;
     wake.hop=0;
     v->warmed=true;
     double energy=0;

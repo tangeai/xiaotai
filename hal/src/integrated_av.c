@@ -102,13 +102,12 @@ static xiaotai_err_t request_keyframe(void *self)
     return camera_controls(xiaotai_board_selected()->ctx)->request_keyframe(camera.stream);
 }
 
-static xiaotai_err_t audio_open(void *self)
+static xiaotai_err_t open_part(unsigned part, uint32_t mode)
 {
-    unsigned part = (unsigned)(uintptr_t)self;
     if (audio.active & part) return XIAOTAI_ERR_INVALID_STATE;
     xiaotai_stream_config_t cfg = {.struct_size = sizeof(cfg), .format = XIAOTAI_FORMAT_S16LE,
         .rate_hz = XT_PCM_RATE, .channels = 1,
-        .mode = part == INPUT ? XIAOTAI_PCM_CAPTURE : XIAOTAI_PCM_PLAYBACK};
+        .mode = mode};
     uint32_t alignment;
     xiaotai_err_t rc = pcm_controls(xiaotai_board_selected()->ctx)->stream.open(&cfg,
         part == INPUT ? &audio.input : &audio.output, &alignment);
@@ -122,6 +121,25 @@ static xiaotai_err_t audio_open(void *self)
     }
     atomic_fetch_or(&audio.active, part);
     return XIAOTAI_OK;
+}
+
+static xiaotai_err_t audio_open(void *self)
+{
+    unsigned part = (unsigned)(uintptr_t)self;
+    return open_part(part, part == INPUT ? XIAOTAI_PCM_CAPTURE : XIAOTAI_PCM_PLAYBACK);
+}
+
+xiaotai_err_t xiaotai_hal_audio_open_unprocessed(const xiaotai_audio_input_t *input)
+{
+    if (!input) return XIAOTAI_ERR_INVALID_ARG;
+    if (input != xiaotai_hal_audio_input(0) || input->open != audio_open)
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (audio.active) return XIAOTAI_ERR_INVALID_STATE;
+    if (!integrated_part(xiaotai_board_selected()->ctx, XIAOTAI_CHIP_PCM,
+                         XIAOTAI_PCM_API_VERSION_MAJOR, 1U, XIAOTAI_PCM_CAPTURE_UNPROCESSED,
+                         sizeof(xiaotai_pcm_control_ops_t)))
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    return open_part(INPUT, XIAOTAI_PCM_CAPTURE_UNPROCESSED);
 }
 
 static xiaotai_err_t return_samples(void)

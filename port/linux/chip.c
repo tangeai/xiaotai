@@ -22,7 +22,8 @@ static const xiaotai_chip_cap_t capabilities[] = {
     {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_HTTP, API(HTTP), 0, 0, 0, NULL},
     {sizeof(xiaotai_chip_cap_t), XIAOTAI_CHIP_MQTT, API(MQTT), 0, 0, 0, NULL},
     STREAM(PCM, XIAOTAI_PCM_CAPTURE | XIAOTAI_PCM_PLAYBACK | XIAOTAI_PCM_VOLUME |
-                XIAOTAI_PCM_DISCARD | XIAOTAI_PCM_OBSERVATION, XT_PCM_BYTES, xt_linux_pcm_ops),
+                XIAOTAI_PCM_DISCARD | XIAOTAI_PCM_OBSERVATION | XIAOTAI_PCM_CAPTURE_UNPROCESSED,
+                XT_PCM_BYTES, xt_linux_pcm_ops),
     STREAM(CAMERA, XIAOTAI_CAMERA_CAPTURE | XIAOTAI_CAMERA_KEYFRAME, XT_AVC_BYTES, xt_linux_camera_ops),
 #if defined(XIAOTAI_PORT_COVER) && XIAOTAI_PORT_COVER
     STREAM(CODEC, XIAOTAI_CODEC_ROTATE90_COVER, XT_COVER_LIMIT, xt_linux_cover_ops),

@@ -150,6 +150,21 @@ static void stream(void)
     assert(!v.ready && !v.threshold_ppm && !v.error);
 }
 
+static void check_hop(unsigned threshold, unsigned expected)
+{
+    xiaotai_media_wake_status_t v;
+    SensePcmFrame f = {.state = SENSE_LISTEN_READY, .sample_count = SENSE_PCM_SAMPLES};
+    xt_wake_configure(threshold, &v);
+    assert(v.ready && !v.error && v.threshold_ppm == threshold);
+    for (unsigned i = 0; i < 59; ++i) {
+        f.sample_start = i * SENSE_PCM_SAMPLES;
+        f.monotonic_ns = (uint64_t)xiaotai_time_us() * 1000;
+        xt_wake_feed(&f, &v);
+    }
+    assert(v.inferences == expected && !v.error && !v.gaps && !v.triggered);
+    xt_wake_configure(0, &v);
+}
+
 int main(int argc, char **argv)
 {
     size_t capacity = 0, used = 0;
@@ -177,6 +192,13 @@ int main(int argc, char **argv)
     }
     if (dump) assert(!fclose(dump));
     stream();
+#ifdef XT_WAKE_HIGH_HOP_MS
+    check_hop(700000, 3);
+#else
+    check_hop(700000, 2);
+#endif
+    check_hop(850000, 2);
+    check_hop(950000, 2);
     assert(xt_classifier_open(NULL, &capacity) == -EINVAL);
     assert(xt_classifier_open(&used, NULL) == -EINVAL);
     assert(xt_classifier_run(input, sizeof input, output, sizeof output) == -ENODEV);

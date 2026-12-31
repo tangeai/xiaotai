@@ -514,11 +514,6 @@ static void queue_wake(posix_queue_t *q)
     syscall(SYS_futex, &q->count, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
 }
 
-static void queue_publish(posix_queue_t *q)
-{
-    if (!atomic_fetch_add(&q->count, 1)) queue_wake(q);
-}
-
 /* Compare and sleep atomically after releasing the endpoint lock. A change
  * before the syscall yields EAGAIN. Retry with the original monotonic limit. */
 static bool queue_wait(posix_queue_t *q, uint32_t expected, uint32_t timeout_ms,
@@ -557,8 +552,11 @@ bool xiaotai_queue_send(xiaotai_queue_t *queue_, const void *item, uint32_t time
     }
     memcpy(q->items + q->tail * q->item_size, item, q->item_size);
     q->tail = (q->tail + 1) % q->depth;
-    queue_publish(q);
+    /* An awakened reader may immediately post back to this same queue.
+     * Release the producer lock before letting that task preempt us. */
+    const bool wake = !atomic_fetch_add(&q->count, 1);
     pthread_mutex_unlock(&q->writer);
+    if (wake) queue_wake(q);
     return true;
 }
 
@@ -568,9 +566,11 @@ void xiaotai_queue_overwrite(xiaotai_queue_t *queue_, const void *item)
     pthread_mutex_lock(&q->reader);
     pthread_mutex_lock(&q->writer);
     memcpy(q->items, item, q->item_size);
-    if (!atomic_load(&q->count)) queue_publish(q);
+    const bool wake = !atomic_load(&q->count);
+    if (wake) atomic_store(&q->count, 1);
     pthread_mutex_unlock(&q->writer);
     pthread_mutex_unlock(&q->reader);
+    if (wake) queue_wake(q);
 }
 
 bool xiaotai_queue_receive(xiaotai_queue_t *queue_, void *item, uint32_t timeout_ms)
@@ -588,8 +588,9 @@ bool xiaotai_queue_receive(xiaotai_queue_t *queue_, void *item, uint32_t timeout
     /* Credentials must not linger in a vacant ring slot. */
     memset(slot, 0, q->item_size);
     q->head = (q->head + 1) % q->depth;
-    if (atomic_fetch_sub(&q->count, 1) == q->depth) queue_wake(q);
+    const bool wake = atomic_fetch_sub(&q->count, 1) == q->depth;
     pthread_mutex_unlock(&q->reader);
+    if (wake) queue_wake(q);
     return true;
 }
 
@@ -606,9 +607,9 @@ void xiaotai_queue_reset(xiaotai_queue_t *queue_)
     memset(q->items, 0, q->depth * q->item_size);
     q->head = q->tail = 0;
     atomic_store(&q->count, 0);
-    queue_wake(q);
     pthread_mutex_unlock(&q->writer);
     pthread_mutex_unlock(&q->reader);
+    queue_wake(q);
 }
 
 void xiaotai_queue_deinit(xiaotai_queue_t *queue_)

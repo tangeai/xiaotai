@@ -38,18 +38,23 @@ static void check_master_volume(void)
         assert(stereo[12]>previous);
         previous=stereo[12];
         for (int i=0;i<7;i++) {
-            assert(stereo[2*i]==stereo[2*i+1]);
-            if (!level) assert(!stereo[2*i]);
-            if (level==100) assert(stereo[2*i]==mono[i]);
+            /* The speaker curve must stay bit-exact at every volume. */
+            assert(stereo[2*i]==(int32_t)mono[i]*level*level/10000);
+            if (level<25)
+                assert(stereo[2*i+1]==(int32_t)mono[i]*level*level/625);
+            else
+                assert(stereo[2*i+1]==mono[i]);
+            if (!level) assert(!stereo[2*i] && !stereo[2*i+1]);
         }
         assert(stereo[6]==0 && stereo[2]==-stereo[10]);
+        if (level==19) assert(stereo[10]==361 && stereo[11]==5776);
         if (level==50) assert(stereo[2]==-2500 && stereo[12]==8191);
     }
     xt_output_stereo(stereo,mono,7,101);
     for (int i=0;i<14;i++) assert(!stereo[i]);
     xt_output_stereo(stereo,mono,7,-1);
     for (int i=0;i<14;i++) assert(!stereo[i]);
-    puts("device: 101 output levels, exact mute, monotonic peaks and matched echo reference passed");
+    puts("device: 101 output levels, exact mute, monotonic peaks and bounded echo reference passed");
 }
 
 static int64_t ms(void)
@@ -144,18 +149,18 @@ static int sink(const int16_t *buf,unsigned n,int boost,int ms)
 static void check_table(void)
 {
     const xt_device_ops_t complete={
-        .av={.recover=begin,.open=begin,.close=end,.volume=enter,.get_volume=begin,
+        .av={.recover=begin,.open=begin,.open_unprocessed=begin,.close=end,.volume=enter,.get_volume=begin,
              .read=mic,.write=sink,.flush=end,.video_portrait=begin,.video_open=enter,
              .video=coded,.video_close=leave,.nv12=raw,.nv12_close=leave},
         .begin=xt_port_scaler_open,.fit=xt_port_scaler_fit,.end=xt_port_scaler_close};
     assert(xt_device_complete(&complete) && !xt_device_complete(NULL));
 #define MISSING(field) do { xt_device_ops_t copy=complete; copy.field=NULL; assert(!xt_device_complete(&copy)); } while (0)
-    MISSING(av.open); MISSING(av.close); MISSING(av.recover); MISSING(av.get_volume);
+    MISSING(av.open); MISSING(av.open_unprocessed); MISSING(av.close); MISSING(av.recover); MISSING(av.get_volume);
     MISSING(av.volume); MISSING(av.read); MISSING(av.write); MISSING(av.flush);
     MISSING(av.video_portrait); MISSING(av.video_open); MISSING(av.video); MISSING(av.video_close);
     MISSING(av.nv12); MISSING(av.nv12_close); MISSING(begin); MISSING(fit); MISSING(end);
 #undef MISSING
-    puts("device: complete and 17 partial peripheral tables checked");
+    puts("device: complete and 18 partial peripheral tables checked");
 }
 
 int main(int argc,char **argv)

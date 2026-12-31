@@ -245,6 +245,10 @@ bool xt_local_enabled(uint64_t generation)
 {
     return owner.selected && generation && generation == owner.prepared;
 }
+bool xt_local_scoring(uint64_t generation)
+{
+    return xt_local_enabled(generation) && (local.options.flags & XIAOTAI_MEDIA_LOCAL_SCORES);
+}
 void xt_local_start(void)
 {
     owner.eligible = false;

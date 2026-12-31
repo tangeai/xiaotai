@@ -15,7 +15,9 @@
 static int opened, closed, recovery, last_wait, written, volume, discards;
 static int transient_read, transient_write, transient_nv12, rows, write_error;
 static int key_request, picture_error, indication_error, brightness, touch_idle;
+static int raw_opens;
 static int start(void) { ++opened; return 0; }
+static int start_raw(void) { ++raw_opens; return 0; }
 static int stop(void) { ++closed; return recovery; }
 static int gain(int value) { volume = value; return 0; }
 static int discard(void) { ++discards; return 0; }
@@ -60,7 +62,7 @@ static int planes(uint8_t *out)
 
 const xt_av_ops_t *xt_port_av(void)
 {
-    static const xt_av_ops_t ops = {.open=start, .close=stop, .read=capture, .write=play,
+    static const xt_av_ops_t ops = {.open=start, .open_unprocessed=start_raw, .close=stop, .read=capture, .write=play,
         .volume=gain, .flush=discard, .video_open=start_encoder, .video=picture,
         .video_close=end_camera, .nv12=planes, .nv12_close=end_camera};
     return &ops;
@@ -160,6 +162,21 @@ static void audio(void)
     recovery = 0;
     assert(!io->open(&cfg,&out,&align) && opened == 2);
     assert(!io->close(out,0) && closed == 2);
+    for (int pass = 0; pass < 12; ++pass) {
+        cfg.mode = XIAOTAI_PCM_CAPTURE_UNPROCESSED;
+        assert(!io->open(&cfg,&mic,&align) && raw_opens == pass+1);
+        assert(io->open(&cfg,&out,&align) == XIAOTAI_ERR_BUSY);
+        cfg.mode = XIAOTAI_PCM_PLAYBACK;
+        assert(io->open(&cfg,&out,&align) == XIAOTAI_ERR_BUSY);
+        assert(!io->close(mic,0));
+        assert(!io->open(&cfg,&out,&align) && opened == pass+3);
+        cfg.mode = XIAOTAI_PCM_CAPTURE_UNPROCESSED;
+        assert(io->open(&cfg,&mic,&align) == XIAOTAI_ERR_BUSY);
+        cfg.mode = XIAOTAI_PCM_CAPTURE;
+        assert(!io->open(&cfg,&mic,&align) && opened == pass+3);
+        assert(!io->close(out,0) && !io->close(mic,0));
+    }
+    assert(closed == 26);
 }
 
 static void video(void)

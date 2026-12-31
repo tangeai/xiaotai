@@ -460,6 +460,7 @@ void companion_project_home(companion_ui_state_t *st)
     xiaotai_ui_info_t display;
     const bool pager = st->cfg.has_touch && !xiaotai_ui_inspect(st->cfg.display, &display) &&
                        ((display.width >= 480 && display.height >= 320 && companion_wide_layout(&display)) ||
+                        (display.width == display.height && !strcmp(display.theme, "lcd480")) ||
                         companion_portrait_home(display.width, display.height));
     const bool clock = pager && st->home == HOME_CLOCK;
     const size_t skip = clock && XIAOTAI_FEATURE_AI_TALK ? 1U : 0U;

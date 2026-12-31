@@ -29,6 +29,8 @@ typedef struct {
 typedef struct {
     int (*recover)(void);
     int (*open)(void);
+    /* Exclusive input, no duplex voice processing. Reopen before playback. */
+    int (*open_unprocessed)(void);
     /* Detaches both PCM directions. Failure reports OEM restore, not a live handle. */
     int (*close)(void);
     int (*volume)(int percent);

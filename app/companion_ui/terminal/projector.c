@@ -259,7 +259,14 @@ unsigned terminal_tick(void)
         const unsigned i = panel.count++;
         panel.samples[i] = (xiaotai_live_input_t){0};
         panel.errors[i] = panel.input.poll(&panel.samples[i]);
-        if (panel.errors[i] || !(panel.samples[i].keys & XIAOTAI_LIVE_INPUT_MORE)) break;
+        const xiaotai_live_input_t *point = &panel.samples[i];
+        if (panel.errors[i]) break;
+        if (point->keys & XIAOTAI_LIVE_INPUT_MORE) continue;
+        /* A queue probe with no new event repeats the held point. Sending it
+         * twice in the same tick resets gesture distance in the renderer. */
+        if (i && !panel.keyed && !point->keys && point->down && panel.samples[i - 1].down &&
+            point->x == panel.samples[i - 1].x && point->y == panel.samples[i - 1].y) --panel.count;
+        break;
     }
     if (!synchronize(false)) return 5;
     return xiaotai_ui_external_step(panel.touch ? panel.count : 0) ? 5 : 1;

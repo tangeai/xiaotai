@@ -41,5 +41,7 @@ int xt_media_leave(xt_media_lease_t *lease, enum xt_media_user user)
     if (!(lease->users & bit)) return 0;
     lease->stop(user);
     lease->users &= ~bit;
-    return lease->users ? 0 : lease->restore();
+    if (lease->users) return 0;
+    if (user == XT_PCM && lease->handoff_pcm) return lease->handoff_pcm();
+    return lease->restore();
 }

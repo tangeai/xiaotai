@@ -4,6 +4,7 @@
 #include "av_driver.h"
 #include <stdbool.h>
 #include "media_lease.h"
+#include "oem_idle.h"
 #include "annexb.h"
 #include "output_pcm.h"
 #include <rk_mpi_sys.h>
@@ -54,6 +55,7 @@ typedef struct {
      * side, under lock. Never hold the video/ISP mutex in a PCM worker. */
     pthread_rwlock_t pcm;
     int lock_fd, sys, ai_dev, ai_chn, vqe, ao_dev, ao_chn, pcm_ready;
+    bool opening_unprocessed; /* Only read during synchronous lease entry under lock. */
     atomic_int aed_enabled;
     int vi_dev, vi_pipe, vi_chn, vision_chn, venc, receiving, bound;
     int loopback_saved, rkipc_stopped, rkipc_pid;
@@ -64,6 +66,10 @@ typedef struct {
     int isp_started;
 } Device;
 static Device g = {.lock = PTHREAD_MUTEX_INITIALIZER, .pcm = PTHREAD_RWLOCK_INITIALIZER, .lock_fd = -1};
+
+#define OUTPUT_HANDOFF_MS 2000u
+static xt_oem_idle_t handoff;
+static int return_to_oem(void);
 
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -487,6 +493,7 @@ static int restore_rkipc(void) {
 static int recover(void) {
     pthread_mutex_lock(&g.lock);
     int result = -EBUSY, fd = -1;
+    if (xt_oem_idle_cancel(&handoff)) { result = return_to_oem(); goto done; }
     if (g.lock_fd >= 0) goto done;
     fd = open_media_lock();
     if (fd < 0) { result = fd; goto done; }
@@ -637,22 +644,37 @@ static int enable_aed(void) {
     atomic_store(&g.aed_enabled,1);return 0;
 }
 
-static int start_audio(void)
+static int start_output(AIO_ATTR_S *attr, int route_mode)
 {
-    int route_mode=output_route_mode();
-    if (route_mode<0) return route_mode;
+    if (g.ao_chn) return 0; /* The idle reservation already owns the route. */
     if (g.output_route.captured && output_route_restore()) return -EIO;
-    if (playback_volume() < 0) return -EINVAL;
     /* Retain the reference setting of a normal 65% session. The
      * software gain at 100% is unity and never raises the ceiling. */
     const int output_volume = 65;
-    const char *vqe_file = setting("LUCKFOX_VQE_CONFIG", "/oem/usr/share/vqefiles/config_aivqe.json");
-    if (access(vqe_file, R_OK)) { fprintf(stderr, "media: VQE config unavailable: %s\n", vqe_file); return -ENOENT; }
     if (route_mode && output_route_snapshot()) return -EIO;
     memset(g.old_loopback, 0, sizeof(g.old_loopback));
     g.loopback_saved = !RK_MPI_AMIX_GetControl(0, "I2STDM Digital Loopback Mode", g.old_loopback)
         && g.old_loopback[0] && memchr(g.old_loopback, 0, sizeof(g.old_loopback));
     CHECK_RK(RK_MPI_AMIX_SetControl(0, "I2STDM Digital Loopback Mode", "Mode2"));
+    CHECK_RK(RK_MPI_AO_SetPubAttr(0, attr));
+    CHECK_RK(RK_MPI_AO_Enable(0)); g.ao_dev = 1;
+    CHECK_RK(RK_MPI_AO_EnableChn(0, 0)); g.ao_chn = 1;
+    CHECK_RK(RK_MPI_AO_SetTrackMode(0, AUDIO_TRACK_OUT_STEREO));
+    CHECK_RK(RK_MPI_AO_SetVolume(0, output_volume));
+    int actual_volume = -1;
+    CHECK_RK(RK_MPI_AO_GetVolume(0, &actual_volume));
+    if (actual_volume != output_volume) return -EIO;
+    if (output_route_apply(route_mode)) return -EIO;
+    return 0;
+}
+
+static int start_audio(void)
+{
+    int route_mode=output_route_mode();
+    if (route_mode<0) return route_mode;
+    if (playback_volume() < 0) return -EINVAL;
+    const char *vqe_file = setting("LUCKFOX_VQE_CONFIG", "/oem/usr/share/vqefiles/config_aivqe.json");
+    if (!g.opening_unprocessed && access(vqe_file, R_OK)) { fprintf(stderr, "media: VQE config unavailable: %s\n", vqe_file); return -ENOENT; }
     AIO_ATTR_S attr = {0};
     snprintf((char *)attr.u8CardName, sizeof(attr.u8CardName), "%s", "hw:0,0");
     attr.soundCard.channels = 2;
@@ -664,32 +686,29 @@ static int start_audio(void)
     attr.u32FrmNum = 4;
     attr.u32PtNumPerFrm = SAMPLES;
     attr.u32ChnCnt = 2;
-    CHECK_RK(RK_MPI_AO_SetPubAttr(0, &attr));
-    CHECK_RK(RK_MPI_AO_Enable(0)); g.ao_dev = 1;
-    CHECK_RK(RK_MPI_AO_EnableChn(0, 0)); g.ao_chn = 1;
-    CHECK_RK(RK_MPI_AO_SetTrackMode(0, AUDIO_TRACK_OUT_STEREO));
-    CHECK_RK(RK_MPI_AO_SetVolume(0, output_volume));
-    int actual_volume = -1;
-    CHECK_RK(RK_MPI_AO_GetVolume(0, &actual_volume));
-    if (actual_volume != output_volume) return -EIO;
-    if (output_route_apply(route_mode)) return -EIO;
+    int output_rc = start_output(&attr, route_mode);
+    if (output_rc) return output_rc;
     attr.enSoundmode = AUDIO_SOUND_MODE_MONO;
     attr.u32PtNumPerFrm = 160; /* VQE supports 10/16 ms, not 20 ms. */
     CHECK_RK(RK_MPI_AI_SetPubAttr(0, &attr));
     CHECK_RK(RK_MPI_AI_Enable(0)); g.ai_dev = 1;
     AI_CHN_PARAM_S ai_channel = {.s32UsrFrmDepth = 4};
     CHECK_RK(RK_MPI_AI_SetChnParam(0, 0, &ai_channel));
-    AI_VQE_CONFIG_S vqe = {0};
-    vqe.enCfgMode = AIO_VQE_CONFIG_LOAD_FILE;
-    vqe.s32WorkSampleRate = RATE;
-    vqe.s32FrameSample = 160;
-    vqe.s64RefChannelType = 2;
-    vqe.s64RecChannelType = 1;
-    vqe.s64ChannelLayoutType = 3;
-    if (strlen(vqe_file) >= sizeof(vqe.aCfgFile)) return -ENAMETOOLONG;
-    strcpy(vqe.aCfgFile, vqe_file);
-    CHECK_RK(RK_MPI_AI_SetVqeAttr(0, 0, 0, 0, &vqe));
-    CHECK_RK(RK_MPI_AI_EnableVqe(0, 0)); g.vqe = 1;
+    /* Configure before enabling AI. Keep the microphone and event detector
+     * live for input-only streams, and always restore VQE for duplex I/O. */
+    if (!g.opening_unprocessed) {
+        AI_VQE_CONFIG_S vqe = {0};
+        vqe.enCfgMode = AIO_VQE_CONFIG_LOAD_FILE;
+        vqe.s32WorkSampleRate = RATE;
+        vqe.s32FrameSample = 160;
+        vqe.s64RefChannelType = 2;
+        vqe.s64RecChannelType = 1;
+        vqe.s64ChannelLayoutType = 3;
+        if (strlen(vqe_file) >= sizeof(vqe.aCfgFile)) return -ENAMETOOLONG;
+        strcpy(vqe.aCfgFile, vqe_file);
+        CHECK_RK(RK_MPI_AI_SetVqeAttr(0, 0, 0, 0, &vqe));
+        CHECK_RK(RK_MPI_AI_EnableVqe(0, 0)); g.vqe = 1;
+    }
     {
         /* P0 on this board: the vendor -35 dB example reports loud in silence.
          * -10 dB with the 10 dB adaptive event path was checked against speech
@@ -913,6 +932,21 @@ static void camera_close(void)
     pthread_mutex_unlock(&g.lock);
 }
 
+static void stop_output_locked(void)
+{
+    if (g.ao_chn) { RK_MPI_AO_DisableChn(0, 0); g.ao_chn = 0; }
+    if (g.ao_dev) { RK_MPI_AO_Disable(0); g.ao_dev = 0; }
+    if (g.sys) (void)output_route_restore();
+    if (g.loopback_saved) { RK_MPI_AMIX_SetControl(0, "I2STDM Digital Loopback Mode", g.old_loopback); g.loopback_saved = 0; }
+}
+
+static void release_output(void)
+{
+    pthread_rwlock_wrlock(&g.pcm);
+    if (g.ao_dev || g.ao_chn) stop_output_locked();
+    pthread_rwlock_unlock(&g.pcm);
+}
+
 static void stop_pipeline(enum xt_media_user user)
 {
     if (user == XT_NV12) {
@@ -924,20 +958,31 @@ static void stop_pipeline(enum xt_media_user user)
     /* g.lock serializes the OEM handoff. Only the channel state and PCM
      * operations share this lock with the real-time readers. */
     pthread_rwlock_wrlock(&g.pcm);
+    bool reserve = g.pcm_ready && g.rkipc_stopped && lease.users == (1u << XT_PCM);
     g.pcm_ready = 0;
-    if(atomic_exchange(&g.aed_enabled,0))RK_MPI_AI_DisableAed(0,0);
-    if (g.vqe) { RK_MPI_AI_DisableVqe(0, 0); g.vqe = 0; }
-    if (g.ai_chn) { RK_MPI_AI_DisableChn(0, 0); g.ai_chn = 0; }
-    if (g.ai_dev) { RK_MPI_AI_Disable(0); g.ai_dev = 0; }
-    if (g.ao_chn) { RK_MPI_AO_ClearChnBuf(0, 0); RK_MPI_AO_DisableChn(0, 0); g.ao_chn = 0; }
-    if (g.ao_dev) { RK_MPI_AO_Disable(0); g.ao_dev = 0; }
-    if (g.sys) (void)output_route_restore();
-    if (g.loopback_saved) { RK_MPI_AMIX_SetControl(0, "I2STDM Digital Loopback Mode", g.old_loopback); g.loopback_saved = 0; }
+    if (atomic_exchange(&g.aed_enabled, 0) && RK_MPI_AI_DisableAed(0, 0)) reserve = false;
+    if (g.vqe) {
+        if (RK_MPI_AI_DisableVqe(0, 0)) reserve = false;
+        g.vqe = 0;
+    }
+    if (g.ai_chn) {
+        if (RK_MPI_AI_DisableChn(0, 0)) reserve = false;
+        g.ai_chn = 0;
+    }
+    if (g.ai_dev) {
+        if (RK_MPI_AI_Disable(0)) reserve = false;
+        g.ai_dev = 0;
+    }
+    /* Stop input now. Leave only an empty output channel for the next
+     * owner. Any teardown error requires a full hardware reset. */
+    int cleared = g.ao_chn ? RK_MPI_AO_ClearChnBuf(0, 0) : -EIO;
+    if (!reserve || cleared) stop_output_locked();
     pthread_rwlock_unlock(&g.pcm);
 }
 
 static int return_to_oem(void)
 {
+    release_output();
     if (g.sys) {
         RK_MPI_SYS_Exit();
         g.sys = 0;
@@ -948,8 +993,46 @@ static int return_to_oem(void)
     return rc;
 }
 
+static void restore_idle_hardware(void)
+{
+    /* Microphone and video were stopped synchronously at the last close. */
+    int rc = return_to_oem();
+    if (rc) fprintf(stderr, "media: delayed OEM restore failed (%d), recovery marker retained\n", rc);
+}
+
+static void finish_handoff(void)
+{
+    xt_oem_timer_finish(&handoff);
+}
+
+static int handoff_pcm(void)
+{
+    /* A wake listener yields PCM before duplex opens, and the reverse
+     * happens at hangup. Restarting the OEM in that gap can cost seconds. */
+    static bool registered;
+    if (!g.ao_chn) return return_to_oem();
+    if (!registered) {
+        if (atexit(finish_handoff)) return return_to_oem();
+        registered = true;
+    }
+    if (!handoff.lock && xt_oem_timer_start(&handoff, &g.lock, restore_idle_hardware))
+        return return_to_oem();
+    return xt_oem_idle_arm(&handoff, OUTPUT_HANDOFF_MS) ? 0 : return_to_oem();
+}
+
 static int take_from_oem(enum xt_media_user first)
 {
+    if (xt_oem_idle_cancel(&handoff)) {
+        /* Our lock is still held. Do not claim hardware if an external
+         * supervisor restarted the OEM outside the normal handoff. */
+        int other = find_rkipc();
+        if (!other) {
+            if (first != XT_PCM) release_output();
+            return 0;
+        }
+        (void)return_to_oem();
+        return other < 0 ? other : -EBUSY;
+    }
     /* Raw monitoring is polled. Keep the lock and original PID between
      * borrows rather than issuing TERM and rewriting the marker on every
      * frame. A synchronous PCM open can finish the same handoff. */
@@ -992,7 +1075,7 @@ static int start_pipeline(enum xt_media_user user)
 
 static xt_media_lease_t lease = {
     .acquire = take_from_oem, .start = start_pipeline,
-    .stop = stop_pipeline, .restore = return_to_oem
+    .stop = stop_pipeline, .restore = return_to_oem, .handoff_pcm = handoff_pcm
 };
 
 static int close_device(void)
@@ -1003,13 +1086,18 @@ static int close_device(void)
     return rc;
 }
 
-static int open_device(void)
+static int open_audio(bool unprocessed)
 {
     pthread_mutex_lock(&g.lock);
+    g.opening_unprocessed = unprocessed;
     int rc = xt_media_enter(&lease, XT_PCM);
+    g.opening_unprocessed = false;
     pthread_mutex_unlock(&g.lock);
     return rc;
 }
+
+static int open_device(void) { return open_audio(false); }
+static int open_unprocessed(void) { return open_audio(true); }
 
 static int open_video(int four_three)
 {
@@ -1073,7 +1161,7 @@ static int read_video(uint8_t *dst, size_t cap, xt_video_meta_t *out, int key, i
 const xt_av_ops_t *xt_port_av(void)
 {
     static const xt_av_ops_t driver = {
-        .recover = recover, .open = open_device, .close = close_device,
+        .recover = recover, .open = open_device, .open_unprocessed = open_unprocessed, .close = close_device,
         .read = read_pcm, .write = write_pcm, .flush = flush_pcm,
         .get_volume = get_volume, .volume = set_volume,
         .video_portrait = video_portrait, .video_open = open_video, .video = read_video, .video_close = close_video,

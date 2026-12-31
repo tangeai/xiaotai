@@ -1,5 +1,7 @@
 # Shell scripts run under bash on Linux and WSL; keep LF even in Windows checkouts.
 *.sh text eol=lf
+port/linux/rv1106/scripts/S95luckfox-tirtc text eol=lf
+port/linux/rv1106/config/udhcpc/50-luckfox-network text eol=lf
 *.patch -whitespace
 # Script packages and ROM source hashes depend on the exact checkout bytes.
 product/lua_apps/*.lua text eol=lf

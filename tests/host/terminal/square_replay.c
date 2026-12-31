@@ -8,6 +8,7 @@
 #include "xiaotai/ui_live.h"
 #include "xiaotai/port/os.h"
 #include <assert.h>
+#include <stdatomic.h>
 #include <string.h>
 
 static xiaotai_ui_snapshot_t snapshot = {.revision = 1, .binding.state = XIAOTAI_UI_BOUND,
@@ -24,11 +25,18 @@ xiaotai_err_t panel_choices_init(void) { return XIAOTAI_OK; }
 void panel_choices_start(void) {}
 xiaotai_err_t xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *s) { *s = snapshot; return XIAOTAI_OK; }
 static unsigned talks, listens;
+static atomic_uint ai_starts;
+static xiaotai_live_input_t touch;
 static xiaotai_signal_t released;
 static void after_release(void *ctx) { xiaotai_signal_give(ctx); }
+static void ai_started(void *ctx) { (void)ctx; atomic_fetch_add(&ai_starts, 1); }
 
 xiaotai_err_t xiaotai_ui_post(const xiaotai_ui_request_t *r)
 {
+    /* Match the real business dispatcher. Accepting the touch alone does
+     * not prove that its follow-up job reached the owner queue. */
+    if (r->action == XIAOTAI_UI_AI_START)
+        return xiaotai_run(ai_started, NULL) ? XIAOTAI_ERR_BUSY : XIAOTAI_OK;
     if (r->action == XIAOTAI_UI_ROOM_TALK) ++talks;
     if (r->action == XIAOTAI_UI_ROOM_LISTEN) {
         assert(r->generation == 73);
@@ -124,7 +132,9 @@ static xiaotai_err_t copy(uint64_t id, const xiaotai_ui_surface_buffer_t *b, uin
 static xiaotai_err_t poll_input(xiaotai_live_input_t *sample)
 {
     assert(xt_render_is_current());
-    *sample = (xiaotai_live_input_t){.keys = ++polls <= XIAOTAI_UI_EXTERNAL_MAX_READS ? XIAOTAI_LIVE_INPUT_MORE : 0};
+    *sample = touch;
+    touch.keys = 0; /* The final poll repeats a held point without MORE. */
+    if (++polls <= XIAOTAI_UI_EXTERNAL_MAX_READS) sample->keys |= XIAOTAI_LIVE_INPUT_MORE;
     return XIAOTAI_OK;
 }
 
@@ -146,6 +156,26 @@ static void step(void)
     xiaotai_delay_ms(35);
     xt_live_present();
     assert(copies <= before + 1);
+}
+
+static void tap(unsigned x, unsigned y)
+{
+    touch = (xiaotai_live_input_t){.down = true, .x = x, .y = y};
+    step();
+    touch = (xiaotai_live_input_t){0};
+    step();
+    step();
+}
+
+static void swipe(int x, int dx, int y)
+{
+    for (int i = 0; i < 6; ++i) {
+        touch = (xiaotai_live_input_t){.down = true, .x = x + i * dx, .y = y, .keys = XIAOTAI_LIVE_INPUT_MORE};
+        step();
+    }
+    touch = (xiaotai_live_input_t){0};
+    step();
+    step();
 }
 
 static bool painted(void)
@@ -283,6 +313,26 @@ int main(void)
     assert(!xt_live_ui_begin());
     step();
     assert(copies == count && !painted());
+
+    /* Drive the same pointer path as the panel. Either the face or its
+     * visible start hint must post one action, never the menu or a swipe. */
+    snapshot = (xiaotai_ui_snapshot_t){.revision = snapshot.revision + 1, .online = true,
+        .binding.state = XIAOTAI_UI_BOUND, .actions = UINT64_MAX};
+    step();
+    step();
+    tap(360, 360);
+    assert(atomic_load(&ai_starts) == 1);
+    tap(360, 704);
+    assert(atomic_load(&ai_starts) == 2);
+    swipe(560, -80, 640);
+    assert(!xiaotai_ui_inspect(0, &info) && !strcmp(info.page, "clock"));
+    assert(atomic_load(&ai_starts) == 2);
+    xiaotai_delay_ms(400); /* Outside the double-swipe interval. */
+    swipe(160, 80, 360);
+    assert(!xiaotai_ui_inspect(0, &info) && !strcmp(info.page, "home"));
+    tap(672, 51);
+    assert(!xiaotai_ui_inspect(0, &info) && !strcmp(info.page, "menu"));
+    assert(atomic_load(&ai_starts) == 2);
     xiaotai_live_ui_surface_uninstall();
     xiaotai_framework_reset();
     xiaotai_live_ui_reset();

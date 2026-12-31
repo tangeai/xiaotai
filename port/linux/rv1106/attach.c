@@ -28,7 +28,7 @@ static int no_frame(uint8_t *data, size_t cap, xt_video_meta_t *info, int key, i
     (void)data; (void)cap; (void)info; (void)key; (void)ms; return absent();
 }
 static void no_stop(void) { }
-static xt_device_ops_t driver={.av={.recover=absent,.open=absent,.close=absent,
+static xt_device_ops_t driver={.av={.recover=absent,.open=absent,.open_unprocessed=absent,.close=absent,
     .volume=no_volume,.get_volume=absent,.flush=absent,.read=no_read,.write=no_write,
     .video_portrait=absent,.video=no_frame,
     .video_open=no_encoder,.video_close=no_stop,.nv12=no_planes,.nv12_close=no_stop}};

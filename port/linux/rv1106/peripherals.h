@@ -20,7 +20,7 @@ static inline bool xt_device_complete(const xt_device_ops_t *ops)
 {
     if (!ops || !ops->begin || !ops->fit || !ops->end) return false;
     const xt_av_ops_t *av=&ops->av;
-    return av->recover && av->open && av->close && av->volume && av->get_volume &&
+    return av->recover && av->open && av->open_unprocessed && av->close && av->volume && av->get_volume &&
            av->read && av->write && av->flush && av->video_portrait &&
            av->video_open && av->video && av->video_close && av->nv12 && av->nv12_close;
 }

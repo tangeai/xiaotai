@@ -237,7 +237,14 @@ xiaotai_media_status_t media_audio_start(media_session_t *s)
     Stream *io = s->stream;
     xiaotai_media_status_t status = XIAOTAI_MEDIA_OK;
     if (s->mic) {
-        xiaotai_err_t rc = s->mic->open(s->mic->self);
+        xiaotai_err_t rc = XIAOTAI_ERR_NOT_SUPPORTED;
+#if defined(XT_WAKE_MODEL) && defined(XIAOTAI_HAL_AUDIO_TIMING) && XIAOTAI_HAL_AUDIO_TIMING
+        /* Local scoring consumes the original speech envelope. Never use
+         * this path for calls, transmission or playback. */
+        if (io->local && !s->speaker && !s->cfg.transmit && xt_local_scoring(s->generation))
+            rc = xiaotai_hal_audio_open_unprocessed(s->mic);
+#endif
+        if (rc == XIAOTAI_ERR_NOT_SUPPORTED) rc = s->mic->open(s->mic->self);
         if (rc) return media_error(rc);
         s->mic_open = true;
     }

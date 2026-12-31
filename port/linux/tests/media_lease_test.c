@@ -2,6 +2,7 @@
 /* The capture monitor may own the ISP before a microphone activity starts.
  * The last owner alone can return SYS and the OEM process. */
 #include "../rv1106/media_lease.h"
+#include "../rv1106/oem_idle.h"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -46,6 +47,68 @@ static int restore(void)
     active = 0;
     return fail == 3 ? -EIO : 0;
 }
+static unsigned held, expirations;
+static int defer(void)
+{
+    assert(active && starts[XT_PCM] == stops[XT_PCM]);
+    ++held;
+    return 0;
+}
+
+static void check_release_routes(void)
+{
+    xt_media_lease_t l = {.acquire = acquire, .start = start, .stop = stop,
+                          .restore = restore, .handoff_pcm = defer};
+    fail = XT_PCM;
+    assert(xt_media_enter(&l, XT_PCM) == -EIO && !active && !held);
+    fail = -1;
+    assert(!xt_media_enter(&l, XT_NV12));
+    assert(!xt_media_enter(&l, XT_PCM));
+    assert(!xt_media_leave(&l, XT_PCM) && active && !held);
+    assert(!xt_media_leave(&l, XT_NV12) && !active && !held);
+    assert(!xt_media_enter(&l, XT_PCM));
+    assert(!xt_media_leave(&l, XT_PCM) && active && held == 1 && !l.users);
+    assert(!xt_media_leave(&l, XT_PCM) && held == 1);
+    assert(!restore() && !active && opens == restores);
+}
+
+static void expired(void) { ++expirations; }
+
+static void check_idle(void)
+{
+    xt_oem_idle_t idle = {0};
+    pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    assert(!xt_oem_idle_arm(&idle, 10));
+    assert(xt_oem_timer_start(&idle, &lock, expired) == 0);
+    for (unsigned n = 0; n < 50; ++n) {
+        assert(xt_oem_idle_arm(&idle, 1000));
+        assert(xt_oem_idle_cancel(&idle));
+        assert(!xt_oem_idle_cancel(&idle));
+    }
+    assert(xt_oem_idle_arm(&idle, 20));
+    pthread_mutex_unlock(&lock);
+    for (unsigned n = 0; n < 200; ++n) {
+        const struct timespec tick = { .tv_nsec = 5000000 };
+        nanosleep(&tick, NULL);
+        pthread_mutex_lock(&lock);
+        if (expirations) break;
+        pthread_mutex_unlock(&lock);
+        assert(n < 199);
+    }
+    assert(expirations == 1 && !idle.pending);
+    /* Reopening then closing again must not inherit a stale timeout. */
+    assert(xt_oem_idle_arm(&idle, 1));
+    assert(xt_oem_idle_cancel(&idle));
+    assert(xt_oem_idle_arm(&idle, 30000));
+    pthread_mutex_unlock(&lock);
+    xt_oem_timer_finish(&idle);
+    assert(expirations == 2 && !idle.pending);
+    assert(!xt_oem_idle_arm(&idle, 10));
+    pthread_mutex_destroy(&lock);
+}
+
+
 int main(void)
 {
     xt_media_lease_t lease = {.acquire = acquire, .start = start, .stop = stop, .restore = restore};
@@ -102,5 +165,7 @@ int main(void)
     assert(xt_media_enter(&lease, XT_PCM) == 0);
     assert(xt_media_leave(&lease, XT_PCM) == -EIO);
     assert(!active && opens == restores && !lease.users);
+    check_release_routes();
+    check_idle();
     puts("media lease: independent PCM/NV12, partial startup and OEM restoration passed");
 }

@@ -31,6 +31,10 @@ void xt_local_prepare(uint64_t g, const xiaotai_media_config_t *cfg)
     assert(g && cfg);
     observe = false;
 }
+bool xt_local_scoring(uint64_t g)
+{
+    return xt_local_enabled(g);
+}
 bool xt_local_enabled(uint64_t g)
 {
     assert(g);
@@ -89,6 +93,7 @@ int xt_ingest_jpeg(uint64_t generation, uint32_t stamp, const void *data, size_t
 #endif
 static atomic_int writes, opens, closes, fail_open, cameras, mic, flushes;
 static atomic_bool hold_open, opening, hold_write, writing;
+static unsigned raw_starts;
 static int start(void)
 {
     if (atomic_load(&fail_open)) {
@@ -262,9 +267,10 @@ static int video(uint8_t *dst, size_t cap, xt_video_meta_t *out, int key, int ti
     *out = (xt_video_meta_t){.size = 32, .pts_us = (uint64_t)xiaotai_time_us(), .key = true};
     return 0;
 }
+static int raw_start(void) { ++raw_starts; return start(); }
 const xt_av_ops_t *xt_port_av(void)
 {
-    static const xt_av_ops_t io = {.open = start,
+    static const xt_av_ops_t io = {.open = start, .open_unprocessed = raw_start,
                                    .close = stop,
                                    .volume = set_volume,
                                    .read = pcm,
@@ -1282,7 +1288,11 @@ int main(int argc, char **argv)
     observe = true;
 #endif
     assert(xiaotai_media_set_inputs(690, false, XIAOTAI_MEDIA_CAMERA_LIVE) == XIAOTAI_MEDIA_STATE);
+    assert(!raw_starts);
     assert(!xiaotai_media_start(690));
+#if defined(XT_WAKE_MODEL) && !defined(XT_JOINED_MEDIA)
+    assert(raw_starts == 1);
+#endif
     assert(xiaotai_media_set_capture(690, true) == XIAOTAI_MEDIA_STATE);
 #ifdef XT_JOINED_MEDIA
     xiaotai_media_local_clip_t clip = {0};

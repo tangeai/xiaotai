@@ -15,6 +15,8 @@ typedef struct {
     int (*start)(enum xt_media_user user);
     void (*stop)(enum xt_media_user user);
     int (*restore)(void);
+    /* Optional short handoff, only after the last successful PCM use. */
+    int (*handoff_pcm)(void);
 } xt_media_lease_t;
 int xt_media_enter(xt_media_lease_t *lease, enum xt_media_user user);
 int xt_media_leave(xt_media_lease_t *lease, enum xt_media_user user);

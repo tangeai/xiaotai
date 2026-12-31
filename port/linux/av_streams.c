@@ -95,14 +95,21 @@ static xiaotai_err_t open_pcm_locked(const xiaotai_stream_config_t *cfg, xiaotai
 {
     if (!cfg || !out || !alignment) return XIAOTAI_ERR_INVALID_ARG;
     if (cfg->struct_size < sizeof(*cfg)) return XIAOTAI_ERR_INVALID_SIZE;
+    const bool raw = cfg->mode == XIAOTAI_PCM_CAPTURE_UNPROCESSED;
     if (cfg->endpoint || cfg->format != XIAOTAI_FORMAT_S16LE || cfg->channels != 1 ||
         cfg->rate_hz != 16000 || cfg->width || cfg->height ||
-        (cfg->mode != XIAOTAI_PCM_CAPTURE && cfg->mode != XIAOTAI_PCM_PLAYBACK))
+        (!raw && cfg->mode != XIAOTAI_PCM_CAPTURE && cfg->mode != XIAOTAI_PCM_PLAYBACK))
         return XIAOTAI_ERR_NOT_SUPPORTED;
-    xiaotai_stream_t *s = cfg->mode == XIAOTAI_PCM_CAPTURE ? &mic : &speaker;
+    xiaotai_stream_t *s = cfg->mode == XIAOTAI_PCM_PLAYBACK ? &speaker : &mic;
+    /* Changing the signal path requires a full input close. In particular,
+     * never let an output owner inherit a capture path without AEC. */
+    if ((raw && speaker.config.mode) || mic.config.mode == XIAOTAI_PCM_CAPTURE_UNPROCESSED)
+        return XIAOTAI_ERR_BUSY;
     if (s->config.mode || detached_pcm) return XIAOTAI_ERR_BUSY;
     if (!mic.config.mode && !speaker.config.mode) {
-        int rc = xt_port_av()->open();
+        const xt_av_ops_t *av = xt_port_av();
+        if (raw && !av->open_unprocessed) return XIAOTAI_ERR_NOT_SUPPORTED;
+        int rc = raw ? av->open_unprocessed() : av->open();
         if (rc) return from_driver(rc);
     }
     return xt_start(s, cfg, out, alignment, 2);

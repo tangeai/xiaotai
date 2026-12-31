@@ -646,6 +646,16 @@
       "condition": "任务转发，栈下限为 192 KiB"
     },
     {
+      "source": "port/linux/rv1106/oem_idle.h",
+      "layer": "7",
+      "api": "pthread_create",
+      "name": "xt_oem_timer",
+      "entry": "xt_oem_timer",
+      "stack_bytes": "OS default",
+      "priority": "OS default",
+      "condition": "音频关闭后等待设备交接，新输入或输出接手时撤销延迟归还"
+    },
+    {
       "source": "firmware/esp-idf/app/main/main.c",
       "layer": "7",
       "api": "xiaotai_task_create",

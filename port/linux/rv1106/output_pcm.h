@@ -2,18 +2,19 @@
 #pragma once
 #include <stdint.h>
 
-/* Ultra W routes TX left to the speaker and TX right to the hardware
- * echo reference. Use one level per DMA buffer on both channels, even
- * on images whose AO volume register has no effect on the PCM path.
- * The squared amplitude curve uses a fixed scale. It never estimates
- * levels from speech or changes the microphone/capture buffer. */
+/* Ultra W routes TX left to the speaker and TX right to the VQE loopback.
+ * At low speaker levels the squared volume curve also starves the echo
+ * canceller. Give only the reference 24 dB of headroom relative to the
+ * speaker, capped at unity. Scale from the original PCM to avoid amplifying
+ * quantization error or clipping peaks. Mute still silences both channels. */
 static inline void xt_output_stereo(int16_t *dst, const int16_t *src,
                                     unsigned count, int percent)
 {
     const int32_t gain = percent >= 0 && percent <= 100 ? percent * percent : 0;
+    const int32_t ref_gain = gain * 16 < 10000 ? gain * 16 : 10000;
     for (unsigned i = 0; i < count; ++i) {
-        const int16_t sample = (int16_t)((int32_t)src[i] * gain / 10000);
-        dst[2*i] = sample;
-        dst[2*i+1] = sample;
+        const int32_t sample = src[i];
+        dst[2*i] = (int16_t)(sample * gain / 10000);
+        dst[2*i+1] = (int16_t)(sample * ref_gain / 10000);
     }
 }
