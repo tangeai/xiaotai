@@ -38,11 +38,27 @@ def prepare_dependency_lock(project_dir: Path) -> bool:
     if not lock.is_file():
         return False
     contents = lock.read_text(encoding="utf-8")
-    prepared = contents.replace("path: $PWD/", f"path: {project_dir.resolve()}/")
+    prepared = contents.replace("path: $PWD/", f"path: {project_dir.resolve().as_posix()}/")
     if prepared == contents:
         return False
-    lock.write_text(prepared, encoding="utf-8")
+    with lock.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(prepared)
     return True
+
+
+def _normalize_lock_line(line: str, prefixes: tuple[str, ...]) -> str:
+    marker = "path: "
+    index = line.find(marker)
+    if index < 0:
+        return line
+    value = line[index + len(marker):]
+    for prefix in prefixes:
+        if value.startswith(prefix):
+            rest = value[len(prefix):]
+            if "\\" in prefix:
+                rest = rest.replace("\\", "/")
+            return f"{line[:index]}{marker}$PWD/{rest}"
+    return line
 
 
 def normalize_dependency_lock(project_dir: Path) -> bool:
@@ -57,11 +73,16 @@ def normalize_dependency_lock(project_dir: Path) -> bool:
     if not lock.is_file():
         return False
     contents = lock.read_text(encoding="utf-8")
-    prefix = f"{project_dir.resolve()}/"
-    normalized = contents.replace(f"path: {prefix}", "path: $PWD/")
+    resolved = project_dir.resolve()
+    candidates = [f"{resolved.as_posix()}/", f"{resolved}/"]
+    if str(resolved) != resolved.as_posix():
+        candidates.append(f"{resolved}\\")
+    prefixes = tuple(dict.fromkeys(candidates))
+    normalized = "".join(_normalize_lock_line(line, prefixes) for line in contents.splitlines(keepends=True))
     if normalized == contents:
         return False
-    lock.write_text(normalized, encoding="utf-8")
+    with lock.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(normalized)
     return True
 
 
@@ -183,7 +204,7 @@ def contract_errors(root: Path, manifest: Path | None) -> list[dict[str, str]]:
             continue
         if isinstance(data, dict) and data.get("platform") == "linux" and isinstance(data.get("project_dir"), str):
             # Use the same lexical path as the registry for the schema constant.
-            data["project_dir"] = Path(data["project_dir"].replace("\\\\", "/")).as_posix()
+            data["project_dir"] = Path(data["project_dir"].replace("\\", "/")).as_posix()
         for issue in validator.iter_errors(data):
             pointer = "".join("/" + pointer_token(k) for k in issue.absolute_path)
             if issue.validator == "required":

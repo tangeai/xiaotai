@@ -264,13 +264,17 @@ def plan(build, project, port="PORT", protect_below=PROTECT_BELOW, before=None, 
         raise PlanError("this layout has two app slots, and overwriting the running one leaves nothing to fall back "
                         "to: read back the board's partition table and otadata, then pass --board-partition-table "
                         "and --board-otadata")
-    if board_otadata is not None and not two_slots:
-        raise PlanError("--board-otadata is only for a layout with two app slots")
     board = otadata = None
-    if board_table is not None:
-        rows = read_board_table(board_table)
-        board = check_board(rows, name, app_offset, app_size)
-        if two_slots:
+    rows = read_board_table(board_table) if board_table is not None else None
+    board_two_slots = rows is not None and len(ota_slots(rows)) > 1
+    if board_two_slots and board_otadata is None:
+        raise PlanError("the board's partition table has two app slots, and overwriting the running one leaves "
+                        "nothing to fall back to: read back the board's otadata and pass --board-otadata")
+    if board_otadata is not None and not (two_slots or board_two_slots):
+        raise PlanError("--board-otadata is only for a layout with two app slots")
+    if rows is not None:
+        board = check_board(rows, name, app_offset, app_size, protect_below)
+        if two_slots or board_two_slots:
             spare, otadata = trial(rows, board_otadata)
             board = check_board(rows, spare[0], spare[3], app_size, protect_below)
             name, _, _, offset, size = board

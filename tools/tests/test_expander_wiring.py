@@ -287,6 +287,18 @@ class ExpanderContract(unittest.TestCase):
         for absent in ("switch_amp", "switch_camera", ".power ="):
             self.assertNotIn(absent, code)
 
+    def test_camera_non_dict_power_pin_does_not_emit_undeclared_switch(self):
+        """A direct integer camera power_pin must not be stripped into an undeclared switch_camera."""
+        del self.d["gpio_expander"]
+        self.lcd["cs_pin"] = 11
+        self.d["audio"]["amp_pin"] = 48
+        for pin in (10, 0):
+            with self.subTest(power_pin=pin), change(self.d["camera"], "power_pin", pin):
+                code = board_codegen.render(self.board, json.dumps).decode("ascii")
+                self.assertNotIn("switch_camera", code)
+                self.assertNotIn(".power =", code)
+                self.assertIn(f".power_pin = {pin},", code)
+
     def test_shape(self):
         try:
             from jsonschema import Draft202012Validator

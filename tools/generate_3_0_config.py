@@ -125,8 +125,96 @@ COMPONENTS = (
 
 # 工程的 main 组件按构建开关另加、不进清单生成表的组件（可选的 TiRTC 后端）。
 OPTIONAL_MAIN_COMPONENTS = {"xiaotai_rtc_tirtc"}
-MAIN_REGISTER_RE = re.compile(r"idf_component_register\((.*?)\)", re.S)
 MAIN_COMPONENT_RE = re.compile(r"\bxiaotai_[a-z0-9_]+\b")
+_CMAKE_BRACKET_OPEN_RE = re.compile(r"\[(=*)\[")
+
+
+def _skip_cmake_comment(text: str, pos: int) -> int:
+    """Return index after a CMake # line or #[=[...]=] bracket comment starting at pos."""
+    n = len(text)
+    if pos + 1 < n and text[pos + 1] == "[":
+        match = _CMAKE_BRACKET_OPEN_RE.match(text, pos + 1)
+        if match is not None:
+            close = "]" + match.group(1) + "]"
+            end = text.find(close, match.end())
+            return n if end < 0 else end + len(close)
+    nl = text.find("\n", pos + 1)
+    return n if nl < 0 else nl + 1
+
+
+def _skip_cmake_string(text: str, pos: int) -> int:
+    """Return index after a CMake double-quoted string starting at pos."""
+    n = len(text)
+    pos += 1
+    while pos < n:
+        ch = text[pos]
+        if ch == "\\":
+            pos += 2
+            continue
+        if ch == '"':
+            return pos + 1
+        pos += 1
+    return n
+
+
+def _iter_main_register_blocks(text: str):
+    """Yield comment-stripped argument bodies of idf_component_register(...) calls."""
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "#":
+            i = _skip_cmake_comment(text, i)
+            continue
+        if ch == '"':
+            i = _skip_cmake_string(text, i)
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            word = text[i:j]
+            k = j
+            while k < n and text[k] in " \t":
+                k += 1
+            if word.lower() == "idf_component_register" and k < n and text[k] == "(":
+                buf: list[str] = []
+                depth = 1
+                pos = k + 1
+                while pos < n and depth > 0:
+                    c = text[pos]
+                    if c == "#":
+                        pos = _skip_cmake_comment(text, pos)
+                        buf.append("\n")
+                    elif c == '"':
+                        end = _skip_cmake_string(text, pos)
+                        buf.append(text[pos:end])
+                        pos = end
+                    elif c == "\\" and pos + 1 < n:
+                        buf.append(text[pos:pos + 2])
+                        pos += 2
+                    elif c == "(":
+                        depth += 1
+                        buf.append(c)
+                        pos += 1
+                    elif c == ")":
+                        depth -= 1
+                        if depth > 0:
+                            buf.append(c)
+                        pos += 1
+                    else:
+                        buf.append(c)
+                        pos += 1
+                if depth == 0:
+                    yield "".join(buf)
+                i = pos
+                continue
+            i = j
+            continue
+        i += 1
 
 
 class BudgetError(ConfigError):
@@ -644,7 +732,7 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
     ]
     if "profile_model" in board:
         model = board["profile_model"]
-        if len(model) > 47 or set(model) & set('"\\#$'):
+        if len(model.encode("utf-8")) > 47 or set(model) & set('"\\#$'):
             # The profile field cuts off after 47 bytes; CMake drops a definition with # and expands $<...>.
             raise ConfigError(f'profile_model 最长 47 字节，不能含 " \\ # $：{model}')
         cmake.insert(-1, f"set(XIAOTAI_PROFILE_MODEL {cmake_string(model)})")
@@ -701,7 +789,7 @@ def main_component_drift(root: Path, board_path: Path, *, variant: str | None = 
     facts = BoardFacts(board)
     allowed = set(facts.shared_components()) | OPTIONAL_MAIN_COMPONENTS
     required = set()
-    for block in MAIN_REGISTER_RE.findall(main.read_text(encoding="utf-8")):
+    for block in _iter_main_register_blocks(main.read_text(encoding="utf-8")):
         required |= set(MAIN_COMPONENT_RE.findall(block))
     return [f"{relative(root, main)}: main 要了清单没选的组件 {name}（板子能力给不起，或清单漏了）"
             for name in sorted(required - allowed)]
