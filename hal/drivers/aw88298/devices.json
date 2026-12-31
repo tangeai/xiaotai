@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "aw88298": {
+      "role": "audio",
+      "models": ["AW88298"],
+      "buses": ["i2c"],
+      "required_pins": [],
+      "required_parameters": [],
+      "optional_parameters": [
+        "address",
+        "rate_hz",
+        "bits",
+        "bck_fs",
+        "format",
+        "channel",
+        "boost",
+        "mode",
+        "boost_vout_mv",
+        "boost_ipeak_ma",
+        "initial_vol_half_db",
+        "input_atten_6db",
+        "hdcc_enable",
+        "bck_invert",
+        "ws_invert",
+        "reset"
+      ],
+      "capabilities": [
+        "dac_volume",
+        "dac_mute",
+        "standby",
+        "smart_boost",
+        "receiver_mode",
+        "telemetry"
+      ],
+      "sdk_components": [],
+      "targets": ["esp32c3", "esp32c6", "esp32p4", "esp32s3", "host"]
+    }
+  }
+}
