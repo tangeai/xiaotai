@@ -24,6 +24,7 @@ if(ESP_PLATFORM)
              "${dir}/st7735/st7735.c"
              "${dir}/st7796/st7796.c"
              "${dir}/sh1106/sh1106.c"
+             "${dir}/ssd1306/ssd1306.c"
              "${dir}/pcf85063/pcf85063.c"
              "${dir}/gc9a01/gc9a01.c"
              "${dir}/esp-idf/power_gpio.c" "${dir}/../adapters/network_wifi.c" "${dir}/esp-idf/display_spi_lcd.c"
@@ -48,6 +49,8 @@ if(XIAOTAI_HOST_TESTS)
     xiaotai_host_test(hal_st7796 SOURCES st7796/tests/contract.c st7796/st7796.c
                       INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_sh1106 SOURCES sh1106/tests/contract.c sh1106/sh1106.c
+                      INCLUDE_ONLY xiaotai_port)
+    xiaotai_host_test(hal_ssd1306 SOURCES ssd1306/tests/contract.c ssd1306/ssd1306.c
                       INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_gc9a01 SOURCES gc9a01/tests/contract.c gc9a01/gc9a01.c
                       INCLUDE_ONLY xiaotai_port LINK pthread)
