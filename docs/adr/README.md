@@ -18,7 +18,7 @@
 ## 流程
 
 1. 复制 [template.md](template.md)，按序号新增 `NNNN-短标题.md`。
-2. 先提交只含 ADR 的 PR，目标分支为 `3.0`。该 PR 不夹带实现代码。
+2. 先单独提交 ADR，按[分支规则](../../CONTRIBUTING.md#分支pr-与发布流程)选择目标分支。修复 3.0 缺陷及必要的测试、文档纠错提到 `3.0`，新功能、新板适配、新芯片和新驱动提到 `3.1`。[`main` 只接受带 `release` 标签的发版 PR](../../.github/workflows/reject-main-pr.yml)。
 3. 评审通过并合并后，再按已接受的 ADR 提交实现 PR。
 4. 若决定被后续 ADR 取代，在旧记录中标明取代它的编号，不直接改写已接受结论。
 
@@ -36,6 +36,7 @@
 
 | 编号 | 标题 | 状态 |
 |---|---|---|
+| [0002](0002-byle-jl701n-platform.md) | 百里 JL701N / BR28 平台接入与 Build 31 能力迁移 | 提议 |
 | [0003](0003-beken-bk7258-platform.md) | Beken BK7258 双板迁入共享工程 | 提议 |
 | [0006](0006-composition-root.md) | 3.0 组装根（Composition Root）与跨层装配边界 | 提议 |
 | [0007](0007-framework-mechanism-vs-product-policy.md) | 3.0 机制归底座、策略归产品 | 提议 |
