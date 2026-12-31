@@ -4,6 +4,7 @@
  * limits, sinks and sources), the request deadline and the I/O budget,
  * cancellation, connection reuse and closing, and that request headers do not
  * outlive their request. Time is the fake's: every native call advances it. */
+#undef NDEBUG
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -44,12 +45,17 @@ typedef struct {
     size_t timeout_after;         /* body bytes delivered before a read times out; SIZE_MAX: never */
     size_t close_after;           /* body bytes before the peer closes; SIZE_MAX: never */
     int peek;                     /* idle peek: 1 data, 0 closed, -1 nothing (EAGAIN) */
+    size_t write_chunk;           /* max bytes per write (0: full len) */
+    int64_t write_us;             /* time a write takes (0: default 1000 us) */
+    xiaotai_http_t *cancel_on_write;
 } script_t;
 
 static script_t s_script;
 static struct {
     unsigned inits, cleanups, closes, connects, set_headers, deleted_headers;
+    unsigned set_timeouts, writes;
     int last_timeout_ms;
+    int write_timeouts[4];
     bool bundle_attached;
     char sent[256];
     size_t sent_size;
@@ -118,6 +124,7 @@ esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t c, int ms)
     assert(ms > 0);
     c->config.timeout_ms = ms;
     s_seen.last_timeout_ms = ms;
+    ++s_seen.set_timeouts;
     return ESP_OK;
 }
 esp_err_t esp_http_client_set_header(esp_http_client_handle_t c, const char *k, const char *v)
@@ -153,11 +160,19 @@ esp_err_t esp_http_client_open(esp_http_client_handle_t c, int write_len)
 int esp_http_client_write(esp_http_client_handle_t c, const char *data, int len)
 {
     assert(c->connected && len > 0);
-    s_now_us += 1000;
-    const size_t n = (size_t)len < sizeof(s_seen.sent) - s_seen.sent_size ? (size_t)len : 0;
+    if (s_seen.writes < 4) s_seen.write_timeouts[s_seen.writes] = c->config.timeout_ms;
+    ++s_seen.writes;
+    s_now_us += s_script.write_us ? s_script.write_us : 1000;
+    size_t want = (size_t)len;
+    if (s_script.write_chunk && want > s_script.write_chunk) want = s_script.write_chunk;
+    const size_t n = want <= sizeof(s_seen.sent) - s_seen.sent_size ? want : 0;
     memcpy(s_seen.sent + s_seen.sent_size, data, n);
     s_seen.sent_size += n;
-    return n ? len : -1;
+    if (s_script.cancel_on_write) {
+        xiaotai_http_cancel(s_script.cancel_on_write);
+        s_script.cancel_on_write = NULL;
+    }
+    return n ? (int)n : -1;
 }
 
 int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c)
@@ -496,6 +511,103 @@ static void bodies_sent(void)
     puts("bodies: fixed and streamed request bodies, short source");
 }
 
+typedef struct {
+    size_t left;
+    int64_t delay_us;
+    xiaotai_http_t *cancel_client;
+    unsigned calls;
+} scripted_source_t;
+
+static xiaotai_err_t scripted_source(void *ctx, uint8_t *data, size_t capacity, size_t *size)
+{
+    scripted_source_t *s = ctx;
+    ++s->calls;
+    if (s->delay_us) s_now_us += s->delay_us;
+    *size = s->left < capacity ? s->left : capacity;
+    memset(data, 'S', *size);
+    s->left -= *size;
+    if (s->cancel_client) {
+        xiaotai_http_cancel(s->cancel_client);
+        s->cancel_client = NULL;
+    }
+    return XIAOTAI_OK;
+}
+
+static void stream_send_guards(void)
+{
+    xiaotai_http_t *client;
+    assert(xiaotai_http_create(NULL, &client) == XIAOTAI_OK);
+    xiaotai_http_response_t response = {0};
+
+    /* Scenario A1: source callback exhausts timeout_ms before first write. */
+    serve(BODY, 4);
+    s_script.open_us = 20000;
+    scripted_source_t src = {.left = 40, .delay_us = 30000};
+    xiaotai_http_request_t request = {.method = XIAOTAI_HTTP_PUT, .url = "http://example.test/up",
+                                      .source = scripted_source, .source_ctx = &src, .source_size = 40,
+                                      .timeout_ms = 50, .keep_alive = true};
+    assert(xiaotai_http_perform(client, &request, &response) == XIAOTAI_ERR_TIMEOUT);
+    assert(response.stage == XIAOTAI_HTTP_STAGE_SEND && !response.kept);
+    assert(src.calls == 1 && s_seen.set_timeouts == 0 && s_seen.writes == 0 && s_seen.sent_size == 0);
+
+    /* Scenario A2: source callback cancels request before first write. */
+    serve(BODY, 4);
+    src = (scripted_source_t){.left = 40, .cancel_client = client};
+    request = (xiaotai_http_request_t){.method = XIAOTAI_HTTP_PUT, .url = "http://example.test/up",
+                                       .source = scripted_source, .source_ctx = &src, .source_size = 40,
+                                       .timeout_ms = 1000, .keep_alive = true};
+    assert(xiaotai_http_perform(client, &request, &response) == XIAOTAI_ERR_INVALID_STATE);
+    assert(response.stage == XIAOTAI_HTTP_STAGE_SEND && !response.kept);
+    assert(src.calls == 1 && s_seen.set_timeouts == 0 && s_seen.writes == 0 && s_seen.sent_size == 0);
+
+    /* Scenario B1: partial write exhausts timeout_ms before second piece. */
+    serve(BODY, 4);
+    s_script.open_us = 20000;
+    s_script.write_chunk = 16;
+    s_script.write_us = 30000;
+    src = (scripted_source_t){.left = 40};
+    request = (xiaotai_http_request_t){.method = XIAOTAI_HTTP_PUT, .url = "http://example.test/up",
+                                       .source = scripted_source, .source_ctx = &src, .source_size = 40,
+                                       .timeout_ms = 50, .keep_alive = true};
+    assert(xiaotai_http_perform(client, &request, &response) == XIAOTAI_ERR_TIMEOUT);
+    assert(response.stage == XIAOTAI_HTTP_STAGE_SEND && !response.kept);
+    assert(src.calls == 1 && s_seen.set_timeouts == 1 && s_seen.last_timeout_ms == 30);
+    assert(s_seen.writes == 1 && s_seen.write_timeouts[0] == 30 && s_seen.sent_size == 16);
+
+    /* Scenario B2: partial write cancelled before second piece. */
+    serve(BODY, 4);
+    s_script.open_us = 20000;
+    s_script.write_chunk = 16;
+    s_script.write_us = 5000;
+    s_script.cancel_on_write = client;
+    src = (scripted_source_t){.left = 40};
+    request = (xiaotai_http_request_t){.method = XIAOTAI_HTTP_PUT, .url = "http://example.test/up",
+                                       .source = scripted_source, .source_ctx = &src, .source_size = 40,
+                                       .timeout_ms = 1000, .keep_alive = true};
+    assert(xiaotai_http_perform(client, &request, &response) == XIAOTAI_ERR_INVALID_STATE);
+    assert(response.stage == XIAOTAI_HTTP_STAGE_SEND && !response.kept);
+    assert(src.calls == 1 && s_seen.set_timeouts == 1 && s_seen.last_timeout_ms == 980);
+    assert(s_seen.writes == 1 && s_seen.write_timeouts[0] == 980 && s_seen.sent_size == 16);
+
+    /* Scenario B3: partial writes refresh remaining budget before every piece. */
+    serve(BODY, 4);
+    s_script.open_us = 20000;
+    s_script.write_chunk = 16;
+    s_script.write_us = 10000;
+    src = (scripted_source_t){.left = 40};
+    request = (xiaotai_http_request_t){.method = XIAOTAI_HTTP_PUT, .url = "http://example.test/up",
+                                       .source = scripted_source, .source_ctx = &src, .source_size = 40,
+                                       .timeout_ms = 100};
+    assert(xiaotai_http_perform(client, &request, &response) == XIAOTAI_OK);
+    assert(response.stage == XIAOTAI_HTTP_STAGE_DONE);
+    assert(src.calls == 1 && s_seen.writes == 3 && s_seen.sent_size == 40);
+    assert(s_seen.write_timeouts[0] == 80 && s_seen.write_timeouts[1] == 70 && s_seen.write_timeouts[2] == 60);
+
+    xiaotai_http_destroy(client);
+    assert(s_seen.inits == s_seen.cleanups);
+    puts("stream send guards: source expiry/cancel and partial-write budget/cancel");
+}
+
 int main(void)
 {
     complete_response();
@@ -504,9 +616,10 @@ int main(void)
     deadlines();
     cancellation();
     bodies_sent();
+    stream_send_guards();
     xiaotai_http_stats_t stats;
     xiaotai_http_stats(&stats);
-    assert(stats.requests && stats.completed && stats.timeouts == 3 && stats.cancelled == 2);
+    assert(stats.requests && stats.completed && stats.timeouts == 5 && stats.cancelled == 4);
     puts("port_http_idf: ok");
     return 0;
 }
