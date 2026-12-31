@@ -67,6 +67,7 @@ if(TEST desk_live_business)
 
     # Recompile the signal gate without video, reusing the desk and its owner-thread doubles.
     add_executable(live_audio_only_signals ${live_business_sources} ../src/call_signal.c)
+    target_compile_options(live_audio_only_signals PRIVATE -UNDEBUG)
     target_compile_definitions(live_audio_only_signals PRIVATE XIAOTAI_FEATURE_VIDEO_CALL=0)
     target_include_directories(live_audio_only_signals PRIVATE ../src)
     target_link_libraries(live_audio_only_signals PRIVATE xiaotai_desk xiaotai_hal)

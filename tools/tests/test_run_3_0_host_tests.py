@@ -114,6 +114,27 @@ class Run30HostTestsLuaUiTest(unittest.TestCase):
         env_unset = self._run_wsl({"WSLENV": "FOO/u"})
         self.assertEqual(env_unset["WSLENV"], "FOO/u")
 
+    def test_host_test_targets_undef_ndebug_without_leaking_to_prod_libs(self):
+        root = Path(__file__).resolve().parents[2]
+        host_cmake = (root / "tests" / "host" / "xiaotai_host.cmake").read_text(encoding="utf-8")
+        self.assertNotIn(
+            "-UNDEBUG",
+            host_cmake.split("function(xiaotai_host_test", 1)[0],
+            "Do not leak -UNDEBUG into XIAOTAI_HOST_COMPILE_OPTIONS shared with production libraries",
+        )
+        helper_body = host_cmake.split("function(xiaotai_host_test", 1)[1]
+        self.assertIn(
+            'target_compile_options("${name}" PRIVATE ${XIAOTAI_HOST_COMPILE_OPTIONS} -UNDEBUG)',
+            helper_body,
+        )
+        for rel in (
+            "core/cloud/tests/CMakeLists.txt",
+            "core/live/tests/CMakeLists.txt",
+            "app/headless_key/tests/CMakeLists.txt",
+        ):
+            text = (root / rel).read_text(encoding="utf-8")
+            self.assertIn("-UNDEBUG", text, f"Missing -UNDEBUG on raw test executable in {rel}")
+
 
 if __name__ == "__main__":
     unittest.main()

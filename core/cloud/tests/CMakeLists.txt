@@ -141,6 +141,7 @@ target_link_options(assembly_companion_lifecycle PRIVATE "$<TARGET_PROPERTY:clou
 # A product without sessions must still boot, bind and drain. Compile the
 # actual assembly here so disabled static adapters are checked under -Werror.
 add_executable(cloud_features_off ${live_sources} live_start_test.c feature_subscriptions.c)
+target_compile_options(cloud_features_off PRIVATE -UNDEBUG)
 target_include_directories(cloud_features_off PRIVATE ../assembly ../src
     $<TARGET_PROPERTY:xiaotai_hal,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_definitions(cloud_features_off PRIVATE LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1
@@ -191,6 +192,7 @@ endif()
 
 # Issue #160 P1-3: verify compile-time XIAOTAI_BOARD_ID propagates to both AT+VERSION and /profile.
 add_executable(cloud_live_start_board_id ${live_sources} live_start_test.c)
+target_compile_options(cloud_live_start_board_id PRIVATE -UNDEBUG)
 target_compile_definitions(cloud_live_start_board_id PRIVATE XIAOTAI_BOARD_ID="neutral-ref-board")
 if(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM)
     target_compile_definitions(cloud_live_start_board_id PRIVATE XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM=1)
@@ -237,6 +239,7 @@ target_compile_definitions(cloud_live_start_legacy_identity PRIVATE
 foreach(variant profile_model ota_profile)
     set(profile_target cloud_live_start_${variant})
     add_executable(${profile_target} ${live_sources} live_start_test.c)
+    target_compile_options(${profile_target} PRIVATE -UNDEBUG)
     foreach(property COMPILE_DEFINITIONS INCLUDE_DIRECTORIES LINK_LIBRARIES LINK_OPTIONS)
         get_target_property(value cloud_live_start_board_id ${property})
         set_property(TARGET ${profile_target} PROPERTY ${property} "${value}")

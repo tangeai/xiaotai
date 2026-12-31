@@ -22,6 +22,6 @@ add_executable(headless_key_test headless_key_test.c ../headless_key.c
 target_include_directories(headless_key_test PRIVATE .. "${CMAKE_CURRENT_BINARY_DIR}"
     "${root}/app/ui_core/include" "${root}/common/framework/include" "${root}/port/include" "${root}/port/host/include")
 target_compile_features(headless_key_test PRIVATE c_std_11)
-target_compile_options(headless_key_test PRIVATE ${XIAOTAI_HOST_COMPILE_OPTIONS})
+target_compile_options(headless_key_test PRIVATE ${XIAOTAI_HOST_COMPILE_OPTIONS} -UNDEBUG)
 target_link_options(headless_key_test PRIVATE ${XIAOTAI_HOST_LINK_OPTIONS})
 add_test(NAME headless_key COMMAND headless_key_test)
