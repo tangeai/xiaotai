@@ -72,8 +72,8 @@ PROBE_HEADERS = {
 }
 PROBE_HOOKS = {"xiaotai_probe_log"}
 # live_pump 的内部对端由全层 check_port_contract 连同 cloud_rtc.c 一起链接。
-RTC_PEERS = {"cloud_rtc_live_bind", "cloud_rtc_live_is_connected", "cloud_rtc_live_is_stopping",
-             "cloud_rtc_live_is_owner_thread", "cloud_rtc_live_set_notify"}
+RTC_PEERS = {"cloud_rtc_live_bind", "cloud_rtc_live_unbind", "cloud_rtc_live_is_connected",
+             "cloud_rtc_live_is_stopping", "cloud_rtc_live_is_owner_thread", "cloud_rtc_live_set_notify"}
 
 # common/ 要移植层提供的函数，受控：common/ 多用或少用一个，都要在这里改并说明。
 PORT_WHITELIST = {
