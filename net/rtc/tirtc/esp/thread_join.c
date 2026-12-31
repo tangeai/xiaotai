@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* esp32s3-idf6.1 2.6.3 only. rtc_thread_loop closes its own handle
+/* esp32s3-idf6.1 and esp32p4-idf6.1 2.6.3 only. rtc_thread_loop closes its own handle
  * before returning. The archive's task_entry sweeps other closed handles,
  * even if their owners have not yet returned to task_entry. Keep them
  * joinable instead. The SDK's join waits for the exit semaphore, unlinks

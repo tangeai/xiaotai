@@ -81,7 +81,8 @@ if(ESP_PLATFORM)
                            PRIV_INCLUDE_DIRS "${XIAOTAI_TIRTC_DIR}/include" "${tirtc_root}/../../../core/media/include"
                            REQUIRES xiaotai_port xiaotai_rtc
                            PRIV_REQUIRES ${tirtc_requires})
-    if(XIAOTAI_TIRTC_PACKAGE STREQUAL "esp32s3-idf6.1" AND version STREQUAL "2.6.3")
+    if((XIAOTAI_TIRTC_PACKAGE STREQUAL "esp32s3-idf6.1" OR
+        XIAOTAI_TIRTC_PACKAGE STREQUAL "esp32p4-idf6.1") AND version STREQUAL "2.6.3")
         target_sources(${COMPONENT_LIB} PRIVATE "${tirtc_root}/esp/thread_join.c")
         target_link_options(${COMPONENT_LIB} INTERFACE
                             "-Wl,-u,__wrap_SA_platInit" "-Wl,--wrap=SA_platInit" "-Wl,--wrap=SA_ThreadCloseHandle")
