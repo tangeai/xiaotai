@@ -178,4 +178,37 @@ if(XIAOTAI_HOST_LUA_UI AND XIAOTAI_HOST_TESTS AND XIAOTAI_HOST_SANITIZE)
         XIAOTAI_FEATURE_ROOM=0 XIAOTAI_FEATURE_VIDEO_CALL=0 XIAOTAI_FEATURE_LIVE_VIEW=0)
     target_link_options(lua_hw_control_replay PRIVATE LINKER:--wrap=xiaotai_clock_synced
                         LINKER:--wrap=xiaotai_clock_unix_ms)
+
+    xiaotai_host_test(companion_lua_host
+        SOURCES
+            companion_lua_host_test.c
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_lua_host.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_lua_ui.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_lua_samples.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_lua_saves.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_lua_at.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_actions.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_contacts.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_ui.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_live.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_video.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_pages_home.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_pages_comms.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_pages_sys.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_pages_room.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_pages_live_view.c"
+        INCLUDE
+            "${XIAOTAI_ROOT}/app/companion_ui/include"
+            "${XIAOTAI_ROOT}/app/companion_ui/src"
+        INCLUDE_ONLY
+            xiaotai_status_panel
+        LINK
+            xiaotai_lua_ui xiaotai_at xiaotai_ui_core
+            xiaotai_theme_lcd_kit xiaotai_theme_lcd320 xiaotai_theme_lcd480
+            xiaotai_theme_compact xiaotai_theme_dual_eye
+            xiaotai_framework xiaotai_port lvgl::lvgl m)
+    target_compile_definitions(companion_lua_host PRIVATE
+        XIAOTAI_ENABLE_LUA_UI=1
+        XIAOTAI_FEATURE_CALL=1 XIAOTAI_FEATURE_WECHAT=1 XIAOTAI_FEATURE_AI_TALK=1
+        XIAOTAI_FEATURE_ROOM=1 XIAOTAI_FEATURE_LIVE_VIEW=1 XIAOTAI_FEATURE_VIDEO_CALL=1)
 endif()

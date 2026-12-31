@@ -417,6 +417,7 @@ static void project_current_state(companion_ui_state_t *st)
     } else {
         st->user_page = XIAOTAI_COMPANION_PAGE_HOME;
     }
+    if (companion_lua_host_project_if_active(st)) return;
 
     /* Remote revocation takes precedence over a lingering setup status. */
     if (snap->provisioning != XIAOTAI_UI_SETUP_OFF &&
@@ -1194,9 +1195,8 @@ static xiaotai_err_t companion_app_init(void)
     if (registration != XIAOTAI_OK) return registration;
 #endif
     xiaotai_err_t serr = xiaotai_event_subscribe(XIAOTAI_EVENT_ACTIVITY, on_ui_state_event, NULL);
-    if (serr == XIAOTAI_OK) {
-        serr = xiaotai_event_subscribe(XIAOTAI_EVENT_STARTED, on_ui_state_event, NULL);
-    }
+    if (serr == XIAOTAI_OK) serr = xiaotai_event_subscribe(XIAOTAI_EVENT_STARTED, on_ui_state_event, NULL);
+    if (serr == XIAOTAI_OK) serr = companion_lua_host_init();
     if (serr != XIAOTAI_OK) return serr;
 
     st->started = true;
@@ -1281,7 +1281,7 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
     const xiaotai_ui_snapshot_t *snap = &st->snap;
 
 #if XIAOTAI_FEATURE_ROOM
-    if (ev->kind == XIAOTAI_KEY_GESTURE_HOLD_END) return release_ptt(st);
+    if (ev->kind == XIAOTAI_KEY_GESTURE_HOLD_END && st->ptt_generation) return release_ptt(st);
 #endif
     if (ev->kind == XIAOTAI_KEY_GESTURE_REPROVISION) {
         return companion_post_action(XIAOTAI_UI_REPROVISION, 0U, 0U, 0U, NULL) == XIAOTAI_OK;
@@ -1289,6 +1289,7 @@ static bool dispatch_key_event(companion_ui_state_t *st, const xiaotai_key_gestu
     if (ev->kind == XIAOTAI_KEY_GESTURE_FACTORY_RESET) {
         return companion_post_action(XIAOTAI_UI_FACTORY_RESET, 0U, 0U, 0U, NULL) == XIAOTAI_OK;
     }
+    if (companion_lua_host_dispatch_key(ev)) return true;
 
     switch (ev->key) {
     case XIAOTAI_KEY_ID_VOL_UP:
@@ -1564,6 +1565,10 @@ xiaotai_err_t xiaotai_companion_ui_poll_keys(uint32_t raw_keys, uint32_t now_ms,
         raw_keys &= ~st->ended.key;
         st->ended.gone_ms = now_ms;
     }
+    if (companion_lua_host_poll_rescue(st, raw_keys, now_ms)) {
+        if (out_actions) *out_actions = dispatched + 1U;
+        return XIAOTAI_OK;
+    }
     xiaotai_key_gesture_event_t events[XIAOTAI_KEY_EVENTS_MAX];
     const size_t n = xiaotai_key_gesture_step(&st->key_state, raw_keys, now_ms, ctx,
                                               events, XIAOTAI_KEY_EVENTS_MAX);
@@ -1590,6 +1595,7 @@ xiaotai_err_t xiaotai_companion_ui_inspect(xiaotai_companion_ui_info_t *out)
 
 void xiaotai_companion_ui_reset(void)
 {
+    companion_lua_host_reset();
     clear_invite_buffers(&s_state);
     companion_wipe(&s_state, sizeof s_state);
     ensure_info_lock();

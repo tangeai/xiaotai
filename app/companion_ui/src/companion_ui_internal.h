@@ -21,6 +21,19 @@
 #include "xiaotai/ui.h"
 #include "xiaotai/ui_contract.h"
 #include "xiaotai/view.h"
+#if XIAOTAI_ENABLE_LUA_UI
+#include "companion_lua_host.h"
+#else
+static inline xiaotai_err_t companion_lua_host_init(void) { return XIAOTAI_OK; }
+static inline bool companion_lua_host_project_if_active(void *state) { (void)state; return false; }
+static inline bool companion_lua_host_dispatch_key(const xiaotai_key_gesture_event_t *ev) { (void)ev; return false; }
+static inline bool companion_lua_host_poll_rescue(void *state, uint32_t raw_keys, uint32_t now_ms)
+{
+    (void)state; (void)raw_keys; (void)now_ms;
+    return false;
+}
+static inline void companion_lua_host_reset(void) {}
+#endif
 
 #define COMPANION_TAG "companion_ui"
 /* Leave room for full UTF-8 names and navigation in the small display arena. */

@@ -64,6 +64,16 @@ endif()
 
 if(ESP_PLATFORM)
     list(APPEND companion_ui_sources src/companion_start.c)
+    set(lua_ui_deps "")
+    if(XIAOTAI_ENABLE_LUA_UI)
+        list(APPEND companion_ui_sources
+            src/companion_lua_host.c
+            src/companion_lua_ui.c
+            src/companion_lua_samples.c
+            src/companion_lua_saves.c
+            src/companion_lua_at.c)
+        list(APPEND lua_ui_deps xiaotai_lua_ui xiaotai_at)
+    endif()
     list(TRANSFORM companion_ui_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
     # The two landscape themes are separate components. Keep the other
     # renderers private to the LVGL provider.
@@ -99,7 +109,7 @@ if(ESP_PLATFORM)
                            INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
                            PRIV_INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/src" ${theme_includes}
                            REQUIRES xiaotai_framework xiaotai_port xiaotai_ui_core xiaotai_status_panel
-                           PRIV_REQUIRES ${theme_deps} lvgl)
+                           PRIV_REQUIRES ${theme_deps} ${lua_ui_deps} lvgl)
     if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         set(branding_header "${project_dir}/generated/xiaotai_product_policy_gen.h")
         if(EXISTS "${branding_header}")
