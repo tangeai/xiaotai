@@ -77,6 +77,9 @@ xiaotai_host_test(framework_product_policy SOURCES product_policy_contract_test.
 xiaotai_host_test(framework_stack_measure STACK SOURCES stack_measure_test.c LINK xiaotai_framework)
 xiaotai_host_test(framework_command_completion SOURCES command_completion_test.c LINK xiaotai_framework)
 target_link_options(framework_command_completion PRIVATE "LINKER:--wrap=xiaotai_signal_give")
+xiaotai_host_test(framework_command_publication SOURCES command_publication_test.c LINK xiaotai_framework TIMEOUT 30)
+xiaotai_host_test(framework_restart_zero_clock SOURCES restart_zero_clock_test.c LINK xiaotai_framework TIMEOUT 30)
+target_link_options(framework_restart_zero_clock PRIVATE "LINKER:--wrap=xiaotai_time_us")
 xiaotai_host_test(framework_task_scope SOURCES task_scope_test.c LINK xiaotai_framework TIMEOUT 30)
 target_link_options(framework_task_scope PRIVATE
     "LINKER:--wrap=xiaotai_signal_give" "LINKER:--wrap=xiaotai_signal_take"

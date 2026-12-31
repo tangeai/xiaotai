@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#undef NDEBUG
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +25,12 @@ static char s_store_cookie;
 static char s_stored[XIAOTAI_SETTING_TEXT_MAX];
 static char s_confirm_input[] = "one";
 static bool s_reenter_store;
+static bool s_reenter_set_text;
+static bool s_reenter_set_int;
+static bool s_fail_next_set_int;
 static uint32_t s_failed_revision;
+static const char *s_failed_name = "test.short";
+static bool s_failed_expect_current;
 static unsigned s_failed_events;
 
 static usage_t usage(void)
@@ -68,8 +74,26 @@ static xiaotai_err_t load_text(void *self, const char *key, char *out, size_t ca
 static xiaotai_err_t store_int(void *self, const char *key, int32_t value)
 {
     CHECK(xiaotai_on_owner() && self == &s_store_cookie);
-    CHECK(strcmp(key, "level") == 0 && value == 7);
+    CHECK(strcmp(key, "level") == 0);
     ++s_int_stores;
+    if (s_reenter_set_int) {
+        s_reenter_set_int = false;
+        CHECK(value == 4);
+        s_failed_revision = xiaotai_setting_store_revision(key);
+        CHECK(s_failed_revision != 0U);
+        CHECK(xiaotai_setting_set_int("test.level", 6) == XIAOTAI_OK);
+        CHECK(xiaotai_setting_store_revision(key) != s_failed_revision);
+        return XIAOTAI_FAIL;
+    }
+    if (s_fail_next_set_int) {
+        s_fail_next_set_int = false;
+        CHECK(value == 8);
+        s_failed_revision = xiaotai_setting_store_revision(key);
+        CHECK(s_failed_revision != 0U);
+        return XIAOTAI_FAIL;
+    }
+    if (value == 6) return XIAOTAI_OK;
+    CHECK(value == 7);
     CHECK(fw_settings_confirm_int_selection("test.level", value) == XIAOTAI_ERR_BUSY);
     CHECK(fw_settings_confirm_text("test.short", "new") == XIAOTAI_ERR_BUSY);
     return XIAOTAI_OK;
@@ -91,7 +115,17 @@ static xiaotai_err_t store_text(void *self, const char *key, const char *value)
         CHECK(strcmp(value, "one") == 0);
         return XIAOTAI_FAIL;
     }
-    CHECK(strcmp(value, "new") == 0 || strcmp(value, "one") == 0 || strcmp(value, "alt") == 0);
+    if (s_reenter_set_text) {
+        s_reenter_set_text = false;
+        CHECK(strcmp(value, "v1") == 0);
+        s_failed_revision = xiaotai_setting_store_revision(key);
+        CHECK(s_failed_revision != 0U);
+        CHECK(xiaotai_setting_set_text("test.short", "v2") == XIAOTAI_OK);
+        CHECK(xiaotai_setting_store_revision(key) != s_failed_revision);
+        return XIAOTAI_FAIL;
+    }
+    CHECK(strcmp(value, "new") == 0 || strcmp(value, "one") == 0 || strcmp(value, "alt") == 0 ||
+          strcmp(value, "v2") == 0);
     memcpy(s_stored, value, strlen(value) + 1U);
     return XIAOTAI_OK;
 }
@@ -112,12 +146,12 @@ static void on_int_changed(const char *name, void *ctx)
 static void on_not_saved(const xiaotai_event_t *event, void *ctx)
 {
     (void)ctx;
-    CHECK(xiaotai_on_owner() && strcmp(event->args.text, "test.short") == 0 && event->args.value == XIAOTAI_FAIL);
+    CHECK(xiaotai_on_owner() && strcmp(event->args.text, s_failed_name) == 0 && event->args.value == XIAOTAI_FAIL);
     CHECK(event->data && event->size == sizeof(s_failed_revision));
     uint32_t revision;
     memcpy(&revision, event->data, sizeof(revision));
-    CHECK(revision == s_failed_revision && !xiaotai_setting_failure_current(event));
-    CHECK(++s_failed_events == 1U);
+    CHECK(revision == s_failed_revision && xiaotai_setting_failure_current(event) == s_failed_expect_current);
+    ++s_failed_events;
     xiaotai_signal_give(&s_failure_done);
 }
 
@@ -240,6 +274,45 @@ static void exercise_confirmation(void)
     CHECK(xiaotai_setting_store_revision("short") != s_failed_revision);
 }
 
+static void exercise_reentrant_set_text(void *ctx)
+{
+    (void)ctx;
+    s_failed_name = "test.short";
+    s_failed_expect_current = false;
+    s_reenter_set_text = true;
+    CHECK(xiaotai_setting_set_text("test.short", "v1") == XIAOTAI_OK);
+    expect_text("test.short", "v2");
+    CHECK(strcmp(s_stored, "v2") == 0);
+    CHECK(xiaotai_setting_store_revision("short") != s_failed_revision);
+    xiaotai_signal_give(&s_done);
+}
+
+static void exercise_reentrant_set_int(void *ctx)
+{
+    (void)ctx;
+    int32_t value = 0;
+    s_failed_name = "test.level";
+    s_failed_expect_current = false;
+    s_reenter_set_int = true;
+    CHECK(xiaotai_setting_set_int("test.level", 4) == XIAOTAI_OK);
+    CHECK(xiaotai_setting_get_int("test.level", &value) == XIAOTAI_OK && value == 6);
+    CHECK(xiaotai_setting_store_revision("level") != s_failed_revision);
+    xiaotai_signal_give(&s_done);
+}
+
+static void exercise_current_set_int_failure(void *ctx)
+{
+    (void)ctx;
+    int32_t value = 0;
+    s_failed_name = "test.level";
+    s_failed_expect_current = true;
+    s_fail_next_set_int = true;
+    CHECK(xiaotai_setting_set_int("test.level", 8) == XIAOTAI_OK);
+    CHECK(xiaotai_setting_get_int("test.level", &value) == XIAOTAI_OK && value == 8);
+    CHECK(xiaotai_setting_store_revision("level") == s_failed_revision);
+    xiaotai_signal_give(&s_done);
+}
+
 static void exercise(void *ctx)
 {
     (void)ctx;
@@ -356,6 +429,19 @@ int main(int argc, char **argv)
     CHECK(xiaotai_run(exercise, NULL) == XIAOTAI_OK);
     CHECK(xiaotai_signal_take(&s_done, 2000));
     CHECK(xiaotai_signal_take(&s_failure_done, 2000));
+    CHECK(s_failed_events == 1U);
+    CHECK(xiaotai_run(exercise_reentrant_set_text, NULL) == XIAOTAI_OK);
+    CHECK(xiaotai_signal_take(&s_done, 2000));
+    CHECK(xiaotai_signal_take(&s_failure_done, 2000));
+    CHECK(s_failed_events == 2U);
+    CHECK(xiaotai_run(exercise_reentrant_set_int, NULL) == XIAOTAI_OK);
+    CHECK(xiaotai_signal_take(&s_done, 2000));
+    CHECK(xiaotai_signal_take(&s_failure_done, 2000));
+    CHECK(s_failed_events == 3U);
+    CHECK(xiaotai_run(exercise_current_set_int_failure, NULL) == XIAOTAI_OK);
+    CHECK(xiaotai_signal_take(&s_done, 2000));
+    CHECK(xiaotai_signal_take(&s_failure_done, 2000));
+    CHECK(s_failed_events == 4U);
     CHECK(xiaotai_kv_flush(1000) == XIAOTAI_OK);
     expect_no_default_value("short");
     expect_no_default_value("level");
