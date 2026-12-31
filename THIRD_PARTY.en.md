@@ -27,6 +27,19 @@ The maintainer confirms that the TiRTC SDK, the `nihaoxiaotai` wake model, and t
 
 The locally referenced Voicute source is commit `61e76c5a12ac33da0def7bceba2e07228ad03e63`.
 
+## AP provisioning prompt
+
+`product/assets/audio/prompts/ap_provisioning_guide_8k.wav` · “已进入配网模式，请连接小钛热点”
+
+8 kHz mono signed PCM16 LE WAV, 44-byte header, 18,480 samples, 2.31 s, 37,004 bytes.
+
+SHA-256 `889c451000f3a3fc02799ad34448ff6aacc4a976e0a458f5085c7b818de82342`
+
+Only the generated WAV is distributed. The model, voice weights and tools are external.
+
+- [Kokoro](https://github.com/hexgrad/kokoro) (`Apache-2.0`), [Kokoro-82M-v1.1-zh](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh/tree/01e7505bd6a7a2ac4975463114c3a7650a9f7218) · [ONNX 6cc0f0d](https://huggingface.co/onnx-community/Kokoro-82M-v1.1-zh-ONNX/tree/6cc0f0d2ebe369a68b0df87c2b65c1af8c0ac3e3). The original weights and the ONNX export including the Mandarin female voice `voices/zf_001.bin` are licensed under `Apache-2.0`.
+- [ONNX Runtime 1.32.0](https://github.com/microsoft/onnxruntime/tree/v1.32.0) (`MIT`, single-threaded CPU). Offline synthesis at speed 1.35. Resample 24 kHz to 8 kHz with SciPy 1.18.1 `resample_poly(1, 3)`, apply a zero-phase fourth-order 65 Hz Butterworth high-pass filter, keep samples `[1680:20160]`, fade both ends linearly over 160 samples and normalize RMS to 3594 before rounding to mono PCM16 LE.
+
 ## Optional local wake word detection
 
 The [Voicute audio front end and classifier](https://github.com/voicute/onnx-wakeword/tree/8002ba9a14d80c0f71447920d3f1c8ee986b1432/esp32/idf/voicute) use the [MIT license](core/media/sense/third_party/voicute-kws/LICENSE).

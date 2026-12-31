@@ -6,7 +6,10 @@ board project's asset directory.
 
 - `icons`: shared small/big alpha4 button artwork and SDK-neutral style definitions.
   Simple shapes and text remain drawn; PNG files are previews, not firmware inputs.
-- `audio/prompts`: 8 kHz, mono, signed 16-bit PCM acknowledgement prompts.
+- `audio/prompts`: 8 kHz, mono, signed 16-bit PCM acknowledgements and guidance.
+  `ap_provisioning_guide_8k.wav` (PCM LE, 2.31 s, 37,004 bytes) says
+  “已进入配网模式，请连接小钛热点” to guide users to the XiaoTai hotspot
+  during Wi-Fi setup. See the [synthesis record](../../THIRD_PARTY.en.md#ap-provisioning-prompt).
 - `audio/rings`: 8 kHz, mono, signed 16-bit PCM call tones.
 - `qr/wx_xiaotai.png`: audited source image for the XiaoTai WeChat QR code.
 - `models/nihaoxiaotai`: canonical user-provided wake-word model bundles.
