@@ -460,6 +460,41 @@ class PlatformConfigTests(unittest.TestCase):
 
 
 class PlatformProjectTests(unittest.TestCase):
+    def test_szpi_s31_board_profile_does_not_change_mosaico(self):
+        board = REPO / "boards/lckfb/szpi-esp32s31/board.json"
+        profile = build.IDF / build.PROFILES["esp32s31"]
+        with tempfile.TemporaryDirectory() as tmp:
+            _, single = stage(board, P4_PRODUCT, Path(tmp) / "single", None)
+            defaults = (single / "sdkconfig.defaults").read_text().splitlines()
+            self.assertIn("CONFIG_ESP_CONSOLE_UART_DEFAULT=y", defaults)
+            self.assertIn("CONFIG_TINYUSB_CDC_ENABLED=n", defaults)
+            self.assertEqual((single / "main/idf_component.yml").read_bytes(),
+                             board.with_name("idf_component.yml").read_bytes())
+            self.assertIn("factory, app, factory, 0x10000, 0xf00000", (single / "partitions.csv").read_text())
+            source = single / "generated/xiaotai_board_gen.c"
+            board_smoke.compile_board(REPO, source, single)
+            code = source.read_text()
+            self.assertIn('#include "xiaotai/drivers/audio_es8389.h"', code)
+            self.assertIn("xiaotai_board_hook_init(s_i2c)", code)
+            self.assertIn(".mic_gain_db = 24,", code)
+            self.assertIn("xiaotai_audio_es8389_create", code)
+            self.assertIn("xiaotai_board_hook_amp_power", code)
+            _, original = stage(MOSAICO_BOARD, P4_PRODUCT, Path(tmp) / "original", None)
+            for name in ("sdkconfig.defaults", "partitions.csv"):
+                self.assertEqual((original / name).read_bytes(), (profile / name).read_bytes())
+
+    def test_szpi_s31_power_sequence(self):
+        board = REPO / "boards/lckfb/szpi-esp32s31"
+        cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        compiler = [cc] if cc else [sys.executable, "-m", "ziglang", "cc"]
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "power.exe"
+            subprocess.run([*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-Ihal/drivers/include", "-Ihal/include",
+                            "-Iport/include", board / "board_hooks.c", board / "tests/power.c",
+                            "-o", exe], cwd=REPO, check=True)
+            subprocess.run([exe], check=True)
+
     def s31_probe(self, tmp, **resources):
         board = gen.read_json(MOSAICO_BOARD)
         board["id"] = "probe-s31"
@@ -2488,6 +2523,11 @@ class RepositoryTargets(unittest.TestCase):
                 self.assertIn("xiaotai_esp_app_start(", main)
                 self.assertNotIn("xiaotai_home_start(", main)
                 expected = (source / "partitions.csv").read_bytes()
+                if data["id"] == "lckfb-szpi-esp32s31":
+                    expected = (b"# Name, Type, SubType, Offset, Size\n"
+                                b"nvs, data, nvs, 0x9000, 0x6000\n"
+                                b"phy_init, data, phy, 0xf000, 0x1000\n"
+                                b"factory, app, factory, 0x10000, 0xf00000\n")
                 for section, tables in (("s3", build.product_build.S3_PARTITIONS),
                                         ("p4", build.product_build.P4_PARTITIONS)):
                     layout = data.get("wiring", {}).get(section, {}).get("partition_layout")
@@ -2684,6 +2724,8 @@ class RepositoryTargets(unittest.TestCase):
             checked += 1
             if board["project_dir"] == "firmware/esp-idf/app":
                 manifest = build.IDF / build.PROFILES[board["target"]] / "main/idf_component.yml"
+                if board["target"] == "esp32s31" and board_path.with_name("sdkconfig.single-slot.defaults").is_file():
+                    manifest = board_path.with_name("idf_component.yml")
             else:
                 manifest = REPO / board["project_dir"] / "main" / "idf_component.yml"
             self.assertTrue(manifest.is_file(), f"{board['id']}: 缺少 {manifest.relative_to(REPO)}")
