@@ -176,7 +176,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         SOURCES ../linux/tests/console_test.c ../linux/console.c ../common/console_text.c ${native_linux_sources}
         INCLUDE ../include ../common)
     target_compile_definitions(port_linux_console PRIVATE XIAOTAI_TEST_POLL_HANGUP=1)
-    target_link_options(port_linux_console PRIVATE "LINKER:--wrap=poll")
+    target_link_options(port_linux_console PRIVATE "LINKER:--wrap=poll" "LINKER:--wrap=__poll_chk")
     foreach(name port_linux_tasks port_linux_os port_linux_clock_observer port_linux_console port_linux_queue_deadline)
         target_link_libraries(${name} PRIVATE pthread)
     endforeach()

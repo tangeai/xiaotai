@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "host_stack.h"
 
 #include <assert.h>
@@ -31,5 +34,9 @@ int main(void)
     assert(xiaotai_host_stack_measure(touch, &did_run, &used));
     /* A stack-use sample includes the host ucontext implementation. */
     assert(did_run && used >= 2048 && used > idle);
+    size_t repeat = 0;
+    did_run = false;
+    assert(xiaotai_host_stack_measure(no_work, &did_run, &repeat));
+    assert(did_run && repeat > 0 && repeat < used);
     return 0;
 }

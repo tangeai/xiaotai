@@ -97,9 +97,9 @@ xiaotai_err_t __wrap_xiaotai_cloud_ai_tool_reply(const xiaotai_cloud_ai_message 
         return __real_xiaotai_cloud_ai_tool_reply(request, ok, code, status, message, channel, id, name, out);
     assert(ok == (expected_match != NULL));
     if (ok) {
-        assert(name && !strcmp(name, expected_match) && channel == expected_channel);
+        assert(name && expected_match && !strcmp(name, expected_match) && channel == expected_channel);
         if (channel == XIAOTAI_CLOUD_AI_CHANNEL_DEVICE) assert(id && !strcmp(id, "desk"));
-    } else assert(!strcmp(status, "not_found"));
+    } else assert(status && !strcmp(status, "not_found"));
     ++replies;
     return XIAOTAI_ERR_BUSY;
 }

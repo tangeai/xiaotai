@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "xiaotai/cloud_ota.h"
 #include "xiaotai/port/clock.h"
 #include "xiaotai/port/sys.h"
@@ -379,6 +382,12 @@ int main(void)
     empty_query(disabled, 1, XIAOTAI_CLOUD_OTA_NOT_SUPPORTED);
     assert(!checks && !get_count);
     assert(!xiaotai_cloud_service_session_destroy(&disabled));
+    untrusted_device = true;
+    Session *disabled_http = open_session();
+    empty_query(disabled_http, 1, XIAOTAI_CLOUD_OTA_NOT_SUPPORTED);
+    assert(!checks && !get_count);
+    assert(!xiaotai_cloud_service_session_destroy(&disabled_http));
+    untrusted_device = false;
     assert(xiaotai_mem_host_outstanding() == before);
     xiaotai_http_host_set_responder(NULL, NULL, false);
     xiaotai_clock_host_reset();

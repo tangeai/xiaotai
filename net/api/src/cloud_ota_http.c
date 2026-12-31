@@ -24,7 +24,7 @@ static bool origin(const char *base)
 
 bool cloud_ota_trusted_device(const char *body, size_t bytes)
 {
-    if (!origin(device) || !body || bytes > XIAOTAI_DISCOVERY_DOCUMENT_MAX) return false;
+    if (sizeof(device) <= 9U || !origin(device) || !body || bytes > XIAOTAI_DISCOVERY_DOCUMENT_MAX) return false;
     if (bytes >= 3 && !memcmp(body, "\xEF\xBB\xBF", 3)) {
         body += 3;
         bytes -= 3;
