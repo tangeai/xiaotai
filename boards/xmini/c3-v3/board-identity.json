@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "declared": {
+    "vendor": "Xmini",
+    "model": "Xmini-C3",
+    "hardware_revision": "V3"
+  },
+  "observed": {
+    "target": "esp32c3",
+    "module": "ESP32-C3 (16 MiB Flash, 384 KiB main D/IRAM, no PSRAM; silicon revision and flash JEDEC ID pending live probe)",
+    "flash_mb": 16,
+    "psram_mb": 0,
+    "components": [
+      {
+        "kind": "usb_serial_jtag",
+        "model": "ESP32-C3 native USB-Serial/JTAG console (CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y; non-unique board ID)"
+      },
+      {
+        "kind": "display",
+        "model": "SSD1306 (128x64 1-bit monochrome OLED, I2C0 0x3c or alternate 0x3d, SDA GPIO0 / SCL GPIO1)"
+      },
+      {
+        "kind": "audio_codec",
+        "model": "ES8311 (I2C0 0x18 or alternate 0x19, I2S0 16 kHz 2-slot, PA enable GPIO10 active-high, 120 ms delay, mic gain 24 dB)"
+      },
+      {
+        "kind": "buttons",
+        "model": "GPIO9 BOOT button (main key, active-low, internal pull-up, 80 ms debounce)"
+      }
+    ],
+    "probes": [
+      {
+        "method": "manifest_and_sdkconfig",
+        "result": "Verified against boards/xmini/c3-v3/board.json and firmware/esp-idf/common/chips/esp32c3/sdkconfig.defaults (ESP32-C3, 16 MiB Flash, 384 KiB main D/IRAM, no PSRAM, single-slot factory at 0x10000, USB-Serial/JTAG console)"
+      },
+      {
+        "method": "historical_boot_log",
+        "result": "Historical bring-up (PR #1156, app-only factory flash) verified OLED first-frame log, existing Wi-Fi/binding, login, contacts and MQTT heartbeat; AI voice OOM on TiRTC 2.6.3 fixed 32 KiB thread stacks; live esptool chip/flash_id and USB VID:PID probe pending"
+      }
+    ]
+  }
+}
