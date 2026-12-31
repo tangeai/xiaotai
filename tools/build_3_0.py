@@ -131,19 +131,38 @@ def check_factory_updater_policy(board: dict, updater_src: Path | None, *, relea
     )
 
 
-def _quad_state(template: Path, board: dict, product: dict) -> str:
+def _cmake_components(cmake_bytes: bytes) -> set[str]:
+    match = re.search(r"set\(XIAOTAI_COMPONENTS\b([^)]*)\)", cmake_bytes.decode("ascii"))
+    return set(match.group(1).split()) if match else set()
+
+
+def _quad_state(template: Path, board: dict, product: dict, components: set[str] | None = None) -> str:
     fragment = (template / "quad_state.lf").read_text(encoding="utf-8")
+    features = set(product["features"])
+    if "ai_talk" in features:
+        fragment += (
+            "    live_session_ai:s_ai_wire_msg (quad_state)\n"
+            "    live_session_ai:s_ai_scratch (quad_state)\n"
+            "    live_session_ai:s_ai_turn (quad_state)\n"
+        )
+    if components is not None and "xiaotai_status_panel" in components:
+        fragment += (
+            "\n[mapping:quad_status_panel_state]\narchive: libxiaotai_status_panel.a\n"
+            "entries:\n    live_screen:s_ui_app_screen (quad_state)\n"
+        )
     # The live IDF project links companion_ui only on the LVGL route.
     if gen.ui_stack(board, product, isolated=False) != "lvgl":
         return fragment
-    features = set(product["features"])
     fragment += ("\n[mapping:quad_ui_state]\narchive: libxiaotai_companion_ui.a\n"
                  "entries:\n    companion_ui:s_state (quad_state)\n")
     if "room" in features:
         fragment += "    companion_ui:s_member_stage (quad_state)\n"
     # COMPANION_PHONE in companion_modes.h.
     if features & {"call", "video_call", "wechat"}:
-        fragment += "    companion_contacts:s_recent_stage (quad_state)\n"
+        fragment += (
+            "    companion_contacts:s_recent_stage (quad_state)\n"
+            "    companion_contacts:s_contacts_stage (quad_state)\n"
+        )
     return fragment
 
 
@@ -235,12 +254,18 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
             board = product_build.select(board, resolved)
             product_build.configure(project, board)
         else:
-            if target == "esp32s3" and board["resources"].get("octal_memory") is False:
+            if target == "esp32s3" and board["resources"]["psram_bytes"]:
                 defaults = project / "sdkconfig.defaults"
                 text = product_build.psram_defaults(defaults.read_text(encoding="utf-8"), board["resources"])
                 defaults.write_text(text, encoding="utf-8")
-                if board["resources"]["psram_bytes"]:
-                    (main / "quad_state.lf").write_text(_quad_state(template, board, resolved), encoding="utf-8")
+                components = _cmake_components(files[gen.CMAKE_NAME])
+                (main / "quad_state.lf").write_text(
+                    _quad_state(template, board, resolved, components=components), encoding="utf-8"
+                )
+            elif target == "esp32s3":
+                defaults = project / "sdkconfig.defaults"
+                text = product_build.psram_defaults(defaults.read_text(encoding="utf-8"), board["resources"])
+                defaults.write_text(text, encoding="utf-8")
             product_build.write_declared_partitions(project, board)
         if updater_src is not None:
             product_build.stage_factory_updater(project, board, updater_src)

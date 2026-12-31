@@ -11,7 +11,7 @@ foreach(part xiaotai_hal_hosted xiaotai_hal_camera)
     endif()
 endforeach()
 set(state_fragments "")
-if(CONFIG_IDF_TARGET_ESP32S3 AND CONFIG_SPIRAM_MODE_QUAD AND CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+if(CONFIG_IDF_TARGET_ESP32S3 AND CONFIG_SPIRAM AND CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
    AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/quad_state.lf")
     list(APPEND state_fragments LDFRAGMENTS quad_state.lf)
 endif()

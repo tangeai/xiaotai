@@ -84,12 +84,14 @@ static void hpf_apply(int16_t *dst, const int16_t *src, float z[2])
 }
 #endif
 
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_SPIRAM_MODE_QUAD) && CONFIG_SPIRAM_MODE_QUAD
-#define XT_AEC_QUAD 1
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+#define XT_AEC_S3_INTERNAL 1
 /* FD low cost, length 4: 62 KiB aligned work arrays, 12 KiB NLP,
  * 12 KiB internal scratch, FFT tables, PCM, handles and alignment (~95.2 KiB
- * measured on CoreS3-Lite). Keep the precheck slightly below peak so a real
- * ~155-159 KiB before_free (e.g. after GC0308 camera open) still tries
+ * measured on CoreS3-Lite). Applies to both Octal and Quad PSRAM ESP32-S3 so
+ * real-time Core 0 AEC avoids shared 32 KiB L1 DCache / MSPI0 contention with
+ * Core 1 DVP soft-JPEG encoding. Keep the precheck slightly below peak so a
+ * real ~155-160 KiB before_free (e.g. after GC0308 camera open) still tries
  * internal SRAM; the post-allocation INTERNAL_RESERVE / DMA_INTERNAL guard
  * below remains the hard rollback fence. */
 enum {
@@ -103,7 +105,7 @@ enum {
     DMA_INTERNAL = INTERNAL | MALLOC_CAP_DMA,
 };
 #else
-#define XT_AEC_QUAD 0
+#define XT_AEC_S3_INTERNAL 0
 #endif
 
 static xt_aec_device_t *create_device(aec_config_t *cfg, xiaotai_mem_kind_t kind)
@@ -128,7 +130,7 @@ xiaotai_err_t xt_aec_create(xt_aec_device_t **out)
         .mode = XT_AEC_MODE, .nlp_level = XT_AEC_NLP_LEVEL,
     };
     xt_aec_device_t *device = NULL;
-#if XT_AEC_QUAD
+#if XT_AEC_S3_INTERNAL
     const unsigned before = heap_caps_get_free_size(INTERNAL);
     const unsigned largest = heap_caps_get_largest_free_block(INTERNAL);
     const char *reason = "ok";
@@ -169,7 +171,7 @@ xiaotai_err_t xt_aec_create(xt_aec_device_t **out)
     }
     const char *mode_name = aec_get_mode_string(cfg.mode);
     const char *nlp_name = aec_get_nlp_string(cfg.nlp_level);
-#if XT_AEC_QUAD
+#if XT_AEC_S3_INTERNAL
     ESP_LOGI(k_tag, "AEC enabled: mode=%s nlp=%s filter=%d mem=%s fallback_reason=%s "
              "before_free=%u before_largest=%u after_free=%u after_largest=%u hpf=%d",
              mode_name ? mode_name : "unknown", nlp_name ? nlp_name : "unknown", cfg.filter_length,
