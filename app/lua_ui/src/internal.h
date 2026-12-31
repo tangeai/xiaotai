@@ -120,7 +120,7 @@ struct lua_ui {
     uint64_t since;        /* the script has been working without a break from here */
     uint64_t spent;        /* earlier turns of this callback */
     uint64_t native;       /* the runtime is building a node since then, 0 = no */
-    struct { lu_node_t *owner; uint32_t steps; int32_t line; bool gesture, pressed, refresh, heard, settle; } job; /* what co needs back; heard: its end is the end of a release; settle: the script is through, layout and line breaking are not */
+    struct { lu_node_t *owner; uint32_t steps; int32_t line; bool gesture, pressed, refresh, heard, settle, focus_pending; uint8_t focus_key, focus_event; } job; /* what co needs back; heard: its end is the end of a release; settle: the script is through, layout and line breaking are not */
     lu_wait_t waits[LU_WAITS];
     lu_node_t *fresh;
     xiaotai_ui_snapshot_t next;
@@ -146,15 +146,21 @@ struct lua_ui {
     lu_node_t *touch; /* the finger came down on it and has not left it since */
     lu_node_t *held;  /* the script heard of that press and not yet of the release */
     lu_node_t *late;  /* was held, its page left or it was deleted: owes a release */
+    lu_node_t *focus; /* current keyboard-focused node on non-touch boards */
+    lu_node_t *focus_held; /* focused node held down by the activate key */
+    lv_style_t focus_style; /* outline highlight for LV_STATE_FOCUSED */
+    uint8_t focus_hold_key;
+    bool focus_dirty, focus_style_ready;
     uint8_t keys;     /* physical keys now down, one bit each */
     uint8_t mic;      /* action that closes the microphone opened during this hold, 0 = none */
+    bool mic_focus;   /* true when mic was opened by a focused-node press, not an independent key */
     uint64_t mic_generation;
     void *scratch;    /* LU_SCRATCH bytes, lives until the outermost callback ends */
     uint64_t use_states, use_actions;
     lu_node_t *owner;
     lu_res_t *res;
     uint32_t next_id, walking;
-    int app_ref, hw_ref, ui_ref, nodes_ref, now_ref, old_ref;
+    int app_ref, key_ref, hw_ref, ui_ref, nodes_ref, now_ref, old_ref;
     lv_timer_t *saver, *poser; /* poser: one pass over moved rigs per frame */
     lu_save_t saves[LU_SAVES];
     char id[24], name[48], file[32];
@@ -240,6 +246,19 @@ void lu_cut(lua_ui_t *ui);    /* forget waiting hands, but keep the releases the
 bool lu_cells_use(bool on); /* false: LVGL is out of memory, nothing to give back */
 void lu_hold_new(lua_ui_t *ui, bool hold); /* animations and timers a half done callback started */
 void lu_pause(lua_ui_t *ui, bool paused); /* timers, timelines and animations */
+void lu_node_key_event(lu_node_t *n, int e);
+
+/* focus.c */
+bool lu_focus_enabled(const lua_ui_t *ui);
+void lu_focus_init(lua_ui_t *ui);
+void lu_focus_close(lua_ui_t *ui);
+void lu_focus_on_delete(lua_ui_t *ui, const lu_node_t *n);
+void lu_focus_dirty(lua_ui_t *ui);
+void lu_focus_reset(lua_ui_t *ui);
+void lu_focus_sync(lua_ui_t *ui);
+void lu_focus_release_held(lua_ui_t *ui);
+void lu_focus_release_key(lua_ui_t *ui, int k);
+void lu_focus_key(lua_ui_t *ui, int k, int e);
 
 /* keys.c */
 const char *lu_key_name(int k);

@@ -36,3 +36,5 @@ xiaotai_host_test(lua_ui_defer_refresh_contract SOURCES defer_refresh_contract_t
                   INCLUDE_ONLY xiaotai_lua_ui)
 target_compile_definitions(lua_ui_defer_refresh_contract PRIVATE LV_CONF_SKIP)
 xiaotai_host_test(lua_ui_hw_control SOURCES hw_control_test.c kit.c LINK xiaotai_lua_ui)
+xiaotai_host_test(lua_ui_focus SOURCES focus_test.c kit.c LINK xiaotai_lua_ui)
+target_compile_definitions(lua_ui_focus PRIVATE LUA_UI_HELLO_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../examples/hello.lua")

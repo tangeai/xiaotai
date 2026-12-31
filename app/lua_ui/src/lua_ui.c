@@ -197,7 +197,7 @@ static bool invoke(lua_ui_t *ui, int args, bool gesture, uint32_t limit, uint32_
     if (s == LUA_ERRMEM) out_of_memory(ui); else if (s) fault(ui, LUA_UI_SCRIPT, "脚本出错");
     lua_settop(L, base - 1); if (!outer) return !ui->fault;
     turn_ends(ui); if (ui->unwrapped && !ui->fault && !ui->busy) lu_settle(ui, true);
-    counted(ui, 1); if (!ui->busy) lu_late(ui);
+    counted(ui, 1); if (!ui->busy) { lu_late(ui); if (ui->mounted) lu_focus_sync(ui); }
     return !ui->fault;
 }
 
@@ -211,12 +211,26 @@ static void picture(lua_ui_t *ui, bool hold)
 /* The callback is through, or it failed. */
 static void over(lua_ui_t *ui)
 {
+    const bool pending = ui->job.focus_pending;
+    const uint8_t fk = ui->job.focus_key, fe = ui->job.focus_event;
+    ui->job.focus_pending = false;
     ui->busy = false;
     if (!ui->fault) { lu_hold_new(ui, false); if (ui->unwrapped) lu_settle(ui, true); if (ui->turns && (ui->torn || !ui->has_old)) picture(ui, false); }
     counted(ui, ui->turns + 1);
     if (ui->job.refresh) { ui->job.refresh = false; --ui->walking; ui->has_old = true; }
     lu_sweep(ui); if (ui->job.heard) { ui->job.heard = false; lu_heard(ui); }
     lu_late(ui);
+    lu_focus_sync(ui);
+    if (pending && !ui->fault && !ui->closing && !ui->parting) {
+        if (ui->busy) {
+            ui->job.focus_pending = true;
+            ui->job.focus_key = fk;
+            ui->job.focus_event = fe;
+        } else {
+            lu_focus_key(ui, fk, fe);
+        }
+    }
+    if (!ui->busy && !ui->keys && !ui->held && !ui->late && !ui->job.heard && ui->mic_focus) lu_mic_off(ui);
 }
 static bool rest_of_it(lua_ui_t *ui) /* give the LVGL task back, go on in its next loop */
 {
@@ -249,7 +263,7 @@ static bool split(lua_ui_t *ui, int args, bool gesture, bool refresh)
     if (ui->fault) { lua_pop(ui->main, args + 1); if (refresh) --ui->walking; return true; }
     lua_xmove(ui->main, ui->co, args + 1); lua_sethook(ui->co, hook, LUA_MASKCOUNT, HOOK_STEPS);
     ui->steps = 0; ui->limit = ui->host.steps_max; ui->budget_us = LUA_UI_CALLBACK_US; ui->spent = 0; ui->turns = 0; ui->torn = false; ui->first_id = ui->next_id;
-    ui->job.refresh = refresh; ui->job.heard = ui->job.settle = false; const bool old = ui->gesture; ui->gesture = gesture; const bool done = turn(ui, args); ui->gesture = old; return done;
+    ui->job.refresh = refresh; ui->job.heard = ui->job.settle = ui->job.focus_pending = false; const bool old = ui->gesture; ui->gesture = gesture; const bool done = turn(ui, args); ui->gesture = old; return done;
 }
 static void go_on(lua_ui_t *ui)
 {
@@ -393,7 +407,8 @@ static int start(lua_State *L)
         int line; const char *now, *was = lu_old_key(src->source, src->all, &line, &now);
         if (was) lu_fail(L, LUA_UI_BAD_MANIFEST, "%s:%d: 按键名 \"%s\" 已经改成 \"%s\"，旧名收不到按键；这里不是按键名的话，换个别的词", ui->file, line, was, now);
     }
-    lua_pop(L, 1); ui->app_ref = luaL_ref(L, LUA_REGISTRYINDEX); ui->co = lua_newthread(L); luaL_ref(L, LUA_REGISTRYINDEX); return 0; /* the thread stays as long as the VM */
+    ui->key_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    ui->app_ref = luaL_ref(L, LUA_REGISTRYINDEX); ui->co = lua_newthread(L); luaL_ref(L, LUA_REGISTRYINDEX); return 0; /* the thread stays as long as the VM */
 }
 static void quit(lua_ui_t *ui) { if (ui->main) lua_close(ui->main); void *(*a)(void *, void *, size_t) = ui->host.alloc; void *ctx = ui->host.ctx; if (a) a(ctx, ui, 0); else xiaotai_mem_free(ui); }
 static int panic(lua_State *L) { fault(lu_get(L), LUA_UI_MEMORY, "虚拟机内部错误"); return 0; }
@@ -415,7 +430,7 @@ lua_ui_err_t lua_ui_open(lua_ui_t **out, const lua_ui_host_t *host, const char *
         return LUA_UI_BAD_SOURCE;
     }
     lua_ui_t *ui = host->alloc ? host->alloc(host->ctx, NULL, sizeof *ui) : xiaotai_mem_alloc(XIAOTAI_MEM_BULK, sizeof *ui); if (!ui) return LUA_UI_MEMORY;
-    memset(ui, 0, sizeof *ui); ui->host = *host; lu_fit(ui->file, file ? file : "app.lua", sizeof ui->file); atomic_init(&ui->abort, false); ui->app_ref = LUA_NOREF;
+    memset(ui, 0, sizeof *ui); ui->host = *host; lu_fit(ui->file, file ? file : "app.lua", sizeof ui->file); atomic_init(&ui->abort, false); ui->app_ref = LUA_NOREF; ui->key_ref = ui->hw_ref = LUA_REFNIL;
     if (!ui->host.memory_max || ui->host.memory_max > LUA_UI_MEMORY_MAX) ui->host.memory_max = LUA_UI_MEMORY_MAX;
     if (!ui->host.steps_max || ui->host.steps_max > LUA_UI_STEPS_MAX) ui->host.steps_max = LUA_UI_STEPS_MAX;
     ui->graphics = sizeof *ui; ui->L = ui->main = lua_newstate(vm_alloc, ui);
@@ -470,9 +485,28 @@ lua_ui_err_t lua_ui_mount(lua_ui_t *ui, lv_obj_t *root, int w, int h)
     if (lu_uses_clock(ui)) { ui->clock_now = read_clock(ui); ui->ticker = lv_timer_create(on_tick, CLOCK_MS, ui); }
     ui->holder = lv_obj_create(root); if (!ui->holder || !ui->worker || !ui->cells || (lu_uses_clock(ui) && !ui->ticker)) { fault(ui, LUA_UI_MEMORY, "LVGL 内存不够"); return ui->fault; }
     lv_obj_remove_style_all(ui->holder); lv_obj_set_size(ui->holder, w, h); lv_obj_remove_flag(ui->holder, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE); lv_obj_add_event_cb(ui->holder, holder_gone, LV_EVENT_DELETE, ui);
-    lu_protect(ui, mount, NULL, false, LUA_UI_BUILD_STEPS_MAX, LUA_UI_LOAD_US); ui->mounted = true; lu_sweep(ui); return ui->fault;
+    lu_focus_init(ui);
+    lu_protect(ui, mount, NULL, false, LUA_UI_BUILD_STEPS_MAX, LUA_UI_LOAD_US); ui->mounted = true; lu_sweep(ui);
+    if (!ui->fault) { lu_focus_reset(ui); lu_focus_sync(ui); }
+    return ui->fault;
 }
-static int done(lua_State *L, int status, lua_KContext nothing) { (void)L; (void)status; (void)nothing; return 0; }
+static int key_done(lua_State *L, int status, lua_KContext ctx)
+{
+    (void)status; (void)ctx;
+    lua_ui_t *ui = lu_get(L);
+    const bool consumed = lua_toboolean(L, -1);
+    const int k = (int)lua_tointeger(L, 1), e = (int)lua_tointeger(L, 2);
+    if (!consumed && !ui->fault && !ui->closing && !ui->parting && lu_focus_enabled(ui)) {
+        ui->job.focus_pending = true;
+        ui->job.focus_key = (uint8_t)k;
+        ui->job.focus_event = (uint8_t)e;
+    } else if (e == LUA_UI_KEY_RELEASE && ui->focus_held && ui->focus_hold_key == (uint8_t)k) {
+        ui->job.focus_pending = true;
+        ui->job.focus_key = (uint8_t)k;
+        ui->job.focus_event = (uint8_t)e;
+    }
+    return 0;
+}
 static int update(lua_State *L) { return lu_refresh(L, LUA_OK, 0); }
 static void refresh(lua_ui_t *ui, const xiaotai_ui_snapshot_t *now, lu_clock_t clock)
 {
@@ -597,9 +631,12 @@ bool lua_ui_hw_control(void *ctx, const xiaotai_hw_ctrl_cmd_t *cmd, xiaotai_hw_c
 
 static int key(lua_State *L)
 {
-    lua_ui_t *ui = lu_get(L); lua_rawgeti(L, LUA_REGISTRYINDEX, ui->app_ref); if (lua_getfield(L, -1, "key") == LUA_TNIL) return 0;
+    lua_ui_t *ui = lu_get(L); if (ui->key_ref == LUA_REFNIL) return 0;
     static const char *const e[] = {"tap", "double", "long", "press", "release"};
-    lua_rawgeti(L, LUA_REGISTRYINDEX, ui->ui_ref); lua_pushstring(L, lu_key_name((int)lua_tointeger(L, 1))); lua_pushstring(L, e[lua_tointeger(L, 2)]); lua_callk(L, 3, 0, 0, done); return 0;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, ui->key_ref);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, ui->ui_ref); lua_pushstring(L, lu_key_name((int)lua_tointeger(L, 1))); lua_pushstring(L, e[lua_tointeger(L, 2)]);
+    lua_callk(L, 3, 1, 0, key_done);
+    return key_done(L, LUA_OK, 0);
 }
 /* What key() starts goes with the page of that moment, like what a button starts. Pages side by side: no telling which, so nobody's. */
 static lu_node_t *top_pages(lv_obj_t *o, lu_node_t *found, int *count)
@@ -611,10 +648,16 @@ static lu_node_t *top_pages(lv_obj_t *o, lu_node_t *found, int *count)
 void lu_key(lua_ui_t *ui, int k, int e)
 {
     if (e == LUA_UI_KEY_PRESS) { if (!ui->held && !ui->keys) ui->press = lu_gens(&ui->now); ui->keys |= (uint8_t)(1U << k); } else if (e == LUA_UI_KEY_RELEASE) ui->keys &= (uint8_t)~(1U << k);
+    if (ui->key_ref == LUA_REFNIL) {
+        if (!ui->parting) lu_focus_key(ui, k, e);
+        if (e == LUA_UI_KEY_RELEASE && !ui->keys && !ui->held && !ui->late && !ui->job.heard && !ui->busy && ui->mic_focus) lu_mic_off(ui);
+        return;
+    }
     lua_State *L = ui->L; if (!lua_checkstack(L, 4)) return;
     lua_pushcfunction(L, key); lua_pushinteger(L, k); lua_pushinteger(L, e); int tops = 0; lu_node_t *top = ui->holder ? top_pages(ui->holder, NULL, &tops) : NULL, *owner = lu_owner(ui, tops == 1 ? top : NULL);
     if (ui->parting) invoke(ui, 2, true, ui->host.steps_max, LUA_UI_CALLBACK_US); else split(ui, 2, true, false);
     lu_owner_back(ui, owner);
+    if (e == LUA_UI_KEY_RELEASE && !ui->keys && !ui->held && !ui->late && !ui->job.heard && !ui->busy && ui->mic_focus) lu_mic_off(ui);
 }
 void lua_ui_key(lua_ui_t *ui, lua_ui_key_t k, lua_ui_key_event_t e)
 {
@@ -625,6 +668,7 @@ void lua_ui_key(lua_ui_t *ui, lua_ui_key_t k, lua_ui_key_event_t e)
  * longer run, the runtime closes the microphone itself. */
 static void let_go(lua_ui_t *ui)
 {
+    lu_focus_release_held(ui);
     ui->touch = NULL; if (ui->held) { ui->late = ui->held; ui->held = NULL; }
     lu_late(ui);
     for (int k = 0; k < LUA_UI_KEYS; ++k) if (ui->keys >> k & 1) lua_ui_key(ui, (lua_ui_key_t)k, LUA_UI_KEY_RELEASE);
@@ -664,6 +708,7 @@ bool lua_ui_close(lua_ui_t *ui)
     ui->parting = true; let_go(ui); chime_stop(ui); ui->closing = true; ui->walking = 0;
     for (lu_res_t *r = ui->res; r; r = r->next) r->ref = r->last_ref = LUA_NOREF;
     if (ui->holder) lv_obj_delete(ui->holder); /* objects, their animations and page resources */
+    lu_focus_close(ui);
     lu_drop_all(ui); if (ui->poser) lv_timer_delete(ui->poser);
     if (ui->worker) lv_timer_delete(ui->worker);
     if (ui->cells) lu_cells_use(false);
