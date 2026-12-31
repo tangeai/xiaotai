@@ -423,7 +423,23 @@ static int start(lua_State *L)
     ui->key_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     ui->app_ref = luaL_ref(L, LUA_REGISTRYINDEX); ui->co = lua_newthread(L); luaL_ref(L, LUA_REGISTRYINDEX); return 0; /* the thread stays as long as the VM */
 }
-static void quit(lua_ui_t *ui) { if (ui->main) lua_close(ui->main); void *(*a)(void *, void *, size_t) = ui->host.alloc; void *ctx = ui->host.ctx; if (a) a(ctx, ui, 0); else xiaotai_mem_free(ui); }
+static void quit(lua_ui_t *ui)
+{
+    ui->closing = true; ui->walking = 0;
+    if (ui->deferred) picture(ui, false);
+    if (ui->holder) lv_obj_delete(ui->holder);
+    lu_focus_close(ui);
+    lu_drop_all(ui);
+    if (ui->poser) { lv_timer_delete(ui->poser); ui->poser = NULL; }
+    if (ui->worker) { lv_timer_delete(ui->worker); ui->worker = NULL; }
+    if (ui->cells) { lu_cells_use(false); ui->cells = false; }
+    if (ui->ticker) { lv_timer_delete(ui->ticker); ui->ticker = NULL; }
+    if (ui->saver) { lv_timer_delete(ui->saver); ui->saver = NULL; }
+    if (ui->scratch) { lu_free(ui, ui->scratch); ui->scratch = NULL; }
+    if (ui->main) lua_close(ui->main);
+    void *(*a)(void *, void *, size_t) = ui->host.alloc; void *ctx = ui->host.ctx;
+    if (a) a(ctx, ui, 0); else xiaotai_mem_free(ui);
+}
 static int panic(lua_State *L) { fault(lu_get(L), LUA_UI_MEMORY, "虚拟机内部错误"); return 0; }
 
 lua_ui_err_t lua_ui_open(lua_ui_t **out, const lua_ui_host_t *host, const char *source, size_t length, const char *file, char *text, size_t text_size)
@@ -725,10 +741,11 @@ bool lua_ui_close(lua_ui_t *ui)
     for (lu_res_t *r = ui->res; r; r = r->next) r->ref = r->last_ref = LUA_NOREF;
     if (ui->holder) lv_obj_delete(ui->holder); /* objects, their animations and page resources */
     lu_focus_close(ui);
-    lu_drop_all(ui); if (ui->poser) lv_timer_delete(ui->poser);
-    if (ui->worker) lv_timer_delete(ui->worker);
-    if (ui->cells) lu_cells_use(false);
-    if (ui->ticker) lv_timer_delete(ui->ticker);
+    lu_drop_all(ui);
+    if (ui->poser) { lv_timer_delete(ui->poser); ui->poser = NULL; }
+    if (ui->worker) { lv_timer_delete(ui->worker); ui->worker = NULL; }
+    if (ui->cells) { lu_cells_use(false); ui->cells = false; }
+    if (ui->ticker) { lv_timer_delete(ui->ticker); ui->ticker = NULL; }
     if (ui->saver) on_save(ui->saver);
     quit(ui); return true;
 }

@@ -541,7 +541,7 @@ static void tempo(lu_res_t *r) { r->due = lv_tick_get() + r->period; lv_timer_se
 static void on_timer(lv_timer_t *t)
 {
     lu_res_t *r = lv_timer_get_user_data(t); lua_ui_t *ui = r->ui;
-    if (ui->fault || ui->closing || !lua_checkstack(ui->L, 6)) return;
+    if (!ui->holder || ui->fault || ui->closing || !lua_checkstack(ui->L, 6)) return;
     if (lu_later(ui)) { lv_timer_ready(t); return; } /* due as soon as the script is free */
     if (!r->once) { /* the next beat counts from when this one was due, not from when it came: lateness does not add up, missed beats are gone */
         const uint32_t now = lv_tick_get(); const int32_t late = (int32_t)(now - r->due); r->due += ((late > 0 ? (uint32_t)late : 0) / r->period + 1) * r->period;
@@ -729,12 +729,25 @@ static void on_page(lv_timer_t *t)
 static void page_fit(lu_node_t *n)
 {
     const int32_t w = lv_obj_get_content_width(n->obj); if (w <= 0) return;
-    const lv_font_t *f = lv_obj_get_style_text_font(n->obj, 0); const int32_t gap = lv_obj_get_style_text_line_space(n->obj, 0), lh = lv_font_get_line_height(f) + gap;
+    const lv_font_t *f = lv_obj_get_style_text_font(n->obj, 0);
+    const int32_t fh = lv_font_get_line_height(f), gap = lv_obj_get_style_text_line_space(n->obj, 0), lh = fh + gap;
+    if (lh <= 0) {
+        st(n, LV_STYLE_HEIGHT, fh > 0 ? fh : 0, 0);
+        page_show(n, 0, 0);
+        if (n->pager) { lv_timer_delete(n->pager); n->pager = NULL; }
+        return;
+    }
     lv_point_t size; lv_text_get_size(&size, lv_label_get_text(n->label), f, lv_obj_get_style_text_letter_space(n->obj, 0), gap, w, LV_TEXT_FLAG_NONE);
-    const int total = (int)((size.y + gap) / lh), pages = total < 1 ? 1 : (total + n->lines - 1) / n->lines, rows = total < n->lines ? total : n->lines;
-    st(n, LV_STYLE_HEIGHT, rows > 0 ? rows * lh - gap : lh - gap, 0);
+    const int32_t span = size.y + gap;
+    const int total = span > 0 ? (int)(span / lh) : 1;
+    const int lines = n->lines > 0 ? n->lines : 1;
+    const int pages = total < 1 ? 1 : (total + lines - 1) / lines;
+    const int rows = total < 1 ? 1 : total < lines ? total : lines;
+    const int32_t h = rows * lh - gap;
+    st(n, LV_STYLE_HEIGHT, h > 0 ? h : (fh > 0 ? fh : 0), 0);
+    if (n->page_at < 0) n->page_at = 0;
     if (n->page_at >= pages) n->page_at = (int16_t)(pages - 1);
-    page_show(n, n->page_at, n->lines * lh);
+    page_show(n, n->page_at, lines * lh);
     if (n->page_at < pages - 1) { if (!n->pager) n->pager = lv_timer_create(on_page, (uint32_t)n->page_ms, n); }
     else if (n->pager) { lv_timer_delete(n->pager); n->pager = NULL; }
 }
@@ -1025,7 +1038,7 @@ static void apply(lua_State *L, lu_node_t *n, int p, int v, lv_style_selector_t 
     case P_TINT_OPA: st(n, LV_STYLE_IMAGE_RECOLOR_OPA, unit(L, v, key, 255), s); break;
     case P_FONT: set_font(L, n, v, s); break;
     case P_TEXT_ALIGN: st(n, LV_STYLE_TEXT_ALIGN, word(L, v, key, text_aligns), s); break;
-    case P_LINE_GAP: st(n, LV_STYLE_TEXT_LINE_SPACE, px(L, v, key, -100, 400), s); break;
+    case P_LINE_GAP: st(n, LV_STYLE_TEXT_LINE_SPACE, px(L, v, key, -100, 400), s); if (!s && n->label && n->label != n->obj && n->raw) wrap_later(n); break;
     case P_LETTER: st(n, LV_STYLE_TEXT_LETTER_SPACE, px(L, v, key, -50, 200), s); break;
     case P_LINES: n->lines = (int16_t)px(L, v, key, 1, 20); break;
     case P_PAGE_MS: n->page_ms = (int16_t)px(L, v, key, 500, 30000); break;
@@ -1326,8 +1339,9 @@ static void apply_table(lua_State *L, lu_node_t *n, int t)
         apply(L, n, p, lua_gettop(L), 0);
     }
     if (n->kind == LU_KIND_TEXT && n->lines && !n->page_ms && n->label == n->obj) {
-        const lv_font_t *f = lv_obj_get_style_text_font(n->obj, 0); const int32_t gap = lv_obj_get_style_text_line_space(n->obj, 0);
-        st(n, LV_STYLE_MAX_HEIGHT, n->lines * (lv_font_get_line_height(f) + gap) - gap, 0); lv_label_set_long_mode(n->label, LV_LABEL_LONG_MODE_DOTS);
+        const lv_font_t *f = lv_obj_get_style_text_font(n->obj, 0); const int32_t fh = lv_font_get_line_height(f), gap = lv_obj_get_style_text_line_space(n->obj, 0), lh = fh + gap;
+        const int32_t max_h = lh > 0 ? n->lines * lh - gap : fh;
+        st(n, LV_STYLE_MAX_HEIGHT, max_h > 0 ? max_h : 0, 0); lv_label_set_long_mode(n->label, LV_LABEL_LONG_MODE_DOTS);
     }
     if (n->kind == LU_KIND_SPRITE) { const int top = lua_gettop(L); lua_rawgeti(L, t, 1); const bool rows = !lua_isnil(L, -1) || field(L, t, "frames"); lua_settop(L, top); if (rows) set_sprite(L, n, t); }
     if (has_content(n)) { lua_rawgeti(L, t, 1); if (lua_isnil(L, -1)) { lua_pop(L, 1); lua_getfield(L, t, n->kind == LU_KIND_SHAPE ? "d" : "text"); } if (!lua_isnil(L, -1)) apply(L, n, P_TEXT, lua_gettop(L), 0); lua_pop(L, 1); }
