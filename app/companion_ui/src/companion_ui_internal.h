@@ -187,6 +187,7 @@ typedef struct {
     bool bind_show_qr;
 #if XIAOTAI_FEATURE_ROOM
     uint64_t ptt_generation;
+    uint32_t ptt_tail_timer;
     bool listen_pending;
 #endif
     xiaotai_ui_pointer_sample_t touch_origin;
