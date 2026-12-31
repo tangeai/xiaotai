@@ -2904,12 +2904,12 @@ static void test_issue_160_p0_3_passive_view_listen(void)
     assert(g_cloud.rtc_start_calls == rtc_starts_before_passive_ok_drop + 2U &&
            g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
 
-    /* P1-1(d): RTC_READY and promoted passive view stuck in CONNECTING (never reached ACTIVE)
-     * MUST NOT reset retry_count: backoff continues escalating exponentially (attempt 3 = 4000ms). */
-    const xiaotai_cloud_service_rtc_event ready_ev_no_reset = {
+    /* P1-1(d): RTC_READY resets the listener backoff. A subsequent drop while the promoted
+     * view is still CONNECTING starts a new failure streak (attempt 1 = 1000ms). */
+    const xiaotai_cloud_service_rtc_event ready_ev_reset = {
         .generation = g_cloud.last_rtc_gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_READY, .result = XIAOTAI_OK,
     };
-    assert(xiaotai_live_feed_rtc_event(&ready_ev_no_reset) == XIAOTAI_OK);
+    assert(xiaotai_live_feed_rtc_event(&ready_ev_reset) == XIAOTAI_OK);
     settle();
     const uint64_t connecting_gen = g_cloud.last_rtc_gen;
     const unsigned rtc_starts_before_conn_drop = g_cloud.rtc_start_calls;
@@ -2922,15 +2922,15 @@ static void test_issue_160_p0_3_passive_view_listen(void)
     settle();
     assert(xiaotai_lease_idle());
     assert(g_cloud.rtc_start_calls == rtc_starts_before_conn_drop);
-    xiaotai_os_host_advance_us(2100000LL);
+    xiaotai_os_host_advance_us(500000LL);
     settle();
     assert(g_cloud.rtc_start_calls == rtc_starts_before_conn_drop);
-    xiaotai_os_host_advance_us(2000000LL);
+    xiaotai_os_host_advance_us(600000LL);
     settle();
     assert(g_cloud.rtc_start_calls == rtc_starts_before_conn_drop + 1U &&
            g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
 
-    /* P1-1(e): Inbound promotion failing before ACTIVE also keeps escalating (attempt 4 = 8000ms);
+    /* P1-1(e): Inbound promotion failing before ACTIVE also keeps escalating (attempt 2 = 2000ms);
      * reaching ACTIVE resets retry_count back to 0 so a subsequent passive drop starts at 1000ms. */
     const unsigned rtc_starts_before_inb_fail = g_cloud.rtc_start_calls;
     g_media.prepare_status = XIAOTAI_MEDIA_IO;
@@ -2942,10 +2942,10 @@ static void test_issue_160_p0_3_passive_view_listen(void)
     g_media.prepare_status = XIAOTAI_MEDIA_OK;
     assert(xiaotai_lease_idle());
     assert(g_cloud.rtc_start_calls == rtc_starts_before_inb_fail);
-    xiaotai_os_host_advance_us(4100000LL);
+    xiaotai_os_host_advance_us(1100000LL);
     settle();
     assert(g_cloud.rtc_start_calls == rtc_starts_before_inb_fail);
-    xiaotai_os_host_advance_us(4000000LL);
+    xiaotai_os_host_advance_us(1000000LL);
     settle();
     assert(g_cloud.rtc_start_calls == rtc_starts_before_inb_fail + 1U &&
            g_cloud.last_rtc_mode == XIAOTAI_CLOUD_SERVICE_RTC_LISTEN);
