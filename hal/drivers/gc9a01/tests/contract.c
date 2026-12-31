@@ -18,8 +18,9 @@ static const gc9a01_config_t panel = {
     .bgr = true, .invert = true, .mirror_x = true, .mirror_y = true};
 static bool opened, selected, dc, lit, allow_light, race;
 static bool device_removed, missing_handle;
+static bool reset_level = true, strict_gpio_timeout;
 static unsigned bad_pwm;
-static unsigned transfers, releases, release_failures;
+static unsigned transfers, releases, release_failures, reset_low_count;
 static unsigned calls, fail_at, stall_at, n, limit = 5, cmd;
 static int64_t now, selected_at, last_clock, reset_low, reset_high, stamp[256];
 static uint16_t wire[240 * 240 * 2 + 1024]; // bit 8 is D/C
@@ -75,10 +76,15 @@ static int pin(xiaotai_gpio_t *p, uint32_t level, uint32_t ms)
     assert(p && level <= 1);
     if (p == cfg.dc) dc = level;
     else if (p == cfg.reset) {
-        if (!level) reset_low = now;
-        else {
+        if (strict_gpio_timeout && !ms) return XIAOTAI_ERR_TIMEOUT;
+        if (!level) {
+            reset_low = now;
+            reset_level = false;
+            ++reset_low_count;
+        } else {
             assert(now - reset_low >= 10000);
             reset_high = now;
+            reset_level = true;
         }
     } else if (p == cfg.external_cs) {
         assert(opened);
@@ -89,6 +95,7 @@ static int pin(xiaotai_gpio_t *p, uint32_t level, uint32_t ms)
         selected = !level;
     } else {
         assert(p == cfg.light);
+        if (strict_gpio_timeout && !ms) return XIAOTAI_ERR_TIMEOUT;
         lit = level != cfg.active_low;
         assert(!lit || allow_light);
     }
@@ -353,10 +360,10 @@ static void faults(bool external)
             stall_at = late ? i : 0;
             CHECK(cycle() == (late ? XIAOTAI_ERR_TIMEOUT : XIAOTAI_FAIL));
             fail_at = stall_at = 0;
-            assert(!selected && !lit);
+            assert(!selected && !lit && reset_level);
             CHECK(gc9a01_frame_ready(&d, 0) == XIAOTAI_ERR_INVALID_STATE);
             CHECK(gc9a01_power(&d, true, 1000) == XIAOTAI_ERR_INVALID_STATE);
-            CHECK(!gc9a01_close(&d, 1000) && !opened && !selected && !lit);
+            CHECK(!gc9a01_close(&d, 1000) && !opened && !selected && !lit && reset_level);
         }
     }
     CHECK(!start() && !lit);
@@ -475,6 +482,96 @@ static void states(void)
     }
 }
 
+static void reset_and_stop_guards(void)
+{
+    /* 1. Insufficient reset budget during open() must NOT pull RESX low. */
+    cfg = panel;
+    reset_level = true;
+    reset_low_count = 0;
+    CHECK(gc9a01_driver.open(&d, query, &cfg, 5) == XIAOTAI_ERR_TIMEOUT);
+    CHECK(reset_level && reset_low_count == 0);
+    CHECK(!gc9a01_close(&d, 1000) && !opened && reset_level);
+
+    /* 2. close(FAULT) with finite timeouts <= 250 ms (both 125 ms and 200 ms)
+     *    must NOT pull RESX low or waste 120 ms sleeping. */
+    CHECK(!start() && !lit && reset_level);
+    fail_at = calls + 1;
+    CHECK(gc9a01_write(&d, 0, 0, 1, 1, pixels, 2, 100) == XIAOTAI_FAIL);
+    fail_at = 0;
+    reset_low_count = 0;
+    int64_t t0 = now;
+    CHECK(gc9a01_close(&d, 125) == XIAOTAI_ERR_TIMEOUT);
+    CHECK(reset_level && reset_low_count == 0 && now == t0);
+    CHECK(gc9a01_close(&d, 200) == XIAOTAI_ERR_TIMEOUT);
+    CHECK(reset_level && reset_low_count == 0 && now == t0);
+    CHECK(!gc9a01_close(&d, 1000) && !opened && reset_level);
+
+    /* 3. Mid-reset abort (pin low fail, pin low stall, pin high fail) must
+     *    release borrowed RESX back HIGH using a non-zero bounded budget while
+     *    preserving the first error. */
+    strict_gpio_timeout = true;
+    calls = 0;
+    fail_at = 3; /* light(false)=1, spi->open=2, pin(reset, false)=3 */
+    reset_level = true;
+    reset_low_count = 0;
+    CHECK(gc9a01_driver.open(&d, query, &cfg, 1000) == XIAOTAI_FAIL);
+    fail_at = 0;
+    CHECK(reset_low_count == 1 && reset_level);
+    CHECK(!gc9a01_close(&d, 1000) && !opened && reset_level);
+
+    calls = 0;
+    stall_at = 3; /* exhausts 1000 ms budget during RESX low -> delay(10) times out */
+    reset_level = true;
+    reset_low_count = 0;
+    CHECK(gc9a01_driver.open(&d, query, &cfg, 1000) == XIAOTAI_ERR_TIMEOUT);
+    stall_at = 0;
+    CHECK(reset_low_count == 1 && reset_level);
+    CHECK(!gc9a01_close(&d, 1000) && !opened && reset_level);
+
+    calls = 0;
+    fail_at = 4; /* pin(reset, true)=4 fails */
+    reset_level = true;
+    reset_low_count = 0;
+    CHECK(gc9a01_driver.open(&d, query, &cfg, 1000) == XIAOTAI_FAIL);
+    fail_at = 0;
+    CHECK(reset_low_count == 1 && reset_level);
+    CHECK(!gc9a01_close(&d, 1000) && !opened && reset_level);
+    strict_gpio_timeout = false;
+
+    /* 4. Native CS stop() under timeout_ms == 0 or <= 140 ms must NOT emit
+     *    doomed DISPOFF (0x28) while still extinguishing backlight safely. */
+    CHECK(!start() && !lit);
+    allow_light = true;
+    CHECK(!gc9a01_frame_ready(&d, 100) && lit);
+    unsigned before_xfers = transfers;
+    cmd = 0;
+    strict_gpio_timeout = true;
+    CHECK(gc9a01_power(&d, false, 0) == XIAOTAI_ERR_TIMEOUT);
+    strict_gpio_timeout = false;
+    CHECK(transfers == before_xfers && cmd == 0 && !lit);
+    CHECK(!gc9a01_close(&d, 1000) && !opened && !lit);
+
+    CHECK(!start() && !lit);
+    allow_light = true;
+    CHECK(!gc9a01_frame_ready(&d, 100) && lit);
+    before_xfers = transfers;
+    cmd = 0;
+    CHECK(gc9a01_power(&d, false, 140) == XIAOTAI_ERR_TIMEOUT);
+    CHECK(transfers == before_xfers && cmd == 0 && !lit);
+    CHECK(!gc9a01_close(&d, 1000) && !opened && !lit);
+
+    CHECK(!start() && !lit);
+    allow_light = true;
+    CHECK(!gc9a01_frame_ready(&d, 100) && lit);
+    before_xfers = transfers;
+    cmd = 0;
+    strict_gpio_timeout = true;
+    CHECK(gc9a01_close(&d, 0) == XIAOTAI_ERR_TIMEOUT);
+    strict_gpio_timeout = false;
+    CHECK(transfers == before_xfers && cmd == 0 && !lit && opened);
+    CHECK(!gc9a01_close(&d, 1000) && !opened && !lit);
+}
+
 int main(void)
 {
     states();
@@ -483,6 +580,7 @@ int main(void)
     geometry();
     faults(false);
     faults(true);
+    reset_and_stop_guards();
     CHECK(!strcmp(gc9a01_driver.model, "GC9A01"));
     return 0;
 }

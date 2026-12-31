@@ -86,7 +86,11 @@ static xiaotai_err_t bring_up_panel(st7701_part_t *p)
         .backlight_active_low = p->cfg.backlight_active_low,
     };
     xiaotai_err_t err = st7701_driver.open(&p->ctrl, p->cfg.query, &ctrl_cfg, ST7701_OPEN_TIMEOUT_MS);
-    if (err != XIAOTAI_OK) return err;
+    if (err != XIAOTAI_OK) {
+        p->rollback_pending = p->ctrl.fault || p->ctrl.dsi || p->ctrl.reset_gpio ||
+                              p->ctrl.bl_gpio || p->ctrl.bl_pwm;
+        return err;
+    }
 
     const xiaotai_stream_config_t scfg = {
         .struct_size = sizeof(scfg),
@@ -99,8 +103,8 @@ static xiaotai_err_t bring_up_panel(st7701_part_t *p)
     uint32_t alignment = 0u;
     err = p->disp_ops->open(&scfg, &p->stream, &alignment);
     if (err != XIAOTAI_OK) {
-        (void)st7701_close(&p->ctrl, ST7701_OPEN_TIMEOUT_MS);
         p->stream = NULL;
+        p->rollback_pending = st7701_close(&p->ctrl, ST7701_OPEN_TIMEOUT_MS) != XIAOTAI_OK;
         return err;
     }
     uint32_t align = ST7701_STRIP_ALIGN;

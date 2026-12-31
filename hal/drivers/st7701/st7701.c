@@ -8,6 +8,10 @@ typedef struct {
     int64_t start;
 } st7701_tx_t;
 
+enum {
+    ST7701_CLEANUP_TIMEOUT_MS = 10u,
+};
+
 typedef struct {
     uint8_t cmd;
     uint8_t len;
@@ -111,8 +115,10 @@ static xiaotai_err_t ensure_pwm_mode(st7701_tx_t t)
     xiaotai_err_t err = d->pwm_ops->open((uint32_t)c->backlight_pin, &d->bl_pwm);
     if (err != XIAOTAI_OK && c->backlight_active_low && d->gpio_ops) {
         /* Restore safe HIGH (OFF) level if PWM open failed. */
+        uint32_t restore_ms = left_ms(t);
+        if (restore_ms == 0u) restore_ms = ST7701_CLEANUP_TIMEOUT_MS;
         (void)d->gpio_ops->open((uint32_t)c->backlight_pin, XIAOTAI_GPIO_OUTPUT, 1u,
-                                left_ms(t), &d->bl_gpio);
+                                restore_ms, &d->bl_gpio);
     }
     return err;
 }
@@ -170,20 +176,29 @@ static xiaotai_err_t hw_reset(st7701_tx_t t)
     st7701_t *d = t.d;
     if (!d->reset_gpio) return XIAOTAI_OK;
     uint32_t ms = left_ms(t);
-    if (t.ms && !ms) return XIAOTAI_ERR_TIMEOUT;
+    if (ms <= 130u) return XIAOTAI_ERR_TIMEOUT;
     xiaotai_err_t err = d->gpio_ops->write(d->reset_gpio, 0u, ms);
     if (err == XIAOTAI_OK) err = delay_ms(t, 10u);
+    bool high_ok = false;
     if (err == XIAOTAI_OK) {
         ms = left_ms(t);
-        if (t.ms && !ms) return XIAOTAI_ERR_TIMEOUT;
-        err = d->gpio_ops->write(d->reset_gpio, 1u, ms);
+        if (t.ms && !ms) {
+            err = XIAOTAI_ERR_TIMEOUT;
+        } else {
+            err = d->gpio_ops->write(d->reset_gpio, 1u, ms);
+            high_ok = (err == XIAOTAI_OK);
+        }
     }
-    if (err == XIAOTAI_OK) err = delay_ms(t, 120u);
-    return err;
+    if (!high_ok) {
+        (void)d->gpio_ops->write(d->reset_gpio, 1u, ST7701_CLEANUP_TIMEOUT_MS);
+        return err;
+    }
+    return delay_ms(t, 120u);
 }
 
 static xiaotai_err_t send_init_sequence(st7701_tx_t t)
 {
+    if (left_ms(t) <= 120u) return XIAOTAI_ERR_TIMEOUT;
     for (size_t i = 0; i < sizeof(s_vendor_init) / sizeof(s_vendor_init[0]); ++i) {
         xiaotai_err_t err = write_dcs(t, s_vendor_init[i].cmd, s_vendor_init[i].params, s_vendor_init[i].len);
         if (err != XIAOTAI_OK) return err;
@@ -203,6 +218,10 @@ static xiaotai_err_t release_handles(st7701_t *d)
         else if (first == XIAOTAI_OK) first = e;
     }
     if (d->reset_gpio) {
+        /* Release RESX HIGH with a bounded budget before closing the GPIO so
+         * teardown never leaves the panel held in reset. */
+        xiaotai_err_t re = d->gpio_ops->write(d->reset_gpio, 1u, ST7701_CLEANUP_TIMEOUT_MS);
+        if (re != XIAOTAI_OK && first == XIAOTAI_OK) first = re;
         xiaotai_err_t e = d->gpio_ops->close(d->reset_gpio);
         if (e == XIAOTAI_OK) d->reset_gpio = NULL;
         else if (first == XIAOTAI_OK) first = e;
@@ -231,7 +250,7 @@ static xiaotai_err_t release_handles(st7701_t *d)
         if (e == XIAOTAI_OK) d->bl_gpio = NULL;
         else if (first == XIAOTAI_OK) first = e;
     }
-    if (first == XIAOTAI_OK) {
+    if (!d->dsi && !d->reset_gpio && !d->bl_gpio && !d->bl_pwm) {
         d->dsi_ops = NULL;
         d->gpio_ops = NULL;
         d->pwm_ops = NULL;
@@ -239,6 +258,8 @@ static xiaotai_err_t release_handles(st7701_t *d)
         d->fault = false;
         d->frame_ready = false;
         d->brightness_percent = 0u;
+    } else {
+        d->fault = true;
     }
     return first;
 }
@@ -272,7 +293,7 @@ static xiaotai_err_t st7701_open(st7701_t *d, xiaotai_chip_query_t query,
     xiaotai_err_t err = enter(d);
     if (err != XIAOTAI_OK) return err;
 
-    if (d->dsi || d->reset_gpio || d->bl_gpio || d->bl_pwm)
+    if (d->dsi || d->reset_gpio || d->bl_gpio || d->bl_pwm || d->fault)
         return leave(d, XIAOTAI_ERR_INVALID_STATE);
 
     if (!query || !c || !c->native_width || !c->native_height || !valid_rotation(c->rotation) ||
@@ -303,6 +324,10 @@ static xiaotai_err_t st7701_open(st7701_t *d, xiaotai_chip_query_t query,
         (use_pwm && (!pwm_ops->open || !pwm_ops->set || !pwm_ops->close)))
         return leave(d, XIAOTAI_ERR_NOT_SUPPORTED);
 
+    st7701_tx_t t = {d, timeout_ms, xiaotai_time_us()};
+    const uint32_t min_waits = (c->reset_pin >= 0 ? 130u : 0u) + 120u;
+    if (left_ms(t) <= min_waits) return leave(d, XIAOTAI_ERR_TIMEOUT);
+
     d->cfg = *c;
     d->dsi_ops = dsi_ops;
     d->gpio_ops = gpio_ops;
@@ -311,8 +336,6 @@ static xiaotai_err_t st7701_open(st7701_t *d, xiaotai_chip_query_t query,
     d->awake = false;
     d->fault = false;
     d->frame_ready = false;
-
-    st7701_tx_t t = {d, timeout_ms, xiaotai_time_us()};
 
     /* 1. Configure backlight strictly OFF before powering or resetting the panel.
      *    Active-low PWM starts in GPIO-HIGH (OFF) until first frame > 0% so
@@ -339,7 +362,7 @@ static xiaotai_err_t st7701_open(st7701_t *d, xiaotai_chip_query_t query,
     if (err == XIAOTAI_OK && expired(t)) err = XIAOTAI_ERR_TIMEOUT;
 
     if (err != XIAOTAI_OK) {
-        (void)apply_backlight((st7701_tx_t){d, 0u, xiaotai_time_us()}, 0u);
+        (void)apply_backlight((st7701_tx_t){d, ST7701_CLEANUP_TIMEOUT_MS, xiaotai_time_us()}, 0u);
         (void)release_handles(d);
         return leave(d, err);
     }
@@ -374,7 +397,7 @@ xiaotai_err_t st7701_frame_ready(st7701_t *d, uint8_t initial_percent, uint32_t 
         d->brightness_percent = initial_percent;
     } else {
         d->fault = true;
-        (void)apply_backlight((st7701_tx_t){d, 0u, xiaotai_time_us()}, 0u);
+        (void)apply_backlight((st7701_tx_t){d, ST7701_CLEANUP_TIMEOUT_MS, xiaotai_time_us()}, 0u);
     }
     return leave(d, err);
 }
@@ -395,7 +418,7 @@ xiaotai_err_t st7701_set_backlight_percent(st7701_t *d, uint8_t percent, uint32_
         d->brightness_percent = percent;
     } else {
         d->fault = true;
-        (void)apply_backlight((st7701_tx_t){d, 0u, xiaotai_time_us()}, 0u);
+        (void)apply_backlight((st7701_tx_t){d, ST7701_CLEANUP_TIMEOUT_MS, xiaotai_time_us()}, 0u);
     }
     return leave(d, err);
 }
@@ -410,20 +433,25 @@ xiaotai_err_t st7701_power(st7701_t *d, bool awake, uint32_t timeout_ms)
     st7701_tx_t t = {d, timeout_ms, xiaotai_time_us()};
     if (!awake) {
         err = apply_backlight(t, 0u);
+        if (err == XIAOTAI_OK && left_ms(t) <= 120u) err = XIAOTAI_ERR_TIMEOUT;
         if (err == XIAOTAI_OK) err = write_dcs(t, 0x28u, NULL, 0u); /* DISPOFF */
         if (err == XIAOTAI_OK) err = write_dcs(t, 0x10u, NULL, 0u); /* SLPIN */
         if (err == XIAOTAI_OK) err = delay_ms(t, 120u);
     } else {
-        err = write_dcs(t, 0x11u, NULL, 0u); /* SLPOUT */
-        if (err == XIAOTAI_OK) err = delay_ms(t, 120u);
-        if (err == XIAOTAI_OK) err = write_dcs(t, 0x29u, NULL, 0u); /* DISPON */
-        if (err == XIAOTAI_OK && d->frame_ready && d->brightness_percent > 0u)
-            err = apply_backlight(t, d->brightness_percent);
+        if (left_ms(t) <= 120u) {
+            err = XIAOTAI_ERR_TIMEOUT;
+        } else {
+            err = write_dcs(t, 0x11u, NULL, 0u); /* SLPOUT */
+            if (err == XIAOTAI_OK) err = delay_ms(t, 120u);
+            if (err == XIAOTAI_OK) err = write_dcs(t, 0x29u, NULL, 0u); /* DISPON */
+            if (err == XIAOTAI_OK && d->frame_ready && d->brightness_percent > 0u)
+                err = apply_backlight(t, d->brightness_percent);
+        }
     }
     if (err == XIAOTAI_OK && expired(t)) err = XIAOTAI_ERR_TIMEOUT;
     if (err != XIAOTAI_OK) {
         d->fault = true;
-        (void)apply_backlight((st7701_tx_t){d, 0u, xiaotai_time_us()}, 0u);
+        (void)apply_backlight((st7701_tx_t){d, ST7701_CLEANUP_TIMEOUT_MS, xiaotai_time_us()}, 0u);
     } else {
         d->awake = awake;
     }
@@ -439,7 +467,13 @@ xiaotai_err_t st7701_close(st7701_t *d, uint32_t timeout_ms)
 
     st7701_tx_t t = {d, timeout_ms, xiaotai_time_us()};
     xiaotai_err_t shutdown_err = apply_backlight(t, 0u);
+    if (shutdown_err != XIAOTAI_OK) {
+        (void)apply_backlight((st7701_tx_t){d, ST7701_CLEANUP_TIMEOUT_MS, xiaotai_time_us()}, 0u);
+    }
     if (d->dsi && d->awake && !d->fault) {
+        if (shutdown_err == XIAOTAI_OK && left_ms(t) <= 120u) {
+            shutdown_err = XIAOTAI_ERR_TIMEOUT;
+        }
         if (shutdown_err == XIAOTAI_OK) shutdown_err = write_dcs(t, 0x28u, NULL, 0u);
         if (shutdown_err == XIAOTAI_OK) shutdown_err = write_dcs(t, 0x10u, NULL, 0u);
         if (shutdown_err == XIAOTAI_OK) shutdown_err = delay_ms(t, 120u);

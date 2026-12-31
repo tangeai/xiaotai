@@ -45,16 +45,29 @@ static struct {
     /* Simulated physical electrical level on backlight pin 26:
      * -1 = reset/hi-z, 0 = driven LOW, 1 = driven HIGH, 2 = active PWM. */
     int bl_pin_level;
+    /* Simulated physical electrical level on reset pin 27:
+     * -1 = reset/hi-z, 0 = driven LOW, 1 = driven HIGH. */
+    int rst_pin_level;
+    int rst_level_at_close;
+    unsigned rst_low_count;
+    unsigned dcs_count;
+    uint32_t last_bl_write_ms;
+    uint32_t last_rst_write_ms;
     uint32_t last_pwm_ppm;
     bool bl_ever_lit;
     bool allow_light_on;
     bool active_low;
     bool check_reentry;
+    bool strict_gpio_timeout;
     uint32_t dsi_limit;
     uint32_t pwm_limit;
+    uint32_t dsi_open_stall_ms;
+    uint32_t rst_low_stall_ms;
     bool hide_dsi, hide_gpio, hide_pwm;
     xiaotai_err_t pwm_set_err;
     xiaotai_err_t pwm_close_err;
+    xiaotai_err_t dsi_close_err;
+    unsigned rst_write_high_fail_count;
     bool pwm_set_corrupt_actual;
     unsigned pwm_close_calls;
 } m;
@@ -93,6 +106,7 @@ static xiaotai_err_t mock_dsi_open(uint32_t ep, xiaotai_dsi_t **out)
 {
     int e = record(EV_DSI_OPEN, ep, 0);
     if (e) return e;
+    if (m.dsi_open_stall_ms) s_now_us += 1000LL * (int64_t)m.dsi_open_stall_ms;
     ++m.dsi_live;
     *out = (xiaotai_dsi_t *)&s_dsi_tok;
     return XIAOTAI_OK;
@@ -104,6 +118,7 @@ static xiaotai_err_t mock_dsi_write(xiaotai_dsi_t *bus, uint8_t cmd, const uint8
     (void)params; (void)timeout_ms;
     assert(bus == (xiaotai_dsi_t *)&s_dsi_tok && m.dsi_live == 1);
     assert(bytes == 0 || params != NULL);
+    ++m.dcs_count;
     return record(EV_DSI_DCS, cmd, bytes);
 }
 
@@ -111,6 +126,7 @@ static xiaotai_err_t mock_dsi_close(xiaotai_dsi_t *bus)
 {
     assert(bus == (xiaotai_dsi_t *)&s_dsi_tok && m.dsi_live > 0);
     int e = record(EV_DSI_CLOSE, 0, 0);
+    if (m.dsi_close_err != XIAOTAI_OK) return m.dsi_close_err;
     if (!e) --m.dsi_live;
     return e;
 }
@@ -118,11 +134,12 @@ static xiaotai_err_t mock_dsi_close(xiaotai_dsi_t *bus)
 static xiaotai_err_t mock_gpio_open(uint32_t pin, uint32_t dir, uint32_t initial,
                                     uint32_t timeout_ms, xiaotai_gpio_t **out)
 {
-    (void)timeout_ms;
     assert(dir == XIAOTAI_GPIO_OUTPUT);
+    if (m.strict_gpio_timeout && timeout_ms == 0u) return XIAOTAI_ERR_TIMEOUT;
     int e = record(EV_GPIO_OPEN, pin, initial);
     if (e) return e;
     if (pin == 27u) {
+        m.rst_pin_level = initial ? 1 : 0;
         ++m.rst_live;
         *out = (xiaotai_gpio_t *)&s_rst_tok;
     } else {
@@ -136,9 +153,24 @@ static xiaotai_err_t mock_gpio_open(uint32_t pin, uint32_t dir, uint32_t initial
 
 static xiaotai_err_t mock_gpio_write(xiaotai_gpio_t *p, uint32_t level, uint32_t timeout_ms)
 {
-    (void)timeout_ms;
     uint32_t id = p == (xiaotai_gpio_t *)&s_rst_tok ? 27u : 26u;
-    if (id == 26u) check_backlight_level(level ? 1 : 0);
+    if (m.strict_gpio_timeout && timeout_ms == 0u) return XIAOTAI_ERR_TIMEOUT;
+    if (id == 26u) {
+        m.last_bl_write_ms = timeout_ms;
+        check_backlight_level(level ? 1 : 0);
+    } else {
+        m.last_rst_write_ms = timeout_ms;
+        if (level && m.rst_write_high_fail_count) {
+            --m.rst_write_high_fail_count;
+            (void)record(EV_GPIO_WRITE, id, level);
+            return XIAOTAI_FAIL;
+        }
+        m.rst_pin_level = level ? 1 : 0;
+        if (!level) {
+            ++m.rst_low_count;
+            if (m.rst_low_stall_ms) s_now_us += 1000LL * (int64_t)m.rst_low_stall_ms;
+        }
+    }
     return record(EV_GPIO_WRITE, id, level);
 }
 
@@ -154,7 +186,9 @@ static xiaotai_err_t mock_gpio_close(xiaotai_gpio_t *p)
     int e = record(EV_GPIO_CLOSE, id, 0);
     if (!e) {
         if (id == 27u) {
+            m.rst_level_at_close = m.rst_pin_level;
             --m.rst_live;
+            m.rst_pin_level = -1;
         } else {
             --m.bl_gpio_live;
             m.bl_pin_level = -1; /* models gpio_reset_pin */
@@ -227,6 +261,8 @@ static void reset_mock(bool active_low)
 {
     memset(&m, 0, sizeof(m));
     m.bl_pin_level = -1;
+    m.rst_pin_level = -1;
+    m.rst_level_at_close = -1;
     m.active_low = active_low;
     m.dsi_limit = 64;
     m.pwm_limit = 40000;
@@ -621,6 +657,136 @@ static void test_timeout_contract(void)
     assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
 }
 
+static void test_rollback_and_reset_guards(void)
+{
+    st7701_config_t gpio_cfg = waveshare_cfg();
+    gpio_cfg.backlight_hz = 0;
+    gpio_cfg.backlight_active_low = false;
+
+    /* 1. All 4 backlight-off rollback paths must pass a bounded non-zero timeout
+     *    so expander GPIO ports do not return TIMEOUT and leave backlight ON. */
+    /* 1a. open() rollback */
+    reset_mock(false);
+    m.strict_gpio_timeout = true;
+    m.fail_at = 3; /* fail dsi_open after bl_gpio & reset_gpio opened */
+    m.check_reentry = false;
+    assert(st7701_driver.open(&s_dev, mock_query, &gpio_cfg, 2000) == XIAOTAI_FAIL);
+    assert(m.last_bl_write_ms > 0u && m.dsi_live == 0 && m.rst_live == 0 && m.bl_gpio_live == 0);
+
+    /* 1b. frame_ready() failure rollback */
+    reset_mock(false);
+    m.strict_gpio_timeout = true;
+    assert(st7701_driver.open(&s_dev, mock_query, &gpio_cfg, 2000) == XIAOTAI_OK);
+    m.allow_light_on = true;
+    m.last_bl_write_ms = 0u;
+    m.fail_at = m.calls + 1; /* write(bl, 1) drives pin ON then returns FAIL */
+    assert(st7701_frame_ready(&s_dev, 80, 100) == XIAOTAI_FAIL);
+    m.fail_at = 0;
+    assert(m.bl_pin_level == 0 && m.last_bl_write_ms > 0u);
+    assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
+
+    /* 1c. set_backlight_percent() failure rollback */
+    reset_mock(false);
+    m.strict_gpio_timeout = true;
+    assert(st7701_driver.open(&s_dev, mock_query, &gpio_cfg, 2000) == XIAOTAI_OK);
+    m.allow_light_on = true;
+    assert(st7701_frame_ready(&s_dev, 50, 100) == XIAOTAI_OK && m.bl_pin_level == 1);
+    m.last_bl_write_ms = 0u;
+    m.fail_at = m.calls + 1;
+    assert(st7701_set_backlight_percent(&s_dev, 90, 100) == XIAOTAI_FAIL);
+    m.fail_at = 0;
+    assert(m.bl_pin_level == 0 && m.last_bl_write_ms > 0u);
+    assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
+
+    /* 1d. power(false, 0) failure rollback on strict expander GPIO */
+    reset_mock(false);
+    m.strict_gpio_timeout = true;
+    assert(st7701_driver.open(&s_dev, mock_query, &gpio_cfg, 2000) == XIAOTAI_OK);
+    m.allow_light_on = true;
+    assert(st7701_frame_ready(&s_dev, 80, 100) == XIAOTAI_OK && m.bl_pin_level == 1);
+    m.last_bl_write_ms = 0u;
+    m.dcs_count = 0u;
+    assert(st7701_power(&s_dev, false, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.bl_pin_level == 0 && m.last_bl_write_ms > 0u && m.dcs_count == 0u);
+    assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
+
+    /* 2. hw_reset() precheck + mid-reset abort releasing RESX HIGH before close. */
+    st7701_config_t cfg = waveshare_cfg();
+    /* 2a. open(..., 0) and open(..., 50) never pull RESX low or emit DCS. */
+    reset_mock(true);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.rst_low_count == 0u && m.rst_pin_level != 0 && m.dcs_count == 0u);
+    reset_mock(true);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 50) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.rst_low_count == 0u && m.rst_pin_level != 0 && m.dcs_count == 0u);
+
+    /* 2b. Budget depleted during dsi_open before hw_reset() -> RESX never pulled low. */
+    reset_mock(true);
+    m.dsi_open_stall_ms = 200u;
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 300) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.rst_low_count == 0u && m.rst_level_at_close == 1 && m.dcs_count == 0u);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.bl_gpio_live == 0);
+
+    /* 2c. Budget depleted while RESX is LOW -> hw_reset() releases RESX HIGH with
+     *     bounded non-zero budget before closing reset_gpio. */
+    reset_mock(true);
+    m.strict_gpio_timeout = true;
+    m.rst_low_stall_ms = 1995u;
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.rst_low_count == 1u && m.rst_level_at_close == 1 && m.last_rst_write_ms > 0u);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.bl_gpio_live == 0);
+
+    /* 2d. Transient write(RESX, 1) failure both in hw_reset() and its immediate
+     *     cleanup -> release_handles() still drives RESX HIGH before close. */
+    reset_mock(true);
+    m.strict_gpio_timeout = true;
+    m.rst_write_high_fail_count = 2u;
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_FAIL);
+    assert(m.rst_low_count == 1u && m.rst_level_at_close == 1 && m.last_rst_write_ms > 0u);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.bl_gpio_live == 0);
+
+    /* 3. st7701_close(0) and st7701_power(false/true, 0) must NOT emit doomed
+     *    DISPOFF/SLPIN/SLPOUT when the mandatory 120 ms wait cannot fit. */
+    reset_mock(true);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_OK);
+    m.allow_light_on = true;
+    assert(st7701_frame_ready(&s_dev, 60, 100) == XIAOTAI_OK);
+    m.allow_light_on = false;
+    m.dcs_count = 0u;
+    m.delay_calls = 0u;
+    assert(st7701_close(&s_dev, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.dcs_count == 0u && m.delay_calls == 0u);
+    assert(m.dsi_live == 0 && m.rst_live == 0 && m.pwm_live == 0 && m.bl_gpio_live == 0);
+
+    reset_mock(true);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_OK);
+    assert(st7701_power(&s_dev, false, 1000) == XIAOTAI_OK);
+    m.dcs_count = 0u;
+    m.delay_calls = 0u;
+    assert(st7701_power(&s_dev, true, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(m.dcs_count == 0u && m.delay_calls == 0u);
+    assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK);
+
+    /* 4. st7701_open() rollback release_handles() failure must latch fault=true,
+     *    refusing power(true)/frame_ready/open while permitting close() retry. */
+    reset_mock(true);
+    m.fail_at = 7; /* fail during DCS init after handles acquired */
+    m.dsi_close_err = XIAOTAI_FAIL;
+    m.check_reentry = false;
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_FAIL);
+    m.fail_at = 0;
+    assert(m.dsi_live == 1 && m.rst_live == 0 && m.bl_gpio_live == 0);
+    assert(st7701_power(&s_dev, true, 1000) == XIAOTAI_ERR_INVALID_STATE);
+    assert(st7701_power(&s_dev, false, 1000) == XIAOTAI_ERR_INVALID_STATE);
+    assert(st7701_frame_ready(&s_dev, 50, 100) == XIAOTAI_ERR_INVALID_STATE);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_ERR_INVALID_STATE);
+    assert(st7701_close(&s_dev, 1000) == XIAOTAI_FAIL && m.dsi_live == 1);
+    m.dsi_close_err = XIAOTAI_OK;
+    assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK && m.dsi_live == 0);
+    assert(st7701_driver.open(&s_dev, mock_query, &cfg, 2000) == XIAOTAI_OK);
+    assert(st7701_close(&s_dev, 1000) == XIAOTAI_OK && m.dsi_live == 0);
+}
+
 int main(void)
 {
     test_validation_and_caps();
@@ -629,6 +795,7 @@ int main(void)
     test_active_high_pwm_and_rollback();
     test_fault_rollback_every_step();
     test_timeout_contract();
+    test_rollback_and_reset_guards();
     puts("hal_st7701: ok");
     return 0;
 }
