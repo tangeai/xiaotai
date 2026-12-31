@@ -51,6 +51,7 @@ void live_sess_revoke_owner(void)
     live_lock_release();
 
     /* Stop local capture/playback before any asynchronous unsubscribe. */
+    live_guide_cancel_owner();
     live_ring_stop_owner();
     if (media) {
         (void)live_sess_stop_pump_if_running(media);
@@ -311,6 +312,7 @@ void live_sess_system_request_owner(const xiaotai_ui_request_t *req, bool extern
                                           g_live.fg_lease.active);
         live_publish_locked();
         live_lock_release();
+        live_guide_cancel_owner();
         live_sess_cancel_pending_fg_owner(false);
         live_sess_cancel_pending_dial_owner(false);
         if (call_state == XIAOTAI_UI_CALL_RINGING) live_sess_call_reject_action_owner(call_gen);

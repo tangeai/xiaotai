@@ -35,7 +35,7 @@ void live_sess_publish_dial_failure(uint64_t gen)
 #if CORE_ANY_CALL
 static void request_guide_owner(uint64_t book)
 {
-    live_guide_cancel_owner();
+    if (live_guide_cancel_owner() == GUIDE_PENDING) return;
 #if LIVE_LOCAL_WORKERS
     if (live_sound_playback_owner()) return;
 #endif

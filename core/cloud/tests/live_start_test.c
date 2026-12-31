@@ -696,6 +696,7 @@ xiaotai_media_status_t __wrap_xiaotai_media_prompt_start(uint64_t gen, uint32_t 
         assert(opts && opts->repeat_count == 1 && !opts->gap_ms && !opts->min_volume_pct);
         int error = atomic_load(&guide_error);
         if (error) return (xiaotai_media_status_t)error;
+        lose_timer = hold_retirement;
     }
     return __real_xiaotai_media_prompt_start(gen, id, opts);
 #endif
@@ -770,6 +771,12 @@ void __wrap_xiaotai_mem_free(void *ptr)
 xiaotai_err_t __real_xiaotai_run(void (*fn)(void *), void *ctx);
 xiaotai_err_t __wrap_xiaotai_run(void (*fn)(void *), void *ctx)
 {
+#ifdef LIVE_GUIDE_TEST
+    if (xiaotai_on_owner() && reject_retire) {
+        ++missed_posts;
+        return XIAOTAI_ERR_NO_MEM;
+    }
+#endif
     if (fn != owner_sync_barrier_cb) {
         int left = atomic_load(&g_fail_xiaotai_run_non_owner);
         while (left > 0) {
@@ -5691,8 +5698,9 @@ static void test_bind_voice(void)
 int main(int argc, char **argv)
 {
 #ifdef LIVE_GUIDE_TEST
-    if (argc == 1 || (argc == 2 && !strcmp(argv[1], "screen"))) {
-        test_local_prompt(argc == 2);
+    if (argc == 1 || (argc == 2 && (!strcmp(argv[1], "screen") || !strcmp(argv[1], "busy_start") ||
+        !strcmp(argv[1], "busy_play") || !strcmp(argv[1], "reset") || !strcmp(argv[1], "natural")))) {
+        test_local_prompt(argc == 1 ? "" : argv[1]);
         return 0;
     }
 #endif

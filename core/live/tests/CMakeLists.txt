@@ -47,7 +47,11 @@ xiaotai_host_test(desk_live_business SOURCES ${live_business_sources} LINK xiaot
 if(TEST desk_live_business)
     add_test(NAME live_ai_audio_dial COMMAND desk_live_business ai_audio_dial)
     add_test(NAME live_local_guide COMMAND desk_live_business local_guide)
-    set_tests_properties(live_local_guide PROPERTIES LABELS live TIMEOUT 30)
+    add_test(NAME live_guide_revoke COMMAND desk_live_business guide_revoke)
+    add_test(NAME live_guide_reconfigure COMMAND desk_live_business guide_reconfigure)
+    add_test(NAME live_guide_factory COMMAND desk_live_business guide_factory)
+    set_tests_properties(live_local_guide live_guide_revoke live_guide_reconfigure live_guide_factory
+        PROPERTIES LABELS live TIMEOUT 30)
     add_test(NAME live_ai_audio_queue COMMAND desk_live_business ai_audio_queue)
     set_tests_properties(live_ai_audio_dial live_ai_audio_queue PROPERTIES LABELS live TIMEOUT 30)
     add_test(NAME desk_live_remote_unbind COMMAND desk_live_business remote_unbind)

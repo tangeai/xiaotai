@@ -292,18 +292,25 @@ bool live_sess_view_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *e
 
 /* WeChat VoIP & device 1:1 call domain (live_session_call.c and call_*.c). */
 void live_sess_cancel_call_timers_locked(void);
-/* Only the owner invokes the provider. The ticket is permission to cancel
- * an admitted request, never evidence that a speaker actually started. */
-static inline bool live_guide_cancel_owner(void)
+/* Invalidate the request without blocking in the hook. Separately, the
+ * owner's media control must retire this generation before another thread
+ * may borrow the dynamic asset. Keep the ticket across a failed fence. */
+typedef enum { GUIDE_NONE, GUIDE_RETIRED, GUIDE_PENDING } live_guide_stop_t;
+static inline live_guide_stop_t live_guide_cancel_owner(void)
 {
     live_lock_acquire();
     const uint64_t id = g_live.guide_request;
     const xiaotai_live_system_hooks_t hooks = g_live_variant.system_hooks;
-    g_live.guide_request = 0;
+    xiaotai_media_status_t (*fence)(uint64_t) = g_live_variant.media_ops.prompt_cancel;
     live_lock_release();
-    if (id && hooks.on_local_guide)
-        (void)hooks.on_local_guide(XIAOTAI_LIVE_GUIDE_CANCEL, id, hooks.ctx);
-    return id != 0;
+    if (!id) return GUIDE_NONE;
+    if (hooks.on_local_guide && hooks.on_local_guide(XIAOTAI_LIVE_GUIDE_CANCEL, id, hooks.ctx))
+        return GUIDE_PENDING;
+    if (fence && fence(id) != XIAOTAI_MEDIA_OK) return GUIDE_PENDING;
+    live_lock_acquire();
+    if (g_live.guide_request == id) g_live.guide_request = 0;
+    live_lock_release();
+    return GUIDE_RETIRED;
 }
 void live_ring_stop_owner(void);
 void live_ring_start_owner(void);

@@ -532,6 +532,7 @@ static xiaotai_err_t live_module_init(void)
         !(s_available_needs & XIAOTAI_NEED_DISPLAY)) {
         system_hooks.on_local_guide = guide_request;
         media_ops.prompt_start = guide_ring;
+        media_ops.prompt_cancel = guide_cancel_media;
         media_ops.prepare_profile = guide_prepare;
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
         media_ops.prepare_audio = guide_audio;
@@ -902,6 +903,12 @@ xiaotai_err_t xiaotai_cloud_live_reset(void)
     if (cloud_surface_held()) return XIAOTAI_ERR_INVALID_STATE;
 #endif
     xiaotai_err_t cleanup = live_start_cleanup_session();
+#if defined(XIAOTAI_LOCAL_WECHAT_GUIDE) && XIAOTAI_LOCAL_WECHAT_GUIDE
+    /* The active reset may have reached CLEAN before the framework
+     * discarded both the deferred retirement and its fallback timer. */
+    if (!xiaotai_framework_active()) guide.retiring = 0;
+    if (!xiaotai_framework_active() || xiaotai_on_owner()) (void)guide_preempt();
+#endif
     atomic_store(&cloud_boot_health, 0U);
     /* Finalize settings after the last session writer has stopped. */
     if (!xiaotai_framework_active() && drain_preferences()) cleanup = XIAOTAI_ERR_BUSY;

@@ -4,7 +4,7 @@
 #include <assert.h>
 
 static struct {
-    uint64_t last, active;
+    uint64_t last, active, retired;
     unsigned starts, cancels;
     xiaotai_err_t result;
 } guidance;
@@ -17,6 +17,7 @@ static xiaotai_err_t record_guide(uint8_t action, uint64_t id, void *ctx)
     live_lock_release();
     if (action == XIAOTAI_LIVE_GUIDE_CANCEL) {
         assert(id && id == guidance.active);
+        guidance.retired = id;
         guidance.active = 0;
         ++guidance.cancels;
         return XIAOTAI_OK;
@@ -28,11 +29,31 @@ static xiaotai_err_t record_guide(uint8_t action, uint64_t id, void *ctx)
     return guidance.result;
 }
 
+static xiaotai_media_status_t guide_fence(uint64_t id)
+{
+    if (id != guidance.retired) return fm_cancel(id);
+    assert(!guidance.active && xiaotai_on_owner() && !tone);
+    guidance.retired = 0;
+    return XIAOTAI_MEDIA_OK;
+}
+
+static xiaotai_err_t guide_system_action(void *ctx)
+{
+    assert(ctx == &guidance && !guidance.active && !guidance.retired);
+    return XIAOTAI_OK;
+}
+
 static void guide_setup(bool screen)
 {
     ai313_setup(screen);
     set_link(true);
-    const xiaotai_live_system_hooks_t hooks = {.on_local_guide = record_guide, .ctx = &guidance};
+    const xiaotai_live_system_hooks_t hooks = {
+        .on_local_guide = record_guide, .ctx = &guidance,
+        .reprovision = guide_system_action, .factory_reset = guide_system_action,
+    };
+    xiaotai_live_media_ops_t media = k_fake_media_ops;
+    media.prompt_cancel = guide_fence;
+    xiaotai_live_set_media(&media);
     xiaotai_live_set_system_hooks(&hooks);
     const xiaotai_ui_binding_t bound = {.state = XIAOTAI_UI_BOUND, .generation = 1};
     xiaotai_err_t err = xiaotai_live_set_binding(&bound);
@@ -48,6 +69,31 @@ static void request_guide(void)
     xiaotai_err_t err = view_enqueue(&dial, xiaotai_ui_post);
     assert(!err);
     settle();
+}
+
+static void guide_revoke(void *ctx)
+{
+    (void)ctx;
+    xiaotai_err_t rc = xiaotai_live_set_online(false, 0);
+    assert(!rc);
+    rc = xiaotai_live_set_binding_expiry(NULL, XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND);
+    assert(!rc);
+    rc = xiaotai_live_set_binding(&(xiaotai_ui_binding_t){.state = XIAOTAI_UI_UNBOUND});
+    assert(!rc);
+}
+
+static void test_guide_exit(uint8_t action)
+{
+    guide_setup(false);
+    request_guide();
+    assert(guidance.active);
+    const xiaotai_ui_request_t req = make_req(action, 0);
+    xiaotai_err_t err = action ? view_enqueue(&req, xiaotai_ui_post) : xiaotai_run(guide_revoke, NULL);
+    assert(!err);
+    settle();
+    assert(!guidance.active && !guidance.retired && guidance.starts == 1 && guidance.cancels == 1);
+    xiaotai_live_reset();
+    assert(guidance.cancels == 1);
 }
 
 static void test_local_guide(void)

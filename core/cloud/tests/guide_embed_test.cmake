@@ -45,5 +45,18 @@ check(first)
 # No manual reconfiguration. Keep the size identical on purpose.
 file(WRITE "${asset}" "other")
 check(other)
+# A selected product cannot embed an empty file. Missing policy inputs
+# must not select an asset implicitly.
+file(WRITE "${asset}" "")
+execute_process(COMMAND "${CMAKE_COMMAND}" -S "${src}" -B "${out}"
+    RESULT_VARIABLE empty OUTPUT_QUIET ERROR_VARIABLE error)
+if(empty EQUAL 0 OR NOT error MATCHES "empty local guide")
+    message(FATAL_ERROR "empty guide was not rejected")
+endif()
+file(WRITE "${asset}" "other")
+run("${CMAKE_COMMAND}" -S "${src}" -B "${out}" "-Dpolicy=${src}/missing")
+check(off)
+run("${CMAKE_COMMAND}" -S "${src}" -B "${out}" "-Dpolicy=${src}")
+check(other)
 file(WRITE "${src}/xiaotai_product_config.h" "#define XIAOTAI_PRODUCT_INTERACTION \"headless-key\"\n#define XIAOTAI_FEATURE_WECHAT 0\n")
 check(off)

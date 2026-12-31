@@ -96,11 +96,16 @@ xiaotai_host_test(cloud_local_guide SOURCES live_start_test.c ${live_sources}
          xiaotai_framework xiaotai_at INCLUDE_ONLY xiaotai_hal TIMEOUT 30)
 target_compile_definitions(cloud_local_guide PRIVATE LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1 LIVE_GUIDE_TEST=1)
 target_link_options(cloud_local_guide PRIVATE "$<TARGET_PROPERTY:cloud_live_start,LINK_OPTIONS>"
-    LINKER:--wrap=xiaotai_live_set_system_hooks LINKER:--wrap=xiaotai_live_binding_configure)
+    LINKER:--wrap=xiaotai_live_set_system_hooks LINKER:--wrap=xiaotai_live_binding_configure
+    LINKER:--wrap=xiaotai_ui_snapshot LINKER:--wrap=xiaotai_media_get_output LINKER:--wrap=xiaotai_timer_start)
 include(../assembly/local_guide.cmake)
 xiaotai_target_local_guide(cloud_local_guide "${guide_dir}")
 if(TEST cloud_local_guide)
     add_test(NAME cloud_local_guide_screen COMMAND cloud_local_guide screen)
+    foreach(scenario IN ITEMS busy_start busy_play reset natural)
+        add_test(NAME cloud_local_guide_${scenario} COMMAND cloud_local_guide ${scenario})
+        set_tests_properties(cloud_local_guide_${scenario} PROPERTIES LABELS cloud TIMEOUT 15)
+    endforeach()
     add_test(NAME cloud_local_guide_embed COMMAND "${CMAKE_COMMAND}" "-Dpolicy=${guide_dir}"
         "-Dgenerator=${CMAKE_GENERATOR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/guide_embed_test.cmake")
     set_tests_properties(cloud_local_guide_screen cloud_local_guide_embed PROPERTIES LABELS cloud TIMEOUT 30)

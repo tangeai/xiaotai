@@ -5,6 +5,41 @@
 
 static atomic_uint guide_opens, guide_closes, guide_pcm, guide_samples, guide_loads, guide_erases;
 static atomic_int guide_error;
+static atomic_bool inject_busy, snapshot_blocked, hold_retirement;
+static bool reject_retire, lose_timer, next_snapshot;
+static atomic_uint missed_posts, held_timer;
+
+xiaotai_media_status_t __real_xiaotai_media_get_output(unsigned *, bool *);
+xiaotai_media_status_t __wrap_xiaotai_media_get_output(unsigned *volume, bool *muted)
+{
+    if (xiaotai_on_owner() && atomic_exchange(&inject_busy, false)) next_snapshot = true;
+    return __real_xiaotai_media_get_output(volume, muted);
+}
+
+xiaotai_err_t __real_xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *);
+xiaotai_err_t __wrap_xiaotai_ui_snapshot(xiaotai_ui_snapshot_t *out)
+{
+    if (xiaotai_on_owner() && next_snapshot) {
+        next_snapshot = false;
+        snapshot_blocked = true;
+        return XIAOTAI_ERR_BUSY;
+    }
+    return __real_xiaotai_ui_snapshot(out);
+}
+
+/* Leave the first cleanup timer pending, as if the framework stopped
+ * before dispatch. Retain the actual timer ID so cancellation still works. */
+xiaotai_err_t __real_xiaotai_timer_start(uint32_t, xiaotai_timer_fn_t, void *, uint32_t *);
+xiaotai_err_t __wrap_xiaotai_timer_start(uint32_t delay, xiaotai_timer_fn_t fn, void *ctx, uint32_t *id)
+{
+    if (xiaotai_on_owner() && lose_timer && delay == 100) {
+        lose_timer = false;
+        xiaotai_err_t rc = __real_xiaotai_timer_start(60000, fn, ctx, id);
+        if (!rc) held_timer = *id;
+        return rc;
+    }
+    return __real_xiaotai_timer_start(delay, fn, ctx, id);
+}
 static const uint8_t *guide_asset;
 static xiaotai_live_system_hooks_t guide_hooks;
 static xiaotai_live_media_ops_t guide_media;
