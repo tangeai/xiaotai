@@ -6,11 +6,11 @@ Match the model, display and printed circuit board (PCB) revision before opening
 
 [3.0 release candidate rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) has 11 packages for 10 boards. Match the 3.0 board ID in the filename and compare its SHA-256 digest with `v3.0.0-rc.4_SHA256SUMS.txt` on that page. If it differs, stop and download again.
 
-The LCKFB S3 has two projects for one board. Use [`lckfb-esp32s3`](lckfb-esp32s3/README.en.md) for 2.x or [`lckfb-szpi-esp32s3` (Chinese)](lckfb-szpi-esp32s3/README.md) for 3.0. The 11 manifests represent 10 physical models.
+The LCKFB S3 has two projects for one board. Use [`lckfb-esp32s3`](lckfb-esp32s3/README.en.md) for 2.x or [`lckfb-szpi-esp32s3`](lckfb-szpi-esp32s3/README.en.md) for 3.0. The 11 manifests represent 10 physical models.
 
 | Model and guide | Hardware | Stable | 3.0 board ID | rc.4 installation |
 |---|---|---|---|---|
-| [LCKFB S3 (Chinese)](lckfb-szpi-esp32s3/README.md) | PCB V1.0.1 · ST7789 · 16 MB Flash / 8 MB PSRAM | [2.x](../downloads.en.md#lckfb-esp32s3) | `lckfb-szpi-esp32s3` | esptool `_merged.bin` @ `0x0` |
+| [LCKFB S3](lckfb-szpi-esp32s3/README.en.md) | PCB V1.0.1 · ST7789 · 16 MB Flash / 8 MB PSRAM | [2.x](../downloads.en.md#lckfb-esp32s3) | `lckfb-szpi-esp32s3` | esptool `_merged.bin` @ `0x0` |
 | [M5Stack CoreS3-Lite](m5stack-cores3-lite/README.en.md) | K128-Lite · ILI9342C · 16 MB Flash / 8 MB PSRAM | [2.x](../downloads.en.md#m5stack-cores3-lite) | `m5stack-cores3-lite` | esptool `_merged.bin` @ `0x0` |
 | [Waveshare P4 3.5″ (Chinese)](waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md) | rev3 · ST7796 · 16 MB Flash / 32 MB PSRAM | — | `waveshare-esp32-p4-wifi6-touch-lcd-3-5` | esptool `_merged.bin` @ `0x0` |
 | [Waveshare P4 4.3C](waveshare-esp32p4-touch-lcd-43c-v10/README.en.md) | PCB V1.0 · ST7701 · 32 MB Flash / 32 MB PSRAM | [2.x](../downloads.en.md#waveshare-esp32p4-touch-lcd-43c-v10) | `waveshare-esp32p4-touch-lcd-43c-v10` | esptool `_merged.bin` @ `0x0` |
