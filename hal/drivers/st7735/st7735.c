@@ -29,7 +29,7 @@ static int delay(transaction_t t, uint32_t ms)
 static int pin(transaction_t t, xiaotai_gpio_t *p, bool high)
 {
     uint32_t ms = left(t);
-    if (t.ms && !ms) return XIAOTAI_ERR_TIMEOUT;
+    if (!ms) return XIAOTAI_ERR_TIMEOUT;
     return t.d->gpio->write(p, high, ms);
 }
 // ST7735S V1.1, four-wire serial pause at byte boundaries. Keep RGB565
@@ -39,7 +39,7 @@ static int transmit(transaction_t t, bool data, const uint8_t *p, uint32_t len)
     int e = pin(t, t.d->cfg.dc, data);
     while (!e && len) {
         uint32_t ms = left(t);
-        if (t.ms && !ms) return XIAOTAI_ERR_TIMEOUT;
+        if (!ms) return XIAOTAI_ERR_TIMEOUT;
         uint32_t size = len < t.d->chunk ? len : t.d->chunk;
         xiaotai_spi_segment_t segment = {.tx = p, .bytes = size};
         e = t.d->spi->transfer(t.d->bus, &segment, 1, ms);
@@ -135,7 +135,8 @@ static int shutdown_panel(transaction_t t)
     if (d->state == ST7735_ACTIVE) {
         e = stop(t);
     } else if (d->state == ST7735_CLOSE_ONLY && d->gpio) {
-        e = delay(t, 120);
+        if (left(t) <= 240) e = XIAOTAI_ERR_TIMEOUT;
+        if (!e) e = delay(t, 120);
         if (!e) e = reset(t);
     }
     if (!e) {

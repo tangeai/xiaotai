@@ -29,13 +29,13 @@ static int delay(transaction_t t, uint32_t ms)
 static int pin(transaction_t t, xiaotai_gpio_t *p, bool high)
 {
     uint32_t ms = left(t);
-    if (t.ms && !ms) return XIAOTAI_ERR_TIMEOUT;
+    if (!ms) return XIAOTAI_ERR_TIMEOUT;
     return t.d->gpio->write(p, high, ms);
 }
 static int light(transaction_t t, bool on)
 {
     const ili9341_config_t *c = &t.d->cfg;
-    if (expired(t)) return XIAOTAI_ERR_TIMEOUT;
+    if (!left(t)) return XIAOTAI_ERR_TIMEOUT;
     if (c->light) return pin(t, c->light, on != c->active_low);
     if (!c->pwm) return 0;
     uint32_t duty = on ? c->brightness_ppm : 0, hz = 0, actual = 0;
@@ -54,7 +54,9 @@ static int deselect(transaction_t t)
     ili9341_t *d = t.d;
     if (!d->selected) return 0;
     xiaotai_delay_ms(1);
-    int e = d->gpio->write(d->cfg.external_cs, 1, left(t));
+    uint32_t ms = left(t);
+    if (!ms) return XIAOTAI_ERR_TIMEOUT;
+    int e = d->gpio->write(d->cfg.external_cs, 1, ms);
     if (!e) d->selected = false;
     return e;
 }
@@ -70,7 +72,7 @@ static int transmit(transaction_t t, bool data, const uint8_t *p, uint32_t len)
     }
     while (!e && len) {
         uint32_t ms = left(t);
-        if (t.ms && !ms) return XIAOTAI_ERR_TIMEOUT;
+        if (!ms) return XIAOTAI_ERR_TIMEOUT;
         uint32_t size = len < t.d->chunk ? len : t.d->chunk;
         xiaotai_spi_segment_t segment = {.tx = p, .bytes = size};
         e = t.d->spi->transfer(t.d->bus, &segment, 1, ms);
@@ -84,15 +86,36 @@ static int command(transaction_t t, uint8_t cmd, const uint8_t *p, uint32_t len)
     int e = transmit(t, false, &cmd, 1);
     return e || !len ? e : transmit(t, true, p, len);
 }
+static uint32_t reset_waits(const ili9341_config_t *c)
+{
+    return (c->reset ? 130u : 0u) + 120u;
+}
 // Conservative 10 ms RESX pulse.
 // Allow the complete 120 ms transition after either reset and sleep change.
 static int reset(transaction_t t)
 {
+    ili9341_t *d = t.d;
+    if (left(t) <= reset_waits(&d->cfg)) return XIAOTAI_ERR_TIMEOUT;
     int e = 0;
-    if (t.d->cfg.reset) {
-        e = pin(t, t.d->cfg.reset, false);
+    if (d->cfg.reset) {
+        uint32_t ms = left(t);
+        if (!ms) return XIAOTAI_ERR_TIMEOUT;
+        e = d->gpio->write(d->cfg.reset, false, ms);
+        int64_t low_at = xiaotai_time_us();
+        bool reset_low = true; // even a failed assertion may have reached the pin
         if (!e) e = delay(t, 10);
-        if (!e) e = pin(t, t.d->cfg.reset, true);
+        if (!e) {
+            e = pin(t, d->cfg.reset, true);
+            if (!e) reset_low = false;
+        }
+        if (reset_low) {
+            int64_t held_us = xiaotai_time_us() - low_at;
+            if (held_us < 10000) {
+                uint32_t need_us = (uint32_t)(10000 - (held_us > 0 ? held_us : 0));
+                xiaotai_delay_ms((need_us + 999u) / 1000u);
+            }
+            (void)d->gpio->write(d->cfg.reset, true, 10u);
+        }
         if (!e) e = delay(t, 120);
     }
     if (!e) e = command(t, 0x01, NULL, 0);
@@ -229,12 +252,16 @@ static int open_panel(ili9341_t *d, xiaotai_chip_query_t query, const ili9341_co
         !supports(g, XIAOTAI_CHIP_GPIO, sizeof(*d->gpio), 0) ||
         (c->pwm && !supports(p, XIAOTAI_CHIP_PWM, sizeof(*d->pwm), c->hz)))
         return leave(d, XIAOTAI_ERR_NOT_SUPPORTED);
-    d->spi = s->ops;
-    d->gpio = g->ops;
-    d->pwm = p ? p->ops : NULL;
-    if (!d->spi->open || !d->spi->close || !d->spi->transfer || !d->gpio->write ||
-        (p && !d->pwm->set))
+    const xiaotai_spi_ops_t *spi = s->ops;
+    const xiaotai_gpio_ops_t *gpio = g->ops;
+    const xiaotai_pwm_ops_t *pwm = p ? p->ops : NULL;
+    if (!spi->open || !spi->close || !spi->transfer || !gpio->write ||
+        (pwm && !pwm->set))
         return leave(d, XIAOTAI_ERR_NOT_SUPPORTED);
+    if (left(t) <= reset_waits(c) + 140u) return leave(d, XIAOTAI_ERR_TIMEOUT);
+    d->spi = spi;
+    d->gpio = gpio;
+    d->pwm = pwm;
     d->chunk = s->limit & ~1u;
     d->cfg = *c;
     d->frame_ready = false;
@@ -297,6 +324,7 @@ int ili9341_close(ili9341_t *d, uint32_t ms)
         // outstanding transition, then restore sleep-in/display-off defaults.
         e = light(t, false);
         if (!e) e = deselect(t);
+        if (!e && d->bus && left(t) <= 120u + reset_waits(&d->cfg)) e = XIAOTAI_ERR_TIMEOUT;
         if (!e && d->bus) e = delay(t, 120);
         if (!e && d->bus) e = reset(t);
     } else if (d->state == ILI9341_ACTIVE)
