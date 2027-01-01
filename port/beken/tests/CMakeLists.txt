@@ -104,6 +104,8 @@ if(UNIX)
             ../tls_ca.c
             ../http.c
             ../mqtt.c
+            ../mqtt_transport.c
+            ../mqtt_packets.c
             ../clock.c
             ../../common/http_rules.c
             ../../common/mqtt_config.c
@@ -132,6 +134,8 @@ if(UNIX)
             ../tls_ca.c
             ../http.c
             ../mqtt.c
+            ../mqtt_transport.c
+            ../mqtt_packets.c
             ../../common/http_rules.c
             ../../common/mqtt_config.c
             ../../common/mqtt_stop.c

@@ -38,6 +38,8 @@ set(XIAOTAI_PORT_BEKEN_SRCS
     "${_bk_dir}/tls_ca.c"
     "${_bk_dir}/http.c"
     "${_bk_dir}/mqtt.c"
+    "${_bk_dir}/mqtt_transport.c"
+    "${_bk_dir}/mqtt_packets.c"
     "${_bk_dir}/pcm.c"
     "${_bk_dir}/codec.c"
     "${_bk_dir}/display.c"
