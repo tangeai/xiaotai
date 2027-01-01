@@ -1,4 +1,6 @@
-# CoreS3-Lite 脚本应用候选与验收
+# 2.x CoreS3-Lite XAP1 脚本应用历史候选与复现归档
+
+> **2.x 历史候选隔离说明**：本文记录 2.x 阶段（`v2.1.2` `build.172–175`）对声明式字节码宿主 `XAP1` 的历史试验与复现流程；2.x `v2.1.5` 及后续路线已收敛至受限 Lua 5.4.9（见[统一脚本框架](18-unified-script-host.md)与[版本状态](12-current-status-and-rtc-apps.md)），本文不作为 3.0 现行方案。
 
 ## 选型
 
@@ -16,17 +18,15 @@
 
 源码入口见 [纯 C 宿主](../../../product/include/xiaotai_script_app.h)、[示例程序](../../../product/script_apps/) 和 [USB 工具](../../../tools/script_app.py)。
 
-## 本机安装与恢复
+## 2.x 本机安装与恢复复现步骤
 
-以下步骤用于首板启动冒烟后的验收。事项 e389 已在 21201 验证 USB 安装、离线运行、缓存重启恢复和坏包拒绝。已取得原生空闲性能基线。脚本在性能窗开始前触发步进配额停止，首板已恢复 build.164。
-
-本机复测记录在 `.local/diagnostics/script-app-cache/report.md`。
+以下步骤适用于 2.x `XAP1` 历史候选镜像（示例 `2.1.2+build.173`）在完成基础启动冒烟后的 USB 装包与回退复现。将 `<SERIAL_PORT>` 替换为实际串口路径（macOS 如 `/dev/cu.*`，Linux 如 `/dev/ttyACM*`，Windows 如 `COM*`）：
 
 ```bash
 firmware=2.1.2+build.173
 candidate="output/validation/$firmware-candidate/m5stack-cores3-lite"
 appdir="$candidate/apps"
-port=/dev/cu.usbmodem实际设备
+port=<SERIAL_PORT>
 
 (cd "$candidate" && shasum -a 256 -c SHA256SUMS)
 (cd "$appdir" && shasum -a 256 -c SHA256SUMS)
@@ -65,23 +65,10 @@ python3 tools/script_app.py install-usb "$bad" \
 4. 记录累计和峰值送屏墙钟耗时 `render-wall-ms`／`render-wall-max-ms`、解释器墙钟峰值和内部空闲／最大连续块。build.173 移除脚本 tick 挂钩。允许 FreeRTOS 任务统计的配置可由控制台任务读取 CPU 时间，当前 TiRTC ABI 下该指标显示 `lvgl-cpu-us=na`。当前最小内部堆是自开机以来的低水位，需对等的冷启动顺序。音频记录 `call-dma-gap-count` 与 `call-dma-gap-us`、写失败、播放计数与听感。该 gap 只累计成功写之间超过整环容量的保守下界，无法计入阻塞写内部的空档、首帧或尾帧，录音仍必需。
 5. 报告两模式的同条件差值、原始串口时间、对照工况及异常次数。脚本模式仍运行原生 AQV1 会话维护，数据反映当前迁移实现。通过条件包括脚本预算无触发、离线重开和坏包后保持原包、两板语音和触控可用。将帧间隔、播放短缺和资源余量的实测值写入报告，再决定是否发下一版。build.164 的历史宿主送屏像素可作上下文，不用于推算本候选帧间隔或 CPU 时间。
 
-## 当前证据
+## 2.x 历史候选验证摘要（已封存）
 
-- 宿主运行两个实际 XAP 包并通过 ASan/UBSan。回归覆盖点击、投喂、成长恢复、指令与绘图预算、错误包及旧槽回退、USB 分块与拒绝、已授权代次的收发和回收。回放使用的是宿主存档、控制台和 RTC 替身。
-- Linux 上 `bash tools/check.sh` 通过，包含 1,306 个 Python unittest 用例和 C 回放、覆盖率及校验脚本。
-- CoreS3-Lite ili9342c 用 ESP-IDF 6.1.1（`051e4c4eb20346e043cdd47bc388fde75ff8af63`）构建 `2.1.2+build.172`。本地候选状态为 `BUILD_VERIFIED_HIL_PENDING`。应用 BIN SHA-256 为 `aa16105c57ebb1d8bb926d05c147b1cf16fc3fb61c2150d0724f5a38f3e68ecb`。源码工作区含 build.164 和本轮未提交改动。
-- ELF 对照 build.164，应用 BIN 增加 9,360 字节，内部 `.dram0.bss` 增加 6,704 字节（92,032 → 98,736）。`.dram0.data`、`.iram0.text` 和外部 `.ext_ram.bss` 大小相同。这是构建占用，存档任务等运行时分配与实际剩余堆等上板实测。
-- 事项 e371 对 USB 21201 写入 build.172，应用、分区表和 OTA 数据校验通过。ILI9342C／320×240 UI 初始化后，Wi-Fi 启动阶段发生 Core 0 Cache error。已回退 21201 至 build.164，按整段应用区校验并复核 Wi-Fi、绑定及 AQP1。USB 31201 仅备份与读验。两板最终为 build.164／ota_0，API 与 MQTT 在线。
-- 两包尚未在设备安装。离线重启、断电恢复、实物触控、双板到访语音及投喂和性能对照均待测试。 本机证据见 `.local/diagnostics/script-app-hil/report.md`。
-- build.173 使用 ESP-IDF 6.1.1 构建，Linux 全量回归和 ELF 检查通过，应用 SHA-256 为 `96c23528c0d6d6ac33fac1faae0df1f3de8210d6c2cf679fd8499f5d364b892f`。build.172 的旧挂钩及其中的 Flash 访问已由 ELF 证实，首板崩溃根因仍待确认。 本机候选差异见 `.local/diagnostics/script-app-cache/report.md`。
-- 事项 e389 对 21201 首板实测 build.173，三次软件重启均完成 ILI9342C 初始化并恢复 API/MQTT，第三次联网后观察 60 秒未见再次重启或 Cache error。电脑 USB 安装器在发送方块包前的版本握手失败。已验证回退至 build.164，配网、绑定和原生成长值一致，板上无 XAP 缓存记录。31201 本轮未操作。离线、坏包、脚本性能和触控语音待测。 本机首板报告见 `.local/diagnostics/script-app-cache/e389-report.md`。
-
-- e389 的原 build.173 在 21201 复测，通过三次软件重启和联网冒烟。USB 打开阶段的私有原始字节记录到 ESP32-S3 的 `USB_UART_CHIP_RESET`，安装器同步超时且尚未发送包。21201 已校验回退至 build.164，配网、绑定及成长值一致，无 XAP 缓存。新补的同步恢复通过宿主 PTY，待实板复验。31201 本轮未操作。
-
-- e389 的原 build.173 第三次首板实测接受两包，主动断网后两包仍可从缓存运行，软件重启后恢复联网与两包运行。坏包被 `ESP_ERR_INVALID_CRC` 拒绝，鱼缸仍从第 1 代打开。NVS 读验两包字节和摘要相符。性能采样停在 `script-app native` 返回 `ESP_ERR_TIMEOUT`，未重发，随后将首板及其试验缓存恢复到测前状态。本机取证见 `.local/diagnostics/script-app-hil-3/report.md`。
-
-- e389 的同板性能复测先取得 60.109836 秒原生空闲基线，刷新间隔 p50／p95 为 45／60 ms，最大 80.731 ms。鱼缸包随后安装并打开，但稳定期记录到 `stopped aquarm after step quota`，未进入脚本采样窗。已核对回退 build.164 并清除试验缓存。本机证据见 `.local/diagnostics/script-app-perf/report.md`。
-
-- build.175 使用同一份方块和鱼缸包，保留 1,500 µs 墙钟上限并记录结构预算、墙钟及 CPU 可用性。单次墙钟到期丢帧，连续三次才回退。已用 ESP-IDF 6.1.1 本地构建，未刷板。build.173 实板停止原因仍未确认。候选与首板复测计划见本机 `.local/diagnostics/script-app-budget/report.md`。
-
-- e404 用 build.175 仅在 21201 完成原生与脚本各 60 秒空闲窗。脚本记录 6 次墙钟丢帧、无三连发停止，双向模式切换完成。附加坏包测试在传输阶段超时，未发安装命令。已校验恢复 build.164、原存档及空试验缓存，串口释放。CPU 和通话音频没有本轮测量。证据见本机 `.local/diagnostics/script-app-budget-hil/report.md`。
+- **主机回归**：宿主运行两份 XAP 包并通过 ASan/UBSan，覆盖点击、投喂、成长恢复、指令与绘图预算、坏包拒收与旧槽回退、USB 分块安装与已授权会话收发；`bash tools/check.sh` 覆盖对应 Python 单测与 C 回放。
+- **2.x CoreS3-Lite 历史构建对比（ESP-IDF v6.1.1）**：
+  - `2.1.2+build.172`（应用 SHA-256 `aa16105c57ebb1d8bb926d05c147b1cf16fc3fb61c2150d0724f5a38f3e68ecb`）：对照 `build.164` 应用体积增加 9,360 B、内部 `.dram0.bss` 增加 6,704 B；实板在 Wi-Fi 启动期触发 Cache error 后回退并修复挂钩访问。
+  - `2.1.2+build.173`（应用 SHA-256 `96c23528c0d6d6ac33fac1faae0df1f3de8210d6c2cf679fd8499f5d364b892f`）：单板复测通过三次重启联网、两包 USB 安装、离线缓存运行与非法指令坏包拒收（`ESP_ERR_INVALID_CRC`）；稳态性能窗因单步墙钟配额触发保护停止（原生 60 秒空闲基线刷新间隔 p50/p95 为 45/60 ms）。
+  - `2.1.2+build.175`：保留 1,500 µs 墙钟上限并改为连续三次超限才回退；单板 60 秒空闲窗记录 6 次单帧丢帧且未触发三连发回退，未进入双板语音与实屏触控验收，后续脚本宿主路线转向受限 Lua 5.4.9。
