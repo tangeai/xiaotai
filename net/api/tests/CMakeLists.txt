@@ -118,6 +118,10 @@ if(XIAOTAI_HOST_SANITIZE)
     set_tests_properties(net_cloud_whip_retry PROPERTIES LABELS xiaotai_api TIMEOUT 15)
 endif()
 
+xiaotai_host_test(net_cloud_bind_expiry SOURCES cloud_bind_expiry_test.c LINK xiaotai_api)
+target_link_options(net_cloud_bind_expiry PRIVATE LINKER:--wrap=xiaotai_clock_synced
+    LINKER:--wrap=xiaotai_clock_unix_ms LINKER:--wrap=xiaotai_time_us)
+
 xiaotai_host_test(cloud_service SOURCES cloud_service_test.c cloud_extension_test.c
     cloud_control_contract.c cloud_media_bridge_contract.c
     ../src/cloud_binding.c ../src/cloud_requests.c

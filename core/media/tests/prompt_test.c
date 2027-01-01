@@ -10,6 +10,9 @@
 #undef NDEBUG
 #include <assert.h>
 
+#define CHECK(expr) do { if (!(expr)) abort(); } while (0)
+static atomic_bool stall;
+static xiaotai_signal_t submitted, resume_output;
 static atomic_uint writes, frames, audible, faults, volume, last_gain;
 static atomic_int last_sample, close_error;
 static xiaotai_err_t open_error;
@@ -58,6 +61,10 @@ static xiaotai_err_t submit(void *p, void *data, size_t n)
     last_sample = pcm[n / 2 - 1];
     last_gain = volume;
     writes++;
+    if (atomic_exchange(&stall, false)) {
+        xiaotai_signal_give(&submitted);
+        (void)xiaotai_signal_take(&resume_output, 1500);
+    }
     if (atomic_exchange(&reenter, false)) {
         assert(xiaotai_media_prompt_cancel(8) == XIAOTAI_MEDIA_BUSY);
         assert(xiaotai_media_prompt_start(8, 9, NULL) == XIAOTAI_MEDIA_BUSY);
@@ -236,24 +243,51 @@ static void mix(void)
     assert(!xiaotai_media_stop(8, 0));
     assert(!xiaotai_media_load_prompt(0, NULL, 0));
 }
+static void stalled_binding_prompt(void)
+{
+    CHECK(!xiaotai_signal_init(&submitted) && !xiaotai_signal_init(&resume_output));
+    CHECK(!xiaotai_media_load_prompt(778, wav, sizeof wav));
+    stall = true;
+    const unsigned before = writes;
+    CHECK(!xiaotai_media_prompt_start(10, 778, NULL));
+    CHECK(xiaotai_signal_take(&submitted, 1000));
+    int64_t start = xiaotai_time_us();
+    CHECK(xiaotai_media_prompt_cancel(10) == XIAOTAI_MEDIA_BUSY);
+    CHECK(xiaotai_time_us() - start < 600000);
+    CHECK(!xiaotai_media_load_prompt(0, NULL, 0));
+    CHECK(!xiaotai_media_prompt_cancel(10));
+    CHECK(xiaotai_media_prepare(9, &playback) == XIAOTAI_MEDIA_BUSY);
+    CHECK(xiaotai_media_prompt_start(11, 778, NULL) == XIAOTAI_MEDIA_BUSY);
+    xiaotai_signal_give(&resume_output);
+    start = xiaotai_time_us();
+    while (xiaotai_media_prompt_start(11, 778, NULL) == XIAOTAI_MEDIA_BUSY) {
+        CHECK(xiaotai_time_us() - start < 1000000);
+        xiaotai_delay_ms(1);
+    }
+    CHECK(writes == before + 1);
+    CHECK(xiaotai_media_prompt_start(11, 778, NULL) == XIAOTAI_MEDIA_UNSUPPORTED);
+    xiaotai_signal_deinit(&submitted);
+    xiaotai_signal_deinit(&resume_output);
+}
+
 static void setup_failures(void)
 {
     const uint32_t id = XIAOTAI_MEDIA_PROMPT_RINGBACK;
     open_error = XIAOTAI_FAIL;
-    assert(xiaotai_media_prompt_start(10, id, NULL) == XIAOTAI_MEDIA_IO);
-    assert(xiaotai_media_prompt_cancel(10) == XIAOTAI_MEDIA_INVALID);
+    CHECK(xiaotai_media_prompt_start(11, id, NULL) == XIAOTAI_MEDIA_IO);
+    CHECK(xiaotai_media_prompt_cancel(11) == XIAOTAI_MEDIA_INVALID);
     assert(!xiaotai_media_load_prompt(0, NULL, 0));
     open_error = XIAOTAI_OK;
-    assert(!xiaotai_media_prompt_start(10, id, NULL));
-    assert(!xiaotai_media_prompt_cancel(10));
+    CHECK(!xiaotai_media_prompt_start(11, id, NULL));
+    CHECK(!xiaotai_media_prompt_cancel(11));
 
     /* A failed hardware rollback is final for every output path until reboot. */
     open_error = XIAOTAI_ERR_INVALID_STATE;
-    assert(xiaotai_media_prompt_start(11, id, NULL) == XIAOTAI_MEDIA_IO);
-    assert(xiaotai_media_prompt_cancel(11) == XIAOTAI_MEDIA_INVALID);
+    CHECK(xiaotai_media_prompt_start(12, id, NULL) == XIAOTAI_MEDIA_IO);
+    CHECK(xiaotai_media_prompt_cancel(12) == XIAOTAI_MEDIA_INVALID);
     unsigned attempts = open_attempts;
     open_error = XIAOTAI_OK;
-    assert(xiaotai_media_prompt_start(11, id, NULL) == XIAOTAI_MEDIA_IO);
+    CHECK(xiaotai_media_prompt_start(12, id, NULL) == XIAOTAI_MEDIA_IO);
     assert(xiaotai_media_play_prompt(id) == XIAOTAI_MEDIA_IO);
     assert(xiaotai_media_prepare(9, &playback) == XIAOTAI_MEDIA_IO);
     assert(open_attempts == attempts);
@@ -265,6 +299,7 @@ int main(void)
     idle();
     bounds_and_cancel();
     mix();
+    stalled_binding_prompt();
     setup_failures();
     return 0;
 }

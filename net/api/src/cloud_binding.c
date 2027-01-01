@@ -907,7 +907,8 @@ xiaotai_err_t cloud_release_binding(Session *s)
         lock(a);
         if (!a->terminal)
             finish(a, XIAOTAI_ERR_INVALID_STATE);
-        xiaotai_signal_give(&a->work);
+        /* finish already woke the worker. Repeated close polls must not
+         * defeat the backoff of a quarantined stop or destroy. */
         unlock(a);
         return XIAOTAI_ERR_BUSY;
     }
@@ -1016,7 +1017,7 @@ xiaotai_err_t xiaotai_cloud_service_bind_code(Session *s, char *code, size_t cap
         return e;
     Binding *b = s->binding;
     uint32_t rem_ms = (b && !b->closed) ? left_ms(bind_deadline(b)) : 0U;
-    if (!b || b->closed || !rem_ms)
+    if (!b || b->closed || !rem_ms || (b->current && atomic_load(&b->current->discard)))
         e = XIAOTAI_ERR_INVALID_STATE;
     else if (cap <= strlen(b->credentials.code))
         e = XIAOTAI_ERR_INVALID_SIZE;

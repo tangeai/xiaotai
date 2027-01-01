@@ -1078,6 +1078,9 @@ static void extra(void)
     xiaotai_mqtt_host_support_disabled(true);
     Grant grant;
     assert(xiaotai_cloud_service_bind_receive(s, 30, &grant, &reason) == XIAOTAI_ERR_TIMEOUT);
+    /* A discarded attempt must not lend the dead code while MQTT drains. */
+    if (xiaotai_cloud_service_bind_code(s, code, sizeof code, &expiry) != XIAOTAI_ERR_INVALID_STATE ||
+        code[0] || expiry.known) abort();
     release(&s);
     s = new_session();
     assert(!xiaotai_cloud_service_bind_close(s));

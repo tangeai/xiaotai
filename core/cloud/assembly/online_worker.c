@@ -6,6 +6,7 @@ cloud_worker_t cloud_worker;
 void cloud_online_worker(void *arg)
 {
     xiaotai_cloud_service_session *session = (xiaotai_cloud_service_session *)arg;
+    int64_t bind_clock_gen = -1;
     for (;;) {
         cloud_coord_lock();
         const bool stopping = cloud_worker.stop;
@@ -69,6 +70,7 @@ void cloud_online_worker(void *arg)
         }
 
         if (!net_up) {
+            bind_clock_gen = -1;
             if (online_active) {
                 if (cloud_stop_session(session) != XIAOTAI_OK) {
                     (void)xiaotai_signal_take(&cloud_worker.sig, LIVE_START_BUSY_RETRY_MS);
@@ -99,6 +101,15 @@ void cloud_online_worker(void *arg)
                 if (cloud_stop_session(session) != XIAOTAI_OK) {
                     (void)xiaotai_signal_take(&cloud_worker.sig, LIVE_START_BUSY_RETRY_MS);
                 }
+                continue;
+            }
+            /* Unsigned reports can proceed without time. Spend the short wait
+             * once per link, then recheck stop, reset and binding state. */
+            if (id_state != XIAOTAI_IDENTITY_VALID && !binding.started && !binding.cancelled &&
+                bind_clock_gen != net_gen) {
+                bind_clock_gen = net_gen;
+                if (!cloud_ensure_clock_synced(LIVE_START_BIND_CLOCK_TIMEOUT_MS, net_gen))
+                    XIAOTAI_LOGW(TAG, "first bind: clock not synchronized");
                 continue;
             }
             cloud_request_binding(mac, &binding, idle_wait);

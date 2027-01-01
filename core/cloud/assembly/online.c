@@ -55,7 +55,7 @@ _Static_assert(sizeof(XIAOTAI_LIVE_NTP_SECONDARY) > 1 &&
 _Static_assert(sizeof(XIAOTAI_LIVE_TIMEZONE) <= XIAOTAI_CLOCK_NAME_MAX,
                "XIAOTAI_LIVE_TIMEZONE must fit the clock buffer");
 
-static bool ensure_clock_synced(void)
+bool cloud_ensure_clock_synced(uint32_t timeout_ms, uint32_t net_gen)
 {
     if (xiaotai_clock_synced()) {
         (void)cloud_business.clock_ready(true, xiaotai_clock_unix_ms());
@@ -67,13 +67,14 @@ static bool ensure_clock_synced(void)
     /* A platform or an earlier login attempt may already own the clock. */
     const xiaotai_err_t init = xiaotai_clock_init(&cfg);
     if (init != XIAOTAI_OK && init != XIAOTAI_ERR_INVALID_STATE) {
-        XIAOTAI_LOGE(TAG, "cloud online stage=clock_init failed: err=%d", (int)init);
+        XIAOTAI_LOGW(TAG, "cloud online stage=clock_init failed: err=%d", (int)init);
         return false;
     }
-    const int64_t deadline = xiaotai_time_us() + (int64_t)LIVE_START_CLOCK_TIMEOUT_MS * 1000LL;
+    const int64_t deadline = xiaotai_time_us() + (int64_t)timeout_ms * 1000LL;
     for (;;) {
         cloud_coord_lock();
-        const bool abort_wait = cloud_worker.stop || !cloud_link.net_up;
+        const bool abort_wait = cloud_worker.stop || cloud_reset_pending_locked() ||
+                                !cloud_link.net_up || cloud_link.net_gen != net_gen;
         cloud_coord_unlock();
         if (abort_wait) return false;
 
@@ -366,7 +367,7 @@ static xiaotai_err_t login_with_identity(xiaotai_cloud_service_session *session,
     if (login_unbound) *login_unbound = false;
     if (login_id_gen) *login_id_gen = 0U;
     (void)xiaotai_live_start_bind_fingerprint(mac);
-    if (!ensure_clock_synced()) {
+    if (!cloud_ensure_clock_synced(LIVE_START_CLOCK_TIMEOUT_MS, net_gen)) {
         cloud_coord_lock();
         const bool stopping = cloud_worker.stop || !cloud_link.net_up;
         cloud_coord_unlock();

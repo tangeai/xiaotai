@@ -187,10 +187,10 @@ static void verify_provisioning(void)
     CHECK(page.kind == XIAOTAI_VIEW_CODE && !strcmp(page.id, "setup.ap"));
     CHECK(!(page.flags & XIAOTAI_VIEW_QR) && !page.image && !payload[0]);
     CHECK(page.title && !strcmp(page.title, "配置网络"));
-    CHECK(page.subtitle && !strcmp(page.subtitle, "让设备连接家庭 Wi-Fi"));
+    CHECK(page.subtitle && !strcmp(page.subtitle, "连接 2.4 GHz Wi-Fi，让设备上线"));
     CHECK(page.item_count == 2 && page.items &&
           !strcmp(page.items[0].label, "1. 手机连接设备热点（无需密码）\n提示“无互联网”是正常的") &&
-          !strcmp(page.items[1].label, "2. 选择家庭 Wi-Fi 并输入密码\n配网页没自动弹出？用浏览器访问"));
+          !strcmp(page.items[1].label, "2. 选择要连接的 Wi-Fi 并输入密码\n配网页没自动弹出？用浏览器访问"));
     CHECK(page.item_count == 2 && !strcmp(page.items[0].detail, snap.setup_name) &&
           !strcmp(page.items[1].detail, snap.setup_address));
 
