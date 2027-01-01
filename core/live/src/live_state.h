@@ -7,11 +7,12 @@
 #include <stdint.h>
 
 #include "../../internal/ai_domain.h"
+#include "../../internal/contact_identity.h"
 #include "ai_sm.h"
 #include "system_sm.h"
 #include "view_sm.h"
 #include "call_sm.h"
-#include "room_sm.h"
+#include "../../internal/intercom_domain.h"
 #include "desk_config.h"
 #include "live_internal.h"
 #include "view_model.h"
@@ -36,7 +37,6 @@
 #define LIVE_SYS_DRAIN_TIMEOUT_MS 3000U
 #define LIVE_BUSY_WAIT_MS 16000U /* outlasts one background HTTP request (15 s) */
 #define LIVE_BUSY_POLL_MS 20U
-#define LIVE_ROOM_CLOSED_TRACK_CAP 4U
 
 typedef struct {
     xiaotai_lease_key_t key;
@@ -61,15 +61,6 @@ typedef enum {
     LIVE_PENDING_FG_AI,
     LIVE_PENDING_FG_ROOM,
 } live_pending_fg_kind_t;
-
-typedef enum {
-    LIVE_ROOM_START_ASSIGNED_OR_CREATE = 0,
-    LIVE_ROOM_START_ASSIGNED_ONLY,
-    LIVE_ROOM_START_RESUME,
-    LIVE_ROOM_START_INVITE,
-    LIVE_ROOM_START_CREATE_OPEN,
-    LIVE_ROOM_START_CREATE_PROTECTED,
-} live_room_start_mode_t;
 
 typedef struct {
     live_pending_fg_kind_t kind;
@@ -255,36 +246,6 @@ typedef struct {
     bool notice_running[LIVE_NOTICE_LANES];
 } live_call_domain_t;
 
-typedef enum { ROOM_RELEASE_ASSIGNMENT, ROOM_KEEP_ASSIGNMENT } live_room_exit_t;
-
-/* Queue ownership and reply ownership can overlap during a busy retry. */
-enum { ROOM_MIC_QUEUED = 1U, ROOM_MIC_PENDING = 2U };
-enum { ROOM_DRAIN_LEFT = 1U, ROOM_DRAIN_LEAVE = 2U };
-
-/* Guarded by live_lock. Only the public projection goes into the snapshot. */
-typedef struct {
-    live_room_phase_t phase;
-    live_room_exit_t exit_policy;
-    uint64_t online;
-    int64_t assignment_version;
-    int64_t start_us;
-    int64_t deadline_us;
-    uint32_t timer_id;
-    uint32_t mic_request;
-    uint8_t mic;
-    xiaotai_cloud_service_room active;
-    char session_id[33];
-    char local_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
-    xiaotai_ui_room_member_t *members;
-    uint16_t member_count;
-    char closed_during_join[LIVE_ROOM_CLOSED_TRACK_CAP][65];
-    uint8_t closed_during_join_count;
-    uint64_t closed_during_join_gen;
-    /* Both cleanup operations can outlive the foreground session. */
-    uint8_t drain;
-    xiaotai_cloud_service_link drain_link;
-} live_room_domain_t;
-
 typedef struct {
     int64_t start_us;
     /* Private AI session state (owner serialized). */
@@ -445,6 +406,10 @@ typedef struct {
     live_held_start_t held_start;
     live_ai_domain_t ai;
     live_room_domain_t room;
+    struct {
+        int64_t deadline_us;
+        uint32_t timer_id;
+    } room_timer;
 
     /* Bounded nonblocking UI action queue (guarded by s_lock). */
     live_queued_req_t queue[LIVE_QUEUE_CAP];
@@ -467,7 +432,6 @@ void live_lock_release(void);
 uint32_t live_contact_binding_locked(const xiaotai_ui_binding_t *binding);
 void live_contact_derive_salt(uint32_t epoch);
 
-bool live_normalize_contact_name(const char *src, char *dst, size_t cap);
 /* Whether a contact left out carries this normalized name. */
 bool live_name_left_out(const live_left_out_t *list, const char *normalized);
 void live_recompute_actions_locked(void);

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
-#include <assert.h>
 #include <stddef.h>
-#include "room_sm.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include "../../internal/room_sm.h"
+
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); abort(); } } while (0)
 
 int main(void)
 {
@@ -29,8 +32,8 @@ int main(void)
                     expected = edges[i].to;
                 }
             }
-            assert(live_room_step(&phase, (live_room_event_t)e) == allowed);
-            assert(phase == expected);
+            CHECK(live_room_step(&phase, (live_room_event_t)e) == allowed);
+            CHECK(phase == expected);
         }
     }
     return 0;

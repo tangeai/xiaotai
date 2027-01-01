@@ -6,7 +6,6 @@
 #include "feature_actions.h"
 
 #define LIVE_TAG "live_session"
-#define ROOM_JOIN_REQUEST 1U
 #define CALL_NOTICE_BUSY_US 20000000LL
 /* Two cloud slots plus the completed HTTP request awaiting the live lock. */
 #define LIVE_REJECT_CAP 3U
@@ -16,7 +15,6 @@
 #define LIVE_AI_IO_STACK_BYTES_EXTERNAL 16384U
 #define LIVE_AI_IO_PRIORITY 4U
 
-#define LIVE_AUDIO_STREAM_ROOM      1U
 #define LIVE_AUDIO_STREAM_CALL      10U
 #define LIVE_AUDIO_STREAM_VIEW_DOWN 14U
 #define LIVE_VIDEO_STREAM_NONE      0U
@@ -344,30 +342,16 @@ void live_sess_call_exec_io_op(live_ai_io_op_t *op);
 bool live_sess_call_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev);
 void live_sess_call_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev);
 
-/* Multi-party room / PTT / mic / pre-assigned join domain (live_session_room.c, room_join.c, room_io.c). */
+/* Room owner: admission, timers, generation guards and worker dispatch. */
 void live_sess_cancel_room_timer_locked(void);
 bool live_sess_has_pending_room_drain_locked(void);
-xiaotai_err_t live_sess_flush_pending_room_drain(void);
 void live_sess_clear_room_private_locked(void);
 bool live_sess_record_room_closed_if_inflight_locked(const char *room_id, bool *out_teardown_now);
 bool live_sess_room_id_closed_during_join_locked(uint64_t rtc_gen, const char *room_id);
 void live_sess_format_session_id(uint64_t gen, char out[33]);
-void live_sess_room_log(const char *stage, int err);
 void live_sess_fail_room_owner(uint64_t rtc, const char *stage, int err);
 void live_sess_room_timeout(void *ctx);
-void live_sess_continue_room_with_lease_owner(uint64_t gen, const xiaotai_ui_room_invite_t *invite,
-                                              live_room_start_mode_t mode);
-void live_sess_start_room_owner(const xiaotai_ui_room_invite_t *invite, live_room_start_mode_t mode);
-void live_sess_sync_assignment(int64_t version);
-void live_sess_room_refresh_members_owner(uint64_t rtc_gen);
-void live_sess_room_ptt_action_owner(uint64_t generation, bool talk);
-void live_sess_room_leave_action_owner(uint64_t generation);
-void live_sess_room_disconnect_action_owner(uint64_t generation);
-void live_sess_room_exec_io_op(live_ai_io_op_t *op);
-/* Called with live_lock held: if matched, releases live_lock and returns true;
- * otherwise leaves live_lock held and returns false. */
-bool live_sess_room_on_rtc_event_locked(const xiaotai_cloud_service_rtc_event *ev);
-void live_sess_room_on_rtc_signal(const xiaotai_cloud_service_rtc_signal *ev);
+void live_sess_run_room_worker(live_ai_io_op_t *op);
 
 /* AI chat & AI voice intent handoff domain (live_session_ai.c, ai_*.c). */
 static inline bool live_sess_ai_offline_locked(void)

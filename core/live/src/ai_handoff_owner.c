@@ -172,8 +172,8 @@ static void start_room_handoff_owner(const live_ai_handoff_t *handoff)
     g_live.fg_rtc_started = false;
     g_live.fg_has_access = false;
     g_live.room.mic_request = ROOM_JOIN_REQUEST;
-    g_live.room.timer_id = 0U;
-    g_live.room.deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
+    g_live.room_timer.timer_id = 0U;
+    g_live.room_timer.deadline_us = xiaotai_time_us() + (int64_t)timeout * 1000;
     live_view_set_room_generation_locked(gen);
     live_view_set_room_elapsed_s_locked(0U);
     g_live.room.online = op.online_gen;
@@ -194,7 +194,7 @@ static void start_room_handoff_owner(const live_ai_handoff_t *handoff)
     }
     live_lock_acquire();
     if (g_live.fg_rtc_gen == rtc_gen && live_snap_locked()->room.state == XIAOTAI_UI_SESSION_CONNECTING) {
-        g_live.room.timer_id = tid;
+        g_live.room_timer.timer_id = tid;
         tid = 0U;
     }
     live_lock_release();

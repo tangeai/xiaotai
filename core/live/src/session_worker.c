@@ -361,7 +361,7 @@ static void execute_ai_io_op(live_ai_io_op_t *op)
 #if XIAOTAI_FEATURE_ROOM
     case LIVE_ROOM_LEAVE:
     case LIVE_ROOM_COMMAND:
-        live_sess_room_exec_io_op(op);
+        live_sess_run_room_worker(op);
         break;
 #endif
 
