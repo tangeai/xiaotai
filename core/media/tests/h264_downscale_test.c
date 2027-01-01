@@ -22,6 +22,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define TEST_ROW_ASAN 1
+#endif
+#elif defined(__SANITIZE_ADDRESS__)
+#define TEST_ROW_ASAN 1
+#endif
+#ifdef TEST_ROW_ASAN
+#include <sanitizer/asan_interface.h>
+#endif
 
 static const uint8_t k_key_au[] = {0, 0, 0, 1, 0x67, 66, 0, 30, 0x80, 0, 0, 1, 0x68, 1, 0x80, 0, 0, 1, 0x65, 0x80};
 static const uint8_t k_delta_au[] = {0, 0, 1, 0x41, 0x80};
@@ -366,88 +376,52 @@ static void reset_counters(void)
     atomic_store(&g_fail_bulk_alloc_once, 0);
 }
 
-/* Exact 2x box average verification on O_UYY_E_VYY. */
-static void verify_downscale_2x(uint16_t src_w, uint16_t src_h)
+/* Scalar reference in pixel coordinates. Each output chroma cell uses
+ * source cell 0 of 2 or cell 1 of 4, including both of its luma rows. */
+static void verify_downscale(const uint8_t *src, uint16_t src_w, uint16_t src_h, unsigned scale)
 {
-    const uint16_t dst_w = (uint16_t)(src_w / 2U);
-    const uint16_t dst_h = (uint16_t)(src_h / 2U);
-    const size_t dst_stride = ((size_t)dst_w * 3U) / 2U;
+    const unsigned dst_w = src_w / scale;
+    const unsigned dst_h = src_h / scale;
+    const size_t stride = dst_w * 3U / 2U;
     ASSERT_HOST(g_cap_w == dst_w && g_cap_h == dst_h && g_cap_rows == ((dst_h + 15U) & ~15U));
-    ASSERT_HOST(g_cap_aligned_16 && g_cap_size == dst_stride * g_cap_rows);
-
-    for (uint16_t dy = 0; dy < dst_h; ++dy) {
-        const uint8_t *drow = g_captured_frame + (size_t)dy * dst_stride;
-        const bool is_u = (dy & 1U) == 0U;
-        const uint16_t br = (uint16_t)(dy / 2U);
-        for (uint16_t dp = 0; dp < dst_w / 2U; ++dp) {
-            /* Chroma: 2x2 source chroma pairs in the 4x4 pixel block */
-            const uint16_t sr0 = (uint16_t)(br * 4U + (is_u ? 0U : 1U));
-            const uint16_t sr1 = (uint16_t)(sr0 + 2U);
-            const uint16_t sp0 = (uint16_t)(dp * 2U);
-            const uint16_t sp1 = (uint16_t)(sp0 + 1U);
-            const unsigned exp_c =
-                ((unsigned)ref_src_chroma(g_src_frame, src_w, sp0, sr0) +
-                 (unsigned)ref_src_chroma(g_src_frame, src_w, sp1, sr0) +
-                 (unsigned)ref_src_chroma(g_src_frame, src_w, sp0, sr1) +
-                 (unsigned)ref_src_chroma(g_src_frame, src_w, sp1, sr1) + 2U) >> 2U;
-            ASSERT_HOST(drow[(size_t)dp * 3U + 0U] == (uint8_t)exp_c);
-
-            /* Two luma pixels in this output triplet */
-            for (uint16_t k = 0; k < 2U; ++k) {
-                const uint16_t sx = (uint16_t)((dp * 2U + k) * 2U);
-                const uint16_t sy = (uint16_t)(dy * 2U);
-                const unsigned exp_y =
-                    ((unsigned)ref_src_y(g_src_frame, src_w, sx, sy) +
-                     (unsigned)ref_src_y(g_src_frame, src_w, (uint16_t)(sx + 1U), sy) +
-                     (unsigned)ref_src_y(g_src_frame, src_w, sx, (uint16_t)(sy + 1U)) +
-                     (unsigned)ref_src_y(g_src_frame, src_w, (uint16_t)(sx + 1U), (uint16_t)(sy + 1U)) + 2U) >> 2U;
-                ASSERT_HOST(drow[(size_t)dp * 3U + 1U + k] == (uint8_t)exp_y);
-            }
+    ASSERT_HOST(g_cap_aligned_16 && g_cap_size == stride * g_cap_rows);
+    ASSERT_HOST(g_cap_size <= sizeof g_captured_frame);
+    for (unsigned y = 0; y < dst_h; ++y) {
+        const unsigned cell = (y / 2) * scale + (scale == 4 ? 1 : 0);
+        const unsigned sy = 2 * cell + y % 2;
+        const uint8_t *row = g_captured_frame + y * stride;
+        for (unsigned x = 0; x < dst_w; ++x) {
+            unsigned luma = 0;
+            for (unsigned i = 0; i < scale; ++i)
+                luma += ref_src_y(src, src_w, x * scale + i, sy);
+            ASSERT_HOST(row[3 * (x / 2) + 1 + x % 2] == (luma + scale / 2) / scale);
+            if (x % 2) continue;
+            unsigned chroma = 0;
+            for (unsigned i = 0; i < scale; ++i)
+                chroma += ref_src_chroma(src, src_w, (x / 2) * scale + i, sy);
+            ASSERT_HOST(row[3 * (x / 2)] == (chroma + scale / 2) / scale);
         }
     }
+    for (size_t i = dst_h * stride; i < g_cap_size; ++i)
+        ASSERT_HOST(g_captured_frame[i] == (i % 3U ? 16 : 128));
 }
 
-/* Exact 4x box average verification on O_UYY_E_VYY. */
-static void verify_downscale_4x(uint16_t src_w, uint16_t src_h)
+/* Distinct U/V ranges and four different pairs per eight rows. Alternate
+ * horizontal blocks to expose a wrong triplet boundary as well. */
+static void fill_color_blocks(uint8_t *src, unsigned w, unsigned h, bool solid)
 {
-    const uint16_t dst_w = (uint16_t)(src_w / 4U);
-    const uint16_t dst_h = (uint16_t)(src_h / 4U);
-    const size_t dst_stride = ((size_t)dst_w * 3U) / 2U;
-    ASSERT_HOST(g_cap_w == dst_w && g_cap_h == dst_h && g_cap_rows == ((dst_h + 15U) & ~15U));
-    ASSERT_HOST(g_cap_aligned_16 && g_cap_size == dst_stride * g_cap_rows);
-
-    for (uint16_t dy = 0; dy < dst_h; ++dy) {
-        const uint8_t *drow = g_captured_frame + (size_t)dy * dst_stride;
-        const bool is_u = (dy & 1U) == 0U;
-        const uint16_t br = (uint16_t)(dy / 2U);
-        for (uint16_t dp = 0; dp < dst_w / 2U; ++dp) {
-            unsigned sum_c = 0U;
-            for (uint16_t ry = 0; ry < 4U; ++ry) {
-                const uint16_t sr = (uint16_t)(br * 8U + ry * 2U + (is_u ? 0U : 1U));
-                for (uint16_t rx = 0; rx < 4U; ++rx) {
-                    sum_c += ref_src_chroma(g_src_frame, src_w, (uint16_t)(dp * 4U + rx), sr);
-                }
-            }
-            ASSERT_HOST(drow[(size_t)dp * 3U + 0U] == (uint8_t)((sum_c + 8U) >> 4U));
-
-            for (uint16_t k = 0; k < 2U; ++k) {
-                unsigned sum_y = 0U;
-                const uint16_t sx0 = (uint16_t)((dp * 2U + k) * 4U);
-                const uint16_t sy0 = (uint16_t)(dy * 4U);
-                for (uint16_t ry = 0; ry < 4U; ++ry) {
-                    for (uint16_t rx = 0; rx < 4U; ++rx) {
-                        sum_y += ref_src_y(g_src_frame, src_w, (uint16_t)(sx0 + rx), (uint16_t)(sy0 + ry));
-                    }
-                }
-                ASSERT_HOST(drow[(size_t)dp * 3U + 1U + k] == (uint8_t)((sum_y + 8U) >> 4U));
-            }
+    for (unsigned y = 0; y < h; ++y) {
+        for (unsigned x = 0; x < w; x += 2, src += 3) {
+            const unsigned tag = solid ? 0 : (y / 2 % 4) * 16 + ((x / 8 + y / 8) % 2) * 8;
+            src[0] = (uint8_t)((y % 2 ? 160 : 32) + tag);
+            src[1] = src[2] = (uint8_t)(96 + tag + (solid ? 0 : y % 2));
         }
     }
 }
 
 /* Feed the same encoder operations the camera worker uses, without timing
  * the camera thread or depending on the number of frames it queues. */
-static void check_box_filter(uint16_t w, uint16_t h, unsigned scale)
+static void check_row_sampling(uint16_t w, uint16_t h, xiaotai_h264_profile_t profile, unsigned scale)
 {
     reset_counters();
     const media_encoder_ops_t *ops = media_encoder_for(XIAOTAI_VIDEO_H264);
@@ -455,9 +429,11 @@ static void check_box_filter(uint16_t w, uint16_t h, unsigned scale)
         .width = w, .height = h, .fps = 15, .format = XIAOTAI_CAMERA_YUV420_PAIRED};
     const xiaotai_camera_desc_t desc = {.row_align = 16};
     media_encoder_t *encoder = NULL;
-    const xiaotai_h264_profile_t profile = scale == 2 && w > 640 ? XIAOTAI_H264_LIVE : XIAOTAI_H264_VOIP;
     ASSERT_HOST(ops && !ops->open(&mode, &desc, profile, &encoder));
-    xiaotai_camera_frame_t raw = {.data = g_src_frame, .size = (size_t)w * h * 3U / 2U,
+    const size_t bytes = (size_t)w * h * 3U / 2U;
+    uint8_t *src = malloc(bytes);
+    ASSERT_HOST(src);
+    xiaotai_camera_frame_t raw = {.data = src, .size = bytes,
         .width = w, .height = h, .rows = h, .format = mode.format, .captured_us = 100000};
     xiaotai_media_frame_t frame;
     /* A truncated block is rejected before the scaler, never rounded up. */
@@ -475,23 +451,63 @@ static void check_box_filter(uint16_t w, uint16_t h, unsigned scale)
     ++raw.rows;
     ASSERT_HOST(!g_encode_count);
     uint32_t seed = 41;
-    for (unsigned pattern = 0; pattern < 4; ++pattern) {
-        if (pattern < 2) memset(g_src_frame, pattern ? 255 : 0, raw.size);
-        else if (pattern == 2) fill_ouyy_evyy_pattern(g_src_frame, w, h, h);
+    for (unsigned pattern = 0; pattern < 6; ++pattern) {
+        if (pattern < 2) fill_color_blocks(src, w, h, pattern == 1);
+        else if (pattern < 4) memset(src, pattern == 2 ? 0 : 255, bytes);
+        else if (pattern == 4) fill_ouyy_evyy_pattern(src, w, h, h);
         else {
-            for (size_t i = 0; i < raw.size; ++i) {
+            for (size_t i = 0; i < bytes; ++i) {
                 seed = seed * 1664525U + 1013904223U;
-                g_src_frame[i] = (uint8_t)(seed >> 24);
+                src[i] = (uint8_t)(seed >> 24);
             }
         }
+#ifdef TEST_ROW_ASAN
+        /* Poison every skipped row, including the tail. Reading and then
+         * discarding a row would otherwise pass the pixel comparison. */
+        const size_t stride = (size_t)w * 3 / 2;
+        for (unsigned y = 0; y < h; ++y) {
+            if ((y / 2) % scale != (scale == 4 ? 1U : 0U))
+                __asan_poison_memory_region(src + y * stride, stride);
+        }
+#endif
         ASSERT_HOST(!ops->encode(encoder, &raw, true, &frame));
+#ifdef TEST_ROW_ASAN
+        __asan_unpoison_memory_region(src, bytes);
+#endif
         ASSERT_HOST(!ops->release(encoder, &frame));
-        if (scale == 4) verify_downscale_4x(w, h);
-        else verify_downscale_2x(w, h);
-        for (size_t i = (size_t)g_cap_w * g_cap_h * 3U / 2U; i < g_cap_size; ++i)
-            ASSERT_HOST(g_captured_frame[i] == (i % 3U ? 16 : 128));
+        verify_downscale(src, w, h, scale);
     }
     ASSERT_HOST(!ops->close(encoder));
+    free(src);
+}
+
+/* A final unpaired 2x block precludes both scales. The native path
+ * requires complete padded input and must leave every byte untouched. */
+static void check_native_tail(uint16_t h)
+{
+    reset_counters();
+    const media_encoder_ops_t *ops = media_encoder_for(XIAOTAI_VIDEO_H264);
+    const xiaotai_camera_mode_t mode = {640, h, XIAOTAI_CAMERA_YUV420_PAIRED, 15};
+    const xiaotai_camera_desc_t desc = {.row_align = 16};
+    media_encoder_t *encoder = NULL;
+    ASSERT_HOST(ops && !ops->open(&mode, &desc, XIAOTAI_H264_VOIP, &encoder));
+    const uint16_t rows = (h + 15U) & ~15U;
+    const size_t bytes = (size_t)mode.width * rows * 3 / 2;
+    uint8_t *src = aligned_alloc(16, bytes);
+    ASSERT_HOST(src && bytes <= sizeof g_captured_frame);
+    fill_ouyy_evyy_pattern(src, mode.width, h, rows);
+    xiaotai_camera_frame_t raw = {.data = src, .size = bytes - 1, .width = mode.width,
+        .height = h, .rows = rows, .format = mode.format, .captured_us = 100000};
+    xiaotai_media_frame_t frame;
+    ASSERT_HOST(ops->encode(encoder, &raw, true, &frame) == XIAOTAI_ERR_INVALID_ARG);
+    ASSERT_HOST(!g_encode_count);
+    raw.size = bytes;
+    ASSERT_HOST(!ops->encode(encoder, &raw, true, &frame));
+    ASSERT_HOST(!ops->release(encoder, &frame));
+    ASSERT_HOST(g_cap_w == mode.width && g_cap_h == h && g_cap_rows == rows && g_cap_size == bytes);
+    ASSERT_HOST(!memcmp(src, g_captured_frame, bytes));
+    ASSERT_HOST(!ops->close(encoder));
+    free(src);
 }
 
 static void wait_count(atomic_uint *count, unsigned target)
@@ -690,14 +706,18 @@ static void test_uplink_stats(void)
 int main(void)
 {
     assert(xiaotai_hal_init() == XIAOTAI_OK);
-    check_box_filter(1280, 960, 4);
-    check_box_filter(1280, 720, 4);
-    check_box_filter(960, 720, 4);
-    check_box_filter(1024, 712, 4);
-    check_box_filter(1280, 960, 2);
-    check_box_filter(1280, 720, 2);
-    check_box_filter(672, 484, 2);
-    check_box_filter(640, 480, 2);
+    check_row_sampling(1280, 960, XIAOTAI_H264_VOIP, 4);
+    check_row_sampling(1280, 720, XIAOTAI_H264_VOIP, 4);
+    check_row_sampling(960, 720, XIAOTAI_H264_VOIP, 4);
+    check_row_sampling(1024, 712, XIAOTAI_H264_VOIP, 4);
+    check_row_sampling(1280, 960, XIAOTAI_H264_LIVE, 2);
+    check_row_sampling(1280, 720, XIAOTAI_H264_LIVE, 2);
+    check_row_sampling(672, 484, XIAOTAI_H264_LIVE, 2);
+    check_row_sampling(640, 480, XIAOTAI_H264_VOIP, 2);
+    /* VOIP cannot use 4x on partial blocks. Only remainder 4 permits 2x. */
+    check_native_tail(322);
+    check_row_sampling(1280, 724, XIAOTAI_H264_VOIP, 2);
+    check_native_tail(326);
     /* Width/height outside the 2x grid must not round into a valid scaled mode. */
     const media_encoder_ops_t *ops = media_encoder_for(XIAOTAI_VIDEO_H264);
     const xiaotai_camera_desc_t desc = {.row_align = 16};
@@ -735,7 +755,7 @@ int main(void)
     poll_one(1);
     assert(xiaotai_media_stop(1, 0) == XIAOTAI_MEDIA_OK);
     assert(g_encode_count >= 1U && g_finishes == 1U && g_cam_opens == g_cam_closes);
-    verify_downscale_2x(1280, 960);
+    verify_downscale(g_src_frame, 1280, 960, 2);
 
     /* 2. 1280x960 LIVE when 640x480 hits NO_MEM -> automatic 4x downscale fallback to 320x240. */
     reset_counters();
@@ -750,7 +770,7 @@ int main(void)
     poll_one(2);
     assert(xiaotai_media_stop(2, 0) == XIAOTAI_MEDIA_OK);
     assert(g_encode_count >= 1U && g_finishes == 1U);
-    verify_downscale_4x(1280, 960);
+    verify_downscale(g_src_frame, 1280, 960, 4);
 
     /* 3. 640x480 LIVE when 640x480 hits NO_MEM -> automatic 2x downscale fallback to 320x240. */
     reset_counters();
@@ -773,7 +793,7 @@ int main(void)
     poll_one(3);
     assert(xiaotai_media_stop(3, 0) == XIAOTAI_MEDIA_OK);
     assert(g_encode_count >= 1U && g_finishes == 1U);
-    verify_downscale_2x(640, 480);
+    verify_downscale(g_src_frame, 640, 480, 2);
 
     /* 4. Rollback on double NO_MEM (both 640x480 and 320x240 fail) -> clean NO_MEMORY, 0 leaks. */
     reset_counters();
@@ -847,7 +867,7 @@ int main(void)
     poll_one(8);
     assert(xiaotai_media_stop(8, 0) == XIAOTAI_MEDIA_OK);
     assert(g_encode_count >= 1U && g_finishes == 1U);
-    verify_downscale_4x(1280, 960);
+    verify_downscale(g_src_frame, 1280, 960, 4);
 
     /* 9. XIAOTAI_H264_VOIP on 640x480@30fps -> direct 2x downscale to 320x240@15fps, 200 kbps. */
     reset_counters();
@@ -867,7 +887,7 @@ int main(void)
     poll_one(9);
     assert(xiaotai_media_stop(9, 0) == XIAOTAI_MEDIA_OK);
     assert(g_encode_count >= 1U && g_finishes == 1U);
-    verify_downscale_2x(640, 480);
+    verify_downscale(g_src_frame, 640, 480, 2);
 
     /* 10. XIAOTAI_H264_VOIP on 320x240@10fps -> native 1x, preserves lower 10fps, 200 kbps. */
     reset_counters();
