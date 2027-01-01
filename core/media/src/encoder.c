@@ -134,51 +134,43 @@ static void downscale_ouyy_evyy_2x(const uint8_t *src, uint16_t src_w, uint8_t *
     if (dst_rows > dst_h) fill_padding_rows(dst, dst_w, dst_h, dst_rows);
 }
 
-/* Portable 4x integer box-filter downscale for packed O_UYY_E_VYY (YUV420_PAIRED).
- * Each output 2x2 pixel pair averages an 8x8 source block (8 rows x 4 triplets). */
-static void downscale_ouyy_evyy_4x(const uint8_t *src, uint16_t src_w, uint8_t *dst, uint16_t dst_w, uint16_t dst_h,
-                                   uint16_t dst_rows)
+/* Portable 4x box filter for packed O_UYY_E_VYY. Input widths are
+ * multiples of 64 pixels, so two output pairs fill a tile exactly.
+ * Fold rows first, keeping U and V separate until the horizontal sums. */
+static inline uint16_t sum_luma_2x4(const uint8_t *p, size_t stride)
 {
-    const size_t src_stride = ((size_t)src_w * 3U) / 2U;
-    const size_t dst_stride = ((size_t)dst_w * 3U) / 2U;
-    const uint16_t dst_pairs = (uint16_t)(dst_w / 2U);
+    return p[1] + p[2] + p[stride + 1] + p[stride + 2] +
+           p[2 * stride + 1] + p[2 * stride + 2] + p[3 * stride + 1] + p[3 * stride + 2];
+}
 
-    for (uint16_t dr = 0U; dr < dst_h / 2U; ++dr) {
-        const size_t sy = (size_t)dr * 8U;
-        const uint8_t *rows[8];
-        for (unsigned k = 0U; k < 8U; ++k) rows[k] = src + (sy + k) * src_stride;
-        uint8_t *d0 = dst + ((size_t)dr * 2U + 0U) * dst_stride;
-        uint8_t *d1 = dst + ((size_t)dr * 2U + 1U) * dst_stride;
-
-        for (uint16_t dp = 0U; dp < dst_pairs; ++dp) {
-            const size_t sp = (size_t)dp * 12U;
-            const size_t doff = (size_t)dp * 3U;
-            unsigned sum_u = 0U, sum_v = 0U;
-            unsigned sum_y00 = 0U, sum_y01 = 0U, sum_y10 = 0U, sum_y11 = 0U;
-
-            for (unsigned r = 0U; r < 4U; ++r) {
-                const uint8_t *ru = rows[r * 2U];
-                const uint8_t *rv = rows[r * 2U + 1U];
-                for (unsigned t = 0U; t < 4U; ++t) {
-                    const size_t off = sp + (size_t)t * 3U;
-                    sum_u += ru[off];
-                    sum_v += rv[off];
-                }
+static void downscale_ouyy_evyy_4x(const uint8_t *restrict src, uint16_t src_w, uint8_t *restrict dst,
+                                   uint16_t dst_w, uint16_t dst_h, uint16_t dst_rows)
+{
+    const size_t stride = (size_t)src_w * 3U / 2U;
+    const size_t out_stride = (size_t)dst_w * 3U / 2U;
+    enum { TRIPLETS = 8 };
+    for (unsigned y = 0; y < dst_h; y += 2) {
+        for (size_t x = 0; x < out_stride; x += TRIPLETS * 3 / 4) {
+            const uint8_t *p = src + y * 4U * stride + x * 4U;
+            uint8_t *top = dst + y * out_stride + x;
+            uint8_t *bottom = top + out_stride;
+            /* Eight 8-bit luma samples sum to at most 2040. */
+            uint16_t u[TRIPLETS], v[TRIPLETS], a[TRIPLETS], b[TRIPLETS];
+            for (unsigned i = 0; i < TRIPLETS; ++i) {
+                const uint8_t *q = p + 3 * i;
+                u[i] = q[0] + q[2 * stride] + q[4 * stride] + q[6 * stride];
+                v[i] = q[stride] + q[3 * stride] + q[5 * stride] + q[7 * stride];
+                a[i] = sum_luma_2x4(q, stride);
+                b[i] = sum_luma_2x4(q + 4 * stride, stride);
             }
-            for (unsigned r = 0U; r < 4U; ++r) {
-                const uint8_t *rt = rows[r];
-                const uint8_t *rb = rows[r + 4U];
-                sum_y00 += (unsigned)rt[sp + 1U] + rt[sp + 2U] + rt[sp + 4U] + rt[sp + 5U];
-                sum_y01 += (unsigned)rt[sp + 7U] + rt[sp + 8U] + rt[sp + 10U] + rt[sp + 11U];
-                sum_y10 += (unsigned)rb[sp + 1U] + rb[sp + 2U] + rb[sp + 4U] + rb[sp + 5U];
-                sum_y11 += (unsigned)rb[sp + 7U] + rb[sp + 8U] + rb[sp + 10U] + rb[sp + 11U];
+            for (unsigned i = 0; i < TRIPLETS; i += 4, top += 3, bottom += 3) {
+                top[0] = (uint8_t)((u[i] + u[i + 1] + u[i + 2] + u[i + 3] + 8) >> 4);
+                bottom[0] = (uint8_t)((v[i] + v[i + 1] + v[i + 2] + v[i + 3] + 8) >> 4);
+                top[1] = (uint8_t)((a[i] + a[i + 1] + 8) >> 4);
+                bottom[1] = (uint8_t)((b[i] + b[i + 1] + 8) >> 4);
+                top[2] = (uint8_t)((a[i + 2] + a[i + 3] + 8) >> 4);
+                bottom[2] = (uint8_t)((b[i + 2] + b[i + 3] + 8) >> 4);
             }
-            d0[doff + 0U] = (uint8_t)((sum_u + 8U) >> 4U);
-            d1[doff + 0U] = (uint8_t)((sum_v + 8U) >> 4U);
-            d0[doff + 1U] = (uint8_t)((sum_y00 + 8U) >> 4U);
-            d0[doff + 2U] = (uint8_t)((sum_y01 + 8U) >> 4U);
-            d1[doff + 1U] = (uint8_t)((sum_y10 + 8U) >> 4U);
-            d1[doff + 2U] = (uint8_t)((sum_y11 + 8U) >> 4U);
         }
     }
     if (dst_rows > dst_h) fill_padding_rows(dst, dst_w, dst_h, dst_rows);

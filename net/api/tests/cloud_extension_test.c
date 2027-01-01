@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "../src/cloud_internal.h"
 #include "xiaotai/json.h"
 #include "xiaotai/cloud_media_bridge.h"
@@ -3027,8 +3030,67 @@ static void session_pool_cases(CS(session_options) options, const CS(login_field
     assert(!CS(session_destroy)(&s));
 }
 
+/* The second synchronous request guarantees an intervening transmit pass,
+ * even when the first command completes before the owner checks video. */
+static void video_tick(Session *s, unsigned gen, int64_t us)
+{
+    frame_us = us;
+    ASSERT_HOST(!CS(rtc_request_key)(s, gen, 9));
+    ASSERT_HOST(!CS(rtc_request_key)(s, gen, 9));
+}
+
+static void check_tx_window(Session *s, xiaotai_frame_sink_t sink, const xiaotai_media_frame_t *key_frame,
+                            const xiaotai_media_frame_t *delta, unsigned *delivered)
+{
+    FILE *log = tmpfile();
+    int saved = dup(STDERR_FILENO);
+    ASSERT_HOST(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+    /* Roll back from the budget replay. Its counters must not survive. */
+    video_tick(s, 32, 100);
+    ASSERT_HOST(sink(32, key_frame) == XIAOTAI_FRAME_OK);
+    wait_count(&sent, ++*delivered);
+    video_tick(s, 32, 100);
+    video_error = XIAOTAI_ERR_TIMEOUT;
+    ASSERT_HOST(sink(32, delta) == XIAOTAI_FRAME_OK);
+    video_tick(s, 32, 500100);
+    ASSERT_HOST(!video_error && sink(32, delta) == XIAOTAI_FRAME_AGAIN);
+    xiaotai_media_frame_t bad = *key_frame;
+    bad.size = 3;
+    ASSERT_HOST(sink(32, &bad) == XIAOTAI_FRAME_INVALID);
+    video_error = XIAOTAI_ERR_BUSY;
+    ASSERT_HOST(sink(32, key_frame) == XIAOTAI_FRAME_OK);
+    video_tick(s, 32, 500100);
+    ASSERT_HOST(!video_error);
+    video_tick(s, 32, 600100); /* first budget rejection backs off for 100 ms */
+    ASSERT_HOST(sink(32, key_frame) == XIAOTAI_FRAME_OK);
+    wait_count(&sent, ++*delivered);
+    video_tick(s, 32, 2000099);
+    const long before = lseek(STDERR_FILENO, 0, SEEK_CUR);
+    ASSERT_HOST(before >= 0);
+    video_tick(s, 32, 2000100);
+    const long boundary = lseek(STDERR_FILENO, 0, SEEK_CUR);
+    video_tick(s, 32, 4000100); /* idle window */
+    video_tick(s, 32, 6000100);
+    ASSERT_HOST(!fflush(stderr) && dup2(saved, STDERR_FILENO) >= 0);
+    close(saved);
+    rewind(log);
+    char line[512];
+    unsigned reports = 0;
+    while (fgets(line, sizeof line, log)) {
+        if (!strstr(line, "uplink_h264:")) continue;
+        ASSERT_HOST(ftell(log) > before && ftell(log) <= boundary);
+        ASSERT_HOST(strstr(line, "tx_fps=1.0 bitrate_kbps=196 frames=2 bytes=49152 "
+                                 "drop=4 drop_again=1 drop_invalid=1 drop_failed=0 "
+                                 "drop_busy=1 drop_timeout=1 drop_send=0"));
+        ++reports;
+    }
+    fclose(log);
+    ASSERT_HOST(reports == 1);
+}
+
 static void bridge_cases(Session *s)
 {
+    ASSERT_HOST(!unsetenv("XIAOTAI_HOST_LOG_QUIET"));
     uint8_t data[2048] = {42};
     data[2047] = 42;
     xiaotai_media_frame_t a = {XIAOTAI_FRAME_PCMA, data, 160, 123, false};
@@ -3167,8 +3229,12 @@ static void bridge_cases(Session *s)
     ASSERT_VOIP(sink(32, &delta) == XIAOTAI_FRAME_OK);
     wait_count(&sent, ++delivered);
     ASSERT_VOIP(!CS(rtc_request_key)(s, 32, 9) && sent == delivered && keys == 1);
-    frame_producer = false;
-    frame_us = 0;
+    check_tx_window(s, sink, &v, &delta, &delivered);
+    /* End this session with one unsummarized H.264 rejection. */
+    xiaotai_media_frame_t invalid = v;
+    invalid.size = 3;
+    ASSERT_HOST(sink(32, &invalid) == XIAOTAI_FRAME_INVALID);
+    video_tick(s, 32, 6000100);
     xiaotai_media_frame_t hevc = {XIAOTAI_FRAME_H265, hevc_key, sizeof hevc_key, 123, true};
     xiaotai_media_frame_t no_vps = {XIAOTAI_FRAME_H265, hevc_key + 6, sizeof hevc_key - 6, 123, true};
     ASSERT_HOST(sink(32, &no_vps) == XIAOTAI_FRAME_INVALID);
@@ -3192,6 +3258,26 @@ static void bridge_cases(Session *s)
     assert(!xiaotai_cloud_media_bridge_bind(s, 33, &opt, &sink));
     assert(sink(32, &a) == XIAOTAI_FRAME_INACTIVE);
     ASSERT_HOST(sink(33, &hevc) == XIAOTAI_FRAME_INVALID);
+    FILE *log = tmpfile();
+    int saved = dup(STDERR_FILENO);
+    ASSERT_HOST(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+    ASSERT_HOST(sink(33, &invalid) == XIAOTAI_FRAME_INVALID);
+    video_tick(s, 33, 6000100);
+    video_tick(s, 33, 8000100);
+    ASSERT_HOST(!fflush(stderr) && dup2(saved, STDERR_FILENO) >= 0);
+    close(saved);
+    rewind(log);
+    char line[512];
+    unsigned reports = 0;
+    while (fgets(line, sizeof line, log)) {
+        if (!strstr(line, "uplink_h264:")) continue;
+        ASSERT_HOST(strstr(line, "tx_fps=0.0 bitrate_kbps=0 frames=0 bytes=0 drop=1 drop_again=0 drop_invalid=1 "));
+        ++reports;
+    }
+    fclose(log);
+    ASSERT_HOST(reports == 1);
+    frame_producer = false;
+    frame_us = 0;
     hold_send = fail_send = true;
     assert(sink(33, &a) == XIAOTAI_FRAME_OK);
     assert(xiaotai_signal_take(&dialing, 3000));
