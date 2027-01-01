@@ -232,7 +232,7 @@ class DocsRedlinesTests(_TempGitRepoMixin, unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
     def test_shallow_merge_commit_auto_base_catches_pr_redlines(self):
-        # 模拟 GitHub Actions pull_request 浅克隆：无 origin/3.0，HEAD 为双亲合并提交
+        # 模拟 GitHub Actions pull_request 浅克隆：无 origin/3.1，HEAD 为双亲合并提交
         self.git("checkout", "-qb", "pr-topic")
         self.write("docs/pr-doc.md", "# 新文档\n\n### #920 后续验证清单\n")
         self.commit_all("docs: PR 分支新增违规文档\n\nRefs #920")
@@ -242,7 +242,7 @@ class DocsRedlinesTests(_TempGitRepoMixin, unittest.TestCase):
         self.commit_all("docs: 基线分支演进\n\nRefs #921")
 
         self.git("merge", "--no-ff", "-qm", "Merge pr-topic into baseline", "pr-topic")
-        # 删掉多余分支名，仅留当前双亲合并提交作为 HEAD（无 origin/3.0）
+        # 删掉多余分支名，仅留当前双亲合并提交作为 HEAD（无 origin/3.1）
         self.git("branch", "-D", "pr-topic")
         self.git("checkout", "--detach", "-q", "HEAD")
         self.git("branch", "-D", "baseline")
@@ -299,14 +299,14 @@ class DocsRedlinesTests(_TempGitRepoMixin, unittest.TestCase):
 
     def test_real_repo_recent_30_prs_zero_false_positives(self):
         check_ref = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "-C", str(REPO), "rev-list", "-n", "31", "origin/3.0"],
+            ["git", "-c", "core.quotepath=false", "-C", str(REPO), "rev-list", "-n", "31", "origin/3.1"],
             capture_output=True,
             text=True,
             check=False,
         )
         commits = [c for c in check_ref.stdout.splitlines() if c.strip()]
         if check_ref.returncode != 0 or len(commits) < 31:
-            self.skipTest("origin/3.0 历史不足 30 笔提交（浅克隆）")
+            self.skipTest("origin/3.1 历史不足 30 笔提交（浅克隆）")
         for sha in commits[:30]:
             res = subprocess.run(
                 [sys.executable, str(CHECK_DOCS), "--root", str(REPO), "--base", f"{sha}~1", "--head", sha],
@@ -342,6 +342,25 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
             if item["id"] == check_id:
                 return item
         raise AssertionError(f"未找到检查项 {check_id}，已有：{[c['id'] for c in report['checks']]}")
+
+    def test_default_base_uses_only_trusted_remote_branches(self):
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/evil-branch", "HEAD")
+        self.env["GITHUB_BASE_REF"] = "evil-branch"
+        code, report = self.run_pr_ready("--quick")
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["base"], "refs/remotes/origin/main")
+        self.git("update-ref", "refs/remotes/origin/3.1", "HEAD")
+        code, report = self.run_pr_ready("--quick")
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["base"], "refs/remotes/origin/3.1")
+        self.env["GITHUB_BASE_REF"] = "main"
+        code, report = self.run_pr_ready("--quick")
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["base"], "refs/remotes/origin/main")
+        code, report = self.run_pr_ready("--quick", "--base", "baseline")
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["base"], "baseline")
 
     def test_thread_inventory_warning(self):
         self.write("tools/diagnostics/thread_inventory.py", 'import sys\nprint("inventory warning", file=sys.stderr)\n')

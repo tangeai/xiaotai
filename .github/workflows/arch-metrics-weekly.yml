@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: '3.0'
+          ref: '3.1'
           fetch-depth: 0
           persist-credentials: false
       - name: Generate weekly report

@@ -206,7 +206,7 @@ def check_push(base):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", default="origin/3.0", help="目标分支基线")
+    parser.add_argument("--base", default="origin/3.1", help="目标分支基线")
     parser.add_argument("--json", action="store_true", help="输出结构化结果")
     parser.add_argument("--full", action="store_true", help="全量主机测试与仓库检查")
     mode = parser.add_mutually_exclusive_group()
@@ -222,8 +222,8 @@ def main():
         print(json.dumps({"docker": docker(base)}) if args.json else docker(base))
         return 0
     warnings = []
-    if base != "origin/3.0":
-        warnings.append("自定义基线仅用于差异检查，边界台账校验仍以 origin/3.0 为准。")
+    if base != "origin/3.1":
+        warnings.append("自定义基线仅用于差异检查，边界台账按受保护目标分支、origin/3.1、origin/main 的顺序独立解析。")
     try:
         if args.hook:
             return check_push(base)

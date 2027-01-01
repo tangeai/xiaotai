@@ -565,8 +565,17 @@ class RepositoryGateTests(unittest.TestCase):
                 self.assertNotIn("origin/3.0", text)
         gates = (workflows / "gates-3.0.yml").read_text(encoding="utf-8")
         self.assertIn("github.event.pull_request.base.sha || github.event.before", gates)
-        self.assertIn("github.base_ref || (github.ref == 'refs/heads/3.1' && '3.1' || '3.0')", gates)
+        self.assertIn("github.base_ref || (github.ref == 'refs/heads/main' && 'main' || '3.1')", gates)
         self.assertIn('BASE="origin/$BASE_REF"', gates)
+
+    def test_baseline_jobs_checkout_trusted_branches(self):
+        workflows = REPO / ".github/workflows"
+        for name, job in (("gates-3.0", "boundaries"), ("host-tests", "checks")):
+            text = (workflows / f"{name}.yml").read_text(encoding="utf-8")
+            checkout = text.split(f"  {job}:\n", 1)[1].split("uses: actions/checkout@", 1)[1]
+            self.assertIn("fetch-depth: 0", checkout.split("      - ", 1)[0])
+        weekly = (workflows / "arch-metrics-weekly.yml").read_text(encoding="utf-8")
+        self.assertIn("ref: '3.1'", weekly)
 
     def test_pr_runs_once_and_only_superseded_pr_runs_are_cancelled(self):
         workflows = REPO / ".github/workflows"

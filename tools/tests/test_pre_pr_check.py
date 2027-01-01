@@ -27,7 +27,7 @@ class PrePR(unittest.TestCase):
         self.git("config", "core.hooksPath", ".git/hooks")
         self.git("add", ".")
         self.git("commit", "-qm", "base")
-        self.git("update-ref", "refs/remotes/origin/3.0", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/3.1", "HEAD")
 
     def git(self, *args):
         subprocess.check_call(["git", *args], cwd=self.root, env=self.env)
@@ -91,7 +91,7 @@ class PrePR(unittest.TestCase):
         self.assertIn("未提交", output)
         self.assertIn("--base HEAD --head HEAD", output)
         self.assertIn("台账", output)
-        self.assertIn("origin/3.0", output)
+        self.assertIn("origin/3.1", output)
         self.cli("--base", "nonexistent", code=2)
 
     def test_failure_and_skip(self):
@@ -166,7 +166,7 @@ class PrePR(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "clean")
         self.git("branch", "clean")
-        self.git("update-ref", "refs/remotes/origin/3.0", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/3.1", "HEAD")
         self.cli("--install-hook")
 
     def push(self, *refs):

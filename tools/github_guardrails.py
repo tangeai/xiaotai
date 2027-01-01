@@ -12,6 +12,7 @@ import argparse
 import difflib
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -304,6 +305,26 @@ def scan_repository(root: Path) -> list[str]:
     return scan_paths(root, tracked_files(root))
 
 
+DEFAULT_BASELINE = "origin/3.1"
+
+
+def trusted_remote_ref(root: Path) -> str | None:
+    """只自动选择受保护的远端跟踪分支，避免同名本地分支或标签冒充基线。"""
+    if not (root / ".git").exists():
+        return None
+    target = os.environ.get("GITHUB_BASE_REF")
+    if not target and os.environ.get("GITHUB_EVENT_NAME") == "push":
+        target = os.environ.get("GITHUB_REF", "").removeprefix("refs/heads/")
+    candidates = [DEFAULT_BASELINE, "origin/main"]
+    if target in ("3.1", "main", "3.0"):
+        candidates.insert(0, f"origin/{target}")
+    for remote in dict.fromkeys(candidates):
+        ref = f"refs/remotes/{remote}"
+        if subprocess.run(["git", "-C", str(root), "show-ref", "--verify", "--quiet", ref]).returncode == 0:
+            return ref
+    return None
+
+
 def changed_files_from_git(root: Path, base: str) -> list[str]:
     output = subprocess.check_output(
         ["git", "-C", str(root), "diff", "--no-renames", "--name-only", "-z", f"{base}...HEAD"],
@@ -314,7 +335,7 @@ def changed_files_from_git(root: Path, base: str) -> list[str]:
 def run_protected_cli(argv: list[str] | None = None) -> tuple[int, str]:
     parser = argparse.ArgumentParser(description="列出改动中的受保护路径并拒绝公开头混提。")
     parser.add_argument("--changed-files", help="每行一个相对路径的文件")
-    parser.add_argument("--base", help="与 HEAD 比较的基线，例如 origin/3.0")
+    parser.add_argument("--base", help="与 HEAD 比较的基线，例如 origin/3.1")
     parser.add_argument("--root", default=str(ROOT))
     args = parser.parse_args(argv)
     root = Path(args.root)
