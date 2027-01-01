@@ -20,13 +20,29 @@
 #include <unistd.h>
 #include <string.h>
 
-extern void xiaotai_hal_live_test_stop(void);
+#include "../assembly/hal_display_strip.h"
 
 static unsigned s_ppa_srm_calls;
 static unsigned s_ppa_fill_calls;
 static xt_ppa_srm_rgb565_t s_last_op;
 static xiaotai_err_t s_present_err = XIAOTAI_OK;
 static unsigned s_present_calls;
+static _Alignas(128) uint8_t strip[4096];
+static uint8_t *slot;
+static const void *presented;
+static bool busy, detach;
+static size_t slot_capacity;
+
+static xiaotai_err_t offer_strip(void *self, size_t bytes, hal_display_strip_t *out)
+{
+    (void)self;
+    assert(bytes <= sizeof(strip));
+    if (busy) return XIAOTAI_ERR_BUSY;
+    slot = strip;
+    slot_capacity = sizeof(strip);
+    *out = (hal_display_strip_t){.data = &slot, .capacity = &slot_capacity};
+    return XIAOTAI_OK;
+}
 static uint16_t s_present_first_px;
 
 static unsigned warnings;
@@ -63,6 +79,12 @@ xiaotai_err_t xt_ppa_prewarm(void) { return warmup; }
 
 xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
 {
+    assert(!busy);
+    if (detach) {
+        assert(op->dst_owner == &slot && *op->dst_owner == op->dst);
+        *op->dst_owner = NULL;
+        return XIAOTAI_ERR_TIMEOUT;
+    }
     if (slow_ppa) clock_us += 75000;
     if (fallback) return XIAOTAI_ERR_TIMEOUT;
     ++s_ppa_srm_calls;
@@ -94,6 +116,7 @@ static xiaotai_err_t disp_open(void *self, xiaotai_display_handles_t *handles)
 static xiaotai_err_t disp_present(void *self, const xiaotai_rect_t *area, const void *pixels)
 {
     (void)self; (void)area;
+    presented = pixels;
     ++s_present_calls;
     s_present_first_px = ((const uint16_t *)pixels)[0];
     return s_present_err;
@@ -249,6 +272,34 @@ int main(void)
     assert(out.present(0U, 0U, 16U, 4U, strip_b) == XIAOTAI_OK);
     assert(s_ppa_srm_calls == 2U && s_present_first_px == 0xBBBBU);
 
+    hal_display_strip_provider_t provider = {.display = &s_disp, .acquire = offer_strip};
+    hal_display_strip_register(&provider);
+    hal_display_strip_register(&provider);
+    s_present_err = XIAOTAI_ERR_TIMEOUT;
+    assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_ERR_TIMEOUT);
+    assert(presented == strip && s_last_op.dst == strip);
+    unsigned submitted = s_present_calls;
+    busy = true;
+    assert(out.present(0, 0, 16, 4, strip_b) == XIAOTAI_ERR_BUSY);
+    assert(s_present_calls == submitted && strip[0] == 0xaa);
+    busy = false;
+    s_present_err = XIAOTAI_OK;
+    assert(!out.present(0, 0, 16, 4, strip_b) && s_present_calls == submitted + 1);
+    detach = true;
+    s_present_err = XIAOTAI_ERR_TIMEOUT;
+    assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_ERR_TIMEOUT);
+    assert(!slot && !slot_capacity && presented != strip && strip[0] == 0xbb && s_present_first_px == 0xaaaa);
+    hal_display_strip_unregister(&provider);
+    detach = false;
+    const void *fallback_strip = presented;
+    s_present_err = XIAOTAI_ERR_BUSY;
+    assert(out.present(0, 0, 16, 4, strip_b) == XIAOTAI_ERR_BUSY);
+    assert(presented == fallback_strip && s_present_first_px == 0xaaaa && s_ppa_srm_calls == 4);
+    s_present_err = XIAOTAI_OK;
+    submitted = s_present_calls;
+    assert(!out.present(0, 0, 16, 4, strip_b));
+    assert(presented == fallback_strip && !s_last_op.dst_owner);
+    assert(s_present_calls == submitted + 2 && s_present_first_px == 0xbbbb && s_ppa_srm_calls == 5);
     assert(xiaotai_hal_live_accel_release(&loan) == XIAOTAI_OK);
     assert(!loan.ops.fill && !loan.ops.blit && !loan.ctx);
     assert(xiaotai_hal_live_accel_release(&copy) == XIAOTAI_ERR_INVALID_STATE);
@@ -264,7 +315,7 @@ int main(void)
     assert(xiaotai_hal_live_accel_borrow(&loan) == XIAOTAI_ERR_NOT_SUPPORTED);
     assert(!loan.ops.fill && !loan.ops.blit && !loan.ctx);
     assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_OK);
-    assert(s_ppa_srm_calls == 2U && s_present_first_px == 0xAAAAU);
+    assert(s_ppa_srm_calls == 5U && s_present_first_px == 0xAAAAU);
     xiaotai_hal_live_test_stop();
     /* A successful warmup alone cannot authorize a loan. */
     warmup = XIAOTAI_OK;

@@ -36,6 +36,7 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
+static unsigned first_queue;
 struct tskTaskControlBlock;
 int xTaskGetCoreID(struct tskTaskControlBlock *task);
 
@@ -539,7 +540,13 @@ int camera_csi_test_ioctl(int fd, unsigned long req, ...)
     case VIDIOC_QBUF: {
         const struct v4l2_buffer *buf = arg;
         assert(buf->index < s.slots && !(s.queued & (1U << buf->index)));
-        assert(cleaned == (void *)(uintptr_t)buf->m.userptr && cleaned_bytes == buf->length);
+        if (!(first_queue & (1U << buf->index))) {
+            assert(cleaned == (void *)(uintptr_t)buf->m.userptr && cleaned_bytes == buf->length);
+            first_queue |= 1U << buf->index;
+        } else {
+            assert(!cleaned); /* returned, erroneous and superseded slots remain clean */
+        }
+        cleaned = NULL;
         assert(buf->length % 64 == 0);
         s.q_index = buf->index;
         ++s.q_calls;
@@ -581,6 +588,7 @@ int camera_csi_test_ioctl(int fd, unsigned long req, ...)
         if (!rb->count) s.queued = 0;
         if (rb->count && s.grant) rb->count = s.grant;
         if (s.slot_limit && rb->count > s.slot_limit) rb->count = s.slot_limit;
+        first_queue = 0;
         s.slots = rb->count;
         if (rb->count == 0) {
             pthread_mutex_lock(&s.lock);
@@ -919,7 +927,8 @@ static void test_queue(void)
         s.dq_calls = 0;
         s.ready[0] = (completion_t){0, V4L2_BUF_FLAG_ERROR};
         s.ready_count = 1;
-        assert(capture() == XIAOTAI_ERR_TIMEOUT);
+        invalidated = NULL;
+        assert(capture() == XIAOTAI_ERR_TIMEOUT && !invalidated);
         s.dq_calls = 0;
         s.ready[0] = (completion_t){2, 0};
         s.ready[1] = (completion_t){0, V4L2_BUF_FLAG_ERROR};
@@ -931,6 +940,12 @@ static void test_queue(void)
         xiaotai_camera_csi_info_t info = {.struct_size = sizeof(info)};
         assert(!ops->csi_info(loan, &info) && info.skipped == 1 && info.sequence == 3);
         assert(!ops->csi_info(loan, &info) && info.errors == 2 && info.buffers == 3);
+        invalidated = NULL;
+        assert(!io->release(loan) && !invalidated && !cleaned);
+        s.dq_calls = 0;
+        s.ready[0] = (completion_t){1, 0};
+        s.ready_count = 1;
+        assert(!capture() && invalidated == pixels && !cleaned);
         assert(capture() == XIAOTAI_ERR_BUSY && stop() == XIAOTAI_ERR_BUSY);
         assert(!io->release(loan) && !stop() && !s.bulk_live);
     }

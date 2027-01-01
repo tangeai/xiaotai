@@ -7,6 +7,12 @@
 #include "xiaotai/hal.h"
 #include "../drivers/st7701/st7701.h"
 
+/* Standalone panel consumers do not link the HAL display engine. */
+#if __has_include("hal_display_strip.h")
+#include "hal_display_strip.h"
+#define ST7701_ENGINE_STRIP 1
+#endif
+
 #include <stdint.h>
 #include <string.h>
 
@@ -34,6 +40,9 @@ typedef struct {
     xiaotai_job_t *inflight_job; /* retained until wait()/cancel() succeeds */
     uint8_t *strip;              /* private aligned staging strip; retained while DMA pending */
     size_t strip_cap;
+#ifdef ST7701_ENGINE_STRIP
+    hal_display_strip_provider_t provider;
+#endif
     uint32_t strip_align;
     uint32_t stream_mode;
     uint16_t first_frame_y;     /* contiguous full-width rows [0, first_frame_y) flushed */
@@ -133,6 +142,9 @@ static xiaotai_err_t release_panel(st7701_part_t *p)
     } else if (p->dma_locked) {
         return XIAOTAI_ERR_BUSY;
     }
+#ifdef ST7701_ENGINE_STRIP
+    hal_display_strip_unregister(&p->provider);
+#endif
     release_strip(p);
     xiaotai_err_t first = XIAOTAI_OK;
     if (p->stream) {
@@ -161,6 +173,22 @@ static bool can_open(st7701_part_t *p)
     return !p->inflight_job && !p->dma_locked;
 }
 
+#ifdef ST7701_ENGINE_STRIP
+static xiaotai_err_t acquire_strip(void *self, size_t bytes, hal_display_strip_t *out);
+#endif
+
+static void mark_open(st7701_part_t *p)
+{
+    p->open = true;
+#ifdef ST7701_ENGINE_STRIP
+    if (p->stream_mode == XIAOTAI_DISPLAY_REGION) {
+        p->provider.display = &p->part;
+        p->provider.acquire = acquire_strip;
+        hal_display_strip_register(&p->provider);
+    }
+#endif
+}
+
 static xiaotai_err_t part_open(void *self, xiaotai_display_handles_t *handles)
 {
     st7701_part_t *p = (st7701_part_t *)self;
@@ -169,7 +197,7 @@ static xiaotai_err_t part_open(void *self, xiaotai_display_handles_t *handles)
     if (!p->open) {
         xiaotai_err_t err = bring_up_panel(p);
         if (err != XIAOTAI_OK) return err;
-        p->open = true;
+        mark_open(p);
     }
     if (handles) memset(handles, 0, sizeof(*handles));
     return XIAOTAI_OK;
@@ -193,7 +221,7 @@ static xiaotai_err_t part_open_bound(void *self, xiaotai_display_bind_fn bind, v
     p->starting = false;
 
     if (berr == XIAOTAI_OK) {
-        p->open = true;
+        mark_open(p);
         return XIAOTAI_OK;
     }
     if (!was_open) {
@@ -219,7 +247,10 @@ static xiaotai_err_t part_set_backlight(void *self, uint8_t percent)
 
     /* HAL displays have no close operation. Explicit blanking resets the
      * idle region cache, but never retires a loan on behalf of the stream. */
-    if (!percent && !p->inflight_job && !p->dma_locked) release_strip(p);
+    if (!percent) {
+        if (p->inflight_job) (void)drain_inflight(p, 0u, NULL);
+        if (!p->inflight_job && !p->dma_locked) release_strip(p);
+    }
     p->desired_backlight = percent;
     /* First-frame gate: defer lighting the panel until a valid frame has been
      * presented so uninitialized scanout RAM never flashes white. */
@@ -317,6 +348,29 @@ static void report_transfer(st7701_part_t *p, unsigned copy, unsigned submit, un
                  p->timeouts, p->slow, p->failures);
 }
 
+static xiaotai_err_t prepare_strip(st7701_part_t *p, size_t bytes)
+{
+    /* If a previous job is still in flight / locked after wait+cancel double
+     * failure, poll non-blockingly first; refuse new submissions with BUSY
+     * until the stream confirms DMA release. */
+    if (p->inflight_job || p->dma_locked) {
+        (void)drain_inflight(p, 0u, NULL);
+        if (p->inflight_job || p->dma_locked) return XIAOTAI_ERR_BUSY;
+        release_strip(p); /* never recycle a quarantined strip */
+    }
+
+    const size_t mask = p->strip_align - 1U;
+    if (bytes > SIZE_MAX - mask) return XIAOTAI_ERR_INVALID_SIZE;
+    const size_t need = (bytes + mask) & ~mask;
+    if (p->strip_cap < need) release_strip(p);
+    if (!p->strip) {
+        p->strip = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, p->strip_align, need);
+        if (!p->strip) return XIAOTAI_ERR_NO_MEM;
+        p->strip_cap = need;
+    }
+    return XIAOTAI_OK;
+}
+
 static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const void *pixels)
 {
     st7701_part_t *p = (st7701_part_t *)self;
@@ -330,15 +384,6 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
         (area->x != 0u || area->y != 0u || area->width != p->cfg.native_width || area->height != p->cfg.native_height))
         return XIAOTAI_ERR_INVALID_ARG;
 
-    /* If a previous job is still in flight / locked after wait+cancel double
-     * failure, poll non-blockingly first; refuse new submissions with BUSY
-     * until the stream confirms DMA release. */
-    if (p->inflight_job || p->dma_locked) {
-        (void)drain_inflight(p, 0u, NULL);
-        if (p->inflight_job || p->dma_locked) return XIAOTAI_ERR_BUSY;
-        release_strip(p); /* never recycle a quarantined strip */
-    }
-
     const uint32_t stride = (uint32_t)area->width * 2u;
     const uint32_t total_bytes = stride * (uint32_t)area->height;
     uint32_t chunk_cap = total_bytes;
@@ -348,29 +393,19 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
     const uint32_t rows = chunk_cap / stride;
     const uint32_t max_chunk_rows = area->height < rows ? area->height : rows;
     const uint32_t chunk_bytes = stride * max_chunk_rows;
-    const size_t align = p->strip_align ? (size_t)p->strip_align : (size_t)ST7701_STRIP_ALIGN;
-    const size_t pad = align - 1u;
-    const size_t alloc_bytes = (size_t)chunk_bytes <= SIZE_MAX - pad
-                                   ? (((size_t)chunk_bytes + pad) & ~pad)
-                                   : (size_t)chunk_bytes;
-
-    /* The stream may keep reading after both bounded waits fail. Stage pixels
-     * into an adapter-owned aligned BULK buffer (PSRAM on P4) so present()
-     * never leaves DMA reading caller memory. Never fall back to borrowing
-     * caller pixels on OOM. Only successful REGION transfers keep an idle
-     * cache; a double timeout ties the strip to the outstanding job. */
-    if (p->strip && p->strip_cap < alloc_bytes) release_strip(p);
-    if (!p->strip) {
-        p->strip = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, align, alloc_bytes);
-        if (!p->strip) return XIAOTAI_ERR_NO_MEM;
-        p->strip_cap = alloc_bytes;
-    }
+    /* Only the serialized renderer can hold the exact private slot. Other
+     * sources (including aligned caller buffers) always use staging. */
+    const bool owned = pixels == p->strip;
+    if (owned && (p->inflight_job || p->dma_locked)) return XIAOTAI_ERR_BUSY;
+    if (owned && (chunk_bytes != total_bytes || total_bytes > p->strip_cap))
+        return XIAOTAI_ERR_INVALID_SIZE;
+    xiaotai_err_t err = prepare_strip(p, chunk_bytes);
+    if (err != XIAOTAI_OK) return err;
 
     /* One budget across all strips. Cancel only polls after a failed
      * wait and never renews the timeout for the same transfer. */
     const int64_t start = xiaotai_time_us();
     int64_t copy_us = 0, submit_us = 0, wait_us = 0;
-    xiaotai_err_t err = XIAOTAI_OK;
     for (uint32_t y = 0u; y < area->height; ) {
         if (elapsed_ms(start) >= ST7701_IO_TIMEOUT_MS) {
             err = XIAOTAI_ERR_TIMEOUT;
@@ -389,7 +424,7 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
             .height = height,
         };
         const int64_t copy_start = xiaotai_time_us();
-        memcpy(p->strip, (const uint8_t *)pixels + (size_t)y * (size_t)stride, buf.bytes);
+        if (!owned) memcpy(p->strip, (const uint8_t *)pixels + (size_t)y * (size_t)stride, buf.bytes);
         xiaotai_job_t *job = NULL;
         const int64_t submit_start = xiaotai_time_us();
         copy_us += submit_start - copy_start;
@@ -432,6 +467,18 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
     }
     return XIAOTAI_OK;
 }
+
+#ifdef ST7701_ENGINE_STRIP
+static xiaotai_err_t acquire_strip(void *self, size_t bytes, hal_display_strip_t *out)
+{
+    st7701_part_t *p = self;
+    if (!bytes || bytes > ST7701_STRIP_BYTES) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!p->open || p->starting || !p->stream) return XIAOTAI_ERR_INVALID_STATE;
+    xiaotai_err_t err = prepare_strip(p, bytes);
+    if (!err) *out = (hal_display_strip_t){.data = &p->strip, .capacity = &p->strip_cap};
+    return err;
+}
+#endif
 
 xiaotai_err_t xiaotai_display_st7701_create(const xiaotai_display_st7701_config_t *config,
                                             const struct xiaotai_display **out)

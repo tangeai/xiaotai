@@ -735,7 +735,10 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
     const bus_budget budget = budget_start(DSI_ROW_WAIT_MS);
     xiaotai_err_t draw_err = XIAOTAI_OK;
     bool dma_pending = false;
-    const bool band = slot->fb && info->height >= 32 && info->width * 4U <= stream_w;
+    /* Packed quarter-width strips are one DMA2D transfer. Keep the CPU
+     * path for thinner bands and tall padded sources (one draw per row). */
+    const bool band = slot->fb && info->height >= 32 &&
+                      (stride != row_bytes || info->width * 4U < stream_w);
     if (slot->fb && !band) {
         const size_t mask = slot->line - 1;
         const size_t begin = ((info->y * stream_w + info->x) * 2U) & ~mask;

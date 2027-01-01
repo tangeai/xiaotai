@@ -136,6 +136,7 @@ static int s_ldo_token, s_bus_token, s_io_token, s_dpi_token;
 static _Alignas(128) uint16_t fb[800 * 480];
 static size_t sync_bytes, sync_calls, invalidations;
 static bool fail_sync;
+static size_t invalidated_begin, invalidated_size;
 static int64_t now;
 
 esp_err_t esp_lcd_dpi_panel_get_frame_buffer(esp_lcd_panel_handle_t panel, uint32_t count, void **out, ...)
@@ -156,6 +157,8 @@ static xiaotai_err_t clean_lines(const void *addr, uint32_t size)
 
 static xiaotai_err_t invalidate_lines(void *addr, uint32_t size)
 {
+    invalidated_begin = (uintptr_t)addr - (uintptr_t)fb;
+    invalidated_size = size;
     ++invalidations;
     return clean_lines(addr, size);
 }
@@ -588,13 +591,39 @@ static void check_vertical_bands(const xiaotai_display_ops_t *disp, xiaotai_stre
         assert(disp->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK);
         assert(invalidations == 1);
     }
+    /* Four packed quarter-width bands must issue four draws, with one
+     * invalidate of their union when we next touch the framebuffer on CPU. */
+    static uint16_t quarter[121 * 800];
+    const unsigned heights[] = {654, 640, 800};
+    for (unsigned i = 0; i < 3; ++i) {
+        const size_t before = sync_calls, inv = invalidations;
+        const unsigned start = s_dsi_mock.draw_calls;
+        xiaotai_buffer_t q = {.struct_size = sizeof(q), .width = 120, .height = heights[i],
+                              .stride = 240, .y = (800 - heights[i]) / 2};
+        q.capacity = q.bytes = q.stride * q.height;
+        for (unsigned col = 0; col < 4; ++col) {
+            q.x = col * 120;
+            assert(!disp->submit(stream, (uint8_t *)quarter, &q, NULL, NULL, 0, &job));
+            assert(!disp->wait(job, 0, &result, &produced) && !result);
+            assert(s_dsi_mock.draw_calls == start + col + 1 && sync_calls == before);
+            assert(s_dsi_mock.last_y1 == (int)(q.y + q.height) && s_dsi_mock.last_x1 == (int)q.x + 120);
+        }
+        q.stride += 2;
+        q.capacity = q.bytes = q.stride * q.height;
+        assert(!disp->submit(stream, (uint8_t *)quarter, &q, NULL, NULL, 0, &job));
+        assert(!disp->wait(job, 0, &result, &produced) && !result);
+        assert(invalidations == inv + 1 && sync_calls == before + 1 + q.height);
+        assert(invalidated_begin == (q.y * 960U & ~127U));
+        assert(invalidated_begin + invalidated_size == (((q.y + q.height) * 960U + 127U) & ~127U));
+        assert(s_dsi_mock.draw_calls == start + 4);
+    }
     fail_sync = true;
     assert(disp->submit(stream, (uint8_t *)pixels, &b, NULL, NULL, 0, &job) == XIAOTAI_OK);
     assert(disp->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_FAIL);
     fail_sync = false;
     assert(disp->submit(stream, (uint8_t *)pixels, &b, NULL, NULL, 0, &job) == XIAOTAI_OK);
     assert(disp->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK);
-    assert(s_dsi_mock.draw_calls == draws + 2); /* recovery via IDF */
+    assert(s_dsi_mock.draw_calls == draws + 12 + 2); /* recovery via IDF */
 }
 
 static void test_dsi_and_ldo3(void)
