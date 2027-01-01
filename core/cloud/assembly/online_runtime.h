@@ -41,6 +41,7 @@
 #define LIVE_START_HTTP_TIMEOUT_MS 15000U
 #define LIVE_START_ONLINE_TIMEOUT_MS 15000U
 #define LIVE_START_CLOCK_TIMEOUT_MS 15000U
+#define LIVE_START_BIND_CLOCK_TIMEOUT_MS 1000U
 #define LIVE_START_CLOCK_STEP_MS 50U
 #define LIVE_START_BIND_BUDGET_MS 180000U
 #define LIVE_START_CLEANUP_MARGIN_MS 10000U
@@ -181,6 +182,7 @@ xiaotai_err_t cloud_live_factory_reset_bridge(void *ctx);
 void cloud_online_worker(void *arg);
 void cloud_stop_online_worker(void);
 
+bool cloud_ensure_clock_synced(uint32_t timeout_ms, uint32_t net_gen);
 void cloud_request_binding(const uint8_t *mac, const cloud_bind_snapshot_t *binding, uint32_t idle_wait);
 void cloud_login_step(xiaotai_cloud_service_session *session, const uint8_t *mac, uint32_t net_gen,
                       uint32_t online_retry_net_gen, int64_t online_next_retry_us, uint32_t idle_wait);

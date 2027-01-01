@@ -150,7 +150,7 @@ static unsigned g_console_init_calls;
 
 /* Production online / binding / presence chain telemetry */
 static atomic_uint g_http_reports;
-static atomic_bool slow_bind, conflict_once, replacement;
+static atomic_bool absolute_bind, slow_bind, conflict_once, replacement;
 static void owner_pause_cb(void *ctx);
 #define BIND_CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); abort(); } } while (0)
 static atomic_bool g_signed_report;
@@ -290,6 +290,9 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
             body = "{\"code\":40901}";
         else if (atomic_load(&replacement))
             body = "{\"code\":200,\"data\":{\"code\":\"012345\",\"expires_in\":180,\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}";
+        else if (atomic_load(&absolute_bind))
+            body = "{\"code\":200,\"data\":{\"code\":\"246810\",\"expires_at\":1800000090,"
+                   "\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}";
         else if (atomic_load(&slow_bind))
             body = "{\"code\":200,\"data\":{\"code\":\"246810\",\"expires_in\":180,\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}";
         else body = atomic_load(&remote_code)
@@ -1050,7 +1053,7 @@ static void reset_harness(void)
     g_net_init_calls = 0U;
     g_ui_init_calls = 0U;
     g_console_init_calls = 0U;
-    slow_bind = conflict_once = replacement = false;
+    absolute_bind = slow_bind = conflict_once = replacement = false;
     atomic_store(&g_http_reports, 0U);
     atomic_store(&g_signed_report, false);
     atomic_store(&g_report_fail_left, 0);
@@ -4950,6 +4953,65 @@ static void test_bind_full_queue(uint8_t terminal)
     xiaotai_live_start_reset();
 }
 
+static void test_bind_clock(bool timeout)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    absolute_bind = true;
+    xiaotai_clock_host_set_wall_ms(0);
+    if (timeout) xiaotai_clock_host_hold(true);
+    else xiaotai_clock_host_answer(1800000000000LL, 75);
+    boot_unbound();
+    xiaotai_ui_snapshot_t snap;
+    BIND_CHECK(wait_snap(snap_waiting_with_code, &snap, 2000));
+    xiaotai_clock_stats_t stats;
+    xiaotai_clock_stats(&stats);
+    BIND_CHECK(stats.starts == 1 && g_http_reports == 1);
+    if (timeout) {
+        BIND_CHECK(!stats.syncs && !snap.bind_expiry_known && !snap.bind_remaining_s);
+    } else {
+        BIND_CHECK(stats.syncs == 1 && snap.bind_expiry_known && snap.bind_remaining_s == 90);
+        const uint64_t gen = snap.binding.generation;
+        xiaotai_os_host_advance_us(2000000);
+        BIND_CHECK(wait_snap(snap_waiting_with_code, &snap, 500));
+        BIND_CHECK(snap.binding.generation == gen && snap.bind_expiry_known && snap.bind_remaining_s == 88);
+    }
+    xiaotai_live_start_reset();
+}
+
+#ifdef TEST_CLOCK_CONFIG
+static void test_bind_clock_failure(void)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    fail_clock_init = true;
+    absolute_bind = true;
+    boot_unbound();
+    xiaotai_ui_snapshot_t snap;
+    BIND_CHECK(wait_snap(snap_waiting_with_code, &snap, 1500));
+    BIND_CHECK(awaiting_clock_retry && g_http_reports == 1 && !snap.bind_expiry_known);
+    xiaotai_live_start_reset();
+}
+#endif
+
+static void test_bind_clock_stop(void)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    xiaotai_clock_host_hold(true);
+    boot_unbound();
+    const int64_t deadline = xiaotai_time_us() + 2000000;
+    xiaotai_clock_stats_t stats;
+    do {
+        xiaotai_delay_ms(1);
+        xiaotai_clock_stats(&stats);
+        BIND_CHECK(!g_http_reports && xiaotai_time_us() < deadline);
+    } while (!stats.starts);
+    const int64_t start = xiaotai_time_us();
+    xiaotai_live_start_reset();
+    BIND_CHECK(xiaotai_time_us() - start < 500000 && !g_http_reports);
+}
+
 static void test_bind_deadline(void)
 {
     reset_harness();
@@ -5983,6 +6045,12 @@ int main(int argc, char **argv)
         if (!strcmp(argv[1], "bind_queue")) { test_bind_full_queue(XIAOTAI_UI_BIND_FAILED); return 0; }
         if (!strcmp(argv[1], "bind_queue_cancel")) { test_bind_full_queue(XIAOTAI_UI_UNBOUND); return 0; }
         if (!strcmp(argv[1], "bind_queue_bound")) { test_bind_full_queue(XIAOTAI_UI_BOUND); return 0; }
+        if (!strcmp(argv[1], "bind_clock")) { test_bind_clock(false); return 0; }
+        if (!strcmp(argv[1], "bind_clock_timeout")) { test_bind_clock(true); return 0; }
+#ifdef TEST_CLOCK_CONFIG
+        if (!strcmp(argv[1], "bind_clock_fail")) { test_bind_clock_failure(); return 0; }
+#endif
+        if (!strcmp(argv[1], "bind_clock_stop")) { test_bind_clock_stop(); return 0; }
         if (!strcmp(argv[1], "bind_deadline")) { test_bind_deadline(); return 0; }
         if (strcmp(argv[1], "bind_fetch_retry") == 0) { test_bind_code_fetch_failure_retries(); return 0; }
         if (strcmp(argv[1], "bind_cancel_now") == 0) { test_bind_cancel_takes_effect_at_once(); return 0; }

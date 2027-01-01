@@ -91,6 +91,8 @@ if(TEST cloud_policy)
     add_test(NAME cloud_ap_guide_disabled COMMAND cloud_live_start ap_guide)
     set_tests_properties(cloud_ap_guide cloud_ap_guide_disabled PROPERTIES LABELS cloud TIMEOUT 30)
     add_test(NAME cloud_policy_clock COMMAND cloud_policy p0_4)
+    add_test(NAME cloud_live_start_bind_clock_fail COMMAND cloud_policy bind_clock_fail)
+    set_tests_properties(cloud_live_start_bind_clock_fail PROPERTIES LABELS cloud TIMEOUT 10)
     add_test(NAME cloud_policy_voice COMMAND cloud_policy bind_voice)
     add_test(NAME cloud_policy_confirm COMMAND cloud_policy optin_bind)
     add_test(NAME cloud_policy_priority COMMAND cloud_policy priority)
@@ -147,6 +149,7 @@ if(TEST cloud_live_start)
     foreach(case contacts_before contacts_after contacts_replaced contacts_network contacts_complete
                  contacts_e2e contacts_pending_update contacts_exhaust contacts_reconnect unbind_commit
                  contacts_rearm contacts_first_busy contacts_mid_busy contacts_read_error contacts_empty contacts_full
+                 bind_clock bind_clock_timeout bind_clock_stop
                  bind_eof bind_queue bind_queue_cancel bind_queue_bound bind_deadline
                  bind_fetch_retry bind_cancel_now bind_expiry bind_cancel bind_reconnect bind_task_retry
                  unbind_event unbind_room unbind_reject unbind_race unbind_profile unbind_contacts unbind_refresh
