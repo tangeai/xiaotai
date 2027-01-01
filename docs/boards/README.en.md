@@ -31,7 +31,7 @@ The LCKFB S3 has two projects for one board. Use [`lckfb-esp32s3`](lckfb-esp32s3
 
 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)
 
-SHA-256 `0a2cbe9d48291cd97fb252ce996f7119cfbc6a3f6a1d246483ded4d67f732376`
+SHA-256 `25ab141516478ea08f99cf1256549fa953eead94687289e4a6108c45dd8bef13`
 
 All ten [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) builds passed host checks. Hardware validation of the rebuilt images is pending. The release notes report hardware tests on rc.8 for specific LCKFB S3 and Waveshare P4 4.3C scenarios only.
 

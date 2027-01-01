@@ -14,8 +14,8 @@ At boot the firmware probes I2C0 to detect the hardware revision before powering
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| [v3.0.0_espressif-esp-mosaico-v3.irisfw](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3.irisfw) | 3,756,729 | `f632e5f6bbacb51d2f8a853deb9365199e5ff2899c56585ea001df7046ec6eb0` |
-| [v3.0.0_espressif-esp-mosaico-v3_app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3_app.bin) | 5,990,608 | `0f223a78c7cd37c2e76a27f4cf21ab0daa9f6c69092eac6ba88010da8605f834` |
+| [v3.0.0_espressif-esp-mosaico-v3.irisfw](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3.irisfw) | 3,757,798 | `09cd26e2b187793aa7769780d9fc23775effee5124b3ae7222964a0223fad5d0` |
+| [v3.0.0_espressif-esp-mosaico-v3_app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3_app.bin) | 5,991,952 | `7e1a09e120f22f0d49ce82652047830c706cd164020d2fb79d0675b473cb3817` |
 
 Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
 
@@ -38,8 +38,8 @@ Download the matching file from [v3.0.0](https://github.com/tangeai/xiaotai/rele
 verify its SHA-256 against `v3.0.0_SHA256SUMS.txt` (`Get-FileHash -Algorithm SHA256` on Windows,
 `sha256sum` on Linux, `shasum -a 256` on macOS). Stop on any layout, version, or checksum mismatch:
 
-- **Application only (recommended)**: `v3.0.0_espressif-esp-mosaico-v3_app.bin` (5,990,608 B, SHA-256 `0f223a78c7cd37c2e76a27f4cf21ab0daa9f6c69092eac6ba88010da8605f834`). Enter ROM download mode and write ONLY at `0x210000`, preserving `0x0`–`0x20FFFF` and shared NVS.
-- **Partition-table update via Vibe Mode**: `v3.0.0_espressif-esp-mosaico-v3.irisfw` (3,756,729 B, SHA-256 `f632e5f6bbacb51d2f8a853deb9365199e5ff2899c56585ea001df7046ec6eb0`). Only for compatible Vibe Mode recovery (>= 0.2.0); it also updates the `0x8000` partition table sector. Never flash it as a raw BIN with esptool.
+- **Application only (recommended)**: `v3.0.0_espressif-esp-mosaico-v3_app.bin` (5,991,952 B, SHA-256 `7e1a09e120f22f0d49ce82652047830c706cd164020d2fb79d0675b473cb3817`). Enter ROM download mode and write ONLY at `0x210000`, preserving `0x0`–`0x20FFFF` and shared NVS.
+- **Partition-table update via Vibe Mode**: `v3.0.0_espressif-esp-mosaico-v3.irisfw` (3,757,798 B, SHA-256 `09cd26e2b187793aa7769780d9fc23775effee5124b3ae7222964a0223fad5d0`). Only for compatible Vibe Mode recovery (>= 0.2.0); it also updates the `0x8000` partition table sector. Never flash it as a raw BIN with esptool.
 
 The commands below target **esptool 5.x** (on **esptool 4.x**, replace `read-mac`, `read-flash`, and `write-flash` with `read_mac`, `read_flash`, and `write_flash`).
 Save backups outside the repository; see [USB backup](AT.md#usb). On macOS, select `/dev/cu.*` and disable automatic DTR/RTS toggling.

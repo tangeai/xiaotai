@@ -52,9 +52,9 @@ The table lists **all 10 boards in the v3.0.0 release**. See the [v3.0.0 Release
 | <img src="docs/images/boards/mgkfb-bk7258.webp" alt="MGKFB BK7258 AI toy board with dual-eye displays" width="180"> | MGKFB BK7258 AI toy board<br>Dual-eye displays · 8 MiB Flash<br>`mgkfb-bk7258` | Dual-eye displays + physical buttons + optional camera<br>AI chat, WeChat calls, group intercom (web-managed), browser live view & talkback (with camera) | [v3.0.0_mgkfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_mgkfb-bk7258_all-app.bin)<br>[Flashing guide](docs/boards/mgkfb-bk7258/README.en.md#flashing) |
 | <img src="docs/images/boards/luckfox-pico-ultra-w.webp" alt="Luckfox Pico Ultra W board with touchscreen and camera" width="180"> | Luckfox Pico Ultra W<br>Rockchip RV1106 · Buildroot Linux<br>`luckfox-pico-ultra-w` | 720×720 touchscreen + MIS5001 camera<br>Two-way WeChat audio/video calls, browser live view & talkback, AI chat, group intercom | [v3.0.0 Release](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) · [Build from source](boards/luckfox/pico-ultra-w/download/README.md#build-from-source)<br>[Flashing guide](boards/luckfox/pico-ultra-w/flash.en.md) |
 
-> **Luckfox first-install bundle**: Eligible `luckfox-pico-ultra-w` boards can fetch [v3.0.0_luckfox-pico-ultra-w_usb.zip](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_luckfox-pico-ultra-w_usb.zip) (3,737,032 B) for Windows ADB first installation only.
+> **Luckfox first-install bundle**: Eligible `luckfox-pico-ultra-w` boards can fetch [v3.0.0_luckfox-pico-ultra-w_usb.zip](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_luckfox-pico-ultra-w_usb.zip) (3,738,050 B) for Windows ADB first installation only.
 >
-> **Checksum manifest**: Verify every downloaded `v3.0.0` asset against [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt) (1,178 B, SHA-256 `0a2cbe9d48291cd97fb252ce996f7119cfbc6a3f6a1d246483ded4d67f732376`).
+> **Checksum manifest**: Verify every downloaded `v3.0.0` asset against [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt) (1,178 B, SHA-256 `25ab141516478ea08f99cf1256549fa953eead94687289e4a6108c45dd8bef13`).
 
 ### 2.x stable maintenance (5 released boards)
 
