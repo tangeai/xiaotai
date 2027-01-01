@@ -4,6 +4,7 @@
 #if MEDIA_HAS_DEVICES
 #include "xiaotai/hal_video_encoder.h"
 #include "xiaotai/port/mem.h"
+#include "xiaotai/port/os.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -29,7 +30,9 @@ enum {
 struct media_encoder {
     xiaotai_hal_video_encoder_t *handle;
     xiaotai_hal_video_packet_t packet;
+    xiaotai_camera_frame_t scaled;
     xiaotai_frame_format_t format;
+    uint8_t *staging;
     uint8_t *scale_alloc;
     uint8_t *scale_buf;
     size_t scale_size;
@@ -47,6 +50,7 @@ static xiaotai_err_t close_encoder(media_encoder_t *e)
     if (!e || !e->handle) return XIAOTAI_OK;
     xiaotai_err_t err = xiaotai_hal_video_encoder_close(e->handle);
     if (err != XIAOTAI_ERR_BUSY) {
+        xiaotai_mem_free(e->staging);
         xiaotai_mem_free(e->scale_alloc);
         *e = (media_encoder_t){0};
     }
@@ -98,37 +102,36 @@ static void fill_padding_rows(uint8_t *dst, uint16_t dst_w, uint16_t dst_h, uint
     }
 }
 
-/* Portable 2x integer box-filter downscale for packed O_UYY_E_VYY (YUV420_PAIRED).
- * Even 0-based rows carry U Y Y triplets; odd 0-based rows carry V Y Y triplets.
- * Each output 2x2 pixel pair (2 rows x 1 triplet) averages a 4x4 source block
- * (4 rows x 2 triplets). */
-static void downscale_ouyy_evyy_2x(const uint8_t *src, uint16_t src_w, uint8_t *dst, uint16_t dst_w, uint16_t dst_h,
-                                   uint16_t dst_rows)
+/* Each tile covers four rows of eight consecutive UYY/VYY triplets.
+ * Fold vertical chroma pairs and 2x2 luma boxes separately, rounding once.
+ * Input width is divisible by 32, so no partial tile or speculative load. */
+static void downscale_ouyy_evyy_2x(const uint8_t *restrict src, uint16_t src_w, uint8_t *restrict dst,
+                                   uint16_t dst_w, uint16_t dst_h, uint16_t dst_rows)
 {
-    const size_t src_stride = ((size_t)src_w * 3U) / 2U;
-    const size_t dst_stride = ((size_t)dst_w * 3U) / 2U;
-    const uint16_t dst_pairs = (uint16_t)(dst_w / 2U);
-
-    for (uint16_t dr = 0U; dr < dst_h / 2U; ++dr) {
-        const size_t sy = (size_t)dr * 4U;
-        const uint8_t *r0 = src + (sy + 0U) * src_stride;
-        const uint8_t *r1 = src + (sy + 1U) * src_stride;
-        const uint8_t *r2 = src + (sy + 2U) * src_stride;
-        const uint8_t *r3 = src + (sy + 3U) * src_stride;
-        uint8_t *d0 = dst + ((size_t)dr * 2U + 0U) * dst_stride;
-        uint8_t *d1 = dst + ((size_t)dr * 2U + 1U) * dst_stride;
-
-        for (uint16_t dp = 0U; dp < dst_pairs; ++dp) {
-            const size_t sp0 = (size_t)dp * 6U;
-            const size_t sp1 = sp0 + 3U;
-            const size_t doff = (size_t)dp * 3U;
-
-            d0[doff + 0U] = (uint8_t)(((unsigned)r0[sp0] + r0[sp1] + r2[sp0] + r2[sp1] + 2U) >> 2U);
-            d1[doff + 0U] = (uint8_t)(((unsigned)r1[sp0] + r1[sp1] + r3[sp0] + r3[sp1] + 2U) >> 2U);
-            d0[doff + 1U] = (uint8_t)(((unsigned)r0[sp0 + 1U] + r0[sp0 + 2U] + r1[sp0 + 1U] + r1[sp0 + 2U] + 2U) >> 2U);
-            d0[doff + 2U] = (uint8_t)(((unsigned)r0[sp1 + 1U] + r0[sp1 + 2U] + r1[sp1 + 1U] + r1[sp1 + 2U] + 2U) >> 2U);
-            d1[doff + 1U] = (uint8_t)(((unsigned)r2[sp0 + 1U] + r2[sp0 + 2U] + r3[sp0 + 1U] + r3[sp0 + 2U] + 2U) >> 2U);
-            d1[doff + 2U] = (uint8_t)(((unsigned)r2[sp1 + 1U] + r2[sp1 + 2U] + r3[sp1 + 1U] + r3[sp1 + 2U] + 2U) >> 2U);
+    const size_t stride = (size_t)src_w * 3U / 2U;
+    const size_t out_stride = (size_t)dst_w * 3U / 2U;
+    enum { TRIPLETS = 8 };
+    for (unsigned y = 0; y < dst_h; y += 2) {
+        for (size_t x = 0; x < out_stride; x += TRIPLETS * 3 / 2) {
+            const uint8_t *p = src + y * 2U * stride + x * 2U;
+            uint8_t *top = dst + y * out_stride + x;
+            uint8_t *bottom = top + out_stride;
+            uint16_t u[TRIPLETS], v[TRIPLETS], a[TRIPLETS], b[TRIPLETS];
+            for (unsigned i = 0; i < TRIPLETS; ++i) {
+                const uint8_t *q = p + 3 * i;
+                u[i] = q[0] + q[2 * stride];
+                v[i] = q[stride] + q[3 * stride];
+                a[i] = q[1] + q[2] + q[stride + 1] + q[stride + 2];
+                b[i] = q[2 * stride + 1] + q[2 * stride + 2] + q[3 * stride + 1] + q[3 * stride + 2];
+            }
+            for (unsigned i = 0; i < TRIPLETS; i += 2, top += 3, bottom += 3) {
+                top[0] = (uint8_t)((u[i] + u[i + 1] + 2) >> 2);
+                bottom[0] = (uint8_t)((v[i] + v[i + 1] + 2) >> 2);
+                top[1] = (uint8_t)((a[i] + 2) >> 2);
+                bottom[1] = (uint8_t)((b[i] + 2) >> 2);
+                top[2] = (uint8_t)((a[i + 1] + 2) >> 2);
+                bottom[2] = (uint8_t)((b[i + 1] + 2) >> 2);
+            }
         }
     }
     if (dst_rows > dst_h) fill_padding_rows(dst, dst_w, dst_h, dst_rows);
@@ -384,6 +387,8 @@ static xiaotai_err_t open_encoder(xiaotai_codec_t codec, const xiaotai_camera_mo
         .enc_rows = cfg.rows,
         .scale = scale,
     };
+    if (scale_buf && codec == XIAOTAI_CODEC_H264 && xiaotai_mem_has_external())
+        encoder_slot.staging = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, MEDIA_VIDEO_STAGE_BYTES);
     *out = &encoder_slot;
     return XIAOTAI_OK;
 }
@@ -405,7 +410,6 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
 {
     xiaotai_hal_video_packet_t *p = &e->packet;
     const xiaotai_camera_frame_t *input = raw;
-    xiaotai_camera_frame_t scaled;
 
     if (e->scale > 1U) {
         if (!raw || !raw->data || raw->format != XIAOTAI_CAMERA_YUV420_PAIRED || raw->width != e->src_w ||
@@ -413,17 +417,20 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
             return XIAOTAI_ERR_INVALID_ARG;
         const size_t min_src = ((size_t)raw->width * (size_t)raw->height * 3U) / 2U;
         if (raw->size < min_src || !e->scale_buf) return XIAOTAI_ERR_INVALID_ARG;
+        const int64_t begin = xiaotai_time_us();
         if (e->scale == 2U)
             downscale_ouyy_evyy_2x(raw->data, raw->width, e->scale_buf, e->enc_w, e->enc_h, e->enc_rows);
         else
             downscale_ouyy_evyy_4x(raw->data, raw->width, e->scale_buf, e->enc_w, e->enc_h, e->enc_rows);
-        scaled = *raw;
-        scaled.data = e->scale_buf;
-        scaled.size = e->scale_size;
-        scaled.width = e->enc_w;
-        scaled.height = e->enc_h;
-        scaled.rows = e->enc_rows;
-        input = &scaled;
+        const int64_t end = xiaotai_time_us();
+        media_video_scaled(end > begin ? (uint32_t)(end - begin) : 0, e->staging);
+        e->scaled = *raw;
+        e->scaled.data = e->scale_buf;
+        e->scaled.size = e->scale_size;
+        e->scaled.width = e->enc_w;
+        e->scaled.height = e->enc_h;
+        e->scaled.rows = e->enc_rows;
+        input = &e->scaled;
     }
 
     xiaotai_err_t err = xiaotai_hal_video_encoder_encode(e->handle, input, force, p);
