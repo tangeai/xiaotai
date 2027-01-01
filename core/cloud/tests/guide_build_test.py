@@ -35,12 +35,24 @@ def exercise(work, idf, cmake, generator):
                         ("-UXIAOTAI_GENERATED_DIR" if directory is None else
                          f"-DXIAOTAI_GENERATED_DIR={directory}")], check=True)
 
-    def check(name, enabled, ap=False):
+    def check(name, enabled, ap=False, *, headless=True):
         subprocess.run([cmake, "--build", build, "--target", "xiaotai_live_start",
                         "--parallel", "3"], check=True)
         archive, definitions = (build / "target.txt").read_text().splitlines()
         flags = [d for d in definitions.split(";") if d.startswith(FLAG)]
         contents = Path(archive).read_bytes()
+        exe, nm = (build / "headless.txt").read_text().splitlines()
+        symbols = subprocess.check_output([nm, "-g", archive], text=True)
+        keys = "headless_key_poll" in symbols
+        console = "xiaotai_live_console_app" in symbols
+        if keys != headless or console == headless:
+            raise RuntimeError(f"{name}: unexpected UI assembly {keys=}, {console=}")
+        if name == "enabled":
+            subprocess.run([cmake, "--build", build, "--target", "headless_entry"], check=True)
+            subprocess.run([exe], check=True, timeout=10)
+            linked = subprocess.check_output([nm, exe], text=True)
+            if "desk_console" in linked or "xiaotai_live_console_app" in linked:
+                raise RuntimeError("unexpected console in headless link")
         copies = contents.count(RECORDING)
         if (("XIAOTAI_LOCAL_AP_GUIDE=1" in definitions.split(";")) != ap or
                 contents.count(AP_RECORDING) != int(ap) or
@@ -65,7 +77,7 @@ def exercise(work, idf, cmake, generator):
                        (b"XIAOTAI_FEATURE_WECHAT", b"0")):
         config.write_bytes(re.sub(rb"(?m)^#define " + key + rb" +.+$",
                                   b"#define " + key + b" " + value, selected))
-        check(key.decode(), False)
+        check(key.decode(), False, headless=key != b"XIAOTAI_PRODUCT_INTERACTION")
         config.write_bytes(selected)
         check("config restored", True)
     original = policy.read_bytes()
@@ -76,12 +88,12 @@ def exercise(work, idf, cmake, generator):
     check("binding restored", True)
     if not idf:
         configure(None)
-        check("no directory", False)
+        check("no directory", False, headless=False)
         configure(generated)
         check("explicit directory", True)
     for product in ("companion", "doorbell", "elderly-care"):
         select(product)
-        check(product, False, ap=product == "companion")
+        check(product, False, ap=product == "companion", headless=False)
 
 
 if __name__ == "__main__":
