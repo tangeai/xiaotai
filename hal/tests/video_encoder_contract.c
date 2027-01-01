@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+/* An encoder can declare its frame pointer before the HAL defines the layout. */
+struct xiaotai_camera_frame;
 #include "xiaotai/hal_video_encoder.h"
 
 /* Compile the same consumer as C11 and C++17 without linking a backend. */
@@ -16,6 +18,7 @@ typedef xiaotai_hal_video_encoder_caps_t caps_t;
 typedef xiaotai_hal_video_encoder_config_t config_t;
 typedef xiaotai_hal_video_packet_t packet_t;
 
+CHECK_TYPE((const struct xiaotai_camera_frame *)0, const xiaotai_camera_frame_t *);
 CHECK_TYPE(&xiaotai_hal_video_encoder_query, xiaotai_err_t (*)(xiaotai_codec_t, caps_t *));
 CHECK_TYPE(&xiaotai_hal_video_encoder_open, xiaotai_err_t (*)(const config_t *, encoder_t **));
 CHECK_TYPE(&xiaotai_hal_video_encoder_encode,

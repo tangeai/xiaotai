@@ -645,7 +645,8 @@ typedef struct {
     uint8_t fps;
 } xiaotai_camera_mode_t;
 
-typedef struct {
+/* Encoders may forward-declare the frame when they only pass its address. */
+typedef struct xiaotai_camera_frame {
     const uint8_t *data;
     size_t size;                   /* bytes valid in data; may include a device tail */
     uint16_t width, height;        /* visible pixels */
