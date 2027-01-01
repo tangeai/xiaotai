@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: MIT
-"""Offline GNU ld fixtures and agreement with the generated IDF linker fragment."""
+"""Offline GNU ld fixtures, generated IDF linker rules and firmware CI."""
+from fnmatch import fnmatchcase
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+from textwrap import dedent
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -254,6 +258,77 @@ class MemoryAudit(unittest.TestCase):
                     self.assertTrue(set(audit.quad_rules(template)) <= set(rules))
                     self.assertIn(AI + ":s_ai_turn", rules)
                     self.assertIn("libxiaotai_desk.a(live_business.c.obj):s_live", rules)
+
+
+class FirmwareWorkflow(unittest.TestCase):
+    workflow = ".github/workflows/firmware-build-3.0.yml"
+    source = (ROOT / workflow).read_text(encoding="utf-8")
+
+    def test_pr_paths(self):
+        trigger = self.source.split("  pull_request:", 1)[1].split("  schedule:", 1)[0]
+        self.assertIn("'3.1'", trigger.split("paths:", 1)[0])
+        patterns = re.findall(r"^      - '([^']+)'$", trigger, re.M)
+        for path in (self.workflow, CLI.relative_to(ROOT).as_posix(), BASELINE.relative_to(ROOT).as_posix(),
+                     "firmware/esp-idf/app/main/quad_state.lf"):
+            matches = [p for p in patterns if fnmatchcase(path, p.lstrip("!"))]
+            self.assertTrue(matches and not matches[-1].startswith("!"), path)
+
+    def test_matrix_matches_baselines(self):
+        baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
+        matrix = self.source.split("      matrix:", 1)[1].split("    env:", 1)[0]
+        self.assertIn("        include:\n", matrix)
+        boards = re.findall(r"^          - board: (\S+)\n            memory_audit: true$", matrix, re.M)
+        self.assertCountEqual(boards, [S3, C3, P4])
+        self.assertCountEqual(boards, baseline["boards"])
+        self.assertIn("container: espressif/idf:" + baseline["source"]["sdk"].split()[-1], self.source)
+        self.assertIn("BOARD: ${{ matrix.board }}", self.source)
+        self.assertIn("fail-fast: false", self.source)
+
+    def test_audit_step_reports_and_blocks(self):
+        build = """python3 tools/build.py --board "$BOARD" --tirtc-dir '' --out /tmp/firmware"""
+        steps = self.source.split(build, 1)[1].split("\n      - ")
+        audit = [step for step in steps if "tools/firmware/memory_budget_audit.py" in step]
+        self.assertEqual(len(audit), 1)
+        self.assertIn("if: matrix.memory_audit\n", audit[0])
+        self.assertIn("shell: bash", audit[0])
+        self.assertNotIn("continue-on-error", self.source)
+        script = dedent(audit[0].split("run: |\n", 1)[1])
+        # Keep every other S3 target in external RAM when moving s_ai_turn.
+        targets = json.loads(BASELINE.read_text(encoding="utf-8"))["boards"][S3]["quad_state"]
+        rows = "".join(f" .bss.{symbol} 0x3c040080 0x4 {owner}\n"
+                       for owner, symbol in (t.split(":") for t in targets) if symbol != "s_ai_turn")
+        s3 = MAP.replace(" .bss.s_ai_turn\n", rows + " .bss.s_ai_turn\n")
+        fallback = s3.replace(" .bss.s_ai_turn\n", ".dram1.bss 0x3c040000 0x30\n .bss.s_ai_turn\n")
+        # Execute the workflow shell against the real CLI with only the build root relocated.
+        cases = [(C3, MAP, 0), (P4, MAP, 0), (S3, s3, 0), (S3, fallback, 1),
+                 (C3, MAP + ".bss 0x0 0x30000\n", 1), (P4, MAP + ".flash.text 0x0 0x700000\n", 1),
+                 (C3, "bad", 2)]
+        for board, data, code in cases:
+            with self.subTest(board=board, code=code), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "tools").symlink_to(ROOT / "tools", target_is_directory=True)
+                (root / "report").mkdir()
+                (root / "build").mkdir()
+                (root / "build/xiaotai_app.map").write_text(data)
+                (root / "build/xiaotai_app.bin").write_bytes(b"app")
+                summary = root / "step summary"
+                result = subprocess.run(["bash", "-eo", "pipefail", "-c", script.replace("/tmp/firmware", ".")],
+                                        cwd=root, text=True, capture_output=True,
+                                        env=dict(os.environ, BOARD=board, GITHUB_STEP_SUMMARY=str(summary)))
+                self.assertEqual(result.returncode, code, result.stderr)
+                if code == 2:
+                    self.assertIn("invalid audit input", result.stderr)
+                    continue
+                report = json.loads((root / "report/memory-budget.json").read_text())
+                self.assertEqual(report, json.loads(result.stdout))
+                self.assertEqual(report["board"], board)
+                self.assertEqual(report["metrics"]["app_bin"]["bytes"], 3)
+                markdown = summary.read_text()
+                self.assertIn(f"### {board} (esp-idf) — {'FAIL' if code else 'PASS'}", markdown)
+                if board == S3 and code:
+                    failures = [row["target"] for row in report["quad_state"] if row["status"] == "FAIL"]
+                    self.assertEqual(failures, [AI + ":s_ai_turn"])
+                    self.assertIn(f"`{AI}:s_ai_turn` | baseline | `.dram1.bss` | 48 | FAIL", markdown)
 
 
 if __name__ == "__main__":
