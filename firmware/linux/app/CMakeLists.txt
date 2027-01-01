@@ -124,7 +124,8 @@ target_compile_definitions(xt_hal PRIVATE XIAOTAI_HAL_AUDIO_TIMING=1
     XIAOTAI_HAL_TENSOR=1 XIAOTAI_HAL_SCALER=1)
 target_include_directories(xt_hal PRIVATE "${XT_ROOT}/hal/adapters" "${XT_ROOT}/common/framework/include" PUBLIC "${XT_ROOT}/hal/include")
 
-xt_module(xt_rtc net/rtc/tirtc/src/rtc_tirtc.c net/rtc/src/rtc_session.c)
+xt_module(xt_rtc net/rtc/tirtc/src/rtc_tirtc.c
+    net/rtc/tirtc/src/rtc_tirtc_callbacks.c net/rtc/src/rtc_session.c)
 target_include_directories(xt_rtc PUBLIC "${XT_ROOT}/net/rtc/include" "${XT_ROOT}/net/rtc/tirtc/include"
     PRIVATE "${TIRTC}/include")
 target_compile_definitions(xt_rtc PRIVATE XIAOTAI_RTC_EXTENDED_SDK=1)

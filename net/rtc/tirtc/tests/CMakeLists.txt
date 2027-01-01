@@ -3,7 +3,8 @@
 #   - default weak-symbol detection with and without the fake's jitter-buffer call,
 #   - explicit XIAOTAI_TIRTC_HAS_JITTER=0 (both when the fake defines the symbol and when it does not),
 #   - explicit XIAOTAI_TIRTC_HAS_JITTER=1 (strong symbol under -Wall -Wextra -Werror).
-set(tirtc_sources ../src/rtc_tirtc.c fake/fake_tirtc.c rtc_tirtc_test.c)
+set(tirtc_sources ../src/rtc_tirtc.c
+    ../src/rtc_tirtc_callbacks.c fake/fake_tirtc.c rtc_tirtc_test.c)
 set(tirtc_include ${CMAKE_CURRENT_LIST_DIR}/../include ${CMAKE_CURRENT_LIST_DIR}/fake)
 xiaotai_host_test(net_rtc_tirtc SOURCES ${tirtc_sources} LINK xiaotai_rtc INCLUDE ${tirtc_include})
 target_link_options(net_rtc_tirtc PRIVATE "LINKER:--wrap=xiaotai_mem_has_external")
@@ -58,7 +59,8 @@ foreach(mode IN ITEMS strong weak absent omitted)
 endforeach()
 
 xiaotai_host_test(net_rtc_tirtc_playout_replay
-    SOURCES ../src/rtc_tirtc.c fake/fake_tirtc.c playout_replay.c
+    SOURCES ../src/rtc_tirtc.c
+    ../src/rtc_tirtc_callbacks.c fake/fake_tirtc.c playout_replay.c
             "${XIAOTAI_ROOT}/core/media/tests/device_playout_test.c"
     INCLUDE ${tirtc_include} LINK xiaotai_rtc test_device_media)
 target_compile_definitions(net_rtc_tirtc_playout_replay PRIVATE XT_TRANSPORT_REPLAY=1)

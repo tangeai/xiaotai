@@ -102,6 +102,7 @@ set_source_files_properties(cloud_media_bridge_contract.c cloud_extension_test.c
     INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/media/include")
 # Exercise the production RTC owner with the host fake in place of the SDK.
 add_library(cloud_rx_fixture OBJECT ${rtc_sources} ../../rtc/tirtc/src/rtc_tirtc.c
+    ../../rtc/tirtc/src/rtc_tirtc_callbacks.c
     ../../rtc/tirtc/tests/fake/fake_tirtc.c)
 target_include_directories(cloud_rx_fixture PRIVATE ../../rtc/tirtc/include ../../rtc/tirtc/tests/fake)
 target_link_libraries(cloud_rx_fixture PRIVATE xiaotai_api xiaotai_rtc)

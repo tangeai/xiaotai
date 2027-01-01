@@ -5,7 +5,8 @@
 | 文件 | 作用 |
 |---|---|
 | `include/xiaotai/rtc_tirtc.h` | 取后端、在会话拥有者任务上投递回调（`xiaotai_rtc_tirtc_poll`）、计数、只初始化不启动的探针、TiRTC 错误码到契约的映射 |
-| `src/rtc_tirtc.c` | 后端入口与回调适配 |
+| `src/rtc_tirtc.c` | 后端入口、会话生命周期与队列消费 |
+| `src/rtc_tirtc_callbacks.c` | SDK 回调与入队 |
 | `src/rtc_tirtc_service.h` | 私有服务实现，也调用 TiRTC API |
 | `byle/mini.h` | JL701N mini 的私有编译配置，核对帧和回调布局，启用固定音频帧对 |
 | `esp/tirtc_abi.c` | ESP-IDF 构建时核对 FreeRTOS、C 库的结构尺寸与官方库一致，不一致编译失败 |
@@ -35,7 +36,7 @@ python3 tools/tirtc_sources.py url jl701n-nano-mini-ci
 python3 tools/tirtc_sources.py verify jl701n-nano-mini-ci "$TIRTC_ARCHIVE"
 ```
 
-校验通过后在仓库外解开，保留 `TIRTC-NOTICES.md`。`TIRTC_DIR` 指向包内含 `include/`、`lib/` 的目录。使用[百里端口](../../../port/byle/README.md)锁定的 BR28 工具链和 SDK，仅编译 `src/rtc_tirtc.c` 时追加下列参数。不要把强制包含选项传给其他编译单元。
+校验通过后在仓库外解开，保留 `TIRTC-NOTICES.md`。`TIRTC_DIR` 指向包内含 `include/`、`lib/` 的目录。使用[百里端口](../../../port/byle/README.md)锁定的 BR28 工具链和 SDK，仅编译 `src/rtc_tirtc.c` 和 `src/rtc_tirtc_callbacks.c` 时追加下列参数。不要把强制包含选项传给其他编译单元。
 
 ```text
 -target pi32v2 -mcpu=r3 -flto -I"$TIRTC_DIR/include" -include net/rtc/tirtc/byle/mini.h
