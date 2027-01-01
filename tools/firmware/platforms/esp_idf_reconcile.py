@@ -11,6 +11,7 @@ LIMIT_PERCENT = 15
 # GNU ld output sections start in column zero. Input sections, fills and
 # symbols are indented. Long output section names occupy a line of their own.
 OUTPUT_SECTION = re.compile(r"^(\.\S+)\s+0x[\da-fA-F]+\s+(0x[\da-fA-F]+)\b", re.M)
+EXCLUDED_SECTION_SUFFIXES = (".dummy", "_dummy", "_noload", ".text_end", ".heap_start", ".tbss")
 
 
 def number(data, key):
@@ -47,7 +48,7 @@ def prediction(report, iram):
 
 
 def section_region(section):
-    if section.endswith((".dummy", "_dummy", "_noload", ".text_end", ".heap_start", ".tbss")):
+    if section.endswith(EXCLUDED_SECTION_SUFFIXES):
         return None
     if section.startswith((".flash.", ".irom", ".drom", ".eh_frame")):
         return "Flash"
