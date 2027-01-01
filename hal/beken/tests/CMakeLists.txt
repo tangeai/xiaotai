@@ -31,6 +31,8 @@ foreach(_case single_touch dual_eye)
         SOURCES
             beken_hal_test.c
             "${_bk_hal_dir}/beken_sdk_ops.c"
+            "${_bk_hal_dir}/beken_sdk_ops_audio.c"
+            "${_bk_hal_dir}/beken_sdk_ops_camera.c"
             "${_bk_hal_dir}/dual_eye_split.c"
             "${_bk_hal_dir}/../adapters/button_gpio.c"
             "${_bk_hal_dir}/../adapters/network_wifi.c"
@@ -47,6 +49,7 @@ foreach(_case single_touch dual_eye)
     )
     target_compile_definitions(hal_beken_${_case} PRIVATE
         XIAOTAI_BEKEN_HAL_TEST=1
+        XIAOTAI_BEKEN_SPLIT_OPS=1
         XIAOTAI_BUTTON_GPIO_TEST=1
         XIAOTAI_NETWORK_WIFI_TEST=1
         TEST_DUAL_EYE=${_dual_flag}
