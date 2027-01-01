@@ -52,20 +52,7 @@ static int light(transaction_t t, bool on)
 
 // ST7789VW/V2 §§8.4-8.6: native CS may pause after whole bytes.
 // External selection is never pulsed. Every pixel chunk ends on a pair.
-static int transmit(transaction_t t, bool data, const uint8_t *p, uint32_t len)
-{
-    int e = pin(t, t.d->cfg.dc, data);
-    while (!e && len) {
-        uint32_t ms = left(t);
-        if (t.ms && !ms) return XIAOTAI_ERR_TIMEOUT;
-        uint32_t size = len < t.d->chunk ? len : t.d->chunk;
-        xiaotai_spi_segment_t segment = {.tx = p, .bytes = size};
-        e = t.d->spi->transfer(t.d->bus, &segment, 1, ms);
-        p += size;
-        len -= size;
-    }
-    return e;
-}
+#include "../display_common/transmit.h"
 static int command(transaction_t t, uint8_t cmd, const uint8_t *p, uint32_t len)
 {
     int e = transmit(t, false, &cmd, 1);
@@ -200,16 +187,12 @@ static int open_panel(st7789_t *d, xiaotai_chip_query_t query, xiaotai_spi_t *bu
 }
 const st7789_driver_t st7789_driver = {"ST7789", open_panel};
 
+typedef st7789_t display_panel_t;
+#include "../display_common/frame_ready.h"
+
 int st7789_frame_ready(st7789_t *d, uint32_t ms)
 {
-    int e = enter(d);
-    if (e) return e;
-    if (!d->bus || d->fault || !d->awake) return leave(d, XIAOTAI_ERR_INVALID_STATE);
-    if (d->frame_ready) return leave(d, 0);
-    transaction_t t = {d, ms, xiaotai_time_us()};
-    e = light(t, true);
-    if (!e) d->frame_ready = true;
-    return finish(t, e, true, false);
+    return display_frame_ready(d, ms);
 }
 
 int st7789_power(st7789_t *d, bool awake, uint32_t ms)

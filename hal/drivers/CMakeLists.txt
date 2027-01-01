@@ -45,6 +45,9 @@ endif()
 
 # Standalone projects keep their own port and project setup.
 if(XIAOTAI_HOST_TESTS)
+    xiaotai_host_test(hal_display_fault_replay SOURCES tests/display_fault_replay.c
+                      ili9342c/ili9342c.c st7789/st7789.c st7796/st7796.c
+                      INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_ili9341 SOURCES ili9341/tests/contract.c ili9341/ili9341.c
                       INCLUDE_ONLY xiaotai_port LINK pthread)
     xiaotai_host_test(hal_sc2336 SOURCES sc2336/tests/contract.c sc2336/sc2336.c LINK xiaotai_port)

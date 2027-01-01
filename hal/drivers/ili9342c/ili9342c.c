@@ -20,17 +20,7 @@ static uint32_t left(transaction_t t)
     return elapsed >= t.ms ? 0 : t.ms - (uint32_t)elapsed;
 }
 static bool expired(transaction_t t) { return t.ms && !left(t); }
-static int delay(transaction_t t, uint32_t ms)
-{
-    int64_t start = xiaotai_time_us();
-    for (;;) {
-        int64_t us = 1000LL * ms - (xiaotai_time_us() - start);
-        if (us <= 0) return expired(t) ? XIAOTAI_ERR_TIMEOUT : 0;
-        uint32_t remaining = (us + 999) / 1000;
-        if (left(t) <= remaining) return XIAOTAI_ERR_TIMEOUT;
-        xiaotai_delay_ms(remaining);
-    }
-}
+#include "../display_common/delay.h"
 static int pin(transaction_t t, xiaotai_gpio_t *p, bool high)
 {
     uint32_t ms = left(t);
@@ -267,16 +257,12 @@ static int open_panel(ili9342c_t *d, xiaotai_chip_query_t query, const ili9342c_
 }
 const ili9342c_driver_t ili9342c_driver = {"ILI9342C", open_panel};
 
+typedef ili9342c_t display_panel_t;
+#include "../display_common/frame_ready.h"
+
 int ili9342c_frame_ready(ili9342c_t *d, uint32_t ms)
 {
-    int e = enter(d);
-    if (e) return e;
-    if (!d->bus || d->fault || !d->awake) return leave(d, XIAOTAI_ERR_INVALID_STATE);
-    if (d->frame_ready) return leave(d, 0);
-    transaction_t t = {d, ms, xiaotai_time_us()};
-    e = light(t, true);
-    if (!e) d->frame_ready = true;
-    return finish(t, e, true, false);
+    return display_frame_ready(d, ms);
 }
 
 int ili9342c_power(ili9342c_t *d, bool awake, uint32_t ms)
