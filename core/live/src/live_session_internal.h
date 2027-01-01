@@ -227,7 +227,7 @@ void live_sess_try_complete_pending_system_action_owner(void);
 static inline void live_clear_resume_locked(void)
 {
     g_live.call.resume_online = 0;
-    g_live.call.resume_room = (xiaotai_cloud_service_room){0};
+    g_live.call.resume_room = (xiaotai_cloud_service_room){.id = ""};
 }
 
 bool live_sess_background_only_locked(void);
