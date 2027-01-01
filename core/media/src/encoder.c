@@ -102,11 +102,56 @@ static void fill_padding_rows(uint8_t *dst, uint16_t dst_w, uint16_t dst_h, uint
     }
 }
 
+/* H.264 pre-scaling. O_UYY_E_VYY stores U on the even row and V on its immediate
+ * successor. Keep both rows of one chroma cell and average only across
+ * each row. can_scale_yuv420 guarantees whole row pairs and complete
+ * tiles of eight input triplets, with no reads from padding. */
+static void downscale_ouyy_evyy_2x(const uint8_t *restrict src, uint16_t src_w, uint8_t *restrict dst,
+                                   uint16_t dst_w, uint16_t dst_h, uint16_t dst_rows)
+{
+    const size_t stride = (size_t)src_w * 3U / 2U;
+    const size_t out_stride = (size_t)dst_w * 3U / 2U;
+    for (unsigned y = 0; y < dst_h; ++y) {
+        const unsigned sy = (y / 2) * 4 + y % 2; /* rows 0, 1 of 4 */
+        const uint8_t *p = src + sy * stride;
+        uint8_t *d = dst + y * out_stride;
+        for (size_t x = 0; x < out_stride; x += 12) {
+            for (unsigned i = 0; i < 4; ++i, p += 6, d += 3) {
+                d[0] = (uint8_t)((p[0] + p[3] + 1) >> 1);
+                d[1] = (uint8_t)((p[1] + p[2] + 1) >> 1);
+                d[2] = (uint8_t)((p[4] + p[5] + 1) >> 1);
+            }
+        }
+    }
+    if (dst_rows > dst_h) fill_padding_rows(dst, dst_w, dst_h, dst_rows);
+}
+
+static void downscale_ouyy_evyy_4x(const uint8_t *restrict src, uint16_t src_w, uint8_t *restrict dst,
+                                   uint16_t dst_w, uint16_t dst_h, uint16_t dst_rows)
+{
+    const size_t stride = (size_t)src_w * 3U / 2U;
+    const size_t out_stride = (size_t)dst_w * 3U / 2U;
+    for (unsigned y = 0; y < dst_h; ++y) {
+        const unsigned sy = (y / 2) * 8 + 2 + y % 2; /* rows 2, 3 of 8 */
+        const uint8_t *p = src + sy * stride;
+        uint8_t *d = dst + y * out_stride;
+        for (size_t x = 0; x < out_stride; x += 6) {
+            for (unsigned i = 0; i < 2; ++i, p += 12, d += 3) {
+                d[0] = (uint8_t)((p[0] + p[3] + p[6] + p[9] + 2) >> 2);
+                d[1] = (uint8_t)((p[1] + p[2] + p[4] + p[5] + 2) >> 2);
+                d[2] = (uint8_t)((p[7] + p[8] + p[10] + p[11] + 2) >> 2);
+            }
+        }
+    }
+    if (dst_rows > dst_h) fill_padding_rows(dst, dst_w, dst_h, dst_rows);
+}
+
+/* MJPEG retains its full two-dimensional box filters. */
 /* Each tile covers four rows of eight consecutive UYY/VYY triplets.
  * Fold vertical chroma pairs and 2x2 luma boxes separately, rounding once.
  * Input width is divisible by 32, so no partial tile or speculative load. */
-static void downscale_ouyy_evyy_2x(const uint8_t *restrict src, uint16_t src_w, uint8_t *restrict dst,
-                                   uint16_t dst_w, uint16_t dst_h, uint16_t dst_rows)
+static void box_ouyy_evyy_2x(const uint8_t *restrict src, uint16_t src_w, uint8_t *restrict dst,
+                             uint16_t dst_w, uint16_t dst_h, uint16_t dst_rows)
 {
     const size_t stride = (size_t)src_w * 3U / 2U;
     const size_t out_stride = (size_t)dst_w * 3U / 2U;
@@ -146,8 +191,8 @@ static inline uint16_t sum_luma_2x4(const uint8_t *p, size_t stride)
            p[2 * stride + 1] + p[2 * stride + 2] + p[3 * stride + 1] + p[3 * stride + 2];
 }
 
-static void downscale_ouyy_evyy_4x(const uint8_t *restrict src, uint16_t src_w, uint8_t *restrict dst,
-                                   uint16_t dst_w, uint16_t dst_h, uint16_t dst_rows)
+static void box_ouyy_evyy_4x(const uint8_t *restrict src, uint16_t src_w, uint8_t *restrict dst,
+                             uint16_t dst_w, uint16_t dst_h, uint16_t dst_rows)
 {
     const size_t stride = (size_t)src_w * 3U / 2U;
     const size_t out_stride = (size_t)dst_w * 3U / 2U;
@@ -418,10 +463,16 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
         const size_t min_src = ((size_t)raw->width * (size_t)raw->height * 3U) / 2U;
         if (raw->size < min_src || !e->scale_buf) return XIAOTAI_ERR_INVALID_ARG;
         const int64_t begin = xiaotai_time_us();
-        if (e->scale == 2U)
+        if (e->format == XIAOTAI_FRAME_MJPEG) {
+            if (e->scale == 2U)
+                box_ouyy_evyy_2x(raw->data, raw->width, e->scale_buf, e->enc_w, e->enc_h, e->enc_rows);
+            else
+                box_ouyy_evyy_4x(raw->data, raw->width, e->scale_buf, e->enc_w, e->enc_h, e->enc_rows);
+        } else if (e->scale == 2U) {
             downscale_ouyy_evyy_2x(raw->data, raw->width, e->scale_buf, e->enc_w, e->enc_h, e->enc_rows);
-        else
+        } else {
             downscale_ouyy_evyy_4x(raw->data, raw->width, e->scale_buf, e->enc_w, e->enc_h, e->enc_rows);
+        }
         const int64_t end = xiaotai_time_us();
         media_video_scaled(end > begin ? (uint32_t)(end - begin) : 0, e->staging);
         e->scaled = *raw;
