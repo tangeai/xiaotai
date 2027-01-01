@@ -13,6 +13,7 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/pwm.h"
 #include "xiaotai_mem_host.h"
+#include "xiaotai_os_host.h"
 
 #undef NDEBUG
 #include <assert.h>
@@ -35,6 +36,8 @@ static struct {
     uint32_t last_ppm;
     uint32_t last_wait_ms;
     xiaotai_err_t disp_open_err;
+    bool open_pending;
+    unsigned submit_delay_ms;
     xiaotai_err_t submit_err;
     xiaotai_err_t wait_result;
     xiaotai_err_t bl_gpio_write_err;
@@ -64,6 +67,7 @@ static xiaotai_err_t m_dsi_write(xiaotai_dsi_t *b, uint8_t cmd, const uint8_t *p
 static xiaotai_err_t m_dsi_close(xiaotai_dsi_t *b)
 {
     assert(b == (xiaotai_dsi_t *)&s_dsi_tok && g.dsi_live > 0 && g.disp_live == 0);
+    if (g.open_pending) return XIAOTAI_ERR_BUSY;
     --g.dsi_live;
     return XIAOTAI_OK;
 }
@@ -168,6 +172,7 @@ static xiaotai_err_t m_disp_submit(xiaotai_stream_t *s, const uint8_t *in, const
         g.next_y += info->height;
         assert(g.pwm_live == 0);
     }
+    xiaotai_os_host_advance_us(1000 * g.submit_delay_ms);
     g.dma_source = in;
     g.dma_bytes = info->bytes;
     g.job_live = 1;
@@ -192,7 +197,7 @@ static xiaotai_err_t m_disp_wait(xiaotai_job_t *j, uint32_t ms, xiaotai_err_t *r
 static xiaotai_err_t m_disp_cancel(xiaotai_job_t *j, uint32_t ms)
 {
     assert(j == (xiaotai_job_t *)&s_job_tok && g.job_live == 1);
-    assert(ms != UINT32_MAX);
+    assert(ms == 0); /* wait already spent the transfer budget */
     ++g.cancel_count;
     if (g.force_cancel_err != XIAOTAI_OK) return g.force_cancel_err;
     g.job_live = 0;
@@ -443,6 +448,12 @@ int main(void)
     assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_NO_MEM);
     assert(g.dsi_live == 0 && g.disp_live == 0 && g.rst_live == 0 && g.bl_gpio_live == 0 && g.pwm_live == 0);
     assert(g.bl_pin_level != 0);
+    /* Core-0 helper still owns the bus when the initial open times out. */
+    g.disp_open_err = XIAOTAI_ERR_TIMEOUT;
+    g.open_pending = true;
+    assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_TIMEOUT && g.dsi_live == 1);
+    assert(disp->open(disp->self, NULL) == XIAOTAI_ERR_BUSY && g.dsi_live == 1);
+    g.open_pending = false;
     g.disp_open_err = XIAOTAI_OK;
 
     /* Successful open holds active-low backlight HIGH (OFF) via GPIO before first frame */
@@ -467,7 +478,10 @@ int main(void)
     assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
 
     xiaotai_rect_t bottom_right_2x2 = {478, 798, 2, 2};
+    g.submit_delay_ms = 75;
     assert(disp->present(disp->self, &bottom_right_2x2, pixels) == XIAOTAI_OK);
+    assert(g.last_wait_ms > 0 && g.last_wait_ms <= 925);
+    g.submit_delay_ms = 0;
     assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
 
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK);

@@ -83,6 +83,7 @@ xiaotai_host_test(port_ppa_idf
                   SOURCES ppa_idf_test.c ../ppa_idf.c
                   LINK xiaotai_port pthread
                   INCLUDE ppa_idf ..)
+target_link_options(port_ppa_idf PRIVATE "LINKER:--wrap=xiaotai_mutex_lock")
 target_compile_definitions(port_ppa_idf PRIVATE XIAOTAI_PPA_TEST=1)
 
 # Exercise the same dependency edge as IDF, including Hosted's forced header.

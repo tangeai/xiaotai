@@ -11,6 +11,9 @@
  *      window is partial/unaligned, preventing ESP-IDF ppa_srm.c's DIR_M2C from
  *      discarding CPU-dirty calloc/memset borders; M2C runs after SRM. */
 #include "ppa_internal.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai_os_host.h"
+#include "xiaotai_mem_host.h"
 #include "driver/ppa.h"
 #include "esp_cache.h"
 #include "esp_heap_caps.h"
@@ -28,9 +31,12 @@
 #include <string.h>
 
 extern void xt_ppa_test_reset(void);
+extern unsigned xt_ppa_test_lock_timeouts(void);
 
 struct ppa_client_s {
     ppa_operation_t oper_type;
+    ppa_event_callbacks_t callbacks;
+    void *data;
 };
 
 static struct ppa_client_s s_srm_stub = {.oper_type = PPA_OPERATION_SRM};
@@ -55,6 +61,40 @@ static size_t s_trace_len;
 static ppa_srm_oper_config_t s_last_srm;
 static esp_err_t s_fill_err = ESP_OK;
 static bool s_dst_is_ext = true;
+
+static bool s_defer, s_contend;
+static unsigned s_submits;
+static esp_err_t s_submit_err;
+static void *s_fill_output;
+
+bool __real_xiaotai_mutex_lock(xiaotai_mutex_t *, uint32_t);
+bool __wrap_xiaotai_mutex_lock(xiaotai_mutex_t *lock, uint32_t ms)
+{
+    if (s_contend) {
+        assert(ms > 0 && ms <= 80);
+        xiaotai_os_host_advance_us(ms * 1000);
+        return false;
+    }
+    return __real_xiaotai_mutex_lock(lock, ms);
+}
+
+esp_err_t ppa_client_register_event_callbacks(ppa_client_handle_t client, const ppa_event_callbacks_t *cbs)
+{
+    client->callbacks = *cbs;
+    return ESP_OK;
+}
+
+esp_err_t ppa_unregister_client(ppa_client_handle_t client)
+{
+    client->callbacks = (ppa_event_callbacks_t){0};
+    return ESP_OK;
+}
+
+static void done(ppa_client_handle_t client)
+{
+    assert(client->callbacks.on_trans_done);
+    client->callbacks.on_trans_done(client, NULL, client->data);
+}
 
 static void trace_reset(void)
 {
@@ -118,6 +158,9 @@ esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t ppa_client, const ppa_s
 {
     assert(ppa_client == &s_srm_stub && config);
     s_last_srm = *config;
+    ++s_submits;
+    if (s_submit_err) return s_submit_err;
+    ppa_client->data = config->user_data;
 
     const uint32_t sx_int = (uint32_t)config->scale_x;
     const uint32_t sx_frag = (uint32_t)(config->scale_x * PPA_LL_SRM_SCALING_FRAG_MAX) &
@@ -152,12 +195,16 @@ esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t ppa_client, const ppa_s
         .w = new_w,
         .h = new_h,
     });
+    if (!s_defer && config->mode == PPA_TRANS_MODE_NON_BLOCKING) done(ppa_client);
     return ESP_OK;
 }
 
 esp_err_t ppa_do_fill(ppa_client_handle_t ppa_client, const ppa_fill_oper_config_t *config)
 {
     assert(ppa_client == &s_fill_stub && config);
+    ++s_submits;
+    ppa_client->data = config->user_data;
+    s_fill_output = config->out.buffer;
     if (s_fill_err != ESP_OK) return s_fill_err;
     const uint16_t color = (uint16_t)(((config->fill_argb_color.r >> 3U) << 11U) |
                                       ((config->fill_argb_color.g >> 2U) << 5U) |
@@ -176,6 +223,7 @@ esp_err_t ppa_do_fill(ppa_client_handle_t ppa_client, const ppa_fill_oper_config
         .w = config->fill_block_w,
         .h = config->fill_block_h,
     });
+    if (!s_defer && config->mode == PPA_TRANS_MODE_NON_BLOCKING) done(ppa_client);
     return ESP_OK;
 }
 
@@ -395,12 +443,65 @@ static void test_quantization_uncovered_bands_and_cache_order(void)
     free(dst_raw);
 }
 
+static void test_timeout_and_late_done(void)
+{
+    _Alignas(128) uint16_t src[64] = {0x1234}, dst[64] = {0xaaaa};
+    xt_ppa_srm_rgb565_t op = {
+        .src = (uint8_t *)src, .src_stride_bytes = 16, .src_pic_w = 8, .src_pic_h = 8,
+        .src_w = 8, .src_h = 8, .dst = (uint8_t *)dst, .dst_capacity = sizeof(dst),
+        .dst_pic_w = 8, .dst_pic_h = 8, .dst_w = 8, .dst_h = 8,
+    };
+    xiaotai_mem_host_fail_nth(1);
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_NO_MEM);
+    assert(!s_submits && dst[0] == 0xaaaa);
+    s_defer = true;
+    int64_t start = xiaotai_time_us();
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_TIMEOUT);
+    assert(xiaotai_time_us() - start < 500000);
+    const uint16_t *input = s_last_srm.in.buffer;
+    uint16_t *output = s_last_srm.out.buffer;
+    assert(input != src && output != dst && dst[0] == 0xaaaa);
+    src[0] = dst[0] = 0xbbbb;
+    unsigned submits = s_submits;
+    xt_ppa_test_reset(); /* even teardown must not release a pending loan */
+    assert(xiaotai_mem_host_outstanding() == 1);
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_BUSY);
+    assert(xt_ppa_fill_rgb565(op.dst, sizeof(dst), 8, 8, 0, 0, 8, 8, 0) == XIAOTAI_ERR_BUSY);
+    assert(submits == s_submits && input[0] == 0x1234);
+    output[0] = 0xeeee; /* final DMA write, after caller reused both buffers */
+    assert(dst[0] == 0xbbbb);
+    done(&s_srm_stub);
+
+    /* Late completion only retires the old job, never the next one. */
+    assert(xt_ppa_fill_rgb565(op.dst, sizeof(dst), 8, 8, 0, 0, 8, 8, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(s_fill_output != dst && dst[0] == 0xbbbb);
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_BUSY);
+    ((uint16_t *)s_fill_output)[0] = 0xcccc;
+    done(&s_fill_stub);
+    s_defer = false;
+    s_submit_err = ESP_FAIL;
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_FAIL && dst[0] == 0xbbbb);
+    s_submit_err = ESP_OK;
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_OK && dst[0] == 0x5555);
+
+    s_contend = true;
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_TIMEOUT);
+    assert(xt_ppa_prewarm() == XIAOTAI_ERR_TIMEOUT);
+    assert(xt_ppa_fill_rgb565(op.dst, sizeof(dst), 8, 8, 0, 0, 8, 8, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(xt_ppa_test_lock_timeouts() == 3);
+    s_contend = false;
+    assert(xt_ppa_fill_rgb565(op.dst, sizeof(dst), 8, 8, 2, 1, 3, 2, 0xcafe) == XIAOTAI_OK);
+    assert(dst[9] == 0x5555 && dst[10] == 0xcafe && dst[13] == 0x5555);
+}
+
 int main(void)
 {
     assert(xt_ppa_prewarm() == XIAOTAI_OK);
+    test_timeout_and_late_done();
     test_small_1to1_and_exact_multiples();
     test_quantization_uncovered_bands_and_cache_order();
     xt_ppa_test_reset();
+    assert(xiaotai_mem_host_outstanding() == 0);
     puts("port_ppa_idf: ok");
     return 0;
 }
