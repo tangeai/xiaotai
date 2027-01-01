@@ -64,11 +64,13 @@ static size_t s_mock_int_align = 64U;
 static size_t s_mock_ext_align = 128U;
 static bool s_dst_is_ext = true;
 
-static bool s_defer, s_contend, s_sync_fail, s_rotate;
+static bool s_defer, s_sync_fail, s_rotate;
 static unsigned s_submits;
 static esp_err_t s_submit_err;
 static void *s_fill_output;
 static int64_t clock_us, hw_us = 34500;
+#ifndef XIAOTAI_PPA_MOCK_ONLY
+static bool s_contend;
 int64_t __real_xiaotai_time_us(void);
 int64_t __wrap_xiaotai_time_us(void)
 {
@@ -85,6 +87,7 @@ bool __wrap_xiaotai_mutex_lock(xiaotai_mutex_t *lock, uint32_t ms)
     }
     return __real_xiaotai_mutex_lock(lock, ms);
 }
+#endif
 
 esp_err_t ppa_client_register_event_callbacks(ppa_client_handle_t client, const ppa_event_callbacks_t *cbs)
 {
@@ -104,11 +107,15 @@ static void done(ppa_client_handle_t client)
     client->callbacks.on_trans_done(client, NULL, client->data);
 }
 
+#ifdef XIAOTAI_PPA_MOCK_ONLY
+const ppa_srm_oper_config_t *mock_last_srm(void) { return &s_last_srm; }
+#else
 static void trace_reset(void)
 {
     s_trace_len = 0U;
     memset(&s_last_srm, 0, sizeof(s_last_srm));
 }
+#endif
 
 static void trace_push(trace_ev_t ev)
 {
@@ -250,6 +257,7 @@ esp_err_t ppa_do_fill(ppa_client_handle_t ppa_client, const ppa_fill_oper_config
     return ESP_OK;
 }
 
+#ifndef XIAOTAI_PPA_MOCK_ONLY
 static uint16_t *alloc_aligned_buf(size_t bytes, size_t *cap_out, void **raw_out)
 {
     const size_t align = 128U;
@@ -487,12 +495,15 @@ static void test_quantization_uncovered_bands_and_cache_order(void)
     unsetenv("XIAOTAI_HOST_LOG_QUIET");
     clock_us = 1000000;
     assert(xt_ppa_srm_rgb565(&tail) == XIAOTAI_OK);
+    uint8_t *owner = tail.dst;
+    tail.dst_owner = &owner;
     assert(xt_ppa_srm_rgb565(&tail) == XIAOTAI_OK);
     hw_us = -500; /* a clock correction must not subtract from earlier samples */
+    tail.dst_owner = NULL;
     assert(!xt_ppa_srm_rgb565(&tail));
     hw_us = 6000; /* The fast call also contributes to the 2s mean. */
     clock_us = 3000000;
-    assert(xt_ppa_srm_rgb565(&tail) == XIAOTAI_OK);
+    assert(xt_ppa_srm_rgb565(&portrait) == XIAOTAI_OK);
     clock_us = 0;
     fflush(stderr);
     assert(dup2(saved, STDERR_FILENO) >= 0);
@@ -500,7 +511,9 @@ static void test_quantization_uncovered_bands_and_cache_order(void)
     rewind(capture);
     char line[256];
     assert(fgets(line, sizeof(line), capture) && strstr(line, "ppa_ms=34 sw_ms=7"));
-    assert(fgets(line, sizeof(line), capture) && strstr(line, "n=4 in_copy_us=0 ppa_hw_us=18750 m2c_us=7900 out_copy_us=0 direct=0 failed=0"));
+    assert(fgets(line, sizeof(line), capture) && strstr(line, "srm n=4 strip_n=3 direct=1 blit_n=1 failed=0"));
+    assert(fgets(line, sizeof(line), capture) && strstr(line, "strip in_bytes=34008 in_copy_us=0 ppa_hw_us=23000 m2c_us=7900 out_copy_us=0"));
+    assert(fgets(line, sizeof(line), capture) && strstr(line, "blit in_bytes=819840 in_copy_us=0 ppa_hw_us=6000 m2c_us=7900 out_copy_us=0"));
     assert(!fgets(line, sizeof(line), capture));
     fclose(capture);
 
@@ -629,6 +642,63 @@ static void test_fill_cache_coherency_and_align_errors(void)
     free(dst_raw);
 }
 
+static void test_packed_crop(void)
+{
+    /* Source ends at the last active pixel, without trailing row padding. */
+    uint16_t src[3 * 13 + 7];
+    _Alignas(128) uint16_t dst[64];
+    for (unsigned i = 0; i < sizeof(src) / sizeof(*src); ++i) src[i] = 100 + i;
+    for (unsigned i = 0; i < 64; ++i) dst[i] = 0xcafe;
+    uint16_t w = 0, h = 0;
+    xt_ppa_srm_rgb565_t op = {
+        .src = (uint8_t *)src, .src_stride_bytes = 26, .src_pic_w = 13, .src_pic_h = 4,
+        .src_x = 2, .src_y = 1, .src_w = 5, .src_h = 3,
+        .dst = (uint8_t *)dst, .dst_capacity = sizeof(dst), .dst_pic_w = 8, .dst_pic_h = 8,
+        .dst_x = 1, .dst_y = 2, .dst_w = 5, .dst_h = 3, .flush_dst_before = true,
+        .clear_uncovered_dst = true, .actual_out_w = &w, .actual_out_h = &h,
+    };
+    xt_ppa_test_reset();
+    trace_reset();
+    const unsigned allocations = xiaotai_mem_host_allocations(), submits = s_submits;
+    assert(!xt_ppa_srm_rgb565(&op) && w == 5 && h == 3);
+    assert(!s_trace_len && submits == s_submits && allocations == xiaotai_mem_host_allocations());
+    for (unsigned y = 0; y < 8; ++y)
+        for (unsigned x = 0; x < 8; ++x)
+            assert(dst[y * 8 + x] == ((x >= 1 && x < 6 && y >= 2 && y < 5)
+                                      ? src[(y - 1) * 13 + x + 1] : 0xcafe));
+
+    op.ccw_qturns = 1;
+    op.dst_w = 3;
+    op.dst_h = 5;
+    s_rotate = true;
+    assert(!xt_ppa_srm_rgb565(&op) && w == 3 && h == 5);
+    assert(s_last_srm.in.pic_w == 5 && s_last_srm.in.pic_h == 3);
+    assert((uintptr_t)s_last_srm.out.buffer - (uintptr_t)s_last_srm.in.buffer == 128);
+    const uint16_t *packed = s_last_srm.in.buffer;
+    for (unsigned y = 0; y < 3; ++y)
+        for (unsigned x = 0; x < 5; ++x) {
+            assert(packed[y * 5 + x] == src[(y + 1) * 13 + x + 2]);
+            assert(dst[(6 - x) * 8 + y + 1] == packed[y * 5 + x]);
+        }
+    s_rotate = false;
+    s_defer = true;
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_TIMEOUT);
+    memset(src, 0, sizeof(src));
+    assert(packed[0] == 115 && packed[14] == 145);
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_BUSY);
+    assert(allocations + 1 == xiaotai_mem_host_allocations());
+    done(&s_srm_stub);
+    s_defer = false;
+    /* An overlapping unrotated copy still needs a snapshot. */
+    op.ccw_qturns = 0;
+    op.src = op.dst;
+    op.src_pic_w = op.src_pic_h = 8;
+    op.src_stride_bytes = 16;
+    op.dst_w = 5;
+    op.dst_h = 3;
+    assert(!xt_ppa_srm_rgb565(&op) && s_last_srm.in.buffer == packed && s_submits == submits + 3);
+}
+
 static void test_owned_strip(void)
 {
     static uint16_t src[654 * 120];
@@ -665,6 +735,8 @@ static void test_owned_strip(void)
     s_rotate = false;
     s_defer = true;
     assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_TIMEOUT && !slot);
+    memset(src, 0, sizeof(src));
+    assert(((const uint16_t *)s_last_srm.in.buffer)[1] == 1);
     xt_ppa_test_reset();
     assert(xiaotai_mem_host_outstanding() == 2);
     s_defer = false;
@@ -731,6 +803,7 @@ int main(void)
     test_timeout_and_late_done();
     test_small_1to1_and_exact_multiples();
     test_quantization_uncovered_bands_and_cache_order();
+    test_packed_crop();
     test_owned_strip();
     test_fill_cache_coherency_and_align_errors();
     xt_ppa_test_reset();
@@ -738,3 +811,4 @@ int main(void)
     puts("port_ppa_idf: ok");
     return 0;
 }
+#endif

@@ -60,8 +60,14 @@ static unsigned s_lock_ms;
 static atomic_uint s_lock_timeouts, s_wait_timeouts, s_slow, s_failures;
 
 typedef struct {
-    int64_t since, in_copy, hw, m2c, out_copy;
-    unsigned n, direct, failed;
+    int64_t in_bytes, in_copy, hw, m2c, out_copy;
+    unsigned n, failed;
+} srm_stages_t;
+
+typedef struct {
+    int64_t since;
+    srm_stages_t strip, blit;
+    unsigned direct;
 } srm_stats_t;
 static srm_stats_t s_stats;
 
@@ -70,23 +76,35 @@ static int64_t stage_us(int64_t begin, int64_t end)
     return end > begin ? end - begin : 0;
 }
 
-static void record_srm(int64_t begin, int64_t submit, int64_t done, int64_t synced, int64_t end,
-                       bool direct, xiaotai_err_t err)
+static void log_stages(const char *kind, const srm_stages_t *s)
 {
-    srm_stats_t *s = &s_stats;
-    if (!s->n || begin < s->since) *s = (srm_stats_t){.since = begin};
+    if (!s->n) return;
+    XIAOTAI_LOGI(PPA_TAG, "srm %s in_bytes=%u in_copy_us=%u ppa_hw_us=%u m2c_us=%u out_copy_us=%u failed=%u",
+                 kind, (unsigned)(s->in_bytes / s->n), (unsigned)(s->in_copy / s->n),
+                 (unsigned)(s->hw / s->n), (unsigned)(s->m2c / s->n), (unsigned)(s->out_copy / s->n), s->failed);
+}
+
+static void record_srm(bool strip, size_t input, int64_t begin, int64_t submit, int64_t done,
+                       int64_t synced, int64_t end, bool direct, xiaotai_err_t err)
+{
+    if ((!s_stats.strip.n && !s_stats.blit.n) || begin < s_stats.since)
+        s_stats = (srm_stats_t){.since = begin};
+    srm_stages_t *s = strip ? &s_stats.strip : &s_stats.blit;
     ++s->n;
-    s->direct += direct;
+    s_stats.direct += direct && err == XIAOTAI_OK;
     s->failed += err != XIAOTAI_OK;
+    s->in_bytes += input;
     s->in_copy += stage_us(begin, submit);
     s->hw += stage_us(submit, done);
     s->m2c += stage_us(done, synced);
     s->out_copy += stage_us(synced, end);
-    if (end - s->since < 2000000) return;
-    XIAOTAI_LOGI(PPA_TAG, "srm n=%u in_copy_us=%u ppa_hw_us=%u m2c_us=%u out_copy_us=%u direct=%u failed=%u",
-                 s->n, (unsigned)(s->in_copy / s->n), (unsigned)(s->hw / s->n),
-                 (unsigned)(s->m2c / s->n), (unsigned)(s->out_copy / s->n), s->direct, s->failed);
-    *s = (srm_stats_t){0};
+    if (end - s_stats.since < 2000000) return;
+    XIAOTAI_LOGI(PPA_TAG, "srm n=%u strip_n=%u direct=%u blit_n=%u failed=%u",
+                 s_stats.strip.n + s_stats.blit.n, s_stats.strip.n, s_stats.direct,
+                 s_stats.blit.n, s_stats.strip.failed + s_stats.blit.failed);
+    log_stages("strip", &s_stats.strip);
+    log_stages("blit", &s_stats.blit);
+    s_stats = (srm_stats_t){0};
 }
 
 static unsigned elapsed_ms(int64_t start)
@@ -330,6 +348,22 @@ static void copy_rows(uint8_t *dst, size_t dst_stride, const uint8_t *src, size_
         memcpy(dst + row * dst_stride, src + row * src_stride, bytes);
 }
 
+/* A plain canvas blit needs just one synchronous copy. Keep the packed
+ * snapshot for overlapping spans, including overlap between different rows. */
+static bool copy_plain_blit(const xt_ppa_srm_rgb565_t *op, const uint8_t *src, size_t bytes)
+{
+    if (!op->flush_dst_before || op->require_exact_dst || op->dst_owner || op->ccw_qturns || op->src_swap_bytes ||
+        op->src_w != op->dst_w || op->src_h != op->dst_h) return false;
+    const size_t stride = op->dst_pic_w * 2U;
+    uint8_t *dst = op->dst + op->dst_y * stride + op->dst_x * 2U;
+    const uintptr_t a = (uintptr_t)src, b = (uintptr_t)dst;
+    const size_t rows = op->src_h - 1U;
+    if (a <= b ? b - a < rows * op->src_stride_bytes + bytes : a - b < rows * stride + bytes)
+        return false;
+    copy_rows(dst, stride, src, op->src_stride_bytes, bytes, op->src_h);
+    return true;
+}
+
 /* Staging contains just the filled rectangle. No caller borders or dirty
  * padding to preserve, even when its destination starts mid-cache-line. */
 static xiaotai_err_t fill_rgb565_locked(uint8_t *dst, uint32_t capacity,
@@ -518,6 +552,15 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
     uint8_t **owner = op->dst_owner;
+    const uint8_t *src = op->src + op->src_y * op->src_stride_bytes + op->src_x * 2U;
+    if (copy_plain_blit(op, src, row_bytes)) {
+        if (op->actual_out_w) *op->actual_out_w = actual_out_w;
+        if (op->actual_out_h) *op->actual_out_h = actual_out_h;
+        record_srm(false, 0, stage_start, stage_start, stage_start, stage_start,
+                   xiaotai_time_us(), false, XIAOTAI_OK);
+        xiaotai_mutex_unlock(&s_ppa_lock);
+        return XIAOTAI_OK;
+    }
     const bool direct = owner && *owner == op->dst && op->require_exact_dst &&
                         !op->flush_dst_before && !op->dst_x && !op->dst_y &&
                         actual_out_w == op->dst_pic_w && actual_out_h == op->dst_pic_h &&
@@ -525,7 +568,8 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
                         esp_ptr_external_ram(op->dst + aligned - 1U);
     uint8_t *output;
     uint32_t capacity;
-    if (!reserve_dma(row_bytes * op->src_h, direct ? 0 : active, &output, &capacity)) {
+    const size_t input = row_bytes * op->src_h;
+    if (!reserve_dma(input, direct ? 0 : active, &output, &capacity)) {
         xiaotai_mutex_unlock(&s_ppa_lock);
         return XIAOTAI_ERR_NO_MEM;
     }
@@ -533,9 +577,9 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
         output = *owner;
         capacity = (uint32_t)aligned;
     }
-    /* The source is always borrowed and reusable on timeout. */
-    copy_rows(s_storage, row_bytes, op->src + op->src_y * op->src_stride_bytes + op->src_x * 2U,
-              op->src_stride_bytes, row_bytes, op->src_h);
+    /* Even aligned inputs are borrowed and reusable on timeout. IDF cleans
+     * pic_w * block_h pixels, so keep both the copy and pitch tightly packed. */
+    copy_rows(s_storage, row_bytes, src, op->src_stride_bytes, row_bytes, op->src_h);
     const ppa_srm_oper_config_t cfg = {
         .in = {
             .buffer = s_storage,
@@ -582,7 +626,9 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
     }
     const int64_t end = xiaotai_time_us();
     report_dma(submit == ESP_OK ? "srm_sync" : "srm_submit", stage_start, start, finish, err);
-    record_srm(stage_start, start, finish, synced, end, direct, err);
+    /* The renderer requires an exact strip even if no provider was found.
+     * Counting by owner would hide precisely those misses. */
+    record_srm(op->require_exact_dst, input, stage_start, start, finish, synced, end, direct, err);
     xiaotai_mutex_unlock(&s_ppa_lock);
     return err;
 }

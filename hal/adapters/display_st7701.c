@@ -173,19 +173,11 @@ static bool can_open(st7701_part_t *p)
     return !p->inflight_job && !p->dma_locked;
 }
 
-#ifdef ST7701_ENGINE_STRIP
-static xiaotai_err_t acquire_strip(void *self, size_t bytes, hal_display_strip_t *out);
-#endif
-
 static void mark_open(st7701_part_t *p)
 {
     p->open = true;
 #ifdef ST7701_ENGINE_STRIP
-    if (p->stream_mode == XIAOTAI_DISPLAY_REGION) {
-        p->provider.display = &p->part;
-        p->provider.acquire = acquire_strip;
-        hal_display_strip_register(&p->provider);
-    }
+    if (p->stream_mode == XIAOTAI_DISPLAY_REGION) hal_display_strip_register(&p->provider);
 #endif
 }
 
@@ -399,7 +391,9 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
     if (owned && (p->inflight_job || p->dma_locked)) return XIAOTAI_ERR_BUSY;
     if (owned && (chunk_bytes != total_bytes || total_bytes > p->strip_cap))
         return XIAOTAI_ERR_INVALID_SIZE;
-    xiaotai_err_t err = prepare_strip(p, chunk_bytes);
+    /* An owned slot was already prepared before rotation. Keep the exact
+     * allocation intact from acquisition through the stream submission. */
+    xiaotai_err_t err = owned ? XIAOTAI_OK : prepare_strip(p, chunk_bytes);
     if (err != XIAOTAI_OK) return err;
 
     /* One budget across all strips. Cancel only polls after a failed
@@ -574,6 +568,9 @@ xiaotai_err_t xiaotai_display_st7701_create(const xiaotai_display_st7701_config_
     p->part.read_touch = NULL;
     p->part.self = p;
     p->part.open_bound = part_open_bound;
+#ifdef ST7701_ENGINE_STRIP
+    p->provider = (hal_display_strip_provider_t){.display = &p->part, .acquire = acquire_strip};
+#endif
 
     *out = &p->part;
     return XIAOTAI_OK;

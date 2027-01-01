@@ -86,9 +86,12 @@ foreach(entry "hal_live_key_touch_error:0" "hal_live_key_touch_error_standalone:
 endforeach()
 
 xiaotai_host_test(hal_display_st7701 SOURCES display_st7701_test.c display_st7701_contract.c
-                  ../adapters/display_st7701.c ../drivers/st7701/st7701.c
-                  LINK xiaotai_hal xiaotai_port INCLUDE ../drivers/include ../assembly)
-target_compile_definitions(hal_display_st7701 PRIVATE XIAOTAI_HAL_STRIP_TEST=1)
+                  ../adapters/display_st7701.c ../drivers/st7701/st7701.c ../src/live_display.c
+                  "${aec_dir}/ppa_idf.c" "${aec_dir}/tests/ppa_idf_test.c"
+                  LINK xiaotai_hal xiaotai_port INCLUDE_ONLY xiaotai_framework
+                  INCLUDE ../drivers/include ../assembly "${aec_dir}" "${aec_dir}/tests/ppa_idf")
+target_compile_definitions(hal_display_st7701 PRIVATE XIAOTAI_HAL_STRIP_TEST=1 XIAOTAI_HAL_LIVE_TEST=1
+                           XIAOTAI_VIDEO_PPA=1 XIAOTAI_PPA_TEST=1 XIAOTAI_PPA_MOCK_ONLY=1)
 xiaotai_host_test(hal_display_ili9342c_contract SOURCES display_ili9342c_contract.c
                   INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE ../drivers/include)
 xiaotai_host_test(hal_audio_es8311_contract SOURCES audio_es8311_contract.c

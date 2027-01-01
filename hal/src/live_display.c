@@ -24,10 +24,18 @@
 
 static hal_display_strip_provider_t *s_providers;
 
+static bool same_panel(const xiaotai_display_t *entry, const xiaotai_display_t *display)
+{
+    return entry && display && entry->self && entry->present &&
+           entry->self == display->self && entry->present == display->present;
+}
+
 void hal_display_strip_register(hal_display_strip_provider_t *provider)
 {
+    if (!provider || !provider->acquire || !provider->display ||
+        !provider->display->self || !provider->display->present) return;
     for (hal_display_strip_provider_t *p = s_providers; p; p = p->next)
-        if (p == provider) return;
+        if (p == provider || same_panel(p->display, provider->display)) return;
     provider->next = s_providers;
     s_providers = provider;
 }
@@ -46,7 +54,7 @@ xiaotai_err_t hal_display_strip_acquire(const xiaotai_display_t *display, size_t
 {
     *out = (hal_display_strip_t){0};
     for (hal_display_strip_provider_t *p = s_providers; p; p = p->next)
-        if (p->display == display) return p->acquire(display->self, bytes, out);
+        if (same_panel(p->display, display)) return p->acquire(p->display->self, bytes, out);
     return XIAOTAI_ERR_NOT_SUPPORTED;
 }
 
