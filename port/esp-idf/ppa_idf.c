@@ -54,9 +54,40 @@ static bool s_ext_align_ready;
 static xiaotai_signal_t s_done;
 static bool s_pending;
 static uint8_t *s_storage;
+static uint8_t *s_detached; /* exclusive output retained until a late completion */
 static size_t s_capacity;
 static unsigned s_lock_ms;
 static atomic_uint s_lock_timeouts, s_wait_timeouts, s_slow, s_failures;
+
+typedef struct {
+    int64_t since, in_copy, hw, m2c, out_copy;
+    unsigned n, direct, failed;
+} srm_stats_t;
+static srm_stats_t s_stats;
+
+static int64_t stage_us(int64_t begin, int64_t end)
+{
+    return end > begin ? end - begin : 0;
+}
+
+static void record_srm(int64_t begin, int64_t submit, int64_t done, int64_t synced, int64_t end,
+                       bool direct, xiaotai_err_t err)
+{
+    srm_stats_t *s = &s_stats;
+    if (!s->n || begin < s->since) *s = (srm_stats_t){.since = begin};
+    ++s->n;
+    s->direct += direct;
+    s->failed += err != XIAOTAI_OK;
+    s->in_copy += stage_us(begin, submit);
+    s->hw += stage_us(submit, done);
+    s->m2c += stage_us(done, synced);
+    s->out_copy += stage_us(synced, end);
+    if (end - s->since < 2000000) return;
+    XIAOTAI_LOGI(PPA_TAG, "srm n=%u in_copy_us=%u ppa_hw_us=%u m2c_us=%u out_copy_us=%u direct=%u failed=%u",
+                 s->n, (unsigned)(s->in_copy / s->n), (unsigned)(s->hw / s->n),
+                 (unsigned)(s->m2c / s->n), (unsigned)(s->out_copy / s->n), s->direct, s->failed);
+    *s = (srm_stats_t){0};
+}
 
 static unsigned elapsed_ms(int64_t start)
 {
@@ -90,11 +121,6 @@ static xiaotai_err_t map_esp_err(esp_err_t err)
 static size_t align_up_sz(size_t v, size_t a)
 {
     return (a > 1U) ? ((v + a - 1U) & ~(a - 1U)) : v;
-}
-
-static uintptr_t align_down_up(uintptr_t v, size_t a)
-{
-    return (a > 1U) ? (v & ~(uintptr_t)(a - 1U)) : v;
 }
 
 static xiaotai_err_t ensure_lock(int64_t start)
@@ -229,6 +255,10 @@ static xiaotai_err_t acquire(void)
         return XIAOTAI_ERR_BUSY;
     }
     s_pending = false;
+    if (s_detached) {
+        xiaotai_mem_free(s_detached);
+        s_detached = NULL;
+    }
     s_lock_ms = elapsed_ms(start);
     err = ensure_clients_locked();
     if (err != XIAOTAI_OK) xiaotai_mutex_unlock(&s_ppa_lock);
@@ -270,17 +300,6 @@ static bool valid_dst_buffer(const void *dst, uint32_t capacity)
     return true;
 }
 
-static bool window_needs_c2m_pre_flush(uint16_t pic_w, uint16_t x, uint16_t y,
-                                       uint16_t w, uint16_t h, size_t align)
-{
-    if (align == 0U || w == 0U || h == 0U || pic_w == 0U) return false;
-    if (x > 0U || w < pic_w) return true;
-    if (align <= 1U) return false;
-    const uint64_t off = (uint64_t)y * (uint64_t)pic_w * 2ULL;
-    const uint64_t len = (uint64_t)h * (uint64_t)pic_w * 2ULL;
-    return ((off & (align - 1U)) != 0ULL) || (((off + len) & (align - 1U)) != 0ULL);
-}
-
 /* Keep input and output on separate cache lines. Only active source
  * pixels are copied, so a cropped, padded source needs no trailing bytes. */
 static bool reserve_dma(size_t input, size_t output, uint8_t **dst, uint32_t *capacity)
@@ -311,57 +330,21 @@ static void copy_rows(uint8_t *dst, size_t dst_stride, const uint8_t *src, size_
         memcpy(dst + row * dst_stride, src + row * src_stride, bytes);
 }
 
-static void sync_window_cache(uint8_t *dst, uint32_t dst_capacity, uint32_t pic_w,
-                              uint32_t block_y, uint32_t block_h, size_t align, int flags)
-{
-    if (align == 0U || block_h == 0U || pic_w == 0U) return;
-    const uint64_t off = (uint64_t)block_y * (uint64_t)pic_w * 2ULL;
-    const uint64_t len = (uint64_t)block_h * (uint64_t)pic_w * 2ULL;
-    if (off + len > (uint64_t)dst_capacity) return;
-    const uintptr_t start = (uintptr_t)dst + (uintptr_t)off;
-    const uintptr_t aligned_start = align_down_up(start, align);
-    size_t aligned_len = align_up_sz((size_t)(len + (start - aligned_start)), align);
-    const uintptr_t end_limit = (uintptr_t)dst + (uintptr_t)dst_capacity;
-    if (aligned_start + aligned_len > end_limit) {
-        aligned_len = (size_t)(end_limit - aligned_start);
-    }
-    if (aligned_len > 0U && (aligned_len & (align - 1U)) == 0U) {
-        (void)esp_cache_msync((void *)aligned_start, aligned_len, flags);
-    }
-}
-
-static void invalidate_window_m2c(uint8_t *dst, uint32_t dst_capacity, uint32_t pic_w,
-                                  uint32_t block_y, uint32_t block_h, size_t align)
-{
-    sync_window_cache(dst, dst_capacity, pic_w, block_y, block_h, align, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
-}
-
-static void flush_window_c2m(uint8_t *dst, uint32_t dst_capacity, uint32_t pic_w,
-                             uint32_t block_y, uint32_t block_h, size_t align)
-{
-    sync_window_cache(dst, dst_capacity, pic_w, block_y, block_h, align, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-}
-
-static xiaotai_err_t fill_rgb565_locked(uint8_t *dst, uint32_t dst_capacity,
-                                        uint16_t pic_w, uint16_t pic_h,
-                                        uint16_t x, uint16_t y, uint16_t w, uint16_t h,
-                                        uint16_t color_rgb565, size_t dst_align)
+/* Staging contains just the filled rectangle. No caller borders or dirty
+ * padding to preserve, even when its destination starts mid-cache-line. */
+static xiaotai_err_t fill_rgb565_locked(uint8_t *dst, uint32_t capacity,
+                                       uint16_t w, uint16_t h, uint16_t color_rgb565)
 {
     if (s_fill_client) {
-        if (window_needs_c2m_pre_flush(pic_w, x, y, w, h, dst_align)) {
-            flush_window_c2m(dst, dst_capacity, pic_w, y, h, dst_align);
-        }
         const uint8_t r5 = (uint8_t)((color_rgb565 >> 11U) & 0x1FU);
         const uint8_t g6 = (uint8_t)((color_rgb565 >> 5U) & 0x3FU);
         const uint8_t b5 = (uint8_t)(color_rgb565 & 0x1FU);
         const ppa_fill_oper_config_t cfg = {
             .out = {
                 .buffer = dst,
-                .buffer_size = dst_capacity,
-                .pic_w = pic_w,
-                .pic_h = pic_h,
-                .block_offset_x = x,
-                .block_offset_y = y,
+                .buffer_size = capacity,
+                .pic_w = w,
+                .pic_h = h,
                 .fill_cm = PPA_FILL_COLOR_MODE_RGB565,
             },
             .fill_block_w = w,
@@ -380,21 +363,15 @@ static xiaotai_err_t fill_rgb565_locked(uint8_t *dst, uint32_t dst_capacity,
         report_dma("fill_submit", start, start, xiaotai_time_us(), err);
         if (hw_err == ESP_OK) {
             if (err != XIAOTAI_OK) return err; /* no CPU fallback into a live DMA */
-            invalidate_window_m2c(dst, dst_capacity, pic_w, y, h, dst_align);
+            if (dst_cache_alignment(dst))
+                return map_esp_err(esp_cache_msync(dst, capacity, ESP_CACHE_MSYNC_FLAG_DIR_M2C));
             return XIAOTAI_OK;
         }
     }
 
-    /* Fallback CPU fill + C2M flush so PSRAM stays coherent for subsequent PPA ops. */
-    if (x == 0U && w == pic_w && color_rgb565 == 0U) {
-        memset(dst + (size_t)y * pic_w * 2U, 0, (size_t)h * pic_w * 2U);
-    } else {
-        for (uint16_t row = 0U; row < h; ++row) {
-            uint16_t *line = (uint16_t *)(dst + ((size_t)(y + row) * pic_w + x) * 2U);
-            for (uint16_t col = 0U; col < w; ++col) line[col] = color_rgb565;
-        }
-    }
-    flush_window_c2m(dst, dst_capacity, pic_w, y, h, dst_align);
+    /* No DMA accepted. The only consumer is the CPU publication below. */
+    uint16_t *pixels = (uint16_t *)dst;
+    for (size_t i = 0; i < (size_t)w * h; ++i) pixels[i] = color_rgb565;
     return XIAOTAI_OK;
 }
 
@@ -467,8 +444,6 @@ static void publish_srm(const xt_ppa_srm_rgb565_t *op, const uint8_t *pixels, ui
         for (size_t y = h; y < op->dst_h; ++y)
             memset(dst + y * stride, 0, op->dst_w * 2U);
     }
-    if (op->actual_out_w) *op->actual_out_w = w;
-    if (op->actual_out_h) *op->actual_out_h = h;
 }
 
 xiaotai_err_t xt_ppa_prewarm(void)
@@ -531,18 +506,34 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
 
-    /* IDF writes back the packed input and invalidates the packed output
-     * before DMA. Every output line (including tail padding) is disposable
-     * and private. Caller borders and flush_dst_before never apply to it. */
+    /* IDF cleans the packed input and invalidates output before DMA.
+     * Only an explicitly detachable, full strip owns its rounded tail.
+     * Borrowed surfaces (even perfectly aligned ones) remain staged. */
     const int64_t stage_start = xiaotai_time_us();
     const size_t row_bytes = op->src_w * 2U;
+    const size_t active = actual_out_w * actual_out_h * 2U;
+    const size_t aligned = align_up_sz(active, dst_cache_alignment(op->dst));
+    if ((uintptr_t)op->dst > UINTPTR_MAX - aligned) {
+        xiaotai_mutex_unlock(&s_ppa_lock);
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    }
+    uint8_t **owner = op->dst_owner;
+    const bool direct = owner && *owner == op->dst && op->require_exact_dst &&
+                        !op->flush_dst_before && !op->dst_x && !op->dst_y &&
+                        actual_out_w == op->dst_pic_w && actual_out_h == op->dst_pic_h &&
+                        aligned <= op->dst_capacity && esp_ptr_external_ram(op->dst) &&
+                        esp_ptr_external_ram(op->dst + aligned - 1U);
     uint8_t *output;
     uint32_t capacity;
-    if (!reserve_dma(row_bytes * op->src_h, actual_out_w * actual_out_h * 2U, &output, &capacity)) {
+    if (!reserve_dma(row_bytes * op->src_h, direct ? 0 : active, &output, &capacity)) {
         xiaotai_mutex_unlock(&s_ppa_lock);
         return XIAOTAI_ERR_NO_MEM;
     }
-    /* The caller can reuse both surfaces immediately on timeout. */
+    if (direct) {
+        output = *owner;
+        capacity = (uint32_t)aligned;
+    }
+    /* The source is always borrowed and reusable on timeout. */
     copy_rows(s_storage, row_bytes, op->src + op->src_y * op->src_stride_bytes + op->src_x * 2U,
               op->src_stride_bytes, row_bytes, op->src_h);
     const ppa_srm_oper_config_t cfg = {
@@ -579,8 +570,19 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
     /* Discard speculative reads after completion, before any CPU copy. */
     if (err == XIAOTAI_OK && dst_cache_alignment(output))
         err = map_esp_err(esp_cache_msync(output, capacity, ESP_CACHE_MSYNC_FLAG_DIR_M2C));
-    if (err == XIAOTAI_OK) publish_srm(op, output, actual_out_w, actual_out_h);
+    const int64_t synced = xiaotai_time_us();
+    if (direct && s_pending) {
+        s_detached = output;
+        *owner = NULL;
+    }
+    if (err == XIAOTAI_OK) {
+        if (!direct) publish_srm(op, output, actual_out_w, actual_out_h);
+        if (op->actual_out_w) *op->actual_out_w = actual_out_w;
+        if (op->actual_out_h) *op->actual_out_h = actual_out_h;
+    }
+    const int64_t end = xiaotai_time_us();
     report_dma(submit == ESP_OK ? "srm_sync" : "srm_submit", stage_start, start, finish, err);
+    record_srm(stage_start, start, finish, synced, end, direct, err);
     xiaotai_mutex_unlock(&s_ppa_lock);
     return err;
 }
@@ -606,25 +608,23 @@ xiaotai_err_t xt_ppa_fill_rgb565(uint8_t *dst, uint32_t dst_capacity,
 
     uint8_t *dma;
     uint32_t capacity;
-    if (!reserve_dma(0, (size_t)pic_bytes, &dma, &capacity)) {
+    if (!reserve_dma(0, (size_t)w * h * 2U, &dma, &capacity)) {
         xiaotai_mutex_unlock(&s_ppa_lock);
         return XIAOTAI_ERR_NO_MEM;
     }
-    err = fill_rgb565_locked(dma, capacity, pic_w, pic_h, x, y, w, h, color_rgb565, dst_cache_alignment(dma));
+    err = fill_rgb565_locked(dma, capacity, w, h, color_rgb565);
     if (err == XIAOTAI_OK) {
         const size_t stride = pic_w * 2U;
         const size_t offset = y * stride + x * 2U;
-        copy_rows(dst + offset, stride, dma + offset, stride, w * 2U, h);
+        copy_rows(dst + offset, stride, dma, w * 2U, w * 2U, h);
     }
     xiaotai_mutex_unlock(&s_ppa_lock);
     return err;
 }
 
 #ifdef XIAOTAI_PPA_TEST
-unsigned xt_ppa_test_lock_timeouts(void);
 unsigned xt_ppa_test_lock_timeouts(void) { return atomic_load(&s_lock_timeouts); }
 
-void xt_ppa_test_reset(void);
 void xt_ppa_test_reset(void)
 {
     if (atomic_load_explicit(&s_lock_state, memory_order_acquire) == PPA_LOCK_READY) {
@@ -634,6 +634,9 @@ void xt_ppa_test_reset(void)
             return;
         }
         s_pending = false;
+        xiaotai_mem_free(s_detached);
+        s_detached = NULL;
+        s_stats = (srm_stats_t){0};
         xiaotai_mem_free(s_storage);
         s_storage = NULL;
         s_capacity = 0;

@@ -20,6 +20,35 @@
 #ifdef XIAOTAI_VIDEO_PPA
 #include "../../port/esp-idf/ppa_internal.h"
 #endif
+#include "../assembly/hal_display_strip.h"
+
+static hal_display_strip_provider_t *s_providers;
+
+void hal_display_strip_register(hal_display_strip_provider_t *provider)
+{
+    for (hal_display_strip_provider_t *p = s_providers; p; p = p->next)
+        if (p == provider) return;
+    provider->next = s_providers;
+    s_providers = provider;
+}
+
+void hal_display_strip_unregister(hal_display_strip_provider_t *provider)
+{
+    for (hal_display_strip_provider_t **link = &s_providers; *link; link = &(*link)->next) {
+        if (*link != provider) continue;
+        *link = provider->next;
+        provider->next = NULL;
+        return;
+    }
+}
+
+xiaotai_err_t hal_display_strip_acquire(const xiaotai_display_t *display, size_t bytes, hal_display_strip_t *out)
+{
+    *out = (hal_display_strip_t){0};
+    for (hal_display_strip_provider_t *p = s_providers; p; p = p->next)
+        if (p->display == display) return p->acquire(display->self, bytes, out);
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
 
 #ifndef LIVE_DISPLAY_STRIP_ROWS_MAX
 #ifdef XIAOTAI_VIDEO_PPA
@@ -547,7 +576,13 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
     }
 
     bool rotated_hw = false;
+    uint16_t *target = s_strip;
 #ifdef XIAOTAI_VIDEO_PPA
+    hal_display_strip_t slot;
+    const xiaotai_err_t slot_err = hal_display_strip_acquire(s_display, s_strip_capacity, &slot);
+    if (slot_err != XIAOTAI_OK && slot_err != XIAOTAI_ERR_NOT_SUPPORTED)
+        return finish_present(&timing, "strip", slot_err, true);
+    if (slot.data) target = (uint16_t *)*slot.data;
     if (s_ppa_ready && desc->rotation != 0U && s_strip_capacity <= UINT32_MAX) {
         const xt_ppa_srm_rgb565_t op = {
             .src = (const uint8_t *)rgb565,
@@ -559,7 +594,8 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
             .src_w = w,
             .src_h = h,
             .src_swap_bytes = false,
-            .dst = (uint8_t *)s_strip,
+            .dst = (uint8_t *)target,
+            .dst_owner = slot.data,
             .dst_capacity = (uint32_t)s_strip_capacity,
             .dst_pic_w = rect.width,
             .dst_pic_h = rect.height,
@@ -573,21 +609,25 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
             .clear_uncovered_dst = false,
         };
         const int64_t ppa_start = xiaotai_time_us();
-        /* The backend stages both DMA windows, so even a timeout allows
-         * immediate CPU fallback without racing the old transaction. */
-        rotated_hw = (xt_ppa_srm_rgb565(&op) == XIAOTAI_OK);
+        /* On timeout the backend keeps the detached slot until its IRQ.
+         * Use the independent renderer buffer for immediate CPU fallback. */
+        rotated_hw = xt_ppa_srm_rgb565(&op) == XIAOTAI_OK;
+        if (slot.data && !*slot.data) {
+            *slot.capacity = 0;
+            target = s_strip;
+        }
         timing.ppa_ms = duration_ms(ppa_start);
     }
 #endif
     if (!rotated_hw) {
         const int64_t sw_start = xiaotai_time_us();
-        rotate_rgb565(desc->rotation, w, h, rgb565, s_strip);
+        rotate_rgb565(desc->rotation, w, h, rgb565, target);
         timing.sw_ms = duration_ms(sw_start);
     }
     const int64_t present_start = xiaotai_time_us();
-    const xiaotai_err_t err = s_display->present(s_display->self, &rect, s_strip);
+    const xiaotai_err_t err = s_display->present(s_display->self, &rect, target);
     timing.present_ms = duration_ms(present_start);
-    if (err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY &&
+    if (target == s_strip && err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY &&
         err != XIAOTAI_ERR_INVALID_ARG && err != XIAOTAI_ERR_INVALID_STATE) {
         s_strip_in_flight = true;
         s_strip_rect = rect;
@@ -1092,7 +1132,6 @@ fail:
 }
 
 #ifdef XIAOTAI_HAL_LIVE_TEST
-void xiaotai_hal_live_test_stop(void);
 void xiaotai_hal_live_test_stop(void)
 {
     if (s_accel_owner) return;

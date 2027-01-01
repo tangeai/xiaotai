@@ -146,7 +146,6 @@ static int fault(int err)
 
 static int enqueue(uint32_t i)
 {
-    if (q.cache->clean(q.pool[i], q.capacity)) return fault(XIAOTAI_FAIL);
     int err = csi_device_queue(i, q.pool[i], q.capacity);
     if (err) return fault(err);
     q.queued |= 1U << i;
@@ -158,6 +157,10 @@ static int start(xiaotai_stream_t *s)
     if (!s) return XIAOTAI_ERR_INVALID_ARG;
     if (s != STREAM || q.phase != CONFIGURED) return XIAOTAI_ERR_INVALID_STATE;
     for (uint32_t i = 0; i < q.count; ++i) {
+        /* Retire dirty lines from the previous allocation once, before
+         * handing the whole slot to DMA. Only const loans leave this pool.
+         * Dropping or returning a frame cannot dirty the CPU cache. */
+        if (q.cache->clean(q.pool[i], q.capacity)) return fault(XIAOTAI_FAIL);
         int err = enqueue(i);
         if (err) return err;
     }

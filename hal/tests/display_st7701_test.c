@@ -21,6 +21,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Standalone panel tests reuse the hardware doubles without the engine. */
+#ifdef XIAOTAI_HAL_STRIP_TEST
+#include "hal_display_strip.h"
+#include "xiaotai/board_ops.h"
+
+const xiaotai_board_ops_t *xiaotai_board_selected(void) { return NULL; }
+#endif
+
 static int s_dsi_tok, s_disp_tok, s_job_tok, s_rst_tok, s_bl_gpio_tok, s_pwm_tok;
 static struct {
     int dsi_live, disp_live, rst_live, bl_gpio_live, pwm_live;
@@ -495,6 +503,10 @@ int main(void)
     assert(g.dsi_live == 0 && g.disp_live == 0 && g.rst_live == 0 && g.bl_gpio_live == 0);
     g.disp_open_err = XIAOTAI_OK;
 
+#ifdef XIAOTAI_HAL_STRIP_TEST
+    hal_display_strip_t slot;
+    assert(hal_display_strip_acquire(disp, 128, &slot) == XIAOTAI_ERR_NOT_SUPPORTED && !slot.data);
+#endif
     /* Successful open holds active-low backlight HIGH (OFF) via GPIO before first frame */
     xiaotai_display_handles_t handles;
     memset(&handles, 0xA5, sizeof(handles));
@@ -574,6 +586,33 @@ int main(void)
     assert(disp->set_backlight(disp->self, 100) == XIAOTAI_OK && g.last_ppm == 0u);
     assert(xiaotai_mem_host_outstanding() == 0);
 
+#ifdef XIAOTAI_HAL_STRIP_TEST
+    /* Only the adapter's own slot can feed a single transfer directly. */
+    assert(hal_display_strip_acquire(disp, 0, &slot) == XIAOTAI_ERR_NOT_SUPPORTED && !slot.data);
+    assert(hal_display_strip_acquire(disp, 192001, &slot) == XIAOTAI_ERR_NOT_SUPPORTED && !slot.data);
+    assert(!hal_display_strip_acquire(disp, 192000, &slot) && slot.data && *slot.capacity == 192000 && *slot.data);
+    const unsigned count = xiaotai_mem_host_allocations();
+    const xiaotai_rect_t band = {120, 0, 120, 654};
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(!hal_display_strip_acquire(disp, 157056, &slot));
+        memset(*slot.data, (int)i, 156960);
+        assert(!disp->present(disp->self, &band, *slot.data));
+        assert(g.dma_source == *slot.data && g.dma_source[0] == i);
+    }
+    assert(xiaotai_mem_host_allocations() == count);
+    g.force_wait_err = g.force_cancel_err = XIAOTAI_ERR_TIMEOUT;
+    assert(disp->present(disp->self, &band, *slot.data) == XIAOTAI_ERR_TIMEOUT);
+    assert(hal_display_strip_acquire(disp, 192000, &slot) == XIAOTAI_ERR_BUSY && !slot.data);
+    assert(g.dma_source[0] == 3 && xiaotai_mem_host_outstanding() == 1);
+    g.force_wait_err = g.force_cancel_err = XIAOTAI_OK;
+    assert(!hal_display_strip_acquire(disp, 192000, &slot) && *slot.data);
+    assert(xiaotai_mem_host_allocations() == count + 1);
+    g.force_wait_err = g.force_cancel_err = XIAOTAI_ERR_TIMEOUT;
+    assert(disp->present(disp->self, &band, *slot.data) == XIAOTAI_ERR_TIMEOUT);
+    assert(!disp->set_backlight(disp->self, 0) && xiaotai_mem_host_outstanding() == 1);
+    g.force_wait_err = g.force_cancel_err = XIAOTAI_OK;
+    assert(!disp->set_backlight(disp->self, 0) && !xiaotai_mem_host_outstanding());
+#endif
     /* Double-failure lock 1 (wait TIMEOUT + cancel TIMEOUT):
      * Must return error immediately without infinite wait, lock state, retain
      * the private DMA buffer untouched after caller overwrites/frees pixels,
@@ -767,6 +806,9 @@ int main(void)
     assert(xiaotai_display_st7701_create(&cfg, &disp_full_cap) == XIAOTAI_OK && disp_full_cap != NULL);
     assert(disp_full_cap->desc.render == XIAOTAI_RENDER_FULL);
     assert(disp_full_cap->open(disp_full_cap->self, NULL) == XIAOTAI_OK);
+#ifdef XIAOTAI_HAL_STRIP_TEST
+    assert(hal_display_strip_acquire(disp_full_cap, 128, &slot) == XIAOTAI_ERR_NOT_SUPPORTED && !slot.data);
+#endif
     assert(disp_full_cap->set_backlight(disp_full_cap->self, 50) == XIAOTAI_OK);
     assert(g.pwm_live == 0 && g.bl_pin_level == 1);
 

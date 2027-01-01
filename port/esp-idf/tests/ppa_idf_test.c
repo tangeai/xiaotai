@@ -31,9 +31,6 @@
 #include <string.h>
 #include <unistd.h>
 
-extern void xt_ppa_test_reset(void);
-extern unsigned xt_ppa_test_lock_timeouts(void);
-
 struct ppa_client_s {
     ppa_operation_t oper_type;
     ppa_event_callbacks_t callbacks;
@@ -71,7 +68,7 @@ static bool s_defer, s_contend, s_sync_fail, s_rotate;
 static unsigned s_submits;
 static esp_err_t s_submit_err;
 static void *s_fill_output;
-static int64_t clock_us;
+static int64_t clock_us, hw_us = 34500;
 int64_t __real_xiaotai_time_us(void);
 int64_t __wrap_xiaotai_time_us(void)
 {
@@ -176,7 +173,7 @@ esp_err_t ppa_register_client(const ppa_client_config_t *config, ppa_client_hand
 esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t ppa_client, const ppa_srm_oper_config_t *config)
 {
     assert(ppa_client == &s_srm_stub && config);
-    if (clock_us) clock_us += 34500;
+    if (clock_us) clock_us += hw_us;
     s_last_srm = *config;
     ++s_submits;
     if (s_submit_err) return s_submit_err;
@@ -482,11 +479,19 @@ static void test_quantization_uncovered_bands_and_cache_order(void)
 
     /* Slow only when software publication is counted. A second slow
      * operation is suppressed. Never print from the completion callback. */
+    xt_ppa_test_reset();
+    assert(!xt_ppa_prewarm());
     FILE *capture = tmpfile();
     const int saved = dup(STDERR_FILENO);
     assert(capture && saved >= 0 && dup2(fileno(capture), STDERR_FILENO) >= 0);
+    unsetenv("XIAOTAI_HOST_LOG_QUIET");
     clock_us = 1000000;
     assert(xt_ppa_srm_rgb565(&tail) == XIAOTAI_OK);
+    assert(xt_ppa_srm_rgb565(&tail) == XIAOTAI_OK);
+    hw_us = -500; /* a clock correction must not subtract from earlier samples */
+    assert(!xt_ppa_srm_rgb565(&tail));
+    hw_us = 6000; /* The fast call also contributes to the 2s mean. */
+    clock_us = 3000000;
     assert(xt_ppa_srm_rgb565(&tail) == XIAOTAI_OK);
     clock_us = 0;
     fflush(stderr);
@@ -495,6 +500,7 @@ static void test_quantization_uncovered_bands_and_cache_order(void)
     rewind(capture);
     char line[256];
     assert(fgets(line, sizeof(line), capture) && strstr(line, "ppa_ms=34 sw_ms=7"));
+    assert(fgets(line, sizeof(line), capture) && strstr(line, "n=4 in_copy_us=0 ppa_hw_us=18750 m2c_us=7900 out_copy_us=0 direct=0 failed=0"));
     assert(!fgets(line, sizeof(line), capture));
     fclose(capture);
 
@@ -535,19 +541,14 @@ static void test_fill_cache_coherency_and_align_errors(void)
     void *dst_raw = NULL;
     uint16_t *dst = alloc_aligned_buf(800U * 480U * 2U, &dst_cap, &dst_raw);
 
-    /* P1 regression: partial-width hardware fill MUST flush C2M before ppa_do_fill
-     * and invalidate M2C after, preserving neighboring CPU-dirty pixels on the same
-     * cache lines. */
+    /* Fill into a disposable packed window. Caller borders are never DMA targets. */
     for (size_t i = 0U; i < 800U * 480U; ++i) dst[i] = 0x2222U;
     trace_reset();
     assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 800U, 480U,
                               100U, 10U, 200U, 20U, 0xF800U) == XIAOTAI_OK);
-    assert(s_trace_len == 3U);
-    assert(s_trace[0].kind == EV_C2M);
-    assert(s_trace[1].kind == EV_FILL && s_trace[1].x == 100U && s_trace[1].y == 10U &&
-           s_trace[1].w == 200U && s_trace[1].h == 20U);
-    assert(s_trace[2].kind == EV_M2C);
-    assert(s_trace[0].addr == s_trace[2].addr && s_trace[0].size == s_trace[2].size);
+    assert(s_trace_len == 2 && s_trace[0].kind == EV_FILL && !s_trace[0].x && !s_trace[0].y);
+    assert(s_trace[0].w == 200 && s_trace[0].h == 20);
+    assert(s_trace[1].kind == EV_M2C && s_trace[1].size == 8064);
     assert(dst[10U * 800U + 99U] == 0x2222U);
     assert(dst[10U * 800U + 100U] == 0xF800U);
     assert(dst[10U * 800U + 299U] == 0xF800U);
@@ -558,20 +559,20 @@ static void test_fill_cache_coherency_and_align_errors(void)
     trace_reset();
     assert(xt_ppa_fill_rgb565((uint8_t *)dst, dst_cap, 800, 480, 100, 10, 200, 20, 0) == XIAOTAI_OK);
     assert(dst[8099] == 0x2222 && !dst[8100] && !dst[8299] && dst[8300] == 0x2222);
-    assert(s_trace_len == 2 && s_trace[1].kind == EV_C2M);
+    assert(s_trace_len == 0);
     s_fill_err = ESP_OK;
 
     /* Full-width fill starting on an unaligned row boundary (y=1 -> off=1600,
-     * 1600 % 128 == 64) shares a cache line with row 0 -> MUST pre-flush C2M. */
+     * 1600 % 128 == 64) shares a line with row 0 only on the caller surface. */
     trace_reset();
     assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 800U, 480U,
                               0U, 1U, 800U, 1U, 0x07E0U) == XIAOTAI_OK);
-    assert(s_trace_len == 3U);
-    assert(s_trace[0].kind == EV_C2M);
-    assert(s_trace[1].kind == EV_FILL);
-    assert(s_trace[2].kind == EV_M2C);
-    assert(s_trace[0].addr == s_trace[2].addr && s_trace[0].size == s_trace[2].size);
-
+    assert(s_trace_len == 2 && s_trace[0].kind == EV_FILL && s_trace[1].kind == EV_M2C);
+    assert(s_trace[1].size == 1664 && dst[799] == 0x2222 && dst[800] == 0x07e0);
+    s_sync_fail = true;
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst, dst_cap, 800, 480, 0, 1, 800, 1, 0) == XIAOTAI_FAIL);
+    assert(dst[800] == 0x07e0);
+    s_sync_fail = false;
     /* Full-width, cache-line-aligned fill (y=0, h=2 -> 3200 = 25 * 128) skips C2M. */
     trace_reset();
     assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 800U, 480U,
@@ -614,8 +615,7 @@ static void test_fill_cache_coherency_and_align_errors(void)
     trace_reset();
     assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 800U, 480U,
                               10U, 10U, 20U, 20U, 0x1234U) == XIAOTAI_OK);
-    assert(s_trace_len == 3U && s_trace[0].kind == EV_C2M && s_trace[1].kind == EV_FILL &&
-           s_trace[2].kind == EV_M2C);
+    assert(s_trace_len == 2 && s_trace[0].kind == EV_FILL && s_trace[1].kind == EV_M2C);
     s_ext_align_err = ESP_OK;
     s_dst_is_ext = true;
 
@@ -627,6 +627,51 @@ static void test_fill_cache_coherency_and_align_errors(void)
     assert(xt_ppa_prewarm() == XIAOTAI_OK);
 
     free(dst_raw);
+}
+
+static void test_owned_strip(void)
+{
+    static uint16_t src[654 * 120];
+    uint8_t *slot = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, 128, 192000);
+    assert(slot);
+    xt_ppa_srm_rgb565_t op = {
+        .src = (uint8_t *)src, .src_stride_bytes = 1308, .src_pic_w = 654, .src_pic_h = 120,
+        .src_w = 654, .src_h = 120, .dst = slot, .dst_capacity = 192000,
+        .dst_pic_w = 120, .dst_pic_h = 654, .dst_w = 120, .dst_h = 654,
+        .ccw_qturns = 1, .require_exact_dst = true,
+    };
+    for (size_t i = 0; i < 654 * 120; ++i) src[i] = (uint16_t)i;
+    s_rotate = true;
+    trace_reset();
+    op.dst_owner = &slot;
+    assert(!xt_ppa_srm_rgb565(&op));
+    assert(s_last_srm.in.buffer != src && s_last_srm.out.buffer == slot);
+    assert(s_trace_len == 2 && s_trace[1].kind == EV_M2C && s_trace[1].size == 157056);
+    for (size_t i = 0; i < 654 * 120; ++i)
+        assert(((uint16_t *)slot)[(653 - i % 654) * 120 + i / 654] == (uint16_t)i);
+    op.dst_pic_w = 122;
+    assert(!xt_ppa_srm_rgb565(&op) && s_last_srm.out.buffer != slot);
+    op.dst_pic_w = 120;
+    op.flush_dst_before = true;
+    assert(!xt_ppa_srm_rgb565(&op) && s_last_srm.out.buffer != slot);
+    op.flush_dst_before = false;
+    uint8_t *other = NULL;
+    op.dst_owner = &other;
+    assert(!xt_ppa_srm_rgb565(&op) && s_last_srm.out.buffer != slot);
+    op.dst_owner = &slot;
+    op.dst = (uint8_t *)(UINTPTR_MAX - 127U);
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_NOT_SUPPORTED);
+    op.dst = slot;
+    s_rotate = false;
+    s_defer = true;
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_TIMEOUT && !slot);
+    xt_ppa_test_reset();
+    assert(xiaotai_mem_host_outstanding() == 2);
+    s_defer = false;
+    op.dst[0] = 7; /* late DMA still owns the allocation */
+    assert(xt_ppa_prewarm() == XIAOTAI_ERR_BUSY);
+    done(&s_srm_stub);
+    assert(!xt_ppa_prewarm() && xiaotai_mem_host_outstanding() == 1);
 }
 
 static void test_timeout_and_late_done(void)
@@ -686,6 +731,7 @@ int main(void)
     test_timeout_and_late_done();
     test_small_1to1_and_exact_multiples();
     test_quantization_uncovered_bands_and_cache_order();
+    test_owned_strip();
     test_fill_cache_coherency_and_align_errors();
     xt_ppa_test_reset();
     assert(xiaotai_mem_host_outstanding() == 0);
