@@ -57,7 +57,13 @@ static void owner_trigger_first_bind(void *ctx)
     cloud_coord_unlock();
     if (gen == 0U) return;
     const xiaotai_err_t err = xiaotai_live_first_bind_start(gen);
-    if (err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY) {
+    if (err == XIAOTAI_ERR_BUSY) {
+        cloud_coord_lock();
+        cloud_binding.started = false;
+        cloud_binding.next_retry_us = xiaotai_time_us() + (int64_t)LIVE_START_BUSY_RETRY_MS * 1000;
+        cloud_coord_unlock();
+        cloud_wake_worker();
+    } else if (err != XIAOTAI_OK) {
         XIAOTAI_LOGW(TAG, "first bind start returned %d", (int)err);
         bind_retry_schedule();
     }
@@ -266,8 +272,10 @@ void cloud_request_binding(const uint8_t *mac, const cloud_bind_snapshot_t *bind
                 (void)xiaotai_signal_take(&cloud_worker.sig, LIVE_START_RETRY_MS);
                 return;
             }
-        } else if (cfg_err != XIAOTAI_ERR_BUSY) {
-            (void)xiaotai_signal_take(&cloud_worker.sig, LIVE_START_RETRY_MS);
+        } else {
+            /* A draining client has no later state transition to wake us. */
+            const uint32_t delay = cfg_err == XIAOTAI_ERR_BUSY ? LIVE_START_BUSY_RETRY_MS : LIVE_START_RETRY_MS;
+            (void)xiaotai_signal_take(&cloud_worker.sig, delay);
             return;
         }
     }

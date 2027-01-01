@@ -349,17 +349,6 @@ void live_view_build_locked(xiaotai_ui_snapshot_t *copy)
     if (copy->view.state == XIAOTAI_UI_SESSION_ACTIVE && g_live.view.start_us > 0 && now_us >= g_live.view.start_us) {
         copy->view.elapsed_s = (uint32_t)((now_us - g_live.view.start_us) / 1000000);
     }
-    /* Cache the last visible seconds. A read after several ticks publishes
-     * just one revision, without changing the available actions. */
-    if (copy->call.talking_s != s_view.snap.call.talking_s || copy->ai.elapsed_s != s_view.snap.ai.elapsed_s ||
-        copy->room.elapsed_s != s_view.snap.room.elapsed_s || copy->view.elapsed_s != s_view.snap.view.elapsed_s) {
-        s_view.snap.call.talking_s = copy->call.talking_s;
-        s_view.snap.ai.elapsed_s = copy->ai.elapsed_s;
-        s_view.snap.room.elapsed_s = copy->room.elapsed_s;
-        s_view.snap.view.elapsed_s = copy->view.elapsed_s;
-        advance_revision_locked();
-        copy->revision = s_view.snap.revision;
-    }
     if (copy->binding.state == XIAOTAI_UI_BIND_WAITING && s_view.bind_expiry_known) {
         copy->bind_expiry_known = 1U;
         copy->bind_total_s = s_view.bind_total_s;
@@ -373,6 +362,19 @@ void live_view_build_locked(xiaotai_ui_snapshot_t *copy)
         copy->bind_expiry_known = 0U;
         copy->bind_remaining_s = 0U;
     }
+    /* Cache the last visible seconds. A read after several ticks publishes
+     * just one revision, without changing the available actions. */
+    if (copy->call.talking_s != s_view.snap.call.talking_s || copy->ai.elapsed_s != s_view.snap.ai.elapsed_s ||
+        copy->room.elapsed_s != s_view.snap.room.elapsed_s || copy->view.elapsed_s != s_view.snap.view.elapsed_s ||
+        copy->bind_remaining_s != s_view.snap.bind_remaining_s) {
+        s_view.snap.call.talking_s = copy->call.talking_s;
+        s_view.snap.ai.elapsed_s = copy->ai.elapsed_s;
+        s_view.snap.room.elapsed_s = copy->room.elapsed_s;
+        s_view.snap.view.elapsed_s = copy->view.elapsed_s;
+        s_view.snap.bind_remaining_s = copy->bind_remaining_s;
+        advance_revision_locked();
+        copy->revision = s_view.snap.revision;
+    }
     copy->time_synced = (s_view.wall_clock_synced || s_view.network_view.time_synced) ? 1U : 0U;
 }
 
@@ -382,11 +384,17 @@ xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding)
     if (binding->state > XIAOTAI_UI_BIND_FAILED || binding->delivery > XIAOTAI_UI_DELIVERY_CONFIRMED)
         return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
+    const xiaotai_ui_binding_t *old = &s_view.snap.binding;
+    const bool waiting = binding->state == XIAOTAI_UI_BIND_WAITING;
+    if (waiting && old->state == binding->state && old->generation == binding->generation &&
+        old->delivery == binding->delivery && !strncmp(old->code, binding->code, sizeof old->code)) {
+        live_lock_release();
+        return XIAOTAI_OK;
+    }
     const uint32_t contact_epoch = live_contact_binding_locked(binding);
     const bool revoke = binding->state == XIAOTAI_UI_UNBOUND &&
                         s_view.snap.bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND &&
                         g_live_variant.account != ACCOUNT_REVOKED;
-    const xiaotai_ui_binding_t *old = &s_view.snap.binding;
     /* Fence before dropping the lock for live_sess_revoke_owner(), including
      * a repeated UNBOUND snapshot carrying the first revocation reason. */
     if (revoke || old->state != binding->state ||
@@ -403,12 +411,17 @@ xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding)
     s_view.snap.binding = *binding;
     if (binding->state != XIAOTAI_UI_BIND_WAITING) {
         xiaotai_live_wipe(s_view.snap.binding.code, sizeof(s_view.snap.binding.code));
-        s_view.bind_expiry_known = false;
-        s_view.bind_deadline_us = 0;
-        s_view.bind_total_s = 0U;
     } else {
         s_view.snap.binding.code[sizeof(s_view.snap.binding.code) - 1U] = '\0';
     }
+    /* A new attempt cannot inherit the previous code's deadline, even
+     * between the state and expiry callbacks. */
+    s_view.bind_expiry_known = false;
+    s_view.bind_deadline_us = 0;
+    s_view.bind_total_s = 0;
+    s_view.snap.bind_expiry_known = 0;
+    s_view.snap.bind_total_s = 0;
+    s_view.snap.bind_remaining_s = 0;
     if (binding->state == XIAOTAI_UI_BOUND || binding->state == XIAOTAI_UI_UNBOUND) {
         const uint8_t bound_flag = (binding->state == XIAOTAI_UI_BOUND) ? 1U : 0U;
         if (s_view.diag_view.bound != bound_flag) {
@@ -429,12 +442,21 @@ xiaotai_err_t xiaotai_live_set_binding_expiry(const xiaotai_cloud_service_expiry
 {
     if (bind_reason > XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND) return XIAOTAI_ERR_INVALID_ARG;
     live_lock_acquire();
+    const bool known = expiry && expiry->known;
+    const int64_t deadline = known ? xiaotai_time_us() + (int64_t)expiry->remaining_ms * 1000 : 0;
+    if (known == s_view.bind_expiry_known && (!known || deadline >= s_view.bind_deadline_us)) {
+        if (s_view.snap.bind_reason != bind_reason) {
+            s_view.snap.bind_reason = bind_reason;
+            live_publish_locked();
+        }
+        live_lock_release();
+        return XIAOTAI_OK;
+    }
     s_view.snap.bind_reason = bind_reason;
-    if (expiry && expiry->known) {
-        const int64_t now_us = xiaotai_time_us();
+    if (known) {
         s_view.bind_expiry_known = true;
-        s_view.bind_deadline_us = now_us + (int64_t)expiry->remaining_ms * 1000LL;
-        const uint32_t rem_s = expiry->remaining_s ? expiry->remaining_s : (expiry->remaining_ms + 999U) / 1000U;
+        s_view.bind_deadline_us = deadline;
+        const uint32_t rem_s = (uint32_t)((expiry->remaining_ms + 999ULL) / 1000U);
         s_view.bind_total_s = (uint16_t)(rem_s > UINT16_MAX ? UINT16_MAX : rem_s);
         s_view.snap.bind_expiry_known = 1U;
         s_view.snap.bind_remaining_s = rem_s;

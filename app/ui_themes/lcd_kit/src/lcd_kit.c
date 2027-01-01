@@ -195,9 +195,10 @@ static void build(lcd_state_t *s, lcd_layer_t *out, const xiaotai_ui_layer_t *la
 {
     const bool overlay = index == XIAOTAI_LAYER_OVERLAY;
     const xiaotai_view_t *view = &layer->view;
-    out->custom = view->kind == XIAOTAI_VIEW_CUSTOM ? xiaotai_ui_template_find(s->host, view->custom) : NULL;
     lcd_box_t box = {0, 0, s->layout.width, s->layout.height};
     out->root = lcd_panel(s->root, box, 0, LV_OPA_TRANSP, 0);
+    if (!out->root) return;
+    out->custom = view->kind == XIAOTAI_VIEW_CUSTOM ? xiaotai_ui_template_find(s->host, view->custom) : NULL;
     out->content = out->root;
     out->unit = s->layout;
     /* A swipe anywhere on the layer ends here, also one that starts where
@@ -231,9 +232,11 @@ static void build(lcd_state_t *s, lcd_layer_t *out, const xiaotai_ui_layer_t *la
         lv_obj_add_event_cb(out->root, overlay_background, LV_EVENT_ALL, s);
         lv_obj_t *frame = lcd_panel(out->root, (lcd_box_t){(box.width - unit.width) / 2, (box.height - unit.height) / 2,
                                     unit.width, unit.height}, 0, LV_OPA_TRANSP, 0);
+        if (!frame) goto failed;
         out->unit = unit;
         box = lcd_scale(&out->unit, (lcd_box_t){24, 33, 272, 174});
         out->content = lcd_panel(frame, box, LCD_SURFACE, LV_OPA_COVER, lcd_dp(s, LCD_RADIUS_CARD));
+        if (!out->content) goto failed;
         lv_obj_set_style_border_color(out->content, lv_color_hex(LCD_OUTLINE), 0);
         lv_obj_set_style_border_width(out->content, 1, 0);
         lv_obj_add_flag(out->content, LV_OBJ_FLAG_CLICKABLE);
@@ -252,6 +255,7 @@ static void build(lcd_state_t *s, lcd_layer_t *out, const xiaotai_ui_layer_t *la
             out->unit = (lcd_layout_t){(uint16_t)width, (uint16_t)box.height};
         }
         out->content = lcd_panel(out->root, place, 0, LV_OPA_TRANSP, 0);
+        if (!out->content) goto failed;
         box = (lcd_box_t){0, 0, place.width, place.height};
     }
     out->canvas = (xiaotai_ui_canvas_t){.backend = XIAOTAI_UI_BACKEND_LVGL, .root = out->content,
@@ -261,13 +265,18 @@ static void build(lcd_state_t *s, lcd_layer_t *out, const xiaotai_ui_layer_t *la
     } else {
         const xiaotai_view_kind_t kind = view->kind == XIAOTAI_VIEW_CUSTOM ? XIAOTAI_VIEW_NOTICE : view->kind;
         if (lcd_pages_matches(kind)) out->pages = lcd_pages_open(s, out, kind, index);
+        if (kind == XIAOTAI_VIEW_CODE && !out->pages) goto failed;
         if (!out->pages && !lcd_form_build(s, out, index, kind)) fallback_layout(s, out, overlay);
     }
     if (!overlay && s->variant && s->variant->page_built) {
         out->background = lcd_panel(out->root, full, 0, LV_OPA_TRANSP, 0);
+        if (!out->background) goto failed;
         lv_obj_move_to_index(out->background, 0);
         s->variant->page_built(s->variant->self, s->host, out->background, layer);
     }
+    return;
+failed:
+    clear_layer(s, out);
 }
 
 static void update_video(lcd_state_t *s, lcd_layer_t *out, bool requested)
@@ -330,6 +339,10 @@ static void render_layer(lcd_state_t *s, const xiaotai_ui_layer_t *layer, const 
          * template may measure what it builds, so it goes on as usual. */
         lv_obj_enable_style_refresh(layer->view.kind == XIAOTAI_VIEW_CUSTOM);
         build(s, out, layer, i);
+        if (!out->root) {
+            lv_obj_enable_style_refresh(true);
+            return;
+        }
         out->calendar = desk;
     }
     if (!out->custom && i == XIAOTAI_LAYER_PAGE && (fresh || (layer->changed & XIAOTAI_CHANGED_FLAGS)))

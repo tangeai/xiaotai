@@ -76,6 +76,18 @@ static xiaotai_media_status_t v3_set_capture(uint64_t gen, bool transmit)
     return s_v3_capture_error ? XIAOTAI_MEDIA_IO : XIAOTAI_MEDIA_OK;
 }
 
+#define TICK_CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); abort(); } } while (0)
+
+static void check_countdown(uint32_t seconds, uint64_t revision)
+{
+    for (unsigned i = 0; i < 8; ++i) {
+        xiaotai_ui_snapshot_t s = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof s};
+        TICK_CHECK(!xiaotai_ui_snapshot(&s));
+        TICK_CHECK(s.bind_expiry_known && s.bind_remaining_s == seconds);
+        TICK_CHECK(s.revision == revision);
+    }
+}
+
 static void test_v3_contract_actions_and_subviews(void)
 {
     s_v3_voip_by_ref_calls = 0;
@@ -116,6 +128,17 @@ static void test_v3_contract_actions_and_subviews(void)
     };
     xiaotai_live_set_system_hooks(&shocks);
 
+    xiaotai_ui_request_t talk = make_req(XIAOTAI_UI_AI_START, 0);
+    TICK_CHECK(!xiaotai_ui_post(&talk));
+    settle();
+    const xiaotai_ui_snapshot_t ai = snap_now();
+    TICK_CHECK(ai.ai.state == XIAOTAI_UI_SESSION_ACTIVE);
+    xiaotai_os_host_advance_us(1000000);
+    TICK_CHECK(snap_now().ai.elapsed_s == ai.ai.elapsed_s + 1 && snap_now().revision == ai.revision + 1);
+    talk = make_req(XIAOTAI_UI_AI_STOP, ai.ai.generation);
+    TICK_CHECK(!xiaotai_ui_post(&talk));
+    settle();
+
     /* 1. Multi-WeChat opaque entries & subview revision gating (0 wx_* leak). */
     const xiaotai_cloud_service_wechat_entry wx_entries[2] = {
         {.ref = {{11U, 101U}}, .video_capable = true, .name = "Mom"},
@@ -152,6 +175,8 @@ static void test_v3_contract_actions_and_subviews(void)
     feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
     snap = snap_now();
     assert(snap.call.state == XIAOTAI_UI_CALL_TALKING && snap.call_mic_muted == 0U && snap.call_camera_off == 0U);
+    xiaotai_os_host_advance_us(1000000);
+    TICK_CHECK(snap_now().call.talking_s == snap.call.talking_s + 1 && snap_now().revision == snap.revision + 1);
     const uint64_t call_gen = snap.call.generation;
 
     view_post(XIAOTAI_UI_CALL_MIC_TOGGLE, call_gen);
@@ -204,6 +229,8 @@ static void test_v3_contract_actions_and_subviews(void)
     join_ack();
     snap = snap_now();
     assert(snap.room.state == XIAOTAI_UI_SESSION_ACTIVE);
+    xiaotai_os_host_advance_us(1000000);
+    TICK_CHECK(snap_now().room.elapsed_s == snap.room.elapsed_s + 1 && snap_now().revision == snap.revision + 1);
     xiaotai_ui_room_password_t pw = {0};
     assert(xiaotai_ui_room_password_local(snap.room.generation, &pw) == XIAOTAI_ERR_NOT_FOUND);
 
@@ -354,6 +381,8 @@ static void test_v3_contract_actions_and_subviews(void)
     view_post(XIAOTAI_UI_VIEW_OPEN, 0U);
     snap = snap_now();
     assert(snap.view.state == XIAOTAI_UI_SESSION_ACTIVE && snap.view_talkback == 1U);
+    xiaotai_os_host_advance_us(1000000);
+    TICK_CHECK(snap_now().view.elapsed_s == snap.view.elapsed_s + 1 && snap_now().revision == snap.revision + 1);
     view_post(XIAOTAI_UI_VIEW_TALKBACK_STOP, snap.view.generation);
     snap = snap_now();
     assert(snap.view.state == XIAOTAI_UI_SESSION_IDLE && snap.view_talkback == 0U && xiaotai_lease_idle());
@@ -373,11 +402,36 @@ static void test_v3_contract_actions_and_subviews(void)
     assert(xiaotai_ui_post(&replay_req) == XIAOTAI_OK);
     settle();
     assert(s_v3_bind_replay_calls == 1U && snap_now().bind_expiry_known == 1U);
+    const uint64_t rev = snap_now().revision;
+    check_countdown(90, rev);
+    xiaotai_os_host_advance_us(1000000);
+    check_countdown(89, rev + 1);
+    xiaotai_os_host_advance_us(5000000);
+    check_countdown(84, rev + 2);
+    TICK_CHECK(!xiaotai_live_set_binding(&bwait));
+    TICK_CHECK(!xiaotai_live_set_binding_expiry(&bexp, XIAOTAI_UI_BIND_REASON_NONE));
+    check_countdown(84, rev + 2);
+    xiaotai_os_host_advance_us(84000000);
+    check_countdown(0, rev + 3);
+    xiaotai_os_host_advance_us(2000000);
+    check_countdown(0, rev + 3);
+
+    const xiaotai_ui_binding_t next = {.generation = 78, .state = XIAOTAI_UI_BIND_WAITING, .code = "012345"};
+    TICK_CHECK(!xiaotai_live_set_binding(&next));
+    snap = snap_now();
+    TICK_CHECK(snap.revision > rev + 3 && !snap.bind_expiry_known && !snap.bind_remaining_s);
+    TICK_CHECK(!xiaotai_live_set_binding_expiry(NULL, XIAOTAI_UI_BIND_REASON_NONE));
+    snap = snap_now();
+    xiaotai_os_host_advance_us(2000000);
+    TICK_CHECK(snap_now().revision == snap.revision && !snap_now().bind_expiry_known);
+    TICK_CHECK(!xiaotai_live_set_binding_expiry(&bexp, XIAOTAI_UI_BIND_REASON_NONE));
+    check_countdown(90, snap.revision + 1);
     /* Short expiry reaches 0 purely from monotonic xiaotai_time_us(). */
     const xiaotai_cloud_service_expiry bexp_short = {.known = true, .remaining_ms = 50U, .remaining_s = 1U};
     assert(xiaotai_live_set_binding_expiry(&bexp_short, XIAOTAI_UI_BIND_REASON_NONE) == XIAOTAI_OK);
-    xiaotai_delay_ms(80U);
-    assert(snap_now().bind_remaining_s == 0U);
+    snap = snap_now();
+    xiaotai_os_host_advance_us(80000);
+    check_countdown(0, snap.revision + 1);
 
     /* 8. Monotonic wall-clock anchor populates time_synced and recent_call timestamp_s without port/clock.h. */
     assert(xiaotai_live_set_wall_clock(false, 0LL) == XIAOTAI_OK);
@@ -388,6 +442,9 @@ static void test_v3_contract_actions_and_subviews(void)
     assert(xiaotai_ui_network_view(snap.network_revision, &nv) == XIAOTAI_OK && nv.time_synced == 1U);
     const xiaotai_ui_binding_t bbound = {.generation = 78U, .state = XIAOTAI_UI_BOUND};
     assert(xiaotai_live_set_binding(&bbound) == XIAOTAI_OK);
+    snap = snap_now();
+    xiaotai_os_host_advance_us(2000000);
+    TICK_CHECK(!snap.bind_expiry_known && !snap.bind_remaining_s && snap_now().revision == snap.revision);
     xiaotai_ui_request_t wx_dial = {
         .version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof wx_dial,
         .action = XIAOTAI_UI_WECHAT_AUDIO_DIAL, .generation = snap.contacts_generation, .value = 0U,

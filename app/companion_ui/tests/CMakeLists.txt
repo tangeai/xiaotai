@@ -78,6 +78,12 @@ xiaotai_host_test(companion_ui_e2e
     LINK ${companion_e2e_links}
     INCLUDE ../src "${XIAOTAI_ROOT}/core/live/src" "${theme_fixtures}")
 
+if((APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND TARGET lvgl::lvgl)
+    target_compile_definitions(companion_ui_e2e PRIVATE TEST_BIND_TICK=1)
+    target_link_options(companion_ui_e2e PRIVATE LINKER:--wrap=xiaotai_view_show)
+    set_property(TARGET companion_ui_e2e PROPERTY LINKER_LANGUAGE C)
+endif()
+
 function(configure_companion_live_test target)
     if(APPLE)
         # The native host wrapper redirects references at the C link step.

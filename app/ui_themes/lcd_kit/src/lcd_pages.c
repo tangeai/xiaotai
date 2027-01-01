@@ -87,6 +87,7 @@ static int to_logical_x(const lcd_pages_t *p, int32_t pixels)
 static lv_obj_t *label(lcd_pages_t *p, lv_obj_t *parent, const lv_font_t *font, uint32_t color, bool centered)
 {
     lv_obj_t *obj = lcd_label(parent, font ? font : p->owner->m.text, color);
+    if (!obj) return NULL;
     lv_label_set_long_mode(obj, LV_LABEL_LONG_DOT);
     if (centered) lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
     return obj;
@@ -108,6 +109,7 @@ static void line(lcd_pages_t *p, lv_obj_t *obj, const char *text, int x, int y, 
 static lv_obj_t *scroller(lcd_pages_t *p, lv_obj_t *root)
 {
     lv_obj_t *obj = lcd_panel(root, (lcd_box_t){0}, 0, LV_OPA_TRANSP, 0);
+    if (!obj) return NULL;
     lv_obj_add_flag(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_scroll_dir(obj, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_AUTO);
@@ -158,6 +160,9 @@ lcd_pages_t *lcd_pages_open(lcd_state_t *s, lcd_layer_t *layer, xiaotai_view_kin
     if (call || kind == XIAOTAI_VIEW_CODE) p->timer = label(p, root, NULL, call ? LCD_ACCENT : LCD_MUTED, true);
     if (kind == XIAOTAI_VIEW_LIST || kind == XIAOTAI_VIEW_NOTICE || kind == XIAOTAI_VIEW_CODE)
         p->scroller = scroller(p, root);
+    if (!p->title || !p->subtitle || !p->status || ((call || kind == XIAOTAI_VIEW_CODE) && !p->timer) ||
+        ((kind == XIAOTAI_VIEW_LIST || kind == XIAOTAI_VIEW_NOTICE || kind == XIAOTAI_VIEW_CODE) && !p->scroller))
+        goto failed;
     if (kind == XIAOTAI_VIEW_NOTICE || kind == XIAOTAI_VIEW_LIST) {
         /* LIST uses them for the line shown when it has nothing to list. */
         p->intro = label(p, p->scroller, NULL, LCD_MUTED, false);
@@ -171,12 +176,15 @@ lcd_pages_t *lcd_pages_open(lcd_state_t *s, lcd_layer_t *layer, xiaotai_view_kin
     } else if (kind == XIAOTAI_VIEW_CODE) {
         p->value = label(p, root, s->m.number, LCD_TEXT, true);
         p->plate = lcd_panel(root, (lcd_box_t){0}, 0xffffff, LV_OPA_COVER, lcd_dp(s, 6));
+        if (!p->value || !p->plate) goto failed;
         lcd_visible(p->plate, false);
         p->picture = lv_image_create(root);
+        if (!p->picture) goto failed;
         lv_image_set_inner_align(p->picture, LV_IMAGE_ALIGN_CONTAIN);
         lcd_visible(p->picture, false);
 #if LV_USE_QRCODE
         p->qr = lv_qrcode_create(root);
+        if (!p->qr) goto failed;
         lv_qrcode_set_quiet_zone(p->qr, true);
         lv_qrcode_set_dark_color(p->qr, lv_color_black());
         lv_qrcode_set_light_color(p->qr, lv_color_white());
@@ -203,6 +211,13 @@ lcd_pages_t *lcd_pages_open(lcd_state_t *s, lcd_layer_t *layer, xiaotai_view_kin
         lcd_text(p->mark, LCD_ICON_ALERT);
     }
     return p;
+
+failed:
+    /* The layer owns the empty content panel. Remove every partial child
+     * (including callbacks) before dropping the page state. */
+    lv_obj_clean(root);
+    lcd_pages_free(p);
+    return NULL;
 }
 
 static const char *action_icon(const xiaotai_view_action_t *a)
@@ -225,6 +240,7 @@ static lcd_control_t *bind_action(lcd_pages_t *p, const xiaotai_view_t *v, size_
     const xiaotai_view_action_t *a = &v->actions[i];
     lcd_control_t *control = &p->layer->action[i];
     lcd_bind(control, p->owner, p->layer->content, p->index, XIAOTAI_UI_ELEMENT_ACTION, (uint16_t)i);
+    if (!control->obj) return control;
     const bool pointer_hold = a->trigger == XIAOTAI_TRIGGER_HOLD && (a->state & XIAOTAI_STATE_HOLD_FROM_POINTER);
     if (pointer_hold != control->pointer_hold) {
         if (pointer_hold) control->normal_press_lock = lv_obj_has_flag(control->obj, LV_OBJ_FLAG_PRESS_LOCK);
@@ -242,6 +258,7 @@ static void header_action(lcd_pages_t *p, const xiaotai_view_t *v, int i, int x)
 {
     const xiaotai_view_action_t *a = &v->actions[i];
     lcd_control_t *control = bind_action(p, v, (size_t)i);
+    if (!control->obj) return;
     lcd_control_update(control, box(p, x, 0, HEADER_W, HEADER_H), NULL, action_icon(a), true, action_enabled(a),
                        LCD_TONE_QUIET);
     lv_obj_set_style_border_width(control->obj, 0, 0);
@@ -252,6 +269,7 @@ static void tab_action(lcd_pages_t *p, const xiaotai_view_t *v, int i, lcd_box_t
 {
     const xiaotai_view_action_t *a = &v->actions[i];
     lcd_control_t *control = bind_action(p, v, (size_t)i);
+    if (!control->obj) return;
     const bool selected = (a->state & XIAOTAI_STATE_CHECKED) != 0;
     lcd_control_update(control, box(p, logical.x, logical.y, logical.width, logical.height), a->label, NULL, true,
                        action_enabled(a), LCD_TONE_QUIET);
@@ -277,6 +295,7 @@ static void footer_action(lcd_pages_t *p, const xiaotai_view_t *v, int i, lcd_bo
 {
     const xiaotai_view_action_t *a = &v->actions[i];
     lcd_control_t *control = bind_action(p, v, (size_t)i);
+    if (!control->obj) return;
     lcd_control_update(control, box(p, logical.x, logical.y, logical.width, logical.height), a->label,
                        p->overlay ? lcd_icon(a->icon) : action_icon(a), true, action_enabled(a), lcd_action_tone(a));
     if (compact_choices(p, v) && action_enabled(a) && lcd_action_tone(a) == LCD_TONE_ACCENT) {
@@ -471,11 +490,17 @@ static void apply_row(lcd_pages_t *p, row_t *row, const xiaotai_view_item_t *ite
     lcd_control_t *c = &row->control;
     if (!c->obj) {
         lcd_bind(c, s, p->scroller, p->index, XIAOTAI_UI_ELEMENT_ITEM, (uint16_t)index);
+        if (!c->obj) return;
         lv_obj_add_event_cb(c->obj, draw_row, LV_EVENT_DRAW_MAIN, row);
         lv_obj_set_style_border_post(c->obj, true, 0);
         lv_obj_set_style_border_color(c->obj, lv_color_hex(LCD_ACCENT), 0);
         if (p->kind == XIAOTAI_VIEW_CODE) {   /* a long one moves along */
             row->detail = label(p, c->obj, NULL, LCD_MUTED, false);
+            if (!row->detail) {
+                lv_obj_delete(c->obj);
+                *c = (lcd_control_t){0};
+                return;
+            }
             lv_label_set_long_mode(row->detail, LV_LABEL_LONG_SCROLL_CIRCULAR);
         }
     }
@@ -890,6 +915,7 @@ static void call(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, const layout_t
         for (int i = 0; i < a->count; ++i) {
             const xiaotai_view_action_t *action = &v->actions[a->other[i]];
             lcd_control_t *control = bind_action(p, v, (size_t)a->other[i]);
+            if (!control->obj) continue;
             const char *symbol = action_icon(action);
             /* A switched-off microphone or camera is the lit one; placing a call is green. */
             if (text_is(action->icon, XIAOTAI_ICON_ACCEPT)) symbol = LCD_ICON_PHONE;

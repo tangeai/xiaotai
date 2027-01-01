@@ -517,6 +517,49 @@ static void owner_settle(void)
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); abort(); } } while (0)
 
+#if defined(TEST_BIND_TICK)
+static atomic_uint bind_shows, bind_seconds, bind_action_ticket;
+static atomic_bool bind_qr;
+
+void __real_xiaotai_view_show(const xiaotai_view_t *view);
+void __wrap_xiaotai_view_show(const xiaotai_view_t *view)
+{
+    __real_xiaotai_view_show(view);
+    if (!view || !view->id || strcmp(view->id, "bind.code")) return;
+    unsigned seconds = 0;
+    if (!view->subtitle || sscanf(view->subtitle, "有效期剩余 %u 秒", &seconds) != 1) return;
+    CHECK(view->action_count);
+    bind_action_ticket = view->actions[0].value;
+    bind_qr = (view->flags & XIAOTAI_VIEW_QR) != 0;
+    ++bind_shows;
+    bind_seconds = seconds;
+}
+
+static void check_bind_tick(capture_surface_t *surf, bool qr, unsigned seconds)
+{
+    const int64_t limit = xiaotai_time_us() + 800000;
+    while (bind_seconds != seconds || bind_qr != qr) {
+        CHECK(xiaotai_time_us() < limit);
+        xiaotai_delay_ms(2);
+    }
+    const unsigned ticket = bind_action_ticket, shows = bind_shows, tick = polls;
+    CHECK(ticket);
+    while (polls < tick + 3) {
+        CHECK(xiaotai_time_us() < limit);
+        xiaotai_delay_ms(2);
+    }
+    CHECK(bind_shows == shows);
+    const unsigned before = surf->presents;
+    xiaotai_os_host_advance_us(1000000);
+    const int64_t end = xiaotai_time_us() + 700000;
+    while (bind_seconds != seconds - 1 || surf->presents == before) {
+        CHECK(xiaotai_time_us() < end);
+        xiaotai_delay_ms(2);
+    }
+    CHECK(bind_qr == qr && bind_shows == shows + 1 && bind_action_ticket == ticket);
+}
+#endif
+
 static void ptt_edge(const char *edge)
 {
     xiaotai_args_t args = {0};
@@ -1412,10 +1455,18 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
 
     /* Group 1: Binding with server exp countdown + BIND_REPLAY_CODE + Home Idle. */
     const xiaotai_ui_binding_t bwait = {.generation = 10U, .state = XIAOTAI_UI_BIND_WAITING, .code = "369258"};
+#ifdef TEST_BIND_TICK
+    const bool tick_test = use_panel && (width == 320 || width == 800) && !stress_running;
+    bind_seconds = 0;
+#endif
     assert(xiaotai_live_set_binding(&bwait) == XIAOTAI_OK);
-    const xiaotai_cloud_service_expiry bexp = {.known = true, .remaining_ms = 120000U, .remaining_s = 120U};
+    const xiaotai_cloud_service_expiry bexp = {.known = true, .remaining_ms = 180000U, .remaining_s = 180U};
     assert(xiaotai_live_set_binding_expiry(&bexp, XIAOTAI_UI_BIND_REASON_NONE) == XIAOTAI_OK);
-    sync_and_fence(&surf, lvgl_theme, "bind.code");
+#ifdef TEST_BIND_TICK
+    if (tick_test) check_bind_tick(&surf, false, 180);
+    else
+#endif
+        sync_and_fence(&surf, lvgl_theme, "bind.code");
     (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
     rgb_metrics_t m = analyze_rgb(surf.rgb888, width, height);
     xiaotai_mutex_unlock(&surf.lock);
@@ -1424,7 +1475,11 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
 
     assert(xiaotai_intent_post("companion.bind.qr_toggle", NULL) == XIAOTAI_OK);
     owner_settle();
-    sync_and_fence(&surf, lvgl_theme, "bind.code");
+#ifdef TEST_BIND_TICK
+    if (tick_test) check_bind_tick(&surf, true, 179);
+    else
+#endif
+        sync_and_fence(&surf, lvgl_theme, "bind.code");
     if (lvgl_theme) {
         (void)xiaotai_mutex_lock(&surf.lock, XIAOTAI_WAIT_FOREVER);
         assert(has_qr_finder(&surf));

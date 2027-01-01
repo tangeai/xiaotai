@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "first_bind.h"
+#include "xiaotai/port/os.h"
 #include <string.h>
 
 static xiaotai_err_t fingerprint_copy(char *out, size_t capacity, const char *in)
@@ -53,12 +54,14 @@ xiaotai_err_t first_bind_start(first_bind_t *b, xiaotai_cloud_service_session *s
      * Only a successful report or opening the cached grant transfers ownership. */
     bool cached = err == XIAOTAI_ERR_BUSY;
     if (!err) b->session = session;
+    const int64_t read_us = xiaotai_time_us();
     if (!err || cached) err = b->service->code(session, code, capacity, &expiry);
     if (!err) {
         err = b->service->open(session, ms, &b->reason);
         if (!err) {
             b->session = session;
             b->expiry = expiry;
+            if (expiry.known) b->code_deadline_us = read_us + (int64_t)expiry.remaining_ms * 1000;
         } else if (cached && err == XIAOTAI_ERR_INVALID_STATE) {
             err = XIAOTAI_ERR_BUSY;
         }

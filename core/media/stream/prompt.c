@@ -16,6 +16,7 @@
 
 static RecSpeechAudio asset;
 static uint32_t asset_key;
+static bool draining_locked(void);
 
 static bool lookup(uint32_t id, RecSpeechAudio *audio)
 {
@@ -49,7 +50,7 @@ xiaotai_media_status_t xiaotai_media_load_prompt(uint32_t id, const uint8_t *wav
     if (rc) return rc;
     if (s && (s->phase != RUNNING || !s->cfg.playback))
         rc = XIAOTAI_MEDIA_STATE;
-    else if (media_prompt_busy_locked() || (s && (s->mix.mixing || s->mix.mix_busy)))
+    else if ((media_prompt_busy_locked() && !draining_locked()) || (s && (s->mix.mixing || s->mix.mix_busy)))
         rc = XIAOTAI_MEDIA_BUSY;
     media_unlock();
     if (rc) return rc;
@@ -126,7 +127,7 @@ xiaotai_media_status_t xiaotai_media_mix_cancel(uint64_t g, uint64_t prompt)
 /* The owner reserves the output before dropping the lock for setup. Once
  * published, only the worker touches the output and the borrowed samples.
  * Cancellation closes admission first, then joins the single submission. */
-typedef enum { FREE, OPENING, PLAYING, CANCELING } prompt_phase_t;
+typedef enum { FREE, OPENING, PLAYING, CANCELING, DRAINING } prompt_phase_t;
 typedef struct {
     prompt_phase_t phase;
     uint64_t generation;
@@ -141,6 +142,12 @@ typedef struct {
     xiaotai_media_status_t result;
 } idle_prompt_t;
 static idle_prompt_t idle;
+
+/* A stalled output still owns the device, but no longer borrows the WAV. */
+static bool draining_locked(void)
+{
+    return idle.phase == DRAINING;
+}
 
 static xiaotai_media_status_t shutdown_output(void)
 {
@@ -180,6 +187,7 @@ static xiaotai_media_status_t setup(void)
         idle.initialized = true;
     }
     (void)xiaotai_signal_take(&idle.wake, 0);
+    (void)xiaotai_signal_take(&idle.done, 0);
     xiaotai_media_status_t status = xt_pending_close();
     if (status) return status;
     const xiaotai_audio_output_t *p = MEDIA_HAS_DEVICES ? xiaotai_hal_audio_output(0) : NULL;
@@ -201,7 +209,7 @@ static xiaotai_media_status_t setup(void)
 static bool canceled(void)
 {
     media_lock();
-    bool stop = idle.phase == CANCELING;
+    bool stop = idle.phase == CANCELING || draining_locked();
     media_unlock();
     return stop;
 }
@@ -229,10 +237,19 @@ static xiaotai_media_status_t render(void)
         } else if (finished) {
             break;
         } else {
+            /* Only PCM conversion borrows the asset. Never hold this fence
+             * across a device call, even when the driver stalls. */
+            media_lock();
+            if (idle.phase == CANCELING || draining_locked()) {
+                media_unlock();
+                break;
+            }
             n = rec_speech_pcm(&idle.audio, pos, pcm, limit);
+            const size_t total = idle.audio.output_samples;
+            media_unlock();
             if (!n) return XIAOTAI_MEDIA_IO;
             pos += n;
-            if (pos == idle.audio.output_samples) {
+            if (pos == total) {
                 pos = 0;
                 finished = plays && !--plays;
                 if (!finished) silence = 16ull * idle.options.gap_ms;
@@ -371,9 +388,17 @@ xiaotai_media_status_t xiaotai_media_prompt_cancel(uint64_t gen)
         idle.phase = CANCELING;
         xiaotai_signal_give(&idle.wake);
         media_unlock();
-        (void)xiaotai_signal_take(&idle.done, XIAOTAI_WAIT_FOREVER);
+        /* One timed write (100 ms) plus shutdown. A late worker may
+         * finish the device close, never submit or read another block. */
+        (void)xiaotai_signal_take(&idle.done, 200);
         media_lock();
-        rc = idle.result;
+        if (idle.phase == CANCELING) {
+            idle.phase = DRAINING;
+            idle.audio = (RecSpeechAudio){0};
+            rc = XIAOTAI_MEDIA_BUSY;
+        } else {
+            rc = idle.result;
+        }
     }
     media_unlock();
     return rc;
