@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "pipeline.h"
+#ifdef XT_DEVICE_WAKE
+#include "../sense/local.h"
+#endif
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
 #include "../stream/device_io.h"
 #else
@@ -340,6 +343,9 @@ xiaotai_media_status_t xiaotai_media_prepare_audio_profile(uint64_t g, const xia
     const bool preview = cfg->video == XIAOTAI_VIDEO_MJPEG && !s->cfg.down_video && cfg->decode_audio;
     s->capture_limit = preview || duplex ? slots : 1U;
     media_lock();
+#ifdef XT_DEVICE_WAKE
+    xt_local_prepare(g, cfg);
+#endif
     active = s;
     return leave(XIAOTAI_MEDIA_OK);
 }
@@ -354,6 +360,9 @@ xiaotai_media_status_t xiaotai_media_enable_loopback(uint64_t g, bool audio, boo
     if (a->result || v->result)
         return leave((a->result != NULL) == audio && (v->result != NULL) == video ? XIAOTAI_MEDIA_OK
                                                                                   : XIAOTAI_MEDIA_STATE);
+#ifdef XT_DEVICE_WAKE
+    if (xt_local_enabled(g)) return leave(XIAOTAI_MEDIA_STATE);
+#endif
     if ((audio && (!s->cfg.capture || !s->cfg.transmit || !s->cfg.decode_audio)) || (video && !s->cfg.video))
         return leave(XIAOTAI_MEDIA_INVALID);
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
@@ -423,6 +432,10 @@ xiaotai_media_status_t xiaotai_media_start(uint64_t g)
     if (!result && s->camera && !s->video_off) result = start_camera(s);
     if (!result) result = media_audio_start(s);
     media_lock();
+#ifdef XT_DEVICE_WAKE
+    /* Commit only after every device opened, before waking the producer. */
+    if (!result) xt_local_start();
+#endif
     if (!result) s->diag = (xiaotai_media_diagnostics_t){.generation = g};
     s->phase = result ? PREPARED : RUNNING;
     media_wake(MEDIA_INPUT);
@@ -511,6 +524,9 @@ xiaotai_media_status_t xiaotai_media_set_capture(uint64_t g, bool transmit)
     CONTROL();
     media_session_t *s = active;
     if (!s || g != s->generation || s->phase != RUNNING || !s->mic) return leave(XIAOTAI_MEDIA_STATE);
+#ifdef XT_DEVICE_WAKE
+    if (transmit && xt_local_enabled(g)) return leave(XIAOTAI_MEDIA_STATE);
+#endif
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
     if (transmit && (xt_local_enabled(g) || xt_stream_observing(s))) return leave(XIAOTAI_MEDIA_STATE);
     if (s->cfg.transmit != transmit) {
@@ -743,6 +759,9 @@ xiaotai_media_status_t xiaotai_media_stop(uint64_t g, uint32_t ms)
     stopped = g;
     media_unlock();
     media_audio_close(s);
+#ifdef XT_DEVICE_WAKE
+    if (xt_sense_stop(2000)) s->io = true;
+#endif
     xiaotai_media_status_t result = s->io        ? XIAOTAI_MEDIA_IO
                                     : s->timeout ? XIAOTAI_MEDIA_TIMEOUT
                                                  : XIAOTAI_MEDIA_OK;

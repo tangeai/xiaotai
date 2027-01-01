@@ -655,6 +655,18 @@ xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
         g_live.config.ring_timeout_ms = (seconds >= 5 && seconds <= 180 ? seconds :
                                          XIAOTAI_DEFAULT_RING_TIMEOUT_S) * 1000U;
     }
+#ifdef XT_LIVE_WAKE
+    const xiaotai_voice_policy_t *voice = &g_xiaotai_product_policy.interaction.voice;
+    if (voice->enabled_mode != XIAOTAI_POLICY_DISABLED &&
+        (voice->allowed_intents_mask & XIAOTAI_VOICE_INTENT_AI_TALK) &&
+        !(voice->forbidden_intents_mask & XIAOTAI_VOICE_INTENT_AI_TALK)) {
+        xiaotai_err_t err = live_wake_start_locked();
+        if (err) {
+            live_lock_release();
+            return err;
+        }
+    }
+#endif
     g_live.registered = true;
     live_view_init_locked();
     live_publish_locked();

@@ -15,8 +15,7 @@ _Static_assert(REC_RATE == XZ_WAKE_FBANK_SAMPLE_RATE, "expected mono 16 kHz");
 _Static_assert(SENSE_PCM_SAMPLES == 2 * XZ_WAKE_FBANK_FRAME_SHIFT, "expected 20 ms PCM");
 
 static struct {
-    xz_wake_t engine;
-    void *arena;
+    xz_wake_t *engine;
     size_t bytes;
     uint64_t expected, until;
     float scale[MAX_WORDS];
@@ -36,18 +35,18 @@ static void release(void *buffer, void *context)
 
 static void close_model(void)
 {
-    if (wake.arena) {
-        xz_wake_deinit(&wake.engine);
-        rec_erase(wake.arena, wake.bytes);
-        xiaotai_mem_free(wake.arena);
+    if (wake.engine) {
+        xz_wake_deinit(wake.engine);
+        rec_erase(wake.engine, sizeof(xz_wake_t) + wake.bytes);
+        xiaotai_mem_free(wake.engine);
     }
     rec_erase(&wake, sizeof(wake));
 }
 
 void xt_wake_suspend(void)
 {
-    if (!wake.arena) return;
-    xz_wake_reset(&wake.engine);
+    if (!wake.engine) return;
+    xz_wake_reset(wake.engine);
     wake.expected = 0;  // Preserve the monotonic cooldown across pauses.
 }
 
@@ -92,7 +91,7 @@ static int register_words(xt_wake_words_t words, unsigned ppm, bool compact)
         float recommended = xz_wake_recommend_threshold(tokens[i], count, compact);
         wake.scale[i] = -0.15f / recommended;
         float gate = ((float)ppm / 1000000.f - 1.f) / wake.scale[i];
-        if (xz_wake_add_keyword_u16(&wake.engine, (int)i + 1, NULL, tokens[i], count,
+        if (xz_wake_add_keyword_u16(wake.engine, (int)i + 1, NULL, tokens[i], count,
                                     NULL, NULL, 0, gate) < 0) return -ENOMEM;
     }
     return 0;
@@ -116,10 +115,14 @@ static int open_model(const void *model, size_t size, xt_wake_words_t words, uns
     wake.bytes = xz_wake_net_required_arena(model, size);
     if (!wake.bytes || wake.bytes > size) return -EINVAL;
 
-    wake.arena = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, 16, wake.bytes);
-    if (!wake.arena) return -ENOMEM;
-    if (xz_wake_init(&wake.engine, model, size, wake.arena, wake.bytes, NULL)) return -EINVAL;
-    xz_wake_set_allocator(&wake.engine, allocate, release, NULL);
+    // Keep the filterbank, decoder and network together in bulk memory.
+    // The model remains borrowed. Only this aligned working set is writable.
+    _Static_assert(sizeof(xz_wake_t) % 16 == 0, "unaligned network arena");
+    if (wake.bytes > SIZE_MAX - sizeof(xz_wake_t)) return -EINVAL;
+    wake.engine = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, 16, sizeof(xz_wake_t) + wake.bytes);
+    if (!wake.engine) return -ENOMEM;
+    if (xz_wake_init(wake.engine, model, size, wake.engine + 1, wake.bytes, NULL)) return -EINVAL;
+    xz_wake_set_allocator(wake.engine, allocate, release, NULL);
 
     return register_words(words, ppm, h->ch < 96);
 }
@@ -154,7 +157,7 @@ static void gap(xiaotai_media_wake_status_t *v)
 
 void xt_wake_feed(const SensePcmFrame *frame, xiaotai_media_wake_status_t *v)
 {
-    if (!wake.arena || v->error || !v->threshold_ppm) return;
+    if (!wake.engine || v->error || !v->threshold_ppm) return;
     uint64_t now = (uint64_t)xiaotai_time_us(), stamp = frame->monotonic_ns / 1000;
     v->cooldown = now < wake.until;
     if (v->cooldown) return;
@@ -164,9 +167,9 @@ void xt_wake_feed(const SensePcmFrame *frame, xiaotai_media_wake_status_t *v)
         return;
     }
     xz_wake_result_t result;
-    int hit = xz_wake_feed(&wake.engine, frame->pcm, frame->sample_count, &result);
+    int hit = xz_wake_feed(wake.engine, frame->pcm, frame->sample_count, &result);
     uint64_t after = (uint64_t)xiaotai_time_us();
-    if (hit < 0 || !isfinite(wake.engine.decoder.last_best_score)) {
+    if (hit < 0 || !isfinite(wake.engine->decoder.last_best_score)) {
         v->error = -EIO;
         return;
     }
@@ -181,9 +184,9 @@ void xt_wake_feed(const SensePcmFrame *frame, xiaotai_media_wake_status_t *v)
     if (!result.steps_run) return;
     v->inferences = rec_add(v->inferences, result.steps_run);
     v->warmed = true;
-    int id = wake.engine.decoder.last_best_id;
+    int id = wake.engine->decoder.last_best_id;
     float score = id > 0 && id <= MAX_WORDS ?
-        1.f + wake.engine.decoder.last_best_score * wake.scale[id - 1] : 0.f;
+        1.f + wake.engine->decoder.last_best_score * wake.scale[id - 1] : 0.f;
     v->score = result.suppressed_quiet ? 0.f : fminf(1.f, fmaxf(0.f, score));
     if (v->max_score < v->score) v->max_score = v->score;
     if (hit) {

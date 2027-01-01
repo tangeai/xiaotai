@@ -2,11 +2,58 @@
 """ESP-IDF standalone wiring, project defaults and flash layouts."""
 import re
 import shutil
+import subprocess
+import sys
+from pathlib import Path
 
-from .. import board_codegen
+from .. import board_codegen, wake_words
 from .esp_idf_budget import FACTORY_OFFSET, partition_overhead
 
 MIB = 1 << 20
+
+
+def add_wake_options(parser):
+    parser.add_argument("--kws-xiaozhi", choices=("tiny", "small"),
+                        help="embed one xiaozhi-wake model in a shared ESP-IDF build")
+    parser.add_argument("--kws-phrase", help="override product wake words with one pinyin or ARPAbet phrase")
+
+
+def wake_options(parser, args):
+    if args.kws_phrase is not None:
+        if not args.kws_xiaozhi:
+            parser.error("--kws-phrase requires --kws-xiaozhi")
+        try:
+            args.kws_phrase = wake_words.normalize([args.kws_phrase])[0]
+        except ValueError as exc:
+            parser.error(str(exc))
+    if not args.kws_xiaozhi:
+        return []
+    if not args.board:
+        parser.error("--kws-xiaozhi requires --board")
+    return ["--kws-xiaozhi", args.kws_xiaozhi] + (
+        ["--kws-phrase", args.kws_phrase] if args.kws_phrase else [])
+
+
+def stage_wake(out, product, tier, phrase):
+    # Only normalized pronunciations enter CMake. An explicit empty product
+    # list disables detection and must never select the legacy fallback.
+    if "ai_talk" not in product["features"]:
+        return b""
+    local = product["interaction_policy"]["voice"].get("local", {})
+    default = "" if "wake_words" in local else "ni hao xiao tai"
+    if not (phrase or default or local.get("wake_words")):
+        return b""
+    cache = out / "build/xiaozhi"
+    source = out / "project/generated" / f"xiaozhi_{tier}.c"
+    script = Path(__file__).resolve().parents[1] / "fetch_xiaozhi_wake_models.py"
+    try:
+        subprocess.run([sys.executable, str(script), "--cache-dir", str(cache),
+                        "--model", f"xzwk-v1-{tier}.xzwk",
+                        "--embed-out", str(source)], check=True)
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("xiaozhi-wake model verification failed") from exc
+    return (f'set(XT_KWS_XIAOZHI "{tier}")\n'
+            f'set(XT_WAKE_PHRASE "{phrase or default}")\n').encode("ascii")
 
 
 def prune_wiring(wiring, disabled):

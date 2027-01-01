@@ -74,10 +74,17 @@ xiaotai_err_t xiaotai_live_wait_workers_idle(uint32_t timeout_ms)
         /* With admission sealed the owner retry timer is gone. The reset
          * barrier must also cover queued notices awaiting a worker stack. */
         const bool drain = g_live.ai.io_stopping && g_live.call.notice_count != 0U;
-        const bool running = retiring || drain || g_live.ai.io_reserving || g_live.ai.worker != AI_STOPPED ||
+#ifdef XT_LIVE_WAKE
+        const bool watch = !g_live.ai.io_stopping && (live_watch_owned_locked() || g_sess.view_depth) &&
+                           (g_live_variant.local_stopping || g_live_variant.account == ACCOUNT_REVOKED);
+#else
+        const bool watch = false;
+#endif
+        const bool running = watch || retiring || drain || g_live.ai.io_reserving || g_live.ai.worker != AI_STOPPED ||
                              live_sess_call_notice_thread_locked();
         live_lock_release();
         if (!running && live_local_sound_idle()) return XIAOTAI_OK;
+        if (watch) live_local_tick();
         if (drain) live_sess_start_call_notices();
         if (!timeout_ms || xiaotai_time_us() >= deadline) return XIAOTAI_ERR_BUSY;
         if (!live_sess_wait_progress(deadline, 50U) && !atomic_load(&s_progress_ready))
@@ -168,6 +175,19 @@ bool live_session_prepare_reset(void)
 {
     live_local_sound_pause();
     live_lock_acquire();
+#ifdef XT_LIVE_WAKE
+    /* Seal the poll before dropping any queued work. Timer cancellation is
+     * owner-only, so retain its ID for the owner fence on foreign resets. */
+    if (g_live_variant.wake_timer) {
+        if (xiaotai_on_owner()) {
+            xiaotai_timer_cancel(g_live_variant.wake_timer);
+            live_watch_reset_owner();
+        } else {
+            g_live_variant.wake_cancel = g_live_variant.wake_timer;
+        }
+        g_live_variant.wake_timer = 0;
+    }
+#endif
     live_opening_reset_locked();
     live_sess_cancel_ai_connect_timer_locked();
     live_sess_cancel_ai_handshake_timer_locked();
@@ -219,7 +239,9 @@ bool live_session_prepare_reset(void)
     /* Never wipe g_live or drain cloud while an in-flight async worker holds
      * BUSINESS or references g_live/cloud_session. */
     if (xiaotai_live_wait_workers_idle(20000U) != XIAOTAI_OK) return false;
+#ifndef XT_LIVE_WAKE
     live_watch_quiesced();
+#endif
     return drain_pending_cloud_for_reset();
 }
 
@@ -254,6 +276,16 @@ static void close_view_for_reset(void *ctx)
 {
     (void)ctx;
     live_lock_acquire();
+#ifdef XT_LIVE_WAKE
+    if (!g_live.ai.io_stopping) {
+        live_lock_release();
+        return;
+    }
+    if (g_live_variant.wake_cancel) {
+        xiaotai_timer_cancel(g_live_variant.wake_cancel);
+        g_live_variant.wake_cancel = 0;
+    }
+#endif
     /* An AI dial awaiting READY owns the backend needed to reject a ringing call. */
     const bool close_view = g_live.ai.io_stopping &&
         (live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE || view_is_standby(g_live.view.role) ||
@@ -263,6 +295,10 @@ static void close_view_for_reset(void *ctx)
                               ? live_snap_locked()->call.generation : 0;
     ++g_sess.view_depth;
     live_lock_release();
+#ifdef XT_LIVE_WAKE
+    live_watch_reset_owner();
+    live_watch_quiesced();
+#endif
     cancel_guide_for_reset(NULL);
     live_ring_stop_owner();
     live_sess_cancel_pending_fg_owner(false);
@@ -275,6 +311,9 @@ static void close_view_for_reset(void *ctx)
     live_sess_lease_release_owner(&g_live.view.media_lease);
     live_sess_lease_release_owner(&g_live.call.lease);
     live_lock_acquire();
+#ifdef XT_LIVE_WAKE
+    if (live_watch_owned_locked()) guide_retry_at = xiaotai_time_us() + 50000;
+#endif
     live_sess_leave_view_locked();
     live_lock_release();
 }
@@ -285,7 +324,17 @@ static bool drain_view_for_reset(void)
     bool queued = false;
     do {
         live_lock_acquire();
-        const bool busy = g_sess.view_depth != 0U;
+        bool busy = g_sess.view_depth != 0U;
+#ifdef XT_LIVE_WAKE
+        /* Admission is sealed. An already dequeued open/close still owns
+         * path.job until the worker exits, including a canceled open. */
+        const bool watch = live_watch_owned_locked();
+        busy |= watch && g_live.ai.worker != AI_STOPPED;
+        if (!busy && watch && guide_retry_at && xiaotai_time_us() >= guide_retry_at) {
+            guide_retry_at = 0;
+            queued = false;
+        }
+#endif
         const bool guide = g_live.guide_request || g_sess.guide_retiring;
         const bool session = live_sess_session_open_locked();
         const bool retry = !busy && guide && guide_retry_at && xiaotai_time_us() >= guide_retry_at;

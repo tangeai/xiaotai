@@ -14,6 +14,13 @@
     fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); \
 } } while (0)
 
+xiaotai_err_t __real_xiaotai_task_create(const xiaotai_task_config_t *, xiaotai_task_t *);
+xiaotai_err_t __wrap_xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *task)
+{
+    if (!strcmp(cfg->name, "pcm_observer")) CHECK(cfg->stack_bytes == 512u * 1024u);
+    return __real_xiaotai_task_create(cfg, task);
+}
+
 static int64_t now = 10000000;
 static _Thread_local unsigned clock_reads;
 static _Thread_local int64_t after_delta;

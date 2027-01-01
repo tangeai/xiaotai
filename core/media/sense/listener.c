@@ -14,6 +14,11 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#ifndef XT_SENSE_LISTENER_STACK_BYTES
+#define XT_SENSE_LISTENER_STACK_BYTES (512u * 1024u)
+#endif
+_Static_assert(XT_SENSE_LISTENER_STACK_BYTES >= 8192u, "listener stack too small");
+
 enum { FRAME_COUNT = 16 };
 typedef xiaotai_media_local_clip_t Clip;
 typedef xiaotai_media_local_status_t Status;
@@ -142,6 +147,15 @@ static void consume(Observation *o)
 static void process(void *arg)
 {
     (void)arg;
+#ifdef XT_DEVICE_WAKE
+    /* The shared scope starts at 15. Run all device inference, including
+     * model setup, below capture (7), owner (5) and media control (4). */
+    if (xiaotai_task_set_current_priority(3, NULL)) {
+        local.init_error = -EIO;
+        xiaotai_signal_give(&local.ready);
+        return;
+    }
+#endif
     xt_wake_configure(local.options.threshold_ppm, &local.wake);
     local.init_error = local.wake.error;
     xiaotai_signal_give(&local.ready);
@@ -269,6 +283,9 @@ xiaotai_media_status_t xiaotai_media_enable_local(uint64_t g, const Options *opt
 {
     if (!g || !valid(options)) return XIAOTAI_MEDIA_INVALID;
     if (g != owner.prepared || !owner.eligible || owner.selected) return XIAOTAI_MEDIA_STATE;
+#ifdef XT_DEVICE_WAKE
+    if (options->flags & XIAOTAI_MEDIA_LOCAL_CLIPS) return XIAOTAI_MEDIA_UNSUPPORTED;
+#endif
     if (!reap(0)) return XIAOTAI_MEDIA_BUSY;
     for (unsigned i = 0; i < REC_BUFFER_COUNT; i++)
         if (owner.loans[i].pcm) return XIAOTAI_MEDIA_BUSY;
@@ -299,8 +316,13 @@ xiaotai_media_status_t xiaotai_media_enable_local(uint64_t g, const Options *opt
     atomic_store(&local.written, 0);
     for (unsigned i = 0; i < REC_BUFFER_COUNT; i++) atomic_store(&local.returned[i], false);
     if (xiaotai_scope_start(&local.worker, &(const xiaotai_task_config_t){
-        .name = "pcm_observer", .entry = process, .stack_bytes = 512u * 1024u,
-        .stack = XIAOTAI_MEM_INTERNAL, .priority = 15, .core = XIAOTAI_CORE_ANY
+        .name = "pcm_observer", .entry = process, .stack_bytes = XT_SENSE_LISTENER_STACK_BYTES,
+#ifdef XT_DEVICE_WAKE
+        .stack = xiaotai_mem_has_external() ? XIAOTAI_MEM_BULK : XIAOTAI_MEM_INTERNAL,
+#else
+        .stack = XIAOTAI_MEM_INTERNAL,
+#endif
+        .priority = 15, .core = XIAOTAI_CORE_ANY
     })) goto snapshots;
     bool ready_now = xiaotai_signal_take(&local.ready, 2000);
     if (!ready_now || local.init_error) {

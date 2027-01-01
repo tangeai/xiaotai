@@ -4,9 +4,8 @@
  * even after a failed prepare, cancellation or a late grant. */
 #include "live_session_internal.h"
 
-#if LIVE_LOCAL_WORKERS
-#include "live_watch.h"
-#include "local.h"
+#if LIVE_WATCH_WORKER
+#include "live_local_runtime.h"
 #include "xiaotai/port/mem.h"
 #include <stdatomic.h>
 
@@ -82,12 +81,14 @@ static xiaotai_media_status_t open_path(watch_job_t *j)
     if (!rc && p->camera) rc = xiaotai_media_set_inputs(j->gen, false, XIAOTAI_MEDIA_CAMERA_OBSERVE);
     if (atomic_load(&path.canceled)) return XIAOTAI_MEDIA_STATE;
     if (!rc) rc = xiaotai_media_start(j->gen);
+#if LIVE_LOCAL_WORKERS
     if (!rc && j->playing) {
         /* Retire this prompt as soon as its first pass has played. Never
          * put decoded audio into a network or microphone pipeline. */
         rc = xiaotai_media_load_prompt(1, j->wav, j->size);
         if (!rc && !atomic_load(&path.canceled)) rc = xiaotai_media_mix_start(j->gen, 1, 1, UINT32_MAX);
     }
+#endif
     return rc;
 }
 
@@ -101,7 +102,9 @@ static void close_path(watch_job_t *j)
     }
     j->prepared = j->live = false;
     if (!j->result) j->result = rc;
+#if LIVE_LOCAL_WORKERS
     if (j->playing) (void)xiaotai_media_load_prompt(0, NULL, 0);
+#endif
 }
 
 void live_watch_worker(void)
@@ -114,7 +117,11 @@ void live_watch_worker(void)
     }
     if (j->close || j->result || atomic_load(&path.canceled)) close_path(j);
     atomic_store(&path.complete, true);
+#ifdef XT_LIVE_WAKE
+    live_wake_worker_done();
+#else
     live_local_tick();
+#endif
 }
 
 static bool queue_io(bool close)
@@ -231,7 +238,10 @@ static bool acquire(const live_watch_config_t *cfg, bool playing)
                                              .deadline_us = xiaotai_time_us() + LIVE_LEASE_HANDOFF_TIMEOUT_US};
     xiaotai_lease_key_t key = {0};
     if (xiaotai_lease_request(&request, &key)) return false;
+    /* The reset waiter reads active under this same lock. */
+    live_lock_acquire();
     path.lease = (live_lease_t){.key = key, .mask = resources, .active = true};
+    live_lock_release();
     path.job = (watch_job_t){.gen = gen, .config = *cfg, .playing = playing};
     path.returning = false;
     atomic_store(&path.canceled, false);
@@ -268,6 +278,7 @@ static void poll_local(live_watch_status_t *s)
     s->playing = j->playing;
     s->gen = j->gen;
     s->config = j->config;
+#if LIVE_LOCAL_WORKERS
     if (j->playing) {
         bool drained = false;
         uint64_t completed = 0;
@@ -275,8 +286,10 @@ static void poll_local(live_watch_status_t *s)
         if (completed) live_watch_relinquish_owner();
         return;
     }
+#endif
     if (!s->config.samples && !s->config.threshold) return;
     s->error = media_error(xiaotai_media_get_local_status(j->gen, &s->local));
+#if LIVE_LOCAL_WORKERS
     if (s->error || !s->local.ready_clips || !s->config.samples) return;
     xiaotai_media_local_clip_t clip = {0};
     xiaotai_media_status_t result = xiaotai_media_take_local_clip(j->gen, &clip);
@@ -285,6 +298,7 @@ static void poll_local(live_watch_status_t *s)
         result = xiaotai_media_return_local_clip(j->gen, &clip);
     }
     if (result != XIAOTAI_MEDIA_BUSY) s->error = media_error(result);
+#endif
 }
 
 static void resume_view(void)
@@ -304,6 +318,10 @@ void live_watch_tick_owner(const live_watch_config_t *cfg, live_watch_status_t *
         if (path.busy) {
             if (!atomic_load(&path.complete)) return;
             path.busy = false;
+#ifdef XT_LIVE_WAKE
+            /* A failed close invalidates a pending voice start. */
+            if (path.job.close && path.job.result) s->error = media_error(path.job.result);
+#endif
             if (path.job.result && !path.returning) {
                 s->error = path.error = media_error(path.job.result);
                 path.retry = now + 2000000;
@@ -346,16 +364,30 @@ void live_watch_reset_owner(void)
     disarm_guide_retry();
     path.inbound = path.requested = false;
     live_watch_relinquish_owner();
+#if LIVE_LOCAL_WORKERS
     if (!path.busy && path.job.prepared) (void)queue_io(true);
+#endif
 }
 
 void live_watch_quiesced(void)
 {
+#ifdef XT_LIVE_WAKE
+    /* Reset joins the worker before entering here on the owner. */
+    if (xiaotai_framework_active() && !xiaotai_on_owner()) return;
+    disarm_guide_retry();
+#else
     path.guide_timer = 0;
+#endif
     close_path(&path.job);
+#ifdef XT_LIVE_WAKE
+    if (path.job.prepared) return; /* BUSY: keep the lease for the next fence. */
+    live_sess_lease_release_owner(&path.lease);
+#endif
     wipe_clip(&path.job);
     path.job = (watch_job_t){0};
+#ifndef XT_LIVE_WAKE
     path.lease = (live_lease_t){0};
+#endif
     path.busy = path.returning = path.requested = path.inbound = false;
     path.retry = 0;
     path.error = XIAOTAI_OK;

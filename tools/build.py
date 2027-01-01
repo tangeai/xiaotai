@@ -15,6 +15,7 @@ import sys
 from firmware import board_registry, board_wiring, tirtc_policy
 from firmware.board_registry import ManifestError, build_command, find_board, load_boards
 from firmware.firmware_version import read_board_version, reserve_esp_build
+from firmware.platforms import esp_idf_project
 
 
 def build_environment(release: bool,
@@ -123,7 +124,9 @@ def parse_args() -> argparse.Namespace:
                         help="check board contracts without compiling (requires jsonschema)")
     parser.add_argument("--json", action="store_true", help="return validation errors as JSON")
     parser.add_argument("--format", choices=["json"], help="alias for --json")
+    esp_idf_project.add_wake_options(parser)
     args = parser.parse_args()
+    args.wake = esp_idf_project.wake_options(parser, args)
     if args.product is not None:
         if not args.board:
             parser.error("--product requires --board")
@@ -148,6 +151,7 @@ def print_build(
     factory_updater: Path | None = None,
     tirtc_dir: Path | str | None = None,
     release: bool = False,
+    wake: list[str] | None = None,
 ) -> tuple[list[str], Path]:
     kwargs: dict[str, object] = {}
     if out is not None:
@@ -159,6 +163,8 @@ def print_build(
     if release:
         kwargs["release"] = True
     command, cwd = build_command(root, board, variant, product, **kwargs)
+    if wake:
+        command.extend(wake)
     variant_data = next(item for item in board.data["variants"] if item["name"] == variant)
     print(f"board: {board.id}")
     print(f"variant: {variant}")
@@ -375,6 +381,9 @@ def main() -> int:
             out_dir = getattr(args, "out", None)
             factory_updater = getattr(args, "factory_updater", None)
             cli_tirtc = getattr(args, "tirtc_dir", None)
+            wake = getattr(args, "wake", None)
+            if wake and getattr(board, "project_dir", None) != board_registry.GENERIC_APP:
+                raise ManifestError("--kws-xiaozhi requires a shared ESP-IDF board")
             resolved_product = None
             if byle:
                 if cli_tirtc is not None:
@@ -433,7 +442,7 @@ def main() -> int:
                 "" if tirtc_source == "disabled" else tirtc_sdk
             )
             if (
-                out_dir is not None
+                wake or out_dir is not None
                 or factory_updater is not None
                 or tirtc_arg is not None
                 or (linux and effective_release)
@@ -441,7 +450,7 @@ def main() -> int:
             ):
                 command, cwd = print_build(
                     root, board, variant, override, out=out_dir, factory_updater=factory_updater,
-                    tirtc_dir=tirtc_arg, release=effective_release,
+                    tirtc_dir=tirtc_arg, release=effective_release, wake=wake,
                 )
             else:
                 command, cwd = print_build(root, board, variant, override)

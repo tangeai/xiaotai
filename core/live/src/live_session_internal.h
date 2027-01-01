@@ -71,6 +71,16 @@ typedef struct {
 #define LIVE_CALL_NOTICE_CAP 4U
 #endif
 
+#if LIVE_LOCAL_WORKERS || defined(XT_LIVE_WAKE)
+#define LIVE_WATCH_WORKER 1
+#else
+#define LIVE_WATCH_WORKER 0
+#endif
+
+#ifdef XT_LIVE_WAKE
+xiaotai_err_t live_wake_start_locked(void);
+#endif
+
 /* Provider tables and notice capacity vary by build. Keep them and optional
  * local work outside live_state_t, under the same lock and reset epoch. */
 typedef struct {
@@ -91,9 +101,17 @@ typedef struct {
     live_opening_t opening;
     live_inputs_t inputs;
     uint64_t queued_mic, queued_camera;
-    uint64_t local_media_next;
     /* One secret slot per station, not one password per normal queue item. */
-    bool profile_pending, local_stopping, local_tick_pending;
+    bool profile_pending;
+#endif
+#if LIVE_WATCH_WORKER
+    uint64_t local_media_next;
+    bool local_stopping, local_tick_pending;
+#endif
+#ifdef XT_LIVE_WAKE
+    uint32_t wake_timer, wake_cancel;
+#endif
+#if LIVE_LOCAL_WORKERS
     xiaotai_ui_wifi_profile_t station_profile;
 #endif
 } live_variant_t;

@@ -11,6 +11,9 @@ set(xiaotai_live_sources
 set(xiaotai_live_local_sources
     live_session_inputs.c live_session_watch.c live_session_observe.c
     live_session_local.c live_session_sound.c)
+if(XT_DEVICE_LISTEN)
+    list(APPEND xiaotai_live_sources live_session_watch.c live_session_observe.c live_session_wake.c)
+endif()
 list(TRANSFORM xiaotai_live_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/src/")
 list(APPEND xiaotai_live_sources "${CMAKE_CURRENT_LIST_DIR}/production.c")
 # AI sessions share the runtime compile flags. The standalone AI library
@@ -30,6 +33,9 @@ set(xiaotai_live_ota_transfer "${CMAKE_CURRENT_LIST_DIR}/src/live_ota_transfer.c
 # properties keep the switches private even in a monolithic application.
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     include("${CMAKE_CURRENT_LIST_DIR}/features.cmake")
+    if(XT_DEVICE_LISTEN)
+        set_property(SOURCE ${xiaotai_live_sources} APPEND PROPERTY COMPILE_DEFINITIONS XT_LIVE_WAKE=1)
+    endif()
     # Stage the selected data in this build, never search another project's samples.
     set(policy_dir "${XT_GENERATED}")
     if(ESP_PLATFORM)

@@ -3,8 +3,21 @@
  * Views copy values only and never hold a contact route, a model or PCM. */
 #include "live_session_internal.h"
 
-#if LIVE_LOCAL_WORKERS
+#if LIVE_WATCH_WORKER
 #include "live_watch.h"
+
+bool live_observation_busy_locked(void)
+{
+    return !g_live.registered || g_live_variant.local_stopping || g_live.ai.io_stopping || live_sess_system_busy_locked() ||
+           g_live.pending_fg.lease.active || g_live.call.pending_dial.active || g_live.call.lease.active ||
+           g_live.view.media_lease.active || (g_live.fg_lease.active && !view_is_standby(g_live.view.role)) ||
+           live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE || live_snap_locked()->room.state || live_snap_locked()->ai.state ||
+           live_snap_locked()->view.state || g_live.view.close != VIEW_OPEN || (g_live.media_gen != 0U) ||
+           g_live.draining_rtc_gen || g_live.ai.transfer == AI_REPLY || g_live.held_start.active;
+}
+#endif
+
+#if LIVE_LOCAL_WORKERS
 #include "live_choices.h"
 #include "local.h"
 #include "scene_evidence.h"
@@ -82,16 +95,6 @@ static bool recipient_locked(uint64_t book, uint16_t n)
     /* Match the route selected by the shared dial path. A legacy
      * contact must never stand in for a different address book row. */
     return w->has_opaque_ref || (n == 0U && w->legacy_first && g_live.has_wechat);
-}
-
-bool live_observation_busy_locked(void)
-{
-    return !g_live.registered || g_live_variant.local_stopping || g_live.ai.io_stopping || live_sess_system_busy_locked() ||
-           g_live.pending_fg.lease.active || g_live.call.pending_dial.active || g_live.call.lease.active ||
-           g_live.view.media_lease.active || (g_live.fg_lease.active && !view_is_standby(g_live.view.role)) ||
-           live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE || live_snap_locked()->room.state || live_snap_locked()->ai.state ||
-           live_snap_locked()->view.state || g_live.view.close != VIEW_OPEN || (g_live.media_gen != 0U) ||
-           g_live.draining_rtc_gen || g_live.ai.transfer == AI_REPLY || g_live.held_start.active;
 }
 
 uint64_t live_observation_actions_locked(bool foreground)
