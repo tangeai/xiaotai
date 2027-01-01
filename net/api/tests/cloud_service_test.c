@@ -191,7 +191,8 @@ static xiaotai_cloud_service_session_options config = {
 typedef xiaotai_cloud_service_selftest_result Diagnostic;
 static const xiaotai_cloud_service_profile_fields sample = {
     .version = "3.0.0-dev", .chip = "model", .board = "board", .family = "demo", .hw_rev = "1"};
-static atomic_uint http_calls;
+static atomic_uint http_calls, hangup_calls;
+static const char *expected_call_path;
 extern atomic_uint diagnostic_events;
 static xiaotai_cloud_service_session *during_login;
 static const char *services_document;
@@ -346,6 +347,20 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
 {
     (void)ctx;
     ++http_calls;
+    if (!strcmp(q->url, "http://call.test/v1/call/hangup")) ++hangup_calls;
+    if (expected_call_path) {
+        bool authorized = false;
+        for (size_t i = 0; i < q->header_count; ++i)
+            if (!strcmp(q->headers[i].name, "Authorization") && !strcmp(q->headers[i].value, "Bearer test"))
+                authorized = true;
+        if (!authorized || q->method != XIAOTAI_HTTP_POST || strcmp(q->url, expected_call_path)) abort();
+        if (strstr(q->url, "/hangup")) {
+            char body[256] = {0};
+            if (q->body_size >= sizeof body) abort();
+            memcpy(body, q->body, q->body_size);
+            if (!strstr(body, "\"room_id\":\"shared-room\"")) abort();
+        }
+    }
     if (check_signed_report && strstr(q->url, "/report")) {
         bool device = false, signature = false;
         for (size_t i = 0; i < q->header_count; ++i) {
@@ -756,16 +771,48 @@ static Session *receive(Grant *ref)
     assert(!got.device_key[0]);
     return s;
 }
+/* The caller deleted the room. A late END remains a business failure at
+ * the API boundary, terminal for the notice worker, with login intact. */
+static void check_late_hangup(Session *callee)
+{
+    Session *caller = NULL;
+    xiaotai_cloud_service_login_fields login = {.identity = {"caller", "test"}, .fingerprint = "fixture"};
+    uint64_t generation, after;
+    xiaotai_cloud_service_online_stats stats;
+    if (xiaotai_cloud_service_session_create(&config, &caller) ||
+        xiaotai_cloud_service_session_login(caller, &login, 500) ||
+        xiaotai_cloud_service_online_generation(callee, &generation) || !generation) abort();
+
+    const unsigned before = http_calls, ends = hangup_calls;
+    expected_call_path = "http://call.test/v1/call/hangup";
+    reply = "{\"code\":200}";
+    if (xiaotai_cloud_service_call_hangup(caller, "shared-room") ||
+        http_calls != before + 1 || hangup_calls != ends + 1) abort();
+    reply = "{\"code\":40400}";
+    if (xiaotai_cloud_service_call_hangup(callee, "shared-room") != XIAOTAI_FAIL ||
+        http_calls != before + 2 || hangup_calls != ends + 2) abort();
+
+    char room[64];
+    expected_call_path = "http://call.test/v1/call/request";
+    reply = "{\"code\":200,\"data\":{\"room_id\":\"next-room\"}}";
+    if (xiaotai_cloud_service_call_request(callee, "peer", false, room, sizeof room) ||
+        strcmp(room, "next-room") || http_calls != before + 3 || hangup_calls != ends + 2 ||
+        xiaotai_cloud_service_online_generation(callee, &after) || after != generation ||
+        xiaotai_cloud_service_online_snapshot(callee, &stats) || !stats.connected) abort();
+    reply = expected_call_path = NULL;
+    if (xiaotai_cloud_service_session_destroy(&caller)) abort();
+}
+
 static void check_call_lock_response(Session *s)
 {
     char room[64] = "previous";
-    const unsigned before = http_calls;
+    const unsigned before = http_calls, ends = hangup_calls;
     FILE *log = tmpfile();
     int saved = dup(STDERR_FILENO);
     if (!log || saved < 0 || dup2(fileno(log), STDERR_FILENO) < 0) abort();
     reply = "{\"code\":40202,\"message\":\"PRIVATE_MESSAGE\",\"data\":{\"room_id\":\"PRIVATE_ROOM\"}}";
     const xiaotai_err_t err = xiaotai_cloud_service_call_request(s, "peer", false, room, sizeof room);
-    if (err != XIAOTAI_FAIL || room[0] || http_calls != before + 1) abort();
+    if (err != XIAOTAI_FAIL || room[0] || http_calls != before + 1 || hangup_calls != ends) abort();
     reply = "{\"code\":403,\"message\":\"PRIVATE_MESSAGE\"}";
     if (!xiaotai_cloud_service_call_cancel(s, "PRIVATE_ROOM") ||
         !xiaotai_cloud_service_call_reject(s, "PRIVATE_ROOM") ||
@@ -776,7 +823,7 @@ static void check_call_lock_response(Session *s)
     close(saved);
     rewind(log);
     char text[2048] = {0};
-    (void)fread(text, 1, sizeof text - 1, log);
+    if (!fread(text, 1, sizeof text - 1, log) || ferror(log)) abort();
     fclose(log);
     if (!strstr(text, "call request conflict") || !strstr(text, "code=40202") ||
         !strstr(text, "END /v1/call/cancel") ||
@@ -1038,6 +1085,7 @@ static void extra(void)
     xiaotai_cloud_service_login_fields login = {.identity = {"fixture", "test"}, .fingerprint = "fixture"};
     assert(!xiaotai_cloud_service_session_login(s, &login, 500));
     assert(!xiaotai_cloud_service_online_start(s, 500));
+    check_late_hangup(s);
     assert(xiaotai_cloud_service_online_start(s, 500) == XIAOTAI_ERR_INVALID_STATE);
     xiaotai_os_host_advance_us(31000000);
     for (int i = 0; i < 500 && !heartbeat; i++)

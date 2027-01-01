@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-/* Private to cloud_rtc.c. All SDK downcalls run on the current RTC owner. */
+/* Private to cloud_rtc_control.c. All SDK downcalls run on the current RTC owner. */
 static xiaotai_err_t wait_control(Run *r);
 
 /* Only post a bounded copy. The owner parses it outside the SDK callback.
@@ -44,7 +44,7 @@ static xiaotai_err_t reject_result(RejectReply *reply)
     return code == 0 || code == XIAOTAI_API_CODE_OK ? XIAOTAI_OK : XIAOTAI_FAIL;
 }
 
-static void release_reply(RejectReply *reply)
+void cloud_rtc_release_reply(RejectReply *reply)
 {
     erase(reply->body, REJECT_BODY_BYTES);
     xiaotai_mem_free(reply->body);
@@ -68,7 +68,7 @@ static xiaotai_err_t submit_rejection(xiaotai_rtc_backend_t b, const char *body,
     int detail = 0;
     xiaotai_err_t e = request(b.self, CLOUD_REJECT_PATH, body, NULL, reject_reply, reply, &detail);
     if (!e) *out = reply;
-    else release_reply(reply);
+    else cloud_rtc_release_reply(reply);
     return e == XIAOTAI_ERR_INVALID_SIZE ? XIAOTAI_ERR_INVALID_RESPONSE : e;
 }
 
@@ -135,7 +135,7 @@ static xiaotai_err_t idle_rejection(Session *s, const char *body)
         if (!stack.stopped) (void)xiaotai_task_wait_notify(20);
     }
     b.ops->uninit(b.self);
-    if (reply) release_reply(reply);
+    if (reply) cloud_rtc_release_reply(reply);
     cloud_rtc_release();
     return e;
 }
@@ -171,7 +171,7 @@ xiaotai_err_t cloud_reject_invite(Session *s, const char *body)
 /* Owner only, once between sealing the generation and disconnecting it.
  * IDLE is also used to collect remote ends. Consume already queued SDK
  * events and check the MQTT invitation fence before sending anything. */
-static void hangup_voip(Run *r, xiaotai_rtc_backend_t b)
+void cloud_rtc_hangup_voip(Run *r, xiaotai_rtc_backend_t b)
 {
     xiaotai_critical_enter(&r->lock);
     const bool active_call = r->cancel == CANCEL_CONNECTED;
@@ -210,7 +210,7 @@ static bool collect_rejection(Run *r)
         r->reply = NULL;
         if (!reply->detached)
             complete(r, q, left_ms(q->deadline) ? reject_result(reply) : XIAOTAI_ERR_TIMEOUT);
-        release_reply(reply);
+        cloud_rtc_release_reply(reply);
     } else if (!r->reply->detached) {
         /* A timed-out waiter has relinquished this slot. Retain only the
          * callback mailbox, so unrelated commands can run immediately. */

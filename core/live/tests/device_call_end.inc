@@ -123,6 +123,25 @@ static void test_device_end_reset(void)
 
 static void test_device_end_delivery(void)
 {
+    /* The peer already deleted the room. A late business failure ends
+     * delivery after one attempt and cannot spill into the next call. */
+    boot_call_end(5000);
+    const uint64_t late = talk_with("shared-room");
+    g_cloud.hangup_error = XIAOTAI_FAIL;
+    g_cloud.hangup_failures = 2;
+    view_post(XIAOTAI_UI_HANGUP, late);
+    END_CHECK(call_idle() && g_cloud.hangup_failures == 1);
+    END_CHECK(!strcmp(g_cloud.last_hangup_room, "shared-room"));
+    check_device_end(0, 0, 0);
+    const uint64_t next = talk_with("next-room");
+    END_CHECK(next != late && snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+    END_CHECK(g_cloud.hangup_failures == 1);
+    g_cloud.hangup_failures = 0;
+    view_post(XIAOTAI_UI_HANGUP, next);
+    END_CHECK(call_idle() && !strcmp(g_cloud.last_hangup_room, "next-room"));
+    check_device_end(0, 0, 1);
+    finish_call_end();
+
     boot_call_end(5000);
     const uint64_t gen = talk_with("retry");
     s_fail_notice_create = true;
