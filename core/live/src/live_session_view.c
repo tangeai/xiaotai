@@ -5,7 +5,7 @@
 
 #include "xiaotai/port/log.h"
 
-#if !LIVE_LOCAL_WORKERS
+#if !LIVE_WATCH_WORKER
 /* A headless listener owns only LINK. There is no local capture worker. */
 uint32_t live_watch_passive_mask_owner(void) { return 0; }
 #endif

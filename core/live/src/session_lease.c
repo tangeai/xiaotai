@@ -380,6 +380,12 @@ bool live_sess_foreground_open_locked(void)
 
 bool live_sess_session_open_locked(void)
 {
+#ifdef XT_LIVE_WAKE
+    /* A healthy passive listener can coexist with standby LINK. Teardown
+     * must also fence its input lease and any pending timer cancellation. */
+    if (g_live_variant.wake_cancel || ((g_live.ai.io_stopping || g_live_variant.local_stopping ||
+        g_live_variant.account == ACCOUNT_REVOKED) && live_watch_owned_locked())) return true;
+#endif
     return live_sess_foreground_open_locked() || live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE ||
            g_live.pending_fg.lease.active || g_live.call.pending_dial.active ||
            g_live.fg_lease.active || g_live.view.media_lease.active || g_live.call.lease.active;

@@ -2,7 +2,17 @@
 # Staged outside the source tree by tools/build_3_0.py.
 cmake_minimum_required(VERSION 3.22)
 include("${XIAOTAI_ROOT}/firmware/esp-idf/xiaotai_components.cmake")
+# Only this staged product can opt in. Shadow stale cache entries on reconfigure.
+set(XT_KWS_XIAOZHI OFF)
+set(XT_DEVICE_LISTEN OFF)
+set(XT_WAKE_PHRASE "")
+unset(XIAOTAI_WAKE_WORDS CACHE)
 include("${CMAKE_CURRENT_LIST_DIR}/generated/xiaotai_3_0.cmake")
+if(XT_KWS_XIAOZHI)
+    if(XT_KWS OR NOT XT_KWS_XIAOZHI MATCHES "^(tiny|small)$")
+        message(FATAL_ERROR "Expected exactly one xiaozhi-wake tier (tiny or small)")
+    endif()
+endif()
 # Resolve legacy manifests before UI selection. IDF scans requirements in a
 # separate CMake process, so bake only these numeric values into the wrappers.
 set(XIAOTAI_FEATURE_SETTINGS "")
@@ -33,6 +43,10 @@ set(PROJECT_VER "${XIAOTAI_FIRMWARE_VERSION}")
 set(XIAOTAI_TIRTC_DIR "" CACHE PATH "Folder with the official TiRTC files (empty: no TiRTC)")
 if(NOT XIAOTAI_TIRTC_DIR AND NOT "$ENV{XIAOTAI_TIRTC_DIR}" STREQUAL "")
     set(XIAOTAI_TIRTC_DIR "$ENV{XIAOTAI_TIRTC_DIR}" CACHE PATH "Folder with the official TiRTC files (empty: no TiRTC)" FORCE)
+endif()
+if(XT_KWS_XIAOZHI AND XIAOTAI_FEATURE_AI_TALK AND (XT_WAKE_PHRASE OR XIAOTAI_WAKE_WORDS))
+    set(XT_DEVICE_LISTEN ON)
+    set(XT_SENSE_LISTENER_STACK_BYTES 16384 CACHE STRING "Local inference task stack in bytes")
 endif()
 set(XIAOTAI_TIRTC_PACKAGE "${XIAOTAI_BOARD_TARGET}-idf6.1" CACHE STRING "TiRTC package")
 set(SDKCONFIG_DEFAULTS "sdkconfig.defaults")

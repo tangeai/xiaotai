@@ -152,7 +152,25 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         LINK xiaotai_port m INCLUDE ${stream_includes} INCLUDE_ONLY ${stream_interfaces})
     xt_add_xiaozhi(core_media_xiaozhi "${synthetic}" "ni hao xiao tai")
     target_compile_options(core_media_xiaozhi PRIVATE "$<$<CONFIG:Release>:-DNDEBUG>")
-    target_link_options(core_media_xiaozhi PRIVATE LINKER:--wrap=xiaotai_time_us LINKER:--gc-sections)
+    target_link_options(core_media_xiaozhi PRIVATE LINKER:--wrap=xiaotai_time_us LINKER:--gc-sections
+        LINKER:--wrap=xiaotai_task_create)
+    xiaotai_host_test(core_media_listener_off
+        SOURCES listener_off_test.c ../sense/listener.c ../sense/capture.c ../sense/wake.c ${stream_support}
+        LINK xiaotai_port m INCLUDE ${stream_includes} INCLUDE_ONLY ${stream_interfaces})
+    target_compile_options(core_media_listener_off PRIVATE -DNDEBUG)
+    target_link_options(core_media_listener_off PRIVATE LINKER:--wrap=xiaotai_task_create)
+    set(device_sources ${media_sources})
+    list(TRANSFORM device_sources PREPEND "../")
+    xiaotai_host_test(core_media_device_wake SOURCES device_wake_test.c ${device_sources}
+        ../sense/listener.c ../sense/capture.c ../sense/wake.c
+        INCLUDE ../include LINK xiaotai_port xiaotai_hal xiaotai_framework m)
+    target_compile_definitions(core_media_device_wake PRIVATE XIAOTAI_MEDIA_REQUIRE_HAL=1
+        XT_DEVICE_WAKE=1 XT_SENSE_LISTENER_STACK_BYTES=16384)
+    xt_add_xiaozhi(core_media_device_wake "${synthetic}" "ni hao xiao tai")
+    target_compile_options(core_media_device_wake PRIVATE -DNDEBUG)
+    target_link_options(core_media_device_wake PRIVATE LINKER:--wrap=xiaotai_task_create
+        LINKER:--wrap=xiaotai_mem_has_external LINKER:--wrap=xiaotai_task_set_current_priority
+        LINKER:--gc-sections)
     if(XIAOTAI_HOST_SANITIZE)
         add_test(NAME core_media_wake_conflict COMMAND "${CMAKE_C_COMPILER}" -std=c11
             -DXT_WAKE_MODEL=1 -DXT_WAKE_XIAOZHI=1 -fsyntax-only -x c

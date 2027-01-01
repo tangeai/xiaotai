@@ -31,6 +31,20 @@ void live_watch_tick_owner(const live_watch_config_t *cfg, live_watch_status_t *
 void live_watch_relinquish_owner(void);
 bool live_observation_busy_locked(void);
 
+#ifdef XT_LIVE_WAKE
+/* Only score the microphone. There is no clip reader or prompt queue. */
+void live_local_tick(void);
+void live_wake_worker_done(void);
+static inline bool live_sound_playback_owner(void) { return false; }
+static inline bool live_sound_valid_owner(void) { return false; }
+static inline bool live_sound_take_owner(uint8_t **wav, size_t *size)
+{
+    (void)wav;
+    (void)size;
+    return false;
+}
+static inline void live_sound_done_owner(xiaotai_err_t error) { (void)error; }
+#else
 void live_sound_submit_owner(const xiaotai_media_local_clip_t *clip);
 void live_sound_done_owner(xiaotai_err_t error);
 bool live_sound_playback_owner(void);
@@ -44,3 +58,4 @@ void live_sound_tick_owner(bool admitted, live_watch_config_t *cfg);
 void live_sound_control_owner(const xiaotai_ui_request_t *req);
 xiaotai_err_t live_sound_check_locked(const xiaotai_ui_request_t *req);
 void live_sound_options_locked(bool *request, bool *speech, uint16_t *cooldown);
+#endif

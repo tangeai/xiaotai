@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import generate_3_0_config as gen
 from firmware import app_only_flash, product_build, tirtc_policy
+from firmware.platforms import esp_idf_project
 
 IDF = gen.ROOT / "firmware/esp-idf"
 # Chip profiles pin IDF dependencies, flash layout, memory and ABI settings.
@@ -168,7 +169,8 @@ def _quad_state(template: Path, board: dict, product: dict, components: set[str]
 
 def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
           factory_updater: Path | None = None, *, release: bool = False,
-          cloud_ota: bool = False, ota_validation: list[str] | None = None, s31_single_slot: bool = False):
+          cloud_ota: bool = False, ota_validation: list[str] | None = None, s31_single_slot: bool = False,
+          kws_xiaozhi: str | None = None, kws_phrase: str | None = None):
     board, resolved = gen.validate(gen.ROOT, board_path, product)
     if ota_validation and not cloud_ota:
         raise gen.ConfigError("--ota-validation requires --cloud-ota")
@@ -238,12 +240,20 @@ def stage(board_path: Path, product: Path, out: Path | None, sdk: Path | None,
     drift = gen.main_component_drift(gen.ROOT, board_path)
     if drift:
         raise gen.ConfigError("; ".join(drift))
-    if not out:
+    implicit = out is None
+    if implicit:
         out = Path(tempfile.mkdtemp(prefix="xiaotai-")).resolve()
         print(f"Output: {out}", flush=True)
+    if kws_xiaozhi:
+        try:
+            files[gen.CMAKE_NAME] += esp_idf_project.stage_wake(out, resolved, kws_xiaozhi, kws_phrase)
+        except (ValueError, OSError):
+            if implicit:
+                shutil.rmtree(out)
+            raise
     project = out / "project"
     generated = project / "generated"
-    generated.mkdir(parents=True)
+    generated.mkdir(parents=True, exist_ok=True)
     for name, data in files.items():
         (generated / name).write_bytes(data)
     shutil.copyfile(IDF / "app/CMakeLists.txt", project / "CMakeLists.txt")
@@ -597,7 +607,9 @@ def main():
     parser.add_argument("--generate-only", action="store_true")
     parser.add_argument("--s31-single-slot", action="store_true",
                         help="Use factory at 0x10000 for a registered ESP32-S31 without launcher_wifi")
+    esp_idf_project.add_wake_options(parser)
     args = parser.parse_args()
+    esp_idf_project.wake_options(parser, args)
     out = args.out.resolve() if args.out else None  # stage() makes the default one after every check.
     if out:
         try:
@@ -629,7 +641,8 @@ def main():
         fresh = not out or not out.exists() or (out.is_dir() and not any(out.iterdir()))
         target, project = stage(args.board, args.product, out, sdk, factory_updater=updater, release=release,
                                 cloud_ota=args.cloud_ota, ota_validation=args.ota_validation,
-                                s31_single_slot=args.s31_single_slot)
+                                s31_single_slot=args.s31_single_slot, kws_xiaozhi=args.kws_xiaozhi,
+                                kws_phrase=args.kws_phrase)
         if args.generate_only:
             return 0
         staged = validation_hashes(project.parent, _staged_paths(project.parent)) if source else None

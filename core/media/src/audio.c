@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "pipeline.h"
+#ifdef XT_DEVICE_WAKE
+#include "../sense/local.h"
+#include "../sense/capture.h"
+_Static_assert(XIAOTAI_MEDIA_BOARD_FRAME == SENSE_PCM_SAMPLES, "local PCM frame length mismatch");
+#include "../stream/observation.h"
+#endif
 #include "xiaotai/framework.h"
 #include "xiaotai/port/log.h"
 #include <stdio.h>
@@ -375,6 +381,10 @@ static void capture(void *arg)
     uint32_t win_read_err = 0;
     uint32_t win_overruns = 0;
     uint32_t win_pub_cnt = 0;
+#ifdef XT_DEVICE_WAKE
+    const bool listening = xt_local_enabled(s->generation);
+    uint64_t sequence = 0;
+#endif
     unsigned filter_epoch = 0;
     xiaotai_media_bridge_t bridge = {0};
     media_lock();
@@ -412,6 +422,12 @@ static void capture(void *arg)
         const bool immediate = watch_backlog && xiaotai_time_us() - read_start < half_frame_us;
         bool settling = settle != 0;
         uint32_t delta = 0;
+#ifdef XT_DEVICE_WAKE
+        if (listening) {
+            ++sequence; /* Dropped reads must break detector continuity. */
+            if (!bad && settling) --settle;
+        } else
+#endif
         if (settling) {
             /* Complete listening reads also warm the shared converter. */
             if (!bad && (transmit || s->shared_ptt)) {
@@ -438,6 +454,10 @@ static void capture(void *arg)
         s->sampling_overruns = false;
         if (epoch != s->epoch) media_wake(MEDIA_CAPTURE_DRAIN);
         bool admit = transmit && !settling && epoch == s->epoch && s->phase == RUNNING;
+#ifdef XT_DEVICE_WAKE
+        bool observe = listening && !bad && !settling && !silence && !s->silence &&
+                       epoch == s->epoch && s->phase == RUNNING;
+#endif
         if (admit && !bad && !silence && s->shared_ptt && !s->ptt.sample) s->ptt.sample = xiaotai_time_us();
         media_unlock();
         if (bad) {
@@ -445,6 +465,15 @@ static void capture(void *arg)
             ++win_read_err;
             capture_backoff(s, epoch, err, got, bytes, consec_read_err, &next_err_log_us);
         } else {
+#ifdef XT_DEVICE_WAKE
+            if (observe) {
+                for (size_t i = 0; i < XIAOTAI_MEDIA_BOARD_FRAME; ++i)
+                    s->input[i] = s->input[i * m->desc.channels + s->slot];
+                xt_listener_observe(&(xt_pcm_observation_t){
+                    .pcm = s->input, .generation = s->generation, .sequence = sequence,
+                    .pts_us = (uint64_t)xiaotai_time_us()});
+            }
+#endif
             consec_read_err = 0;
             win_overruns += delta;
             if (admit) {
@@ -868,6 +897,10 @@ static void playback(void *arg)
 #if MEDIA_HAS_DEVICES
 static xiaotai_media_status_t open_filter(media_session_t *s)
 {
+#ifdef XT_DEVICE_WAKE
+    /* Score-only capture has no playback reference or uplink. */
+    if (xt_local_enabled(s->generation)) return XIAOTAI_MEDIA_OK;
+#endif
     if (!s->aec || s->aec->handle) return XIAOTAI_MEDIA_OK;
     *s->aec = (media_aec_t){.block = s->aec->block};
     return media_error(xiaotai_hal_audio_aec_open(&format, &s->aec->handle));

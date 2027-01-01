@@ -80,6 +80,8 @@ void live_sess_revoke_owner(void)
     /* The identity epoch has advanced. This tick revokes consent, drops
      * recordings/results and schedules the hardware path's asynchronous stop. */
     live_observation_tick_owner();
+#elif defined(XT_LIVE_WAKE)
+    live_local_tick();
 #endif
     live_sess_leave_operation();
 }

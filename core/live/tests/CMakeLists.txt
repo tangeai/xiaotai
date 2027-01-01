@@ -325,3 +325,25 @@ foreach(view 0 1)
         XIAOTAI_FEATURE_LIVE_VIEW=${view} XIAOTAI_FEATURE_REMOTE_CONTROL=1)
     target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_lease_request)
 endforeach()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    xiaotai_host_test(live_device_wake SOURCES device_wake_test.c ../src/live_session_observe.c ../src/live_session_wake.c
+        INCLUDE ../src INCLUDE_ONLY xiaotai_desk xiaotai_media xiaotai_api xiaotai_framework xiaotai_port)
+    target_compile_definitions(live_device_wake PRIVATE XT_LIVE_WAKE=1)
+    target_compile_options(live_device_wake PRIVATE -DNDEBUG -ffunction-sections)
+    target_link_options(live_device_wake PRIVATE LINKER:--gc-sections)
+
+    xiaotai_host_test(live_device_reset SOURCES device_reset_test.c ${xiaotai_live_sources}
+        ../src/live_session_watch.c ../src/live_session_observe.c ../src/live_session_wake.c
+        INCLUDE ../src LINK xiaotai_desk xiaotai_hal TIMEOUT 10)
+    target_compile_definitions(live_device_reset PRIVATE XT_LIVE_WAKE=1)
+    target_compile_options(live_device_reset PRIVATE -DNDEBUG)
+    foreach(symbol xiaotai_timer_start xiaotai_timer_cancel xiaotai_run xiaotai_media_prepare
+            xiaotai_media_enable_local xiaotai_media_start xiaotai_media_get_local_status xiaotai_media_stop)
+        target_link_options(live_device_reset PRIVATE LINKER:--wrap=${symbol})
+    endforeach()
+    foreach(case revoke timer race owner busy)
+        add_test(NAME live_device_reset_${case} COMMAND live_device_reset ${case})
+        set_tests_properties(live_device_reset_${case} PROPERTIES LABELS live TIMEOUT 10)
+    endforeach()
+endif()
