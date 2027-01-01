@@ -4,7 +4,7 @@
 
 本例适用于原 BK7258 工程，要求 AP 核播放线程编入 libopus，发送端下发 16 kHz 单声道 Opus，每包 20 ms。
 
-3.0 [AI 会话](../../core/live/src/ai_session.c)默认使用 8 kHz G.711 A-law。双向 16 kHz Opus 要求[同时启用](../../core/live/include/xiaotai/live_provider.h) `XIAOTAI_LIVE_PACKET_AUDIO=1` 和 `XIAOTAI_LIVE_LOCAL_UI=1`。当前仅 [Linux 共享固件工程](../../firmware/linux/app/CMakeLists.txt)启用这两个选项。还需单独核对目标工程的解码器与补偿能力。
+3.0 [AI 会话](../../core/ai_chat/src/ai_session.c)默认使用 8 kHz G.711 A-law。双向 16 kHz Opus 要求[同时启用](../../core/live/include/xiaotai/live_provider.h) `XIAOTAI_LIVE_PACKET_AUDIO=1` 和 `XIAOTAI_LIVE_LOCAL_UI=1`。当前仅 [Linux 共享固件工程](../../firmware/linux/app/CMakeLists.txt)启用这两个选项。还需单独核对目标工程的解码器与补偿能力。
 
 AI 回复播放时偶尔缺一小段声音。开发时先确认哪里丢了音频，再用同一段语音在电脑上比较，最后上板听测。本例针对 TiRTC 送到 BK7258 的 16 kHz 单声道 Opus 语音，每包 20 ms。以下命令从包含本实现的仓库根目录运行。
 

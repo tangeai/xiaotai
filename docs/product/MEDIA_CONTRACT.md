@@ -135,7 +135,7 @@ S3（2.x 固件）启动只登记本变体声明且本地能承接订阅的摄�
 
 关键核对要点：
 
-- **3.0 宏控边界**：`core/live/src/live_session_internal.h` 根据 `XIAOTAI_LIVE_PACKET_AUDIO` 切换 `LIVE_AI_AUDIO_MODE`（关闭时为 `XIAOTAI_CLOUD_AI_G711A_8KHZ`，开启时为 `XIAOTAI_CLOUD_AI_OPUS_16KHZ`）；`core/live/src/ai_session.c`、`live_session_call.c`、`live_session_view.c`、`live_session_room.c` 与 `net/api/src/cloud_signal.h` 均按同一宏切换 `prepare_audio` 格式对和房间响应校验。当前仅 `firmware/linux/app/CMakeLists.txt` 及主机回放测试开启 `XIAOTAI_LIVE_PACKET_AUDIO=1` 和 `XIAOTAI_MEDIA_STREAM_IO=1`。
+- **3.0 宏控边界**：`core/internal/ai_domain.h` 根据 `XIAOTAI_LIVE_PACKET_AUDIO` 切换 `LIVE_AI_AUDIO_MODE`（关闭时为 `XIAOTAI_CLOUD_AI_G711A_8KHZ`，开启时为 `XIAOTAI_CLOUD_AI_OPUS_16KHZ`）；`core/ai_chat/src/ai_session.c`、`live_session_call.c`、`live_session_view.c`、`live_session_room.c` 与 `net/api/src/cloud_signal.h` 均按同一宏切换 `prepare_audio` 格式对和房间响应校验。当前仅 `firmware/linux/app/CMakeLists.txt` 及主机回放测试开启 `XIAOTAI_LIVE_PACKET_AUDIO=1` 和 `XIAOTAI_MEDIA_STREAM_IO=1`。
 - **标签解码红线**：启用 `XIAOTAI_AUDIO_DOWN_TAGGED_PCMA_OR_OPUS` 时，仅凭显式 PCMA（8 kHz）或 Opus（16 kHz）帧标签选择解码器，严禁凭净载荷字节数猜测编码或用另一解码器重试坏帧（见 `core/media/include/xiaotai/media_audio_format.h`）。
 - **协商一致校验**：AI 会话以 `start_session` 协商结果为准（`net/api/src/cloud_ai_wire.c` 发送 `g711a` 或 `opus` 并兼容接受 `alaw`）。设备必须校验服务端返回的输入与输出格式，不匹配时停止媒体，不得把错误编码送进播放器。
 - **验证状态边界**：`v3.0.0-rc.4` 的十款候选板镜像均处于**待实板验证**状态；其中 ESP32-C6 主控板与 Xmini C3 跳过了语音专项测试，不能推断语音能力已实板通过或永久关闭。
@@ -371,7 +371,7 @@ AEC 还要分别测试远端单讲、近端单讲和双方同时说话。验收�
 ## 代码依据
 
 - **3.0 音频格式枚举与配对规则**：[`core/media/include/xiaotai/media_audio_format.h`](../../core/media/include/xiaotai/media_audio_format.h)、[`core/media/src/pipeline.c`](../../core/media/src/pipeline.c)
-- **3.0 业务会话宏控与流号**：[`core/live/src/live_session_internal.h`](../../core/live/src/live_session_internal.h)、[`core/live/src/ai_session.c`](../../core/live/src/ai_session.c)、[`core/live/src/live_session_call.c`](../../core/live/src/live_session_call.c)、[`core/live/src/live_session_view.c`](../../core/live/src/live_session_view.c)、[`core/live/src/live_session_room.c`](../../core/live/src/live_session_room.c)
+- **3.0 业务会话宏控与流号**：[`core/live/src/live_session_internal.h`](../../core/live/src/live_session_internal.h)、[`core/ai_chat/src/ai_session.c`](../../core/ai_chat/src/ai_session.c)、[`core/live/src/live_session_call.c`](../../core/live/src/live_session_call.c)、[`core/live/src/live_session_view.c`](../../core/live/src/live_session_view.c)、[`core/live/src/live_session_room.c`](../../core/live/src/live_session_room.c)
 - **3.0 能力上报、AI 线协议与信令**：[`net/api/src/cloud_codec.h`](../../net/api/src/cloud_codec.h)、[`net/api/src/cloud_ai_wire.c`](../../net/api/src/cloud_ai_wire.c)、[`net/api/src/cloud_signal.h`](../../net/api/src/cloud_signal.h)、[`net/api/src/cloud_voip_rtc.h`](../../net/api/src/cloud_voip_rtc.h)、[`net/api/src/cloud_rtc_run.h`](../../net/api/src/cloud_rtc_run.h)
 - **3.0 Linux 包音频构建宏**：[`firmware/linux/app/CMakeLists.txt`](../../firmware/linux/app/CMakeLists.txt)
 - **3.0 BK7258 音频与 AEC**：[`core/media/src/audio.c`](../../core/media/src/audio.c) 与 [`hal/beken/beken_sdk_ops.c`](../../hal/beken/beken_sdk_ops.c)

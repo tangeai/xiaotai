@@ -16,13 +16,6 @@
 #define LIVE_AI_IO_STACK_BYTES_EXTERNAL 16384U
 #define LIVE_AI_IO_PRIORITY 4U
 
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
-#define LIVE_AI_AUDIO_MODE XIAOTAI_CLOUD_AI_OPUS_16KHZ
-#else
-#define LIVE_AI_AUDIO_MODE XIAOTAI_CLOUD_AI_G711A_8KHZ
-#endif
-
-#define LIVE_AUDIO_STREAM_AI        1U
 #define LIVE_AUDIO_STREAM_ROOM      1U
 #define LIVE_AUDIO_STREAM_CALL      10U
 #define LIVE_AUDIO_STREAM_VIEW_DOWN 14U
@@ -61,13 +54,6 @@ typedef struct {
     uint64_t call, rtc;
     bool muted, off, busy, done, failed, sent_muted, sent_off;
 } live_inputs_t;
-
-typedef struct {
-    uint64_t biz, rtc;
-    int64_t limit_us, tail_us;
-    uint32_t timer, token;
-    enum { OPEN_WAIT_END, OPEN_DRAIN, OPEN_TAIL, OPEN_RELEASED } phase;
-} live_opening_t;
 
 /* Only the primary ring may acquire media. Pending offers carry a separate
  * generation and timer, never an RTC handle or a resource lease. */
@@ -211,10 +197,6 @@ bool live_sess_enter_operation(void);
 void live_sess_leave_operation(void);
 /* Process-wide transport operations, installed under live_lock by the
  * production provider. Offline builds have no RTC queue or backend. */
-typedef struct {
-    xiaotai_err_t (*hold)(uint64_t, uint64_t *);
-    xiaotai_err_t (*resume)(uint64_t, uint64_t);
-} live_audio_gate_t;
 extern live_audio_gate_t g_live_audio_gate;
 void live_sess_hold_final_audio_locked(uint64_t generation);
 xiaotai_err_t live_sess_stop_pump_if_running(uint64_t generation);
@@ -395,7 +377,6 @@ static inline bool live_sess_ai_offline_locked(void)
     return (g_live.business_installed || g_live.has_cloud_ops) && !g_live.net_connected && !g_live.cloud_online;
 }
 
-typedef enum { OPEN_ACCEPT, OPEN_BEGIN, OPEN_END, OPEN_CUT, OPEN_CHECK } live_open_event_t;
 #if LIVE_LOCAL_WORKERS && XIAOTAI_FEATURE_AI_TALK
 bool live_opening_owner(uint64_t rtc, live_open_event_t event);
 void live_opening_reset_locked(void);
@@ -409,9 +390,6 @@ static inline bool live_opening_owner(uint64_t rtc, live_open_event_t event)
 static inline void live_opening_reset_locked(void) {}
 #endif
 
-void live_sess_fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const char *stage, xiaotai_err_t err,
-                                     bool stop_rtc, xiaotai_ui_ai_start_error_t fallback);
-xiaotai_ui_ai_start_error_t live_sess_ai_media_error(xiaotai_media_status_t status);
 void live_sess_cancel_ai_connect_timer_locked(void);
 void live_sess_cancel_ai_handshake_timer_locked(void);
 #if XIAOTAI_FEATURE_AI_TALK && CORE_ANY_CALL
@@ -422,18 +400,12 @@ void live_sess_ai_dial_owner(const xiaotai_ui_request_t *req, uint64_t ai_gen);
 void live_sess_clear_ai_handoff_locked(void);
 void live_sess_clear_ai_handoff_target_locked(void);
 void live_sess_clear_ai_protocol_locked(void);
-void live_sess_flush_pending_ai_fail_owner(void);
-void live_sess_ai_post_handoff_done_job_owner(void);
-void live_sess_ai_post_handoff_target_done_job_owner(void);
 void live_sess_continue_ai_with_lease_owner(uint64_t gen);
 void live_sess_start_ai_owner(void);
 bool live_sess_ai_can_interrupt_locked(void);
 void live_sess_ai_interrupt_action_owner(uint64_t generation);
 void live_sess_ai_submit_action_owner(uint64_t generation);
 void live_sess_ai_stop_action_owner(uint64_t generation);
-void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff);
-void live_sess_flush_pending_ai_handoff_target_owner(void);
-void live_sess_flush_pending_ai_handoff_owner(void);
 void live_sess_ai_exec_io_op(live_ai_io_op_t *op);
 void live_sess_ai_start_pump_owner(uint64_t rtc_gen);
 /* Called with live_lock held: if matched, releases live_lock and returns true;

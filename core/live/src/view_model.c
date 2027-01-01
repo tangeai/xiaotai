@@ -840,59 +840,21 @@ void live_view_clear_caption_locked(void)
     live_view_finish_caption_locked();
 }
 
-static const char *caption_emotion(const char *word)
-{
-    static const struct { const char *tag, *alias; } emotions[] = {
-        {"neutral", "中性"}, {"happy", "开心"}, {"laughing", "兴奋"}, {"relaxed", "温和"},
-        {"loving", "安慰"}, {"thinking", "思考"}, {"surprised", "惊讶"}, {"confident", "严肃"},
-        {"sleepy", "困倦"}, {"confused", "困惑"}, {"funny", NULL}, {"sad", NULL},
-        {"angry", NULL}, {"crying", NULL}, {"embarrassed", NULL}, {"shocked", NULL},
-        {"winking", NULL}, {"cool", NULL}, {"delicious", NULL}, {"kissy", NULL}, {"silly", NULL},
-    };
-    if (!word || !word[0]) return NULL;
-    for (size_t i = 0; i < sizeof emotions / sizeof emotions[0]; ++i) {
-        if (!strcmp(word, emotions[i].tag) || (emotions[i].alias && !strcmp(word, emotions[i].alias)))
-            return emotions[i].tag;
-    }
-    return NULL;
-}
-
 bool live_view_caption_locked(const xiaotai_cloud_ai_caption *msg)
 {
-    const uint8_t speaker = msg->from_ai ? XIAOTAI_UI_SPEAKER_ASSISTANT : XIAOTAI_UI_SPEAKER_USER;
-    const char *tag = msg->from_ai ? caption_emotion(msg->emotion) : NULL;
-    if (!msg->text[0] && !msg->truncated && !tag) {
-        if (msg->final && speaker == s_view.snap.ai_speaker) live_view_finish_caption_locked();
-        return false;
-    }
-    /* A new speaker may start before the previous segment's final marker. */
-    if (speaker != s_view.snap.ai_speaker) {
-        live_view_finish_caption_locked();
-        s_view.snap.ai_speaker = speaker;
-        s_view.snap.ai_caption_duration_ms = 0U;
-    }
-    /* An unfinished replacement shares the sentence's emotion, not its text. */
-    if (!s_view.ai_caption_open) s_view.snap.ai_emotion[0] = '\0';
-    if (!s_view.ai_caption_open || !msg->pieces) {
-        s_view.snap.ai_text[0] = '\0';
-        s_view.ai_caption_cut = false;
-    }
-    s_view.ai_caption_open = !msg->final;
-    const bool changed = tag && strcmp(tag, s_view.snap.ai_emotion);
-    if (changed) live_copy_utf8(s_view.snap.ai_emotion, sizeof s_view.snap.ai_emotion, tag);
-
-    /* After the first missing character no later fragment is a safe prefix. */
-    const bool ignored = s_view.ai_caption_cut && !changed;
-    if (msg->truncated) s_view.ai_caption_cut = true;
-    if (!s_view.ai_caption_cut && msg->text[0]) {
-        const size_t used = strlen(s_view.snap.ai_text);
-        const size_t room = sizeof s_view.snap.ai_text - used;
-        live_copy_utf8(s_view.snap.ai_text + used, room, msg->text);
-        s_view.ai_caption_cut = strlen(msg->text) >= room;
-    }
-    if (msg->final) live_view_finish_caption_locked();
-    if (!ignored) ++s_view.snap.ai_caption_seq;
-    return !ignored;
+    ai_caption_t line = {
+        .text = s_view.snap.ai_text, .text_size = sizeof s_view.snap.ai_text,
+        .emotion = s_view.snap.ai_emotion, .emotion_size = sizeof s_view.snap.ai_emotion,
+        .speaker = s_view.snap.ai_speaker, .duration_ms = s_view.snap.ai_caption_duration_ms,
+        .open = s_view.ai_caption_open, .cut = s_view.ai_caption_cut, .copy = live_copy_utf8,
+    };
+    const bool visible = ai_append_caption(&line, msg);
+    s_view.snap.ai_speaker = line.speaker;
+    s_view.snap.ai_caption_duration_ms = line.duration_ms;
+    s_view.ai_caption_open = line.open;
+    s_view.ai_caption_cut = line.cut;
+    if (visible) ++s_view.snap.ai_caption_seq;
+    return visible;
 }
 
 void live_view_setting_locked(xiaotai_ui_setting_key_t key, uint16_t val)
