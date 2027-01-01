@@ -17,7 +17,7 @@ typedef struct {
     void *buf2;
     void *rotated;
     uint8_t redraws;
-    bool failed, presented, deferred;
+    bool failed, presented, deferred, rendering;
 #if XIAOTAI_UI_PRESENT_TASK
     bool async_active;
     bool in_flight;
@@ -486,9 +486,30 @@ bool ui_lvgl_port_push(ui_display_t *display, const lv_area_t *area, uint8_t *pi
 
 /* LVGL's default REFR_REQUEST listener resumes this timer on every
  * invalidation. Run after it so the global handler never flushes a panel. */
-static void keep_manual(lv_event_t *event)
+static void display_event(lv_event_t *event)
 {
-    lv_timer_pause(lv_event_get_user_data(event));
+    lv_display_t *root = lv_event_get_user_data(event);
+    port_display_state_t *st = lv_display_get_driver_data(root);
+    switch (lv_event_get_code(event)) {
+        case LV_EVENT_REFR_REQUEST:
+            lv_timer_pause(lv_display_get_refr_timer(root));
+            break;
+        case LV_EVENT_RENDER_START: st->rendering = true; break;
+        case LV_EVENT_RENDER_READY: st->rendering = false; break;
+        case LV_EVENT_INVALIDATE_AREA: {
+            /* LVGL 9.5 probes the draw height with a one-column area during
+             * rendering. Never clip a real invalidation (including column 0).
+             * Narrow regions otherwise fit extra rows that present_buffer
+             * has to send as a separate short tail on every pass. */
+            lv_area_t *a = lv_event_get_param(event);
+            if (!st->rendering || !a || a->x1 || a->x2 || a->y1) break;
+            const ui_display_t *display = lv_display_get_user_data(root);
+            const int32_t rows = display->surface.strip_rows;
+            if (a->y2 >= rows) a->y2 = rows - 1;
+            break;
+        }
+        default: break;
+    }
 }
 
 xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
@@ -545,7 +566,9 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
                     .stack_bytes = PRESENT_TASK_STACK_BYTES,
                     .stack = XIAOTAI_MEM_INTERNAL,
                     .priority = XIAOTAI_UI_TASK_PRIORITY,
-                    .core = XIAOTAI_CORE_ANY,
+                    /* Honor explicit UI affinity. Otherwise pin before floating-point work
+                     * can implicitly bind the worker to the camera core. */
+                    .core = XIAOTAI_UI_TASK_CORE >= 0 ? XIAOTAI_UI_TASK_CORE : 0,
                 };
                 if (xiaotai_task_create(&cfg, &st->task) == XIAOTAI_OK) {
                     st->async_active = true;
@@ -592,7 +615,11 @@ xiaotai_err_t ui_lvgl_port_open(ui_display_t *display, lv_display_t **out)
     lv_timer_pause(timer);
     /* LVGL 9.5's display callback registration returns void. */
     const uint32_t before = lv_display_get_event_count(root);
-    lv_display_add_event_cb(root, keep_manual, LV_EVENT_REFR_REQUEST, timer);
+    /* A quarter-frame transport budget can cover a full refresh in four
+     * passes. Keep batching on small-strip panels and native-axis splitting
+     * when software rotation swaps rows and columns. */
+    const bool quarter = partial && !(desc->rotation & 1U) && desc->height == 4U * desc->strip_rows;
+    lv_display_add_event_cb(root, display_event, quarter ? LV_EVENT_ALL : LV_EVENT_REFR_REQUEST, root);
     if (lv_display_get_event_count(root) == before) {
         ui_lvgl_port_close(display, root);
         return XIAOTAI_ERR_NO_MEM;
