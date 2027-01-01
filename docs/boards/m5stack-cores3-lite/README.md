@@ -2,14 +2,20 @@
 
 [3.0 AT 速查与 USB 备份](AT.md) · [ESP32 与 BK7258 串口命令](../../development/SERIAL_COMMANDS.md)
 
-[返回开发板目录](../README.md) · [固件下载与发布说明](../../downloads.md#m5stack-cores3-lite)
+[返回开发板目录](../README.md) · [固件下载与发布说明](../../downloads.md#sha-256)
 
 [中文](README.md) · [English](README.en.md)
 
-板卡 ID：`m5stack-cores3-lite`。3.0 候选版见 [v3.0.0-rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4)，与下载页的 2.1 正式版分开。
+板卡 ID：`m5stack-cores3-lite`。3.0 正式版见 [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)，与下载页的 2.1 正式版分开。
 短句识别、AI 打断和双讲效果仍需回归；详情见[验证状态与已知限制](#验证状态与已知限制)。
 
 ## 烧录
+
+| 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| [v3.0.0_m5stack-cores3-lite_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_m5stack-cores3-lite_merged.bin) | 6,030,656 | `d2de1853fd505c3799fc47439643ee18e07142c0b7259450aace17b2153b828f` |
+
+烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
 
 ### 确认开发板
 
@@ -24,12 +30,12 @@ USB `0x303a:0x1001` 不是唯一板号。核对丝印并插拔确认端口；本
 
 用 USB 数据线连接开发板的 Type-C 接口。长按底部复位键约 3 秒，绿灯亮起后松手，灯灭时即进入下载模式。关闭占用该串口的日志终端。
 
-先备份，按 [rc.4 校验清单](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 中 `v3.0.0-rc.4_SHA256SUMS.txt` 的 SHA-256 核验文件。校验不符就停止。整片包用 esptool 或下方网页工具的本地 BIN 模式从 `0x0` 写入，会覆盖 NVS（非易失存储）。写完需要重新配网和绑定。
+先备份，按 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 中 `v3.0.0_SHA256SUMS.txt` 的 SHA-256 核验文件。校验不符就停止。整片包用 esptool 或下方网页工具的本地 BIN 模式从 `0x0` 写入，会覆盖 NVS（非易失存储）。写完需要重新配网和绑定。
 
 1. 用电脑上的 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备**，在浏览器弹窗中选择本板串口。确认识别到 ESP32-S3。
-2. 刷 3.0 时选择 **本地 BIN**，打开候选版的 `v3.0.0-rc.4_m5stack-cores3-lite_merged.bin`，不要选 2.x 的 `v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin`。
+2. 刷 3.0 时选择 **本地 BIN**，打开正式版的 `v3.0.0_m5stack-cores3-lite_merged.bin`，不要选 2.x 的 `v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin`。
 3. 确认完整镜像起始地址为 `0x0`，点击 **开始烧录**。写入期间保持 USB 连接，在 **烧录过程** 中查看结果。
-4. 重启后打开 115200 串口日志，核对项目名 `xiaotai_app`，先发 `AT+HELP`，可用时以 `AT+VERSION` 核对板卡 ID 和内嵌版本。共用项目名不能单独验板。
+4. 重启后打开 115200 串口日志，核对项目名 `xiaotai_app`，先发 `AT+HELP`，可用时以 `AT+VERSION` 核对板卡 ID 和内嵌版本 `3.0.0`。共用项目名不能单独验板。
 
 ![小钛网页烧录工具中已选中M5Stack开发板 · ESP32-S3(CoreS3-Lite)](../../images/flashing/xiaotai-m5stack-cores3-lite.png)
 
@@ -41,6 +47,8 @@ Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路
 ## 首次使用
 
 确认完整 `_merged.bin` 已从 `0x0` 烧录且设备正常重启，然后配网和绑定。
+
+配网热点就绪时，设备会播放本地语音提示。扫码仅用于联网后的设备绑定或联系人授权，详见[首次体验](../../../README.md#首次体验)。
 
 1. **配置 Wi-Fi**：设备没有 Wi-Fi 凭证时会显示配网提示。用手机或电脑连接 `XiaoTai-`
    开头的开放热点；提示“无互联网”属于正常现象。在弹出页面选择目标 2.4 GHz Wi-Fi，
@@ -69,6 +77,8 @@ Wi-Fi 和绑定凭证保存在 NVS，源码不带账号或密码。
 ## 音视频参数
 
 3.0 默认网络音频为 G.711 A 律（PCMA，`alaw`），8 kHz 单声道。AI 对话双向默认使用此格式。请求中的编码名是 `g711a`，响应也接受 `alaw`。硬件采样率与网络采样率分别核对。
+
+### 历史记录
 
 rc.4 的 ES7210 麦克风增益为 24 dB，声学回声消除（AEC）状态放在内部 SRAM。测试时分别观察只说话、只播放和双方同时说话的情况，检查是否截掉句首。GC0308 的画面方向和实际帧率须在接收端检查。
 
@@ -150,7 +160,7 @@ python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
 python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
 ```
 
-3.0 的唯一变体是 `default`，面板固定为 ILI9342C，默认使用 LVGL 伴侣界面。应用与符号文件为
+3.0 的唯一变体是 `default`，面板固定为 ILI9342C，默认使用 LVGL 小钛界面。应用与符号文件为
 `output/cores3/build/xiaotai_app.bin` 和 `xiaotai_app.elf`。
 
 开发时如需保留配置，先读回分区表与 `otadata`（启动记录），核对 `output/cores3/build/flasher_args.json`。`legacy-dual-ota` 两槽在 `0x20000` 与 `0x720000`。用 `tools/firmware/app_only_flash.py` 检查本机非活动槽与试启动计划，先写应用并验证，再更新启动记录。布局或当前槽不明就停止。
@@ -189,6 +199,10 @@ bash tools/check.sh
 再做仅人声、仅扬声器和双讲三种槽位测试。GPIO0 不允许配置为按键输入。
 
 ## 验证状态与已知限制
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)（build 1000）已编译，主机或 CI 已验证。重新编译的正式版镜像待实板验证。
+
+### 历史记录
 
 rc.4 已编译，待实板验证。前置提交 `49eda131` 的两组专项通过 15/15 与 3/3，仅覆盖该提交。请用本次镜像复测触摸、短句、双讲和断电冷启动。
 

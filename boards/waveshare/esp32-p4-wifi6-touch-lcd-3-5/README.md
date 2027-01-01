@@ -1,5 +1,9 @@
 # 微雪 ESP32-P4-WIFI6-Touch-LCD-3.5（芯片 rev3）· 3.0 板卡清单
 
+[v3.0.0 正式版下载与 SHA-256](../../../docs/downloads.md#sha-256) · [安装指南](../../../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md)。按 `waveshare-esp32-p4-wifi6-touch-lcd-3-5` 选包，重启后核对 `3.0.0`（build 1000）。
+
+[中文详页](../../../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md) · [English guide](../../../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.en.md) · 固件版本与验证范围以详页为准。
+
 3.0 的 schema 2 板卡清单：只写硬件事实。共享产品清单（应用、交互偏好、可选功能）在 [`products/companion`](../../../products/companion/product.json)。
 
 工程是各板共用的 [`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，P4 的依赖、分区和 `sdkconfig` 默认值在 [`firmware/esp-idf/common/chips/esp32p4`](../../../firmware/esp-idf/common/chips/README.md)。编译、烧录和实板记录见[板卡使用说明](../../../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md)。
@@ -16,7 +20,7 @@
 | 串口 | UART0 经板上 USB 转串口芯片（CH343）引出，115200 |
 | 级别 | T3：彩屏 + 音频 + H.264 摄像头 |
 
-[rc.4 整片包](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4)从 `0x0` 写入，会覆盖 NVS（非易失存储）。先备份，写完重新配网和绑定。开发时若需保留配置，先读回分区表，确认 `nvs` 在 `0x9000`、`phy_init` 在 `0xf000`、唯一的 `factory` 在 `0x10000`，再按板卡指南仅写应用。
+详页所列的整片包从 `0x0` 写入，会覆盖 NVS（非易失存储）。先备份，写完重新配网和绑定。开发时若需保留配置，先读回分区表，确认 `nvs` 在 `0x9000`、`phy_init` 在 `0xf000`、唯一的 `factory` 在 `0x10000`，再按板卡指南仅写应用。
 
 通用入口（激活 ESP-IDF 6.1 环境后在仓库根目录执行；可用 `--tirtc-dir` 指定本地 SDK，优先于环境变量 `XIAOTAI_TIRTC_DIR`）：
 

@@ -1,8 +1,8 @@
-# 当前首版：一对一到访、本地实现与验证边界
+# 2.x 一对一首版：本地实现、协议与复现说明
 
-更新：2026-12-06。本文取代旧稿中“仅设计、未开始实现”的状态描述。实现均留在隔离工作区，未提交、未推送、未部署服务器服务；多人、图片分发和脚本不在本轮实现范围。
+> **版本与隔离说明**：本文记录 2.x 早期原生 C 鱼缸（`v2.1.2` 系列，基于 `CONFIG_STARTER_AQUARIUM`）的一对一到访设计、本地模拟器工具与历史复现步骤。2.x 正式版后续已演进至共享 Lua 鱼缸（`v2.1.5`），详见[版本状态与 RTC 应用接入](12-current-status-and-rtc-apps.md)；多人扩展与自定义图片分发属于设计存档。
 
-## 本轮需求
+## 一对一交互与协议范围
 
 只做房主与一位客人的一对一访问。访客从设备联系人详情发起，固件沿用原有 `call_type=audio` 设备呼叫。收端以 MQTT 来电到达瞬间的前台页面分流。已知设备联系人的可接收语音来电在鱼缸中显示审批，其他页面显示普通来电。联系人关系提供申请资格，审批仍须本机确认。这一分流依据收端场景，无法判断发起方选择了哪个入口。视频与微信通话沿用原路径。
 
@@ -18,18 +18,18 @@
 
 客人返回、可信呼叫取消/拒绝、P2P 异常断开、房主删除该设备联系人时，结束访问、关闭上行、恢复自己的场景。重复清理无副作用。旧连接代次、其他设备的删除通知、未经平台鉴权的删除字段不产生退出。新访问需重新申请，首版不自动恢复上次批准。
 
-## 已实现和没有实现的部分
+## 2.x 原生首版能力边界
 
-| 层 | 当前证据 | 剩余边界 |
+| 层 | 2.x 实现基线 | 边界说明 |
 |---|---|---|
-| 可移植产品核心 | `product/include/xiaotai_aquarium.h`、`product/src/xiaotai_aquarium.c`；无 SDK、动态分配或硬件依赖 | 已按 CONFIG_STARTER_AQUARIUM 接入 ESP runtime；Beken 未接入，本轮只编译验证 CoreS3-Lite |
-| 联系人信号字段 | 公共 decoder 保留 `action/contact_type/peer_id`，并补 decoder 回归用例 | 已接可信平台通知清理；另每5秒检查完整联系人响应，处理房主在网页删除但本机没有通知的情况 |
-| 调用边界 | `call/send/mic` 三个注入端口，串行核心事件；实际 C 核心双端进程模拟 | 已接既有 HTTP/MQTT/CALL；主机测试使用 fake，真实两端互通仍待验证 |
-| 场景共享 | 严格 JSON ↔ AQS1 导入导出，固定上限，逐字节往返 | 目前是本地文件工具；不含设备文件上传 UI 或持久化安装服务 |
-| 渲染 | C view → 本地 SVG 预览；两端共享场景、两条鱼和标签 | 已加入公共 LVGL 渲染，单板进入与30秒稳定性通过；物理画面与触摸仍需人工验收 |
-| 音频与 data | 从生产源提取两个真实发送包装函数，SDK fake 下交替调用 1000 次，使用同一连接句柄 | 没有真实 SDK/网络/声学结果；模拟音频帧计数不是声音 |
+| 可移植产品核心 | `product/include/xiaotai_aquarium.h`、`product/src/xiaotai_aquarium.c`；无 SDK、动态分配或硬件依赖 | 2.x 按 `CONFIG_STARTER_AQUARIUM` 接入 ESP runtime；Beken 未接入 |
+| 联系人信号字段 | 公共 decoder 保留 `action/contact_type/peer_id`，并附回归用例 | 接入平台 `callers_update` 通知，同时以每 5 秒全量刷新兜底 |
+| 调用边界 | `call/send/mic` 三个注入端口，串行核心事件；C 核心双端主机模拟 | 接入既有 HTTP/MQTT/CALL；主机回放使用 fake，不替代实板验收 |
+| 场景共享 | 严格 JSON ↔ AQS1 导入导出，固定上限，逐字节往返 | 提供本地命令行与网页编辑工具，不含设备端素材上传服务 |
+| 渲染 | C view → 本地 SVG 预览与公共 LVGL 渲染 | 单板进入与 30 秒稳定性通过；物理画面与触摸按版本独立实板验收 |
+| 音频与 data | 从生产源提取发送包装函数，在 SDK fake 下验证交替调用 | 主机回放不替代真实网络与声学验收 |
 
-build.141 已完成两块 CoreS3-Lite 的双向到访、双鱼同步、投喂、切麦和退出取证。显式拒绝、实屏 FPS、持续 60 秒并发仍待补测。当前产品化版本已完成本地真实 C 核心、生产 LVGL 输出与板级构建，完整硬件验证待再次授权。
+2.x 早期 `2.1.2+build.141` 已在两块 CoreS3-Lite 上记录双向到访、双鱼同步、投喂、切麦与退出过程；2.x 正式版 `v2.1.5` 验收范围见[版本状态](12-current-status-and-rtc-apps.md)。
 
 ## 本地操作
 
@@ -110,28 +110,17 @@ AQS1 为显式小端编码，不能 memcpy C struct：`magic[4] + background:u32
 
 发送命令和音频必须共用已有 CALL 连接；不另开假 P2P socket，不改变服务端好友权限，不让好友事件远程执行代码或开麦。
 
-## 实板编译、刷写与实际范围
+## 2.x 历史实板复现步骤与边界（CoreS3-Lite `v2.1.2`）
 
-主人授权匹配后正常刷写；复用其 EIM 激活脚本 `~/.espressif/tools/activate_idf_v6.1.1.sh`，实际 IDF v6.1.1、Python 3.15.2、ESP32-S3 GCC 15.2.0。没有继续安装临时 SDK，也没有修改主人的 SDK 目录。仓库 `tools/build.py` 的固定默认路径激活失败后，在已激活子进程中使用相同 `idf.py -DXIAOTAI_BOARD_VARIANT=ili9342c build` 参数，并用原有 reserve_esp_build 分配修复候选124。原先独立准备的临时工具不作为后续构建依赖。
+以下记录 2.x 早期 CoreS3-Lite（`m5stack_cores3_lite_xiaotai`，`ILI9342C` 变体，ESP-IDF v6.1.1）上原生一对一鱼缸候选（`2.1.2+build.124`）的只写应用复现方法与历史基线；3.0 共享工程不再使用旧版按板工程。
 
-/dev/cu.usbmodem21201 经USB和芯片识别对应 ESP32-S3 rev0.2，MAC与USB序列一致；31306属于USB摄像头。本次读取的是分区表和应用区，没有读取NVS凭据。现运行应用描述为 `m5stack_cores3_lite_xiaotai`、2.1.2+build.131、IDF v6.1.1，ota-status确认运行ota_0，PSRAM空闲约5.71 MB。分区表与候选逐字节匹配，应用项目名及flash头一致，因此按**已运行的CoreS3-Lite工程目标**执行应用升级；没有把机身标签当成已读取的证据。
+1. **编译与端口确认**：激活 ESP-IDF v6.1.1 后，通过 `tools/build.py` 或同参数构建对应 2.x CoreS3-Lite 目标。连接 `<SERIAL_PORT>` 前，先用 `esptool` 核对芯片为 ESP32-S3 及板卡 MAC，确认与目标设备一致；仅读取分区表与目标应用区，不读取或泄露 NVS 凭据。
+2. **备份并仅写应用槽**：先备份现有 `ota_0`（`0x20000` 起，7 MiB）完整应用区，确认板上分区表与候选逐字节一致后，仅向 `0x20000` 写入新应用 BIN，保留引导程序、分区表、OTA 元数据、NVS、配网与绑定（禁止全片擦除）。
+3. **2.x 历史基线记录（`2.1.2+build.124`）**：修复了 `build.123` 凹多边形轮廓触发 LVGL 8 看门狗的问题（改为有界三角形绘制并补齐凹轮廓与坐标回归）。`build.124` 应用 SHA-256 为 `a2c86eaab4b98a96878b29231b34ffab1d3b59aa7b4fef382548b43eed5a8a12`，在单板 30 秒空闲观察下录得内部空闲堆约 56.8 KiB（最大连续块 31,744 B）、PSRAM 空闲约 5.71 MiB，纯核心 `-Os` 代码段 5,888 B（`aquarium_t` 972 B、`view` 508 B、`scene` 340 B）。
+4. **串口复现命令**：设备端可通过菜单「鱼缸」或串口命令 `aquarium-open`、`aquarium-status`、`aquarium-return` 检查状态。双端联调时，接收方先停留在鱼缸页，发起方从设备联系人详情点击「申请鱼缸到访」，由接收方确认同意。
 
-先备份原ota_0完整7 MiB应用区，再仅在0x20000写入新app，保留引导、分区表、OTA选择、NVS、配网和绑定。没有全盘擦除。原应用备份SHA256为 `4b37e97720f5cff9f80fb9c8de9aa05d7d1a1ced1f4652728f9fce945527ff24`，保存在本机诊断目录。
+## 主机测试入口
 
-首个候选123在打开凹鱼轮廓时触发看门狗：addr2line定位到LVGL8的凸多边形循环。该失败已修复为有界三角形绘制，并新增实际渲染函数回放、凹轮廓/反向轮廓/退化及1000组坐标测试。修复版 **2.1.2+build.124** 再次完整构建及app-only刷写，esptool校验通过；启动后Wi-Fi connected、api ready、mqtt connected，独立打开鱼缸后30秒连续状态查询均为一条鱼、两个基础元素、mic=0，无看门狗/断言/回溯。内部空闲堆记录约56.8 KB，最大连续块31,744 B；PSRAM空闲约5.71 MB。这是特定时间点，不能作为双端通话期间的最低内存保证。
-
-最终S3纯核心对象在-Os下text为5888 B（不含最终链接库），目标ABI的aquarium_t为972 B、view为508 B、scene为340 B；实际还有运行时缓存、两个UI视图、92 B最新游动消息及RTOS/音频/LVGL/SDK开销，不能只用核心对象大小推算整机RAM。
-
-当前设备已停在鱼缸页，可通过菜单“鱼缸”进入，或本地串口 `aquarium-open`；`aquarium-status` 查询，`aquarium-return` 返回自己的鱼缸。双方试到访时，接收方先打开鱼缸，发送方进入设备联系人详情点击“申请鱼缸到访”，接收方明确同意；这一真实两端步骤仍未验证，不要把当前单板当成已经接入第二端。
-
-候选在 `output/validation/2.1.2-candidate/m5stack-cores3-lite/`，含官方验证ZIP、merged和OTA/app BIN。本次实际使用app BIN写ota_0，未使用merged全量镜像。124 app SHA256：`a2c86eaab4b98a96878b29231b34ffab1d3b59aa7b4fef382548b43eed5a8a12`。包仍标记BUILD_VERIFIED_HIL_PENDING，因为完整板级/真实双端媒体验收未完成。
-
-## 验证与未完成项
-
-- tools/tests/test_aquarium.py：4项通过，覆盖公共核心、真实C双端模拟、素材往返及边界、实际发送包装器1000次音频/data交替调用；核心ASan/UBSan通过。
-- tools/tests/test_aquarium_esp.py：4项通过，覆盖实际控制端口复用、命令大小/背压/模式准入、本地麦门控、插值和只向LVGL提交非退化三角形。
-- 实际signal decoder→核心删除通知集成通过，使用本次构建的现有cJSON组件；相关旧S3行为6项、UI对齐3项、触摸1项、联系人分页1项通过；board registry校验通过。
-- 完整check.sh已运行，停在既有test_cores3_text_memory.py的macOS Mach-O不接受ELF section属性问题，不能报告全量通过。CoreS3-Lite原生构建自带板型/布局/I2C契约通过。
-- 未新增Git提交；HEAD仍为94b542eebf201fe15b4745487365c0b88c9ff0b3。没有push、PR、GitHub写入或服务部署。
-
-仍需：第二块授权设备或具有真实SDK能力的可信客户端，验证本次批准、真实两鱼/布局同步、实际语音/data并行与声学效果、正常/异常结束和网页删除联系人；实物屏幕视觉/触摸人工验收、长稳和其他板型构建/HIL。板上入口和控制面已接入不等于这些端到端项目已经通过。跨平台领域核心与数据格式可复用，Beken和其他屏幕适配不在本轮完成范围。
+- `python3 tools/tests/test_aquarium.py`：覆盖纯 C 核心、双端进程模拟、场景 JSON/AQS1 往返与边界、发送包装器交替调用及 ASan/UBSan。
+- `python3 tools/tests/test_aquarium_esp.py`：覆盖控制端口复用、命令大小与背压、本地闭麦门控、插值与非退化三角形渲染。
+- 完整主机门禁以 `bash tools/check.sh` 为准；真实双端语音、声学、触控与长稳验收须在目标版本固件上独立完成。

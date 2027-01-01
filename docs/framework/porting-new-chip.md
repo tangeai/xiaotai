@@ -105,15 +105,24 @@ python3 tools/check_port_contract.py --json
 ```bash
 python3 tools/generate_3_0_config.py --board <board.json> --product <product.json> --out <工程>/generated
 python3 tools/generate_3_0_config.py --board <board.json> --product <product.json> --out <工程>/generated --check
+```
+
+从板卡列表中找到目标板的 ID，用它替换 `<id>`，再核对构建预览中的板卡、变体、工程目录和构建命令。
+
+```bash
+python3 tools/build.py --list-boards
+python3 tools/build.py --board <id> --dry-run
 python3 tools/check_3_0_boundaries.py
 python3 tools/check_port_contract.py
 python3 tools/build.py --validate
 bash tools/check.sh
 ```
 
+代码生成通过不能证明实板可用。`--dry-run` 只预览构建命令，不执行编译。请在目标板上验证功能并记录结果。
+
 ### 5. 提交 PR
 
-- 接口变更与实现分开。PR 目标为 `3.0`。
+- 接口变更与实现分开。新芯片和新开发板的 PR 统一提交到 `3.1` 分支。
 - 完整构建记「已编译」。未上板的功能记「待实板验证」。
 - 不提交本机路径、密钥、设备号或无线网络凭证。
 

@@ -1,6 +1,6 @@
 # 技术方案：一对一首版与后续应用边界
 
-> 当前首版已经转为仅本地开发的一对一访问；以下保留长期设计与历史调查基线。实际已实现范围、运行命令、协议差异及未验证项以 [当前首版](11-local-mvp.md) 为准；多人/图片包不在本轮实现，未提交或部署。
+> **版本与范围说明**：第一期已落地一对一到访与本地模拟（详见[2.x 一对一首版实现](11-local-mvp.md)与[版本状态](12-current-status-and-rtc-apps.md)）；本文为架构与预算设计基线，其中多人扩展、通用应用装配目录与自定义图片包属于设计存档，未纳入当前可执行命令。
 
 ## 1. 已有基础与缺口
 
@@ -17,9 +17,9 @@
 | 传输语义 | 发送返回值/背压、连接错误、重连流程已有；SDK链接为预编译库 | 未找到应用data最大消息值、跨传输模式排序/可靠送达保证；不能把uint32长度当4GB可发送，也不能把send>0当送达 |
 | 多路 | H5四查看者共享编码，只有最早者拥有talkback/command；普通CALL单活跃连接 | H5扇出不是会议混音；本地代码未见可直接拿来用的四独立远端语音混音器 |
 
-## 2. 连接与控制面：双板MVP与多人扩展
+## 2. 连接与控制面：双板 MVP 与多人扩展
 
-本轮确定只做一对一；先双板peer-call验证，复用accepted好友检查、audio call和同connection命令/音频接口。控制消息补应用ACK和有界重试，不假称底层已有可靠有序保证。下面Room图是多人扩展目标，非首步MVP强制依赖；见[路线比较](10-route-options.md)。
+第一期采用双板一对一 peer-call，复用已接受好友校验、音频呼叫与同连接命令/音频接口。控制消息在应用层补齐 ACK 与有界重试，不假设底层已有可靠有序保证。下方 Room 拓扑为多人扩展设计存档，非一对一首版前置依赖，详见[路线比较](10-route-options.md)。
 
 ```mermaid
 flowchart LR
@@ -53,68 +53,63 @@ flowchart LR
 
 多人房主本地也维护最多3个pending与active visitor合计条目作为第二道保护；双板profile只允许1个，其余直接busy/ROOM_FULL。多人超过限制在group admission错误返回，或应用ROOM_FULL后受控leave/断开。已有call reject/hangup仅用于peer-call相应会话，不能任意拿其roomId去关闭group。官方Room已有room_full错误；多人房主结束时让所有访客离开并清理group assignment/lease，避免原intercom自动恢复重新入旧鱼缸。房主断线首期无选主：访客闭麦、结束、保留本地鱼；恢复由重新申请开始。
 
-## 4. 最小可迁移应用SDK与目录
+## 4. 应用宿主边界与构建命令
 
-```text
-platforms/common/include/xiaotai_app_host.h      # 生命周期、事件、能力；纯C
-platforms/common/include/xiaotai_rtc_data.h      # bounded send、peer identity、pressure
-platforms/<sdk>/.../app_host_adapter.*          # 调度/存储/绘制/RTC适配
-product/src/xiaotai_runtime.c                  # 保留媒体所有权与产品仲裁
-product/assembly/default.json                  # 原产品默认装配（候选）
-product/assembly/aquarium-peer.json           # app/feature/asset选择
-apps/catalog.json                              # 社区条目索引/兼容性，不是运行时下载商店
-apps/aquarium/{app.json,include/,src/,tests/,assets/,README.md}
-apps/door_access/{app.json,...}                 # 独立协议与权限
-apps/game_example/{app.json,...}                # 独立领域消息
-sdk/examples/hello_room/                        # 无鱼缸依赖的最小示例
-tools/apps/{validate,assemble,pack_assets}.py    # 开发期工具；尚未存在
-boards/<vendor>/<board>/board.json              # 保持板型事实与构建入口
-firmware/<sdk>/<target>/<project>/               # 保留原生SDK工程
-```
+### 快速上手：现行可执行命令
 
-SDK只设 `init(host,caps) / start(session) / on_event(typed_event) / tick(dt) / render(view) / suspend(reason) / stop()`；init后不自动开网络服务。host提供有界 `send(control/latest/bulk)`, capability查询、本地存储小对象、静态资源句柄、输入意图与绘制接口。应用不能调用任意shell/网络、改GPIO所有权或自行启动TiRTC。生命周期包含会话generation、取消、队列释放和渲染对象销毁。只一个前景应用即可，先不要复杂后台app图/依赖注入框架。
-
-能力声明分开：平台提供RTC/任务/存储，板卡提供screen尺寸、颜色、audio-in/out/AEC、实际资源预算，应用声明`required`与`optional`。鱼缸必需display+rtc-session-app-data；peer_call_adapter和room_adapter实现同一应用host端口，语音可选audio-in/out；缺麦只收听，无AEC的板型不得默认全双工外放，可禁开麦/要求经验证的耳机模式。声明可编译不等于实板证明。
-
-编译选择必须生成源码列表、依赖列表、资源列表与启动注册表；没有选择aquarium时不编译其C文件、不链接图集、不创建其任务/缓存、不开其网络入口。`--gc-sections`不能替代从构建图移除依赖，静态初始化/whole-archive仍可能保留。分离`ROOM_TRANSPORT`与原对讲UI，让鱼缸复用语音无需同时带上不需要的界面；原产品选项默认维持现状。
-
-**当前已有命令**：`python3 tools/build.py --board 'lckfb-esp32s3' --variant 'default' --dry-run`。**未来候选命令**（现版本执行会报未知参数，报告未执行）：
+当前仓库已实现的构建与本地模拟命令如下（实际板卡 ID 以 `python3 tools/build.py --list-boards` 为准）：
 
 ```sh
-python3 tools/build.py --board 'lckfb-esp32s3' --variant 'default' --product 'aquarium-peer' --apps 'aquarium' --asset-pack 'org.xiaotai.basic@1.0.0'
-python3 tools/build.py --board 'waveshare-esp32p4-touch-lcd-43c-v10' --variant 'default' --product 'aquarium-peer' --apps 'aquarium'
-python3 tools/build.py --board '<确认后的M5板ID>' --variant 'default' --product 'default' --apps 'door_access'
+# 查看已登记开发板并校验清单
+python3 tools/build.py --list-boards
+python3 tools/build.py --validate
+
+# 预演构建命令（示例：3.0 CoreS3-Lite 共享工程 / 2.x 立创 S3 独立工程）
+python3 tools/build.py --board m5stack-cores3-lite --out output/m5 --dry-run
+python3 tools/build.py --board lckfb-esp32s3 --variant default --dry-run
+
+# 启动本地一对一鱼缸模拟器与可视化场景编辑页
+python3 tools/aquarium.py simulate --port 8765
 ```
 
-产品profile固定voice开关、无视频，不要求普通用户手填协议参数。具体board ID必须来自当时`--list-boards`，第三条是占位，不能当现成可用板。
+### 设计存档：未来通用应用装配与目录提案（未实现）
 
-## 5. 语音：双板同连接与多人Room混音
+以下目录结构、SDK 生命周期抽象与 `--apps` / `--asset-pack` 构建参数仅作为未来多应用装配的设计存档，**当前版本尚未实现**（直接执行会报未知参数）：
 
-双板MVP复用已有audio call的音频流与同connection命令通道；必须在鱼缸adapter建立本地闭麦门控，避免沿用原通话自动开放上行。现有接口证明有可复用接缝，未证明鱼缸语音/data并行、可靠性或声音质量已验证。以下Room混音讨论针对多人扩展。
+```text
+platforms/common/include/xiaotai_app_host.h      # 生命周期、事件、能力；纯C（设计存档）
+platforms/common/include/xiaotai_rtc_data.h      # bounded send、peer identity、pressure（设计存档）
+product/assembly/aquarium-peer.json              # app/feature/asset 选择（设计存档）
+apps/aquarium/{app.json,include/,src/,tests/,assets/,README.md}
+tools/apps/{validate,assemble,pack_assets}.py    # 开发期工具（尚未实现）
+```
 
-已有group使用WHIP连接TiRTC Room、音频流1，Room负责多人混音；设备接收一条协商后的下行混音，不要求本机为3访客解码3路。源码中本地单OpusDecoder及铃声混入不能证明存在多远端混音器。房主只做鱼缸应用消息权限判断/广播，不转发音频；音频由现有Room。是否mix-minus排除自己的声音及所有成员互听，需3台同说实测/服务契约确认，不能只从“混音”推导零回声。
+设计目标摘要：应用宿主仅暴露 `init / start / on_event / tick / render / suspend / stop` 窄接口与有界发送/存储/绘制能力，禁止应用直接调用网络、shell 或抢占 GPIO/TiRTC。编译期未选入应用时从构建图完全移除其源码、资源与任务。
 
-当前room mic_state只同步状态，不替代本地采集/发送门控。初次进入、重连、暂停、断开都先`uplink=false`，再显示UI；仅本机手势事件可开，远端命令不能触发。停止上行不必停扬声器，不挂断RTC；如果唤醒等仍使用麦克风硬件，也必须明确没有向房间发送。鱼缸构建不启摄像头、不订阅视频、不启动视频编解码任务。
+设计存档参数示意（未实现，请勿直接执行）：`tools/build.py --board <board-id> --product <product-id> --apps aquarium --asset-pack org.xiaotai.basic@1.0.0`。
 
-已有S3/P4/Beken的AEC需继续使用真实扬声器最终PCM作参考；不要把网络压缩包/原始未混音源当参考。硬件AEC配置与4台同时讲话回声质量是两类证据；后者未验证。
+## 5. 语音：双板同连接与多人 Room 混音
 
-### 为什么不默认P2P mesh/star
+双板一对一复用已有音频呼叫的音频流与同连接命令通道；必须在鱼缸 adapter 建立本地闭麦门控，避免沿用普通通话自动开放上行。现有接口提供可复用边界，实际并行语音/数据质量须按具体版本与目标板实测。以下 Room 混音分析仅适用于后续多人扩展设计存档。
 
-N端mesh需要N(N−1)/2连接：本设计4台6条，每端3连接；每端收3路独立语音，需要按发送者独立jitter/解码并本地混音。star只有N−1条板间连接，但若访客只连房主，访客不会自动听见其他访客；房主必须转发压缩音频或解码混音+每目标mix-minus再编码。两者均改变原“每台一条Room连接”目标、增加MCU资源和授权问题，故仅作为架构比较，不作为当前推荐落地路线。
+已有 group 使用 WHIP 连接 TiRTC Room、音频流 1，由 Room 负责多人混音；设备接收单条协商后的下行混音，不要求本机为 3 位访客分别解码。房主仅负责鱼缸应用消息权限判断与广播，不转发音频。是否具备 mix-minus 及多端同时讲话回声表现须在三台以上实测核验。
+
+当前 room `mic_state` 仅同步状态，不替代本地采集/发送门控。初次进入、重连、暂停与断开均先置 `uplink=false` 再更新 UI；仅本机操作可开启上行，远端命令不能打开本机麦克风。鱼缸构建不开启摄像头、不订阅视频，也不启动视频编解码任务。
+
+S3/P4/Beken 的 AEC 须继续以真实扬声器最终 PCM 作为参考信号，不能以网络压缩包或未混音源替代。
+
+### 为何不采用 P2P Mesh / Star（设计对比）
+
+N 端 Mesh 需要 N(N-1)/2 条连接（4 台即 6 条，每端 3 路连接并各自解码混音）；Star 拓扑下访客互听需要房主转码混音，均会显著增加 MCU 负担与授权复杂度，因此不作为多人扩展推荐路线。
 
 ## 6. 带宽与调度预算（设计估算）
 
-双板MVP若同样保守按600B状态包、5Hz及控制均摊500B/s计，房主到唯一访客28kbps，1.5倍余量约42kbps；双向控制另按实际请求率计。G711A 8k每端单方向64kbps载荷，双板全部开麦是两路上行/两路下行各合计128kbps。下述四台、资源分发预算分别属于多人扩展与第二期，不是首步MVP资源承诺。
+双板一对一按 600 B 状态包、5 Hz 及控制均摊 500 B/s 估算，单向应用载荷约 28 kbps（1.5 倍余量约 42 kbps）；G.711 A-law 8 kHz 单方向净载荷 64 kbps。下列四台并发与资源分发预算属于多人扩展与第二期图片包设计存档。
 
-鱼缸状态包假设UTF-8 JSON `S=600 bytes`（含最多4条鱼与信封，保守保留600B包预算，实际以编码器测量为准），`f=5Hz`，控制/快照均摊`C=500B/s`；单接收端 `(Sf+C)*8=28kbps`应用载荷。房主发一次、Room扇出到N−1：房主上行约28kbps，总4台时其余3台访客下行合计84kbps；若API只支持逐目标发，房主上行也乘N−1，必须先核查。按1.5倍作初始链路余量：每接收端约42kbps，不含音频/ICE/TURN/极端重传。状态若超过600B，按实际字节重算。
-
-当前共享room合同与join可见G711A 8k/mono（具体端应以协商回显为准）：若采用官方推荐20ms，则160B一帧、50包/s=64kbps单方向音频载荷。注意共享`xiaotai_media_contract.c`的ROOM条目写`frame_samples=320`，按8k计算为40ms，与20ms不能直接等同；本次未跑采集链路，实际包周期必须抓包核对。4台全开麦时Room入口4×64=256kbps、出口4×64=256kbps；每台约64上+64下，而非3倍下行。16k G711A则各128kbps；
-
-Opus 16–24kbps是可评估协商档位，不保证当前固件/Room组合已验证。协议开销每包假设60B且20ms时额外24kbps/方向（40ms则12kbps），实际含TRP/DTLS/中继须抓包。默认闭麦只省上行，不省下行收听。
-
-推荐级资源传输每接收者8KiB/s上限、全房24KiB/s上限（3访客×8KiB/s），按拥塞动态减半/暂停；256KiB包理想32秒/访客，全房3访客总768KiB在总上限下也至少32秒，重传/语音抢占后更久。不能承诺“立刻同步所有图片”。广播时已经缓存者丢弃无用块；定向missing-range更省。
-
-调度：小型入房/关麦/ACK/leave等控制有独立有界队列；音频使用既有实时队列优先调度；游动只保留最新包；bulk最低。控制不能无限挤压音频；发送token bucket和每轮字节限额区分业务优先与SDK是否可保证传输QoS。建议控制16槽×1KiB、游动2槽×1KiB、bulk窗口4×512B，单次解析不在音频回调执行。背压时丢旧游动、5→2Hz、停bulk，控制超时重试有界；数据与语音仍共享网络/CPU，不能声称互不影响。
+- **多人状态载荷（设计存档）**：房主单次发送、Room 扇出到 3 位访客时，访客合计下行约 84 kbps；如底层仅支持逐目标单播，房主上行同步放大，须在传输验证阶段核实。
+- **音频载荷与协议开销**：G.711 A-law 8 kHz 单声道 20 ms 帧（160 B，50 包/s）净载荷 64 kbps；4 台全开麦时 Room 入口/出口各约 256 kbps，单台约 64 kbps 上行 + 64 kbps 下行（不含 RTP/DTLS/中继开销）。默认闭麦节省上行而不节省下行收听。
+- **图片资源限流（第二期设计存档）**：每接收端上限 8 KiB/s、全房上限 24 KiB/s，拥塞时动态降速或暂停；256 KiB 素材包理想耗时约 32 秒/访客。
+- **有界队列调度**：控制消息（16 槽 × 1 KiB）、游动状态仅保留最新（2 槽 × 1 KiB）、资源分块（4 槽 × 512 B）均与实时音频隔离，不在音频回调内解析应用数据；背压时优先降频游动与暂停资源分块以保护语音。
 
 ## 7. 内存预算：可计算，不冒充剩余RAM
 
@@ -141,13 +136,13 @@ P4的RGB/DSI显示可能必须有全帧scanout；不能用局部draw buffer公�
 
 现有代码资源锚点：S3 starter主入口默认发送buffer256KiB、RTC线程最低24KiB；P4会话发送预算2MiB、worker32KiB/teardown8KiB、SDK锁等待500ms等是现代码，不是每连接固定成本。不能简单2MiB×4估算，也不能把这2MiB作为最大消息包。Beken外连最小heap门槛64KiB，表明连接资源需要实测。移植时逐阶段记录internal free/min/largest、DMA、PSRAM、task stack high-water、RTC send queue、CPU、flash实际增量。
 
-## 8. 分阶段改动与验证门槛
+## 8. 分阶段演进与验证门槛（设计存档）
 
-1. **G0只读设计（本次）**：文档/示例/证据；完成。未执行代码或硬件测试。
-2. **G1双板传输探针**：先验证audio peer-call同连接命令/音频、来源、包长/顺序/丢包、闭麦、背压与重连；按[最小传输验证清单](08-transport-validation.md)留证。Room广播另为多人扩展门槛，不阻塞独立双板验证；两条路线都未运行实测。
-3. **第一期G2两板MVP（仅内置包）**：只增加aquarium纯C核心、最小host边界、内置包；复用peer-call控制面/音频与通用应用host端口；HELLO/snapshot/feed；闭麦一键开关；无视频。变更集中在product runtime准入、两个平台adapter与装配，不迁整个UI架构。
-4. **多人扩展G3（不强制MVP首步）**：先验证Room数据广播/来源契约和好友准入/容量适配，再三台交叉互听、加入第四台；另用第5台验证满员拒绝；多人同时开麦、最后一席竞争、弱网、房主掉线、迟到回调、重连、跨版本；连续2小时、进出100轮，含S3/P4混合。以每台到Room1条连接测量，避免误按板间3连接。
-5. **第二期G4图片包与RTC分发**：hash缓存、分块、坏包、额度、传输中喂食/语音；先小图/图集后大背景；预转码与社区贡献CI。未入选应用的代码/依赖/资源/启动项裁剪检查。
-6. **后期G5可选脚本研究**：单独profile与显式安装，先恶意死循环/堆耗尽/原生调用阻塞验证，不进入默认MVP。
+1. **G0 只读设计**：输出协议、素材规范、示例与源码边界证据。
+2. **G1 双板传输探针**：验证音频 peer-call 同连接命令/音频、来源、包长、顺序、丢包、闭麦、背压与重连，按[最小传输验证清单](08-transport-validation.md)留证；Room 数据广播单独作为多人扩展验证门槛。
+3. **G2 两板一对一首版（仅内置包）**：实现纯 C 核心、宿主边界与内置基础包，复用 peer-call 音频与命令通道。
+4. **G3 多人扩展（设计存档）**：在取得 Room 数据广播与好友准入证据后，按 4 台容量与满员拒绝场景验证。
+5. **G4 自定义图片包与 RTC 分发（第二期设计存档）**：覆盖哈希缓存、分块限流、坏包拒绝与未选应用裁剪验证。
+6. **G5 可选脚本运行时（设计存档）**：仅限受限沙箱与显式安装，需通过死循环、堆耗尽与阻塞调用对抗验证。
 
-每个实施阶段遵守仓库AGENTS和tests/README的红绿回归与相关板构建；模型/静态测试不能替代真实音频、显存、PSRAM/DMA和弱网验收。本次文档的JSON、内部hash、容量和阶段一致性检查与项目主机检查分别记录在交付校验报告及PR；未构建固件或运行真实传输/实板测试。完整JSON Schema验证是否执行必须按实际本地依赖状态报告。
+各阶段实施均遵循仓库红绿回归、对应目标板构建与独立实板验证口径；具体演进排期以 GitHub Issues / Milestones 为准。

@@ -28,12 +28,12 @@ Start with the first row. Other rows can initiate real calls, change state, or r
 
 - 按安全策略，`AT+BIND` 仅支持外部串口查询；`AT+BIND CONFIRM`、`AT+BIND RETRY`、`AT+BIND CANCEL` 三条均仅限本机触发，经外部串口执行一律返回 `ERROR: NOT_ALLOWED`，请在设备上操作。
 - 本板使用独立 ESP32-C6 主控、无协处理器、无摄像头，因此不注册 AT+COMPANION，也不存在仅限桌面样例的 AT+HAL；视频通话与实时查看不适用于本板。
-- 本板编入 LVGL 伴侣界面（368×448 竖屏），排查显示与触摸时，用 `AT+UI` 查当前页面与分辨率，用 `AT+UI PERF` 查刷新耗时及 `+UI-TOUCH`（含 `failed_reads`、`stack_free`）。
+- 本板编入 LVGL 小钛界面（368×448 竖屏），排查显示与触摸时，用 `AT+UI` 查当前页面与分辨率，用 `AT+UI PERF` 查刷新耗时及 `+UI-TOUCH`（含 `failed_reads`、`stack_free`）。
 - 当前 3.0 候选版使用官方 TiRTC 2.6.3 Mini 库时，ESP32-C6（无 PSRAM）跳过语音测试；首次验收优先检查显示、触摸、配网、绑定与在线状态。
 
 - For security, `AT+BIND` is query-only over external serial; `AT+BIND CONFIRM`, `AT+BIND RETRY`, and `AT+BIND CANCEL` are all on-device only and return `ERROR: NOT_ALLOWED` over an external serial connection.
 - This board uses a standalone ESP32-C6 with no coprocessor and no camera. It does not register AT+COMPANION or desktop-only AT+HAL, and video call or live-view options do not apply.
-- This target includes the LVGL companion UI (368x448 portrait). For display and touch diagnostics, run `AT+UI` and `AT+UI PERF` and inspect `+UI-TOUCH` (`failed_reads`, `stack_free`).
+- This target includes the LVGL XiaoTai UI (368x448 portrait). For display and touch diagnostics, run `AT+UI` and `AT+UI PERF` and inspect `+UI-TOUCH` (`failed_reads`, `stack_free`).
 - On current 3.0 release candidates with official TiRTC 2.6.3 Mini, ESP32-C6 (no PSRAM) skips voice tests; prioritize display, touch, provisioning, binding, and online status checks.
 
 ## USB

@@ -1,6 +1,6 @@
 # MGKFB AI Toy Development Board BK7258
 
-[Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#mgkfb-bk7258)
+[Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#sha-256)
 
 [中文](README.md) · [English](README.en.md)
 
@@ -10,11 +10,17 @@ The `dual_eye` theme uses two 160×160 GC9D01 round displays for expressions and
 
 ## Flashing
 
-For 3.0, get `v3.0.0-rc.4_mgkfb-bk7258_all-app.bin` from the [rc.4 release](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4). Match the board ID and compare SHA-256 against `v3.0.0-rc.4_SHA256SUMS.txt`. Stop on any mismatch.
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| [v3.0.0_mgkfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_mgkfb-bk7258_all-app.bin) | 3,383,520 | `7a5c239db9c1b27931241e89bc13facb1bccc3b6edc79913fa61c4760a27f7f3` |
+
+Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
+
+For 3.0, get `v3.0.0_mgkfb-bk7258_all-app.bin` from the [v3.0.0 release](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0). Match the board ID and compare SHA-256 against `v3.0.0_SHA256SUMS.txt`. Stop on any mismatch.
 
 **Back up factory firmware and radio frequency (RF) calibration first.** Use BKFIL at `0x0`, keeping calibration and factory data. Avoid chip erase and esptool. Communication processor (CP) `0x11000` and application processor (AP) `0x165000` are offsets inside the image.
 
-After reboot, check the board ID and `3.0.0-rc.4` (build 4) in the serial log. If the handshake fails, check UART0 and the data cable, close other serial terminals and reset as prompted. The browser selection below covers the [2.x release](../../downloads.en.md#mgkfb-bk7258).
+After reboot, check the board ID and `3.0.0` (build 1000) in the serial log. If the handshake fails, check UART0 and the data cable, close other serial terminals and reset as prompted. The browser selection below covers the [2.x release](../../downloads.en.md#mgkfb-bk7258).
 
 ### Identify the board before flashing
 
@@ -41,20 +47,20 @@ Ranges use hexadecimal start addresses and lengths. Save the full dump (8,388,60
 
 `0x7fe000` holds RF calibration (`sys_rf`). `0x7ff000` holds system network data (`sys_net`). Keep backups private and specific to this board.
 
-### Flash with the browser
+### Flash with the browser (2.x archive)
 
 Plug a USB data cable into the board’s communication Type-C port. Close any serial monitor using this port.
 
 Before the first flash, back up the factory firmware and RF calibration data. Avoid a full-chip erase.
 
 1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Select **博通集成 Beken（BK7258）**. Click **连接设备** and select the UART0 download port. If reset fails, keep the port connected and press reset or cycle power.
-2. For 2.x, select **小钛固件**, **觅感 AI 玩具开发板 · BK7258（双屏眼睛）** and the matching `xiaotai` version. For a downloaded [release file](../../downloads.en.md#mgkfb-bk7258), use **本地 BIN** and select `v<release-version>_mgkfb-bk7258_all-app.bin`.
+2. For 2.x, select **小钛固件**, **觅感 AI 玩具开发板 · BK7258（双屏眼睛）** and the matching `xiaotai` version. For a downloaded [release file](../../downloads.en.md#mgkfb-bk7258), use **本地 BIN** and select `v2.1.3_mgkfb-bk7258_all-app.bin`.
 3. Confirm the complete image starts at `0x0` and click **开始烧录** (start flashing). Keep the board connected until **烧录过程** (flash log) reports completion.
 4. After reboot, open **串口日志** (serial log) at 115200 baud. Look for board ID `mgkfb-bk7258` and compare the reported firmware version with the embedded version in the release notes.
 
 ![XiaoTai Web Flasher with mgkfb-bk7258 selected](../../images/flashing/xiaotai-mgkfb-bk7258.png)
 
-### Alternative desktop tool (BKFIL)
+### BKFIL for v3.0.0
 
 Install Beken's official **BKFIL v4** for your computer:
 
@@ -68,9 +74,9 @@ Choose the appropriate installer from the directory. See the [BKFIL v4 manual (C
 
 ### BKFIL flashing steps
 
-1. Choose the candidate or stable full image above. Verify board ID and SHA-256.
+1. Choose the v3.0.0 full image above. Verify board ID and SHA-256.
 2. Connect the board's communication Type-C port, close serial log terminals, open BKFIL, and use **Select Port** to choose the corresponding COM port.
-3. Select the package's **`_all-app.bin`** at **`0x00000000`**.
+3. Select the package's **`v3.0.0_mgkfb-bk7258_all-app.bin`** at **`0x00000000`**.
 4. Start downloading and reset or power-cycle as prompted to complete the handshake. Wait for writing and verification, then power-cycle.
 5. Open 115200-baud logs and verify board `mgkfb-bk7258` and the embedded version listed in the release notes before setup and binding.
 
@@ -80,7 +86,7 @@ The following screenshots come from the [official BKFIL v4 guide (Chinese)](http
 
 ![BKFIL port and baud-rate settings highlighted in red](../../images/flashing/bkfil-select-port.png)
 
-**Select firmware.** Click **Select BIN** and choose the downloaded `v<release-version>_mgkfb-bk7258_all-app.bin`.
+**Select firmware.** Click **Select BIN** and choose the downloaded `v3.0.0_mgkfb-bk7258_all-app.bin`.
 
 ![BKFIL Select BIN control](../../images/flashing/bkfil-select-bin.png)
 
@@ -90,7 +96,7 @@ The following screenshots come from the [official BKFIL v4 guide (Chinese)](http
 
 | File | Purpose |
 |---|---|
-| `v<release-version>_mgkfb-bk7258_all-app.bin` | **Serial flashing**, starting at **`0x0`** |
+| `v3.0.0_mgkfb-bk7258_all-app.bin` | **Serial flashing**, starting at **`0x0`** |
 
 Verify the BIN using its SHA-256 in the release notes.
 
@@ -99,6 +105,8 @@ Flashing uses UART0 (TX GPIO11, RX GPIO10). Back up factory firmware and RF cali
 **Full-chip erase removes this board's Flash-stored MAC, Wi-Fi, and binding data; the MAC may change after reboot.** For source builds, flash the `out/all-app.bin` listed under Building, also at `0x0`.
 
 ## First use
+
+When the setup hotspot is ready, the device plays a local voice prompt. Scan a QR code only after connecting to Wi-Fi, for device binding or contact authorization. See [First use](../../../README.en.md#first-use).
 
 1. Without saved Wi-Fi, join the displayed hotspot on your phone. Open `http://192.168.6.1`, choose 2.4 GHz Wi-Fi and submit the password. If it fails, check the network name, signal and password.
 2. Reconnect the phone to the internet and open the [XiaoTai device page](https://xiaotai.chat/devices). Enter all six binding digits, including leading zeros. Use a fresh code if needed. Confirm the device is bound and online.
@@ -250,6 +258,8 @@ ap_cmd xt AT+CALL
 If you only see CP help, check both prefixes. For missing commands, check the image and build options. See the [serial guide](../../development/SERIAL_COMMANDS.en.md).
 
 ## Validation status and limitations
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (build 1000) passed build and host checks. Hardware validation of the rebuilt release image is pending.
 
 Device-to-device calls and AI voice dialing passed on this board with XiaoTai 3.0. Room controls and reset gestures still need hardware validation.
 

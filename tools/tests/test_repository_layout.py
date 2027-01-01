@@ -156,14 +156,24 @@ class RepositoryLayoutTests(unittest.TestCase):
             "m5stack-cores3-lite",
             "mgkfb-bk7258",
         }
-        featured = released | {"luckfox-pico-ultra-w"}
+        legacy = released | {"luckfox-pico-ultra-w"}
+        compat_id = "lckfb-esp32s3"
+        current = (legacy - {compat_id}) | {
+            "lckfb-szpi-esp32s3",
+            "espressif-esp-mosaico-v3",
+            "waveshare-esp32-c6-touch-amoled-1-8-v2",
+            "waveshare-esp32-p4-wifi6-touch-lcd-3-5",
+            "xmini-c3-v3",
+        }
+        featured = set()
         for manifest in (ROOT / "boards").glob("*/*/board.json"):
             board_id = json.loads(manifest.read_text(encoding="utf-8"))["id"]
             self.assertIn(board_id, catalog, board_id)
-            if board_id in featured:
-                self.assertIn(board_id, readme, board_id)
-            else:
-                self.assertNotIn(board_id, readme, board_id)
+            if board_id in readme:
+                featured.add(board_id)
+        # The 3.0 table may still link to the 2.x download for the same S3.
+        self.assertIn(featured, (legacy, current, current | {compat_id}))
+        self.assertNotIn("byle", readme.lower())
         self.assertIn("[完整开发板目录](docs/boards/README.md)", readme)
         self.assertIn("docs/downloads.md#mgkfb-bk7258", readme)
         for language in ("", ".en"):
@@ -179,7 +189,7 @@ class RepositoryLayoutTests(unittest.TestCase):
                 self.assertTrue(filename.endswith("_all-app.bin" if "bk7258" in filename else "_merged.bin"))
             for board in released:
                 self.assertTrue(any(board in filename for _, filename in links), board)
-            for board in featured - released:
+            for board in legacy - released:
                 self.assertFalse(any(board in filename for _, filename in links), board)
             for variant in ("ili9342c",):
                 self.assertTrue(any("m5stack-cores3-lite_" + variant in filename for _, filename in links))
@@ -366,16 +376,28 @@ class RepositoryLayoutTests(unittest.TestCase):
             path for path in (ROOT / "docs").rglob("*.md")
             if ".local" not in path.parts
         )
-        # The 4.3-inch board's pages and the front page must never name the
-        # 3.5-inch model; other pages may once a registered board is that model
-        # (the 3.0 bring-up board boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5).
+        boards = {}
+        for path in (ROOT / "boards").glob("*/*/board.json"):
+            board = json.loads(path.read_text(encoding="utf-8"))
+            boards[board["id"]] = board
+        for page in ((ROOT / "README.md").read_text(encoding="utf-8"), index):
+            for row in page.splitlines():
+                if not row.startswith("|"):
+                    continue
+                for board_id, board in boards.items():
+                    # The S3 ID is a prefix of the S31 ID. Match complete board IDs.
+                    if not re.search(rf"(?<![a-zA-Z0-9-]){re.escape(board_id)}(?![a-zA-Z0-9-])", row):
+                        continue
+                    for size, kind in re.findall(r"(?:(\d+)\s*Mi?B|无)\s*(Flash|PSRAM)", row, re.I):
+                        expected = board["resources"][kind.lower() + "_bytes"] or 0
+                        actual = int(size or 0) * 2**20
+                        self.assertEqual(actual, expected, f"{board_id}: {row}")
+
+        # Only the 4.3-inch board's own pages must exclude the registered 3.5-inch model.
         model = "ESP32-P4-WIFI6-Touch-LCD-3.5"
-        registered = any(
-            json.loads(path.read_text(encoding="utf-8")).get("model") == model
-            for path in (ROOT / "boards").glob("*/*/board.json")
-        )
+        registered = any(board.get("model") == model for board in boards.values())
         for path in public_files:
-            strict = path == ROOT / "README.md" or "waveshare-esp32p4-touch-lcd-43c-v10" in path.parts
+            strict = "waveshare-esp32p4-touch-lcd-43c-v10" in path.parts
             if registered and not strict:
                 continue
             self.assertNotIn(

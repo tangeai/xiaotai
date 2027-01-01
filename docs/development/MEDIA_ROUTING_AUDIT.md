@@ -1,11 +1,13 @@
 # 音视频流路由检查记录
 
+这是旧平台的历史审计。下表路径相对仓库根目录。
+
 本记录覆盖 2026-10-09 检查发现的能力上报和 ESP SDK 路由问题。主机回放证明
 代码路径符合媒体合同，不能证明浏览器、网络及板卡外设已完成验收。
 
 | 问题 | 修正 | 回归入口 |
 | --- | --- | --- |
-| P4/S3 的 H5 能力上报使用下行 10/11 | 上行 10/11，下行 14/15；BK 原本正确 | P4 `tools/test_voip_profile.py` 解析三板 JSON |
+| P4/S3 的 H5 能力上报使用下行 10/11 | 上行 10/11，下行 14/15；BK 原本正确 | P4 `platforms/esp-idf/waveshare_p4/tools/test_voip_profile.py` 解析三板 JSON |
 | ESP H5 未订阅下行音频 | 本地播放就绪后订阅 14；失败退出会话 | `tools/tests/test_h5_talkback.py` |
 | P4 微信视频复用 11 | 上下行视频使用 1；H5 上行 11、设备呼叫双向 11 | `tools/tests/test_video_stream_routing.py` |
 | 视频退订忽略流号 | 连接与当前上行流号都匹配才退订 | 同上 |

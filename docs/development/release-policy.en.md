@@ -2,7 +2,7 @@
 
 [中文](release-policy.md) · [English](release-policy.en.md)
 
-For stable firmware, use the [per-board index](../downloads.en.md). To test 3.0, choose assets from the matching [GitHub Release](https://github.com/tangeai/xiaotai/releases) and check what they overwrite. **Never flash a full image to Mosaico. Use the Luckfox USB ZIP only for first installation.**
+For stable firmware, use the [per-board index](../downloads.en.md). To verify a prerelease, choose assets from the matching [GitHub Release](https://github.com/tangeai/xiaotai/releases) and check what they overwrite. **Never flash a full image to Mosaico. Use the Luckfox USB ZIP only for first installation.**
 
 ## Timeline and versions
 
@@ -25,11 +25,13 @@ Maintainers verify remote rules for `refs/tags/v*` and legacy `refs/tags/*-v*` t
 
 Record board ID, variant, product, original build commit, integration commit, toolchain, software development kit (SDK), runtime version, build number, byte count and SHA-256. Keep source-equivalence evidence when build and tag commits differ. Document isolated version overrides.
 
+The historical candidate below illustrates the format only. Generate SHA-256 checksums from the actual stable assets. Never reuse candidate hashes.
+
 For [v3.0.0-rc.5](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.5), `main` and `3.0` shared commit `e6ace9b23bd40b34720b815712c87080f1d06f10`. Only `VERSION` changed to `3.0.0-rc.5` in isolation. All ten boards used build 5. Built and host or CI verified. Hardware verification pending.
 
 ## Downloads
 
-**Package all 10 boards for a full 3.0 candidate.** Run `python3 tools/build.py --list-boards` at the repository root. Of 11 IDs, `lckfb-esp32s3` is the standalone 2.x project. The same hardware uses `lckfb-szpi-esp32s3` in 3.0. Exclude sample manifests. Reconcile registry changes explicitly.
+**Package all 10 boards for each full 3.0 stable release or candidate.** Run `python3 tools/build.py --list-boards` at the repository root. Of 11 IDs, `lckfb-esp32s3` is the standalone 2.x project. The same hardware uses `lckfb-szpi-esp32s3` in 3.0. Exclude sample manifests. Reconcile registry changes explicitly.
 
 Append each suffix to `v<version>_<board-id>`. For multiple variants insert `_<variant>` after the board ID. The sole default variant may omit it. Expect **11 deliverables plus `v<version>_SHA256SUMS.txt`**. Count GitHub-generated source archives separately.
 
@@ -81,7 +83,7 @@ Keep evidence for every step. A missing board, failed build, missing dependency,
 3. **Mosaico pair.** Check the app write plan with `tools/firmware/app_only_flash.py`. Run `python3 tools/firmware/irisfw_package.py --read <file.irisfw>`. Verify table sector, app offset, size limits, component hashes and equality with the standalone application.
 4. **Both BK boards.** Inspect disassembly for runtime identity. Verify each CRC16 block and compare payloads byte for byte with the same CP and AP builds. Check partitions and the 2,621,440-byte AP ceiling. Match the published hash to the vendor `all-app.bin`.
 5. **RV1106.** Unpack the USB ZIP and inner archives. Check the installation manifest, file hashes, ARMv7 EABI5 hard-float architecture, runtime version, first-install scripts and dependencies.
-6. **Complete set.** Check names and byte counts against the table. Reject missing, duplicate or extra assets. Generate the SHA-256 list and verify all 11 files from `public/`. With the rc.5 filenames, expect `OK` for each file.
+6. **Complete set.** Check names and byte counts against the table. Reject missing, duplicate or extra assets. Generate the SHA-256 list and verify all 11 files from `public/`. The rc.5 filename illustrates the format only. Substitute the manifest for the version under test and expect `OK` for each file.
 
 ```bash
 shasum -a 256 -c v3.0.0-rc.5_SHA256SUMS.txt

@@ -6,11 +6,17 @@
 
 [中文](README.md) · [English](README.en.md)
 
-`waveshare-esp32-c6-touch-amoled-1-8-v2`（`xiaotai_app`）使用独立的 ESP32-C6 主控（16 MB Flash、512 KB 内部 SRAM、无 PSRAM）。请勿选用 P4 板载 C6 的协处理器固件。当前 3.0 候选版见 [v3.0.0-rc.6](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6)。
+`waveshare-esp32-c6-touch-amoled-1-8-v2`（`xiaotai_app`）使用独立的 ESP32-C6 主控（16 MB Flash、512 KB 内部 SRAM、无 PSRAM）。请勿选用 P4 板载 C6 的协处理器固件。3.0 正式版见 [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)。
 
 先核对硬件版本。本页只适用**硬件 V2**（CO5300 屏、CST820 触摸）。V1 的屏和触摸控制器不同，V3（PCB 丝印 V1.2）改过部分引脚，都不能用这份固件。各版本的区别见[厂商的硬件版本说明](https://docs.waveshare.net/ESP32-C6-Touch-AMOLED-1.8/)。
 
 ## 烧录
+
+| 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| [v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin) | 6,108,656 | `7add14cae81e1b9a64ad403b4a6c2f652d8461ce44cc97ea88ccd42d45db7ee7` |
+
+烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
 
 ### 确认开发板与防跨板混刷
 
@@ -18,11 +24,11 @@
 
 严禁混刷 V1、V3（PCB 丝印 V1.2）、ESP32-P4 板载 C6 协处理器固件或 ESP32-C3/S3 镜像。连不上时，按住 BOOT（GPIO9）再插 USB 进入下载模式。macOS 请选用 `/dev/cu.*` 并在串口工具中关闭自动切换 DTR/RTS。
 
-### 候选版整片安装（命令行与网页烧录）
+### 正式版整片安装（命令行与网页烧录）
 
-从 [v3.0.0-rc.6 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6) 下载 `v3.0.0-rc.6_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin`（6,058,128 字节）。
+从 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 下载 `v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin`（6,108,656 字节）。
 
-对照同页 `v3.0.0-rc.6_SHA256SUMS.txt` 核验 SHA-256（`43ea86a0910f4d32e417d2c5c2b339f37bd55165adffa3d4c92a6a4f694e68f8`；Windows 用 `Get-FileHash -Algorithm SHA256`，Linux 用 `sha256sum`，macOS 用 `shasum -a 256`）。板型或校验值不符就停止。
+对照同页 `v3.0.0_SHA256SUMS.txt` 核验 SHA-256（`7add14cae81e1b9a64ad403b4a6c2f652d8461ce44cc97ea88ccd42d45db7ee7`；Windows 用 `Get-FileHash -Algorithm SHA256`，Linux 用 `sha256sum`，macOS 用 `shasum -a 256`）。板型或校验值不符就停止。
 
 **整片包从 `0x0` 写入会覆盖 NVS（非易失存储）中的 Wi-Fi 和绑定。** 本板为默认单槽布局（无 `otadata` 与 `ota_0`/`ota_1`，无自动回滚）。写入前先在仓外私有目录备份分区表（`0x8000`，4 KiB）、`nvs`（`0x9000`，24 KiB）与 `phy_init`（`0xf000`，4 KiB）；详见 [USB 备份说明](AT.md#usb)。
 
@@ -37,17 +43,17 @@ python3 -m esptool --chip esp32c6 -p <串口> --after no-reset read-flash 0x9000
 python3 -m esptool --chip esp32c6 -p <串口> --after no-reset read-flash 0xf000 0x1000 c6-18-phy.bin
 
 # 2. 校验 SHA-256 后从 0x0 写入整片镜像（不能用应用槽地址 0x10000）
-python3 -m esptool --chip esp32c6 -p <串口> write-flash --verify 0x0 v3.0.0-rc.6_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin
+python3 -m esptool --chip esp32c6 -p <串口> write-flash --verify 0x0 v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin
 ```
 
 也可用桌面 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)完成整片烧录：
 
 1. 在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备** 并选择本板 USB Serial/JTAG 串口，确认识别到 ESP32-C6。
-2. 切换至 **本地 BIN**，打开已核验 SHA-256 的 `v3.0.0-rc.6_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin`。
+2. 切换至 **本地 BIN**，打开已核验 SHA-256 的 `v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin`。
 3. 确认起始地址为 `0x0`，点击 **开始烧录** 并保持 USB 连接直到完成。
-4. 重启后打开 115200 8N1 串口日志，核对工程名 `xiaotai_app`，发 `AT+HELP` 与 `AT+VERSION` 核对板卡 ID `waveshare-esp32-c6-touch-amoled-1-8-v2` 与版本 `3.0.0-rc.6`（build 6）。
+4. 重启后打开 115200 8N1 串口日志，核对工程名 `xiaotai_app`，发 `AT+HELP` 与 `AT+VERSION` 核对板卡 ID `waveshare-esp32-c6-touch-amoled-1-8-v2` 与版本 `3.0.0`（build 1000）。
 
-本板 `v3.0.0-rc.6` **继续跳过语音测试**。首次使用先检查显示、触摸、配网和绑定。
+本板 `v3.0.0-rc.6` **跳过语音测试**。首次使用先检查显示、触摸、配网和绑定。
 
 ### 本地构建后只写应用与分文件烧录
 
@@ -70,9 +76,11 @@ idf.py -C <输出目录>/project -B <输出目录>/build -p <串口> flash monit
 
 ## 首次使用
 
-开机后屏幕显示竖屏 LVGL 伴侣界面（368×448）。BOOT 键（GPIO9）兼任物理主按键，开机时不要按住 BOOT，否则会进下载模式。板上没存过 Wi-Fi 时显示配网引导，网页配网与串口配网任选一种。
+开机后屏幕显示竖屏 LVGL 小钛界面（368×448）。BOOT 键（GPIO9）兼任物理主按键，开机时不要按住 BOOT，否则会进下载模式。板上没存过 Wi-Fi 时显示配网引导，网页配网与串口配网任选一种。
 
 **网页配网**
+
+配网热点就绪时，设备会播放本地语音提示。扫码仅用于联网后的设备绑定或联系人授权，详见[首次体验](../../../README.md#首次体验)。
 
 1. 手机连接屏幕所示热点 `XiaoTai-XXXX`，无密码（提示“无互联网”属正常）。
 2. 用手机浏览器打开 `http://192.168.6.1`，选择 2.4 GHz Wi-Fi 并提交密码。
@@ -103,15 +111,15 @@ wifi-set "<Wi-Fi 名称>" "<密码>"
 
 | 状态 | 操作 | 行为 |
 |---|---|---|
-| 待机 | 单击 | 唤起 AI 对话（当前 3.0 候选版跳过语音测试） |
+| 待机 | 单击 | 唤起 AI 对话（rc.6 跳过语音测试） |
 | 待机 / AI 对话中 | 双击 | 快捷语音呼叫首位有效联系人（微信排前、设备排后；空列表时待机弹微信授权二维码） |
 | AI 播报中 | 单击 | 打断当前播报并继续聆听 |
 | AI 任意子态 | 长按 0.7 s | 退出 AI 对话回待机 |
 | 来电振铃 | 单击 / 双击或长按 0.7 s | 单击接听；双击或长按 0.7 s 拒接 |
 | 呼出 / 通话中 | 单击 | 取消呼出或挂断通话 |
 | 多人对讲房内 | 按住 / 松开 | 按住开麦发言（PTT），松开停麦回听（待机不绑定入房，房内不绑定双击退房） |
-| 待机 | 按住 3 s–10 s 松手 | 触发重新配网（保留绑定） |
-| 待机 | 按住满 10 s | 触发恢复出厂独立救援 |
+| 待机 | 按满 3 秒且未到 10 秒时松手 | 仅重新配网，保留绑定身份 |
+| 待机 | 按满 10 秒 | 立即恢复出厂设置，即使此时松手也会清除凭据和 Wi-Fi 配置 |
 
 ## 规格
 
@@ -121,7 +129,7 @@ wifi-set "<Wi-Fi 名称>" "<密码>"
 | 硬件版次与指纹 | 硬件 V2（详情见 [`board-identity.json`](../../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board-identity.json)） |
 | 存储 | 16 MB Flash（原理图 XM25QH128D），512 KB 内部 SRAM，无 PSRAM |
 | 分区布局 | 默认单槽 [`partitions.csv`](../../../firmware/esp-idf/common/chips/esp32c6/partitions.csv)：`nvs` `0x9000`（24 KiB）、`phy_init` `0xf000`（4 KiB）、`factory` `0x10000`（`0xff0000`） |
-| 屏幕 / 主题 | 1.8 寸 AMOLED，CO5300（QSPI host 1 @ 40 MHz，SCLK 0、D0–D3 1–4、CS 5，列偏移 `gap_x=16`，4 行条带 `transfer_pixels=1472`，仅开关无调光），竖屏 368×448；LVGL 9.5.0 伴侣界面（竖屏带触控优先走 `lcd320` 适配） |
+| 屏幕 / 主题 | 1.8 寸 AMOLED，CO5300（QSPI host 1 @ 40 MHz，SCLK 0、D0–D3 1–4、CS 5，列偏移 `gap_x=16`，4 行条带 `transfer_pixels=1472`，仅开关无调光），竖屏 368×448；LVGL 9.5.0 小钛界面（竖屏带触控优先走 `lcd320` 适配） |
 | 触摸 | CST820（共享 I2C0 `0x15` @ 400 kHz，SDA 8 / SCL 7，轮询；INT 15 未占用） |
 | IO 扩展 | TCA9554PWR（共享 I2C0 `0x20`）：P4 屏复位、P5 触摸复位（均低有效）、P7 NS4150B 功放使能（高有效）；P3 接 AXP2101 `SYS_OUT`（当前不读） |
 | 音频 | ES8311（共享 I2C0 `0x18` @ 400 kHz，I2S0 16 kHz 两槽），单麦、单扬声器，NS4150B 功放由扩展口 P7 控制 |
@@ -161,7 +169,7 @@ TiRTC 使用官方组件仓的 ESP-IDF 6.1 预编译库 2.6.3（[`net/rtc/source
 
 硬件改动改板级清单；TCA9554 复位与功放时序改 [`board_hooks.c`](../../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board_hooks.c)；ESP32-C6 的内存、分区和组件版本改[芯片配置](../../../firmware/esp-idf/common/chips/esp32c6/)。
 
-产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)，默认走[共享工程 LVGL 伴侣入口](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)。
+产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)，默认走[共享工程 LVGL 小钛入口](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)。
 
 本板 368×448 带触控在 `app/companion_ui/src/companion_start.c` 中优先选用 `lcd320` 竖屏适配并跳过 `compact` 注册；无 PSRAM，视频画布为可选资源，内存不足时保留基础交互。启动脚（GPIO4/5/8/9）已在 `boards/schema/chips.json` 登记。
 
@@ -195,6 +203,8 @@ ESP32-C6 无 PSRAM（512 KB 共享内部 SRAM），`3.0` 主干已落地以下�
 - **AI 突发放音队列**：`core/media/src/pipeline.h` 对无 PSRAM 板卡按 400 ms `BURST_BYTES_INTERNAL` 申请（3,200 个 `uint16_t` 槽位 = **6,400 B / 6.25 KiB**）。
 - **通讯录默认上限**：无 PSRAM 默认 `XIAOTAI_DESK_CONTACTS_MAX=16`（设备和微信联系人各 16 个，约占 8.8 KB 静态内存；可调范围 16–64，每增 1 约 +550 B）。
 
+### 历史记录
+
 以下为 2026-12-25 早期构建（ESP-IDF 6.1.1，`-Os`）的链接期静态参考。两列代码基线不同，差值不能全部归因于 TiRTC，也不能直接推断 `v3.0.0-rc.6` 运行余量：
 
 | 项 | 普通档（字节） | 带 TiRTC（字节） | 说明 |
@@ -216,6 +226,10 @@ ESP32-C6 无 PSRAM（512 KB 共享内部 SRAM），`3.0` 主干已落地以下�
 - **新固件起不来**：本板只有一个 `factory` 应用槽（无双槽回退），按住 BOOT（GPIO9）再插 USB 进下载模式重烧。
 
 ## 验证状态与已知限制
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)（build 1000）已编译，主机或 CI 已验证。重新编译的正式版镜像待实板验证。
+
+### 历史记录
 
 - `v3.0.0-rc.6`（build 6）已完成编译与主机验包，**待实板验证**；3.0 候选版**跳过语音测试**，不能据此判断语音会话在当前 3.0 下的可用性。`boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json` 当前保持 `status: bring-up`。
 - 本地显式关闭 TiRTC（`--tirtc-dir ""`）时，AI 对话与通话不可接通。无外部内存，记录运行余量时须同时记录最大连续块与内部内存最低水位。

@@ -2,13 +2,13 @@
 
 [中文](README.md) · [English](README.en.md)
 
-Match the model, display and printed circuit board (PCB) revision before opening the guide. A dash means the board has no entry in the [stable downloads index](../downloads.en.md).
+Check the model, display and printed circuit board (PCB) revision before opening the guide. A dash means there is no 2.x archive for that board.
 
-[3.0 release candidate rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) has 11 packages for 10 boards. Match the 3.0 board ID in the filename and compare its SHA-256 digest with `v3.0.0-rc.4_SHA256SUMS.txt` on that page. If it differs, stop and download again.
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (Latest) covers ten boards. Use the 3.0 board ID to [download the file and check SHA-256](../downloads.en.md#sha-256). Stop on a mismatch.
 
 The LCKFB S3 has two projects for one board. Use [`lckfb-esp32s3`](lckfb-esp32s3/README.en.md) for 2.x or [`lckfb-szpi-esp32s3`](lckfb-szpi-esp32s3/README.en.md) for 3.0. The 10 models in the table below have 11 manifests.
 
-| Model and guide | Hardware | Stable | 3.0 board ID | rc.4 installation |
+| Model and guide | Hardware | 2.x archive | 3.0 board ID | v3.0.0 installation |
 |---|---|---|---|---|
 | [LCKFB S3](lckfb-szpi-esp32s3/README.en.md) | PCB V1.0.1 · ST7789 · 16 MB Flash / 8 MB PSRAM | [2.x](../downloads.en.md#lckfb-esp32s3) | `lckfb-szpi-esp32s3` | esptool `_merged.bin` @ `0x0` |
 | [M5Stack CoreS3-Lite](m5stack-cores3-lite/README.en.md) | K128-Lite · ILI9342C · 16 MB Flash / 8 MB PSRAM | [2.x](../downloads.en.md#m5stack-cores3-lite) | `m5stack-cores3-lite` | esptool `_merged.bin` @ `0x0` |
@@ -27,11 +27,21 @@ The LCKFB S3 has two projects for one board. Use [`lckfb-esp32s3`](lckfb-esp32s3
 - Keep radio calibration and factory data on both BK7258 boards. Their images are board-specific.
 - Luckfox requires the vendor's Buildroot 250607. To update XiaoTai, use a complete `.tar`. See [installation](../../boards/luckfox/pico-ultra-w/flash.en.md).
 
+### SHA-256
+
+[v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)
+
+SHA-256 `0a2cbe9d48291cd97fb252ce996f7119cfbc6a3f6a1d246483ded4d67f732376`
+
+All ten [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) builds passed host checks. Hardware validation of the rebuilt images is pending. The release notes report hardware tests on rc.8 for specific LCKFB S3 and Waveshare P4 4.3C scenarios only.
+
+### Historical records
+
 **Validation scope**　The release records builds and host package checks for all ten rc.4 targets (`31507dd2`, build 4). Hardware validation is pending for all ten. Voice tests were skipped on the standalone C6 and Xmini C3. CoreS3-Lite and P4 3.5″ results on `49eda131` apply only to that earlier build.
 
 ## Unreleased boards
 
-Neither board has an rc.4 package. Hardware validation is pending for both.
+Neither board has a v3.0.0 release package. Hardware validation is pending for both.
 
 | Model and guide | Board ID | Hardware and support |
 |---|---|---|
