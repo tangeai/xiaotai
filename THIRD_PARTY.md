@@ -115,5 +115,5 @@ SHA-256 `889c451000f3a3fc02799ad34448ff6aacc4a976e0a458f5085c7b818de82342`
 | 项目 | 固定版本与来源 | 随附声明 |
 | --- | --- | --- |
 | 设备参考实现 | [tirtc-server-example 的 C 设备示例](https://github.com/tangeai/tirtc-server-example/tree/546c6d7e5045af1840859fc9bdf385166ab2fe53/thing-connect/device-sim/device-sim-c) | [MIT](port/linux/rv1106/third_party/device-core-MIT.txt) 和[上游声明](port/linux/rv1106/third_party/device-core-NOTICES.md) |
-| 大屏伴侣表情 | [界面源文件、版本与 SHA-256](app/companion_ui/large/third_party/xiaotai-face-source.json) | [界面与字体来源](app/companion_ui/large/third_party/ui-notices.md)，表情代码使用[界面目录的 MIT 许可](https://github.com/tangeai/xiaotai-lierda/blob/a860a2857d405b297843c77ec6acda5a6c9049c1/examples/NT26FxDx_OpenKit/tirtc_pro/ui/LICENSE) |
+| 小钛大屏表情 | [界面源文件、版本与 SHA-256](app/companion_ui/large/third_party/xiaotai-face-source.json) | [界面与字体来源](app/companion_ui/large/third_party/ui-notices.md)，表情代码使用[界面目录的 MIT 许可](https://github.com/tangeai/xiaotai-lierda/blob/a860a2857d405b297843c77ec6acda5a6c9049c1/examples/NT26FxDx_OpenKit/tirtc_pro/ui/LICENSE) |
 | 幸狐 Pico Ultra W 参考系统 | [幸狐 SDK](https://github.com/LuckfoxTECH/luckfox-pico/tree/824b817f889c2cbff1d48fcdb18ab494a68f69d1) | [构建配置与本地镜像校验值](port/linux/rv1106/third_party/firmware-baseline.json)，镜像和厂商库由开发者按原厂条款自行获取 |
