@@ -161,6 +161,12 @@
     "xiaotai/ui_theme.h": "app",
     "xiaotai/view.h": "common",
     "xiaotai/view_config.h": "common",
-    "xiaotai_net_host.h": "net"
+    "xiaotai_net_host.h": "net",
+    "xz_wake.h": "media",
+    "xz_wake_decoder.h": "media",
+    "xz_wake_fbank.h": "media",
+    "xz_wake_format.h": "media",
+    "xz_wake_net.h": "media",
+    "xz_wake_vocab.h": "media"
   }
 }
