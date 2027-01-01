@@ -28,4 +28,5 @@ set(XIAOTAI_COMPONENTS
     xiaotai_bridge
     xiaotai_desk_console
 )
+set(XIAOTAI_WAKE_WORDS "ni hao xiao tai")
 set(XIAOTAI_FEATURE_REMOTE_CONTROL 0)
