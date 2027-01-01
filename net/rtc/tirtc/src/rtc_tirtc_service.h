@@ -24,7 +24,7 @@ static struct {
 
 static void service_reply(const char *body, void *user)
 {
-    if (!enter_callback(false)) return;
+    if (!rtc_tirtc_enter_callback(false)) return;
     const uintptr_t id = (uintptr_t)user;
     service_t reply = {.id = 0};
     size_t n = 0;
@@ -55,7 +55,7 @@ static void service_reply(const char *body, void *user)
         xiaotai_critical_exit(&s.lock);
         if (last) xiaotai_signal_give(&s.drained);
     }
-    leave_callback(reply.callback != NULL);
+    rtc_tirtc_leave_callback(reply.callback != NULL);
 }
 
 /* The SDK may return success without delivering a body. Bound the

@@ -8,6 +8,9 @@
 # the manifest's SHA-256 and the ESP-IDF version and chip against the entry,
 # so a modified, repacked or mismatched archive never links.
 # Host: the backend over a thin fake of the package (tests/fake), tests only.
+set(tirtc_backend_sources
+    "${CMAKE_CURRENT_LIST_DIR}/src/rtc_tirtc.c"
+    "${CMAKE_CURRENT_LIST_DIR}/src/rtc_tirtc_callbacks.c")
 if(ESP_PLATFORM)
     set(tirtc_root "${CMAKE_CURRENT_LIST_DIR}")
     set(tirtc_requires freertos esp_system esp_timer heap lwip mbedtls pthread)
@@ -76,7 +79,7 @@ if(ESP_PLATFORM)
         string(TOUPPER "${field}" upper)
         list(APPEND abi "XIAOTAI_TIRTC_ABI_${upper}=${value}")
     endforeach()
-    idf_component_register(SRCS "${tirtc_root}/src/rtc_tirtc.c" "${tirtc_root}/esp/tirtc_abi.c"
+    idf_component_register(SRCS ${tirtc_backend_sources} "${tirtc_root}/esp/tirtc_abi.c"
                            INCLUDE_DIRS "${tirtc_root}/include"
                            PRIV_INCLUDE_DIRS "${XIAOTAI_TIRTC_DIR}/include" "${tirtc_root}/../../../core/media/include"
                            REQUIRES xiaotai_port xiaotai_rtc
@@ -282,7 +285,7 @@ if(COMMAND armino_component_register OR XIAOTAI_PLATFORM STREQUAL "beken"
            "typedef int xiaotai_tirtc_beken_abi_ok_t;\n")
     file(CONFIGURE OUTPUT "${abi_guard}" CONTENT "${abi_guard_src}")
     if(COMMAND armino_component_register)
-        armino_component_register(SRCS "${tirtc_root}/src/rtc_tirtc.c" "${abi_guard}"
+        armino_component_register(SRCS ${tirtc_backend_sources} "${abi_guard}"
                                   INCLUDE_DIRS "${tirtc_root}/include"
                                   PRIV_INCLUDE_DIRS "${tirtc_dir}/include" "${repo_root}/core/media/include"
                                   REQUIRES xiaotai_port xiaotai_rtc
@@ -294,7 +297,7 @@ if(COMMAND armino_component_register OR XIAOTAI_PLATFORM STREQUAL "beken"
                               xiaotai_tirtc_archive
                               "-Wl,--no-whole-archive")
     else()
-        add_library(xiaotai_rtc_tirtc STATIC "${tirtc_root}/src/rtc_tirtc.c" "${abi_guard}")
+        add_library(xiaotai_rtc_tirtc STATIC ${tirtc_backend_sources} "${abi_guard}")
         target_include_directories(xiaotai_rtc_tirtc PUBLIC "${tirtc_root}/include"
                                    PRIVATE "${tirtc_dir}/include" "${repo_root}/core/media/include")
         target_link_libraries(xiaotai_rtc_tirtc PUBLIC xiaotai_port xiaotai_rtc)
