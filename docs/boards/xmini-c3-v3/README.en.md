@@ -57,6 +57,8 @@ Do not run full-project flash or `write-flash @flash_args` for app-only updates 
 
 Keep the GPIO9 BOOT button released during normal power-on or reset so the chip does not enter download mode.
 
+When the setup hotspot is ready, the device plays a local voice prompt. Scan a QR code only after connecting to Wi-Fi, for device binding or contact authorization. See [First use](../../../README.en.md#first-use).
+
 1. **Wi-Fi setup**: If Wi-Fi credentials already exist, the board attempts to connect first. Otherwise, join the open `XiaoTai-` hotspot (the "no internet" warning is normal) and open `http://192.168.6.1` to select a 2.4 GHz network and submit its password. Alternatively, send `AT+NET WIFI <ssid-hex> <password-hex|->` over the local USB console (use `-` for open networks). Hex encoding is not encryption; never paste real commands into logs or issues.
 2. **QR or manual binding**: Once online and unbound, the 128×64 monochrome display renders a compact ASCII status view with a binding QR code and six-digit numeric code (keeping leading zeros):
    - **QR binding**: Scan the on-screen QR code to open `<service-base>/bind/qr/open?code=<6-digit-code>` (default `https://xiaotai.chat/bind/qr/open?code=<6-digit-code>`) and complete authorization.
@@ -77,8 +79,8 @@ This board has one software-readable physical button (GPIO9 BOOT as `main`, acti
 | Dialing / in call | Single click | Cancel dialing or hang up |
 | Active intercom room | Hold / release | Hold to talk (PTT), release to listen (no idle room-join or double-click leave binding) |
 | Binding confirm pending / failed or cancelled | Single click | Confirm binding when pending; retry when failed or cancelled |
-| Idle | Hold 3 s–10 s and release | Trigger Wi-Fi reprovisioning (preserves binding) |
-| Idle | Hold 10 s | Trigger standalone factory-reset rescue |
+| Idle | Release after at least 3 seconds but before 10 seconds | Reconfigure Wi-Fi only. Device binding is preserved. |
+| Idle | Hold for 10 seconds | Factory reset starts immediately and clears credentials and Wi-Fi settings, even if you release at exactly 10 seconds. |
 
 ## Specifications
 

@@ -7,6 +7,20 @@ python3 tools/build.py --list-boards
 python3 tools/build.py --board <board-id>
 ```
 
+### 安装 ESP-IDF v6.1.1
+
+`bash tools/setup_esp_idf.sh` 的目标参数只接受 `esp32s3`、`esp32p4` 或 `all`。`all` 仅安装前两者，无参数时退出码为 2。安装后运行 `. tools/activate_esp_idf.sh`。
+
+C3、C6、S31 使用 ESP-IDF 自带的安装脚本。首次安装时检出 v6.1.1，已有同版递归检出可跳过克隆。按需保留逗号分隔的目标，后续终端使用同一工具目录并重新加载环境。
+
+```bash
+git clone --recursive --branch v6.1.1 https://github.com/espressif/esp-idf.git "$HOME/esp/esp-idf-v6.1.1"
+export IDF_TOOLS_PATH="$HOME/.espressif-v6.1.1"
+"$HOME/esp/esp-idf-v6.1.1/install.sh" esp32c3,esp32c6,esp32s31
+. "$HOME/esp/esp-idf-v6.1.1/export.sh"
+idf.py --version
+```
+
 ### 共享工程应用验证包
 
 3.0 ESP-IDF 共享工程覆盖 S3、S31、P4、C3 和 C6。只有 S3、P4、C3 和 C6 支持生成构建收据和单板验证 ZIP。ZIP 包含应用和符号等文件，不能替代发行整片 BIN。
@@ -65,7 +79,7 @@ ESP-Mosaico V3（S31）不生成构建收据，不走单板验证 ZIP 流程。�
 
 | 脚本 | 用途 |
 | --- | --- |
-| [setup_esp_idf.sh](setup_esp_idf.sh) | 首次配置 ESP-IDF 6.1.1 和编译工具链。 |
+| [setup_esp_idf.sh](setup_esp_idf.sh) | 仅为 S3、P4 配置 ESP-IDF 6.1.1 和工具链，参见[安装说明](#安装-esp-idf-v611)。 |
 | [activate_esp_idf.sh](activate_esp_idf.sh) | 在当前终端加载项目所需的 ESP-IDF 环境，用 `. tools/activate_esp_idf.sh` 执行。 |
 | [build.py](build.py) | 统一编译入口。可列出、校验和预览板卡构建命令，也可以实际编译。 |
 | [package_validation_firmware.py](package_validation_firmware.py) | 3.0 ESP-IDF 共享工程按收据导出应用验证 ZIP，并在同一目录生成校验文件 `SHA256SUMS`。完整烧录包流程另含完整 BIN 和校验值，2.0.0 起同时导出 OTA BIN。 |

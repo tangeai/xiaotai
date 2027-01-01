@@ -40,7 +40,7 @@ git clone https://github.com/LuckfoxTECH/luckfox-pico.git "$SDK_ROOT"
 )
 ```
 
-[伴侣终端](../../app/companion_ui/terminal/README.md)的方屏由 [lcd480](../../app/ui_themes/lcd480) 绘制，直接编译 [LCD 组件字库](../../app/ui_themes/lcd_kit/assets)。
+[小钛终端](../../app/companion_ui/terminal/README.md)的方屏由 [lcd480](../../app/ui_themes/lcd480) 绘制，直接编译 [LCD 组件字库](../../app/ui_themes/lcd_kit/assets)。
 
 请[准备 TiRTC 及应用依赖](../../port/linux/rv1106/README.md#准备应用依赖)。在应用仓库根目录运行下列命令。
 

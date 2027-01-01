@@ -76,7 +76,7 @@ Two ways to enter download mode: hold BOOT during power-on, or send the UART-bri
 2. **Bind via QR code or manual code**: Once online, the 480x480 screen displays a QR code and a 6-digit binding code (preserving leading zeros).
    - **QR code**: Scan the QR code to open `https://xiaotai.chat/bind/qr/open?code=<6-digit-code>` and confirm.
    - **Manual entry**: Sign in at [XiaoTai Devices](https://xiaotai.chat/devices), choose Add device, and enter the 6-digit code; use the refreshed code if it expires.
-3. **Companion UI**: After binding, the device enters the 480x480 square [LVGL companion UI](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md) (`lcd480-square` theme, sharing animated faces, status bar, and pages with the 480x320 landscape theme). Swipe left on home for the clock and right to return; `--:--` is shown until NTP sync completes.
+3. **XiaoTai UI**: After binding, the device enters the 480x480 square [LVGL XiaoTai UI](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md) (`lcd480-square` theme, sharing animated faces, status bar, and pages with the 480x320 landscape theme). Swipe left on home for the clock and right to return; `--:--` is shown until NTP sync completes.
 
 On the serial console, start with `AT+HELP`, then follow [AT commands](AT.md) to run AT+UI (resolution and theme) and AT+UI PERF (refresh timing and errors).
 
@@ -95,8 +95,8 @@ See [XiaoTai interaction spec (Chinese)](../../../products/companion/INTERACTION
 | Incoming ring | Single press / double press or hold 0.7 s | Answer / Reject |
 | Dialing / In call | Single press | Cancel or hang up |
 | Group intercom room | Hold / Release | Push-to-talk (PTT) / release to listen (no idle room-join or in-room double-press leave) |
-| Idle | Hold 3 s–10 s then release | Trigger re-provisioning flow (keeps binding) |
-| Idle | Hold 10 s | Factory reset rescue |
+| Idle | Release after at least 3 seconds but before 10 seconds | Reconfigure Wi-Fi only. Device binding is preserved. The AP portal is off by default. Check saved networks or configure Wi-Fi in Vibe Mode. |
+| Idle | Hold for 10 seconds | Factory reset starts immediately and clears credentials and Wi-Fi settings, even if you release at exactly 10 seconds. |
 
 ## Specifications
 

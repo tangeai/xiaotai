@@ -1,5 +1,7 @@
 # TiRTC 单实例复用与异常恢复方案
 
+本文追溯提交 `e17e7b40` 中的旧工程 `firmware/beken/bk7258/lckfb-bk7258-xiaotai/`。下述恢复策略和日志属于该版本。
+
 ## 1. 背景和结论
 
 TiRTC 是进程级运行时，不是单次 AI、查看或通话会话。产品正常运行时只执行
@@ -85,23 +87,15 @@ TiRTC 是进程级运行时，不是单次 AI、查看或通话会话。产品�
 
 ## 6. 验证方案
 
-### 已自动验证
+### 构建与测试范围
 
-- `python3 tools/test_contract.py`
-  - 覆盖正常空闲、不恢复；
-  - 覆盖 STOP → STOPPED → RESTART → READY；
-  - 覆盖 32 位单调时钟回绕；
-  - 覆盖 Stop 阶段超时转 REBOOT；
-  - 锁定 15 秒连接期限和 Coordinator 接线。
-- `./tools/build.sh`
-  - AP、CP 和组合包构建通过；
-  - 本次 `all-app.bin` SHA-256：
-    `06a84150fd1abd68c1fb15ecf6c220bb980ff7fabda6848b96620e2e71b26aaf`。
+3.0 在仓库根目录运行 `python3 tools/build.py --board lckfb-bk7258`。当前未找到覆盖下述完整恢复状态机的同等自动用例。构建成功不能证明异常恢复有效。
 
-### 必须补做的实机 HIL
+原提交在旧工程目录运行的契约测试覆盖空闲、停止与重启、时钟回绕、停止超时重启及 15 秒连接期限。原双核组合包 `all-app.bin` 的 SHA-256 为 `06a84150fd1abd68c1fb15ecf6c220bb980ff7fabda6848b96620e2e71b26aaf`，仅供比对历史镜像。
 
-主机测试不能证明闭源 TiRTC 库会在 `TiRtcUninit` 后释放实际线程和堆，因此发布
-前必须用上述精确固件执行：
+### 旧版实板复现条件
+
+主机测试无法确认闭源 TiRTC 库在 `TiRtcUninit` 后是否释放线程和堆。仅对上述原镜像按以下步骤核对。
 
 1. 人为制造 WHIP 超时，确认只允许一次 outgoing，观察期内第二次按键返回 busy。
 2. 若 SDK 自行恢复，日志出现 `null-handle cleanup recovered`，不得出现 Stop、

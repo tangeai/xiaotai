@@ -1,5 +1,7 @@
 # 立创·实战派 ESP32-S3
 
+[中文详页](../../../docs/boards/lckfb-esp32s3/README.md) · [English guide](../../../docs/boards/lckfb-esp32s3/README.en.md) · 固件版本与验证范围以详页为准。
+
 [实物图](../../../docs/images/boards/lckfb-esp32s3.webp)只供选型。核对 `ESP32-S3-WROOM-1-N16R8` 模组、SZPI ESP32-S3 AIROBOT 与 PCB（印刷电路板）V1.0.1 丝印，照片中的版次仍需核实。
 
 本页只适用 [2.x 独立工程 `lckfb-esp32s3`](../../../docs/boards/lckfb-esp32s3/README.md)。同一块板使用 3.0 时，请转到 [共享工程 `lckfb-szpi-esp32s3`](../../../docs/boards/lckfb-szpi-esp32s3/README.md)，不要混用工程或镜像。

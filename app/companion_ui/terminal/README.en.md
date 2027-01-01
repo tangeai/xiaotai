@@ -1,10 +1,10 @@
-# Companion terminal UI
+# XiaoTai terminal UI
 
 [中文](README.md) · [English](README.en.md)
 
 The [foreground loop](foreground.c) handles local controls and input on the task that installed the display surface.
 
-The [terminal adapter](projector.c) feeds input to the shared companion pages and drives the [lcd480 theme](../../ui_themes/lcd480) through [ui_core](../../ui_core). The [local console](console.c) reads [snapshots](snapshot.c) and submits actions through the UI contract.
+The [terminal adapter](projector.c) feeds input to the shared XiaoTai pages and drives the [lcd480 theme](../../ui_themes/lcd480) through [ui_core](../../ui_core). The [local console](console.c) reads [snapshots](snapshot.c) and submits actions through the UI contract.
 
 ## Fonts and licenses
 

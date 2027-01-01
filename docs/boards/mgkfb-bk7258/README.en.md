@@ -100,6 +100,8 @@ Flashing uses UART0 (TX GPIO11, RX GPIO10). Back up factory firmware and RF cali
 
 ## First use
 
+When the setup hotspot is ready, the device plays a local voice prompt. Scan a QR code only after connecting to Wi-Fi, for device binding or contact authorization. See [First use](../../../README.en.md#first-use).
+
 1. Without saved Wi-Fi, join the displayed hotspot on your phone. Open `http://192.168.6.1`, choose 2.4 GHz Wi-Fi and submit the password. If it fails, check the network name, signal and password.
 2. Reconnect the phone to the internet and open the [XiaoTai device page](https://xiaotai.chat/devices). Enter all six binding digits, including leading zeros. Use a fresh code if needed. Confirm the device is bound and online.
 3. With the device idle and contacts synchronized, arrange a test call with the recipient. If a camera is fitted and live view enabled, check video on the device page.

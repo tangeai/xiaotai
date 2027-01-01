@@ -77,10 +77,12 @@ Because this board has only one `factory` app slot and no automatic rollback, re
 
 ## First use
 
-When no Wi-Fi credentials are stored, the default [LVGL companion UI (Chinese)](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md) shows provisioning guidance.
+When no Wi-Fi credentials are stored, the default [LVGL XiaoTai UI (Chinese)](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md) shows provisioning guidance.
 Use either web hotspot provisioning or serial provisioning. If 2.x Wi-Fi credentials already exist in `nvs`, the board reuses them automatically.
 
 **Web provisioning**
+
+When the setup hotspot is ready, the device plays a local voice prompt. Scan a QR code only after connecting to Wi-Fi, for device binding or contact authorization. See [First use](../../../README.en.md#first-use).
 
 1. Connect your phone to the open hotspot `XiaoTai-XXXX` (no password; "No Internet" is normal).
 2. Open `http://192.168.6.1`, select a 2.4 GHz Wi-Fi network, and submit the password.
@@ -127,8 +129,8 @@ See the [XiaoTai interaction spec (Chinese)](../../../products/companion/INTERAC
 | Incoming ringing | Single press / Double or hold 0.7 s | Single press answers; double press or 0.7 s hold rejects |
 | Dialing / In call | Single press | Cancel call or hang up |
 | Multi-user room | Hold / Release | Hold to talk (PTT), release to listen (idle does not join room; in-room double press does not leave) |
-| Idle | Hold 3 s–10 s and release | Trigger Wi-Fi re-provisioning (keeps binding) |
-| Idle | Hold 10 s | Trigger factory-reset rescue |
+| Idle | Release after at least 3 seconds but before 10 seconds | Reconfigure Wi-Fi only. Device binding is preserved. |
+| Idle | Hold for 10 seconds | Factory reset starts immediately and clears credentials and Wi-Fi settings, even if you release at exactly 10 seconds. |
 
 ## Specifications
 
@@ -258,7 +260,7 @@ Download both official release images and verify every SHA-256 before flashing:
 
 - `v3.0.0-rc.6` (build 6) is built and host-verified; **hardware validation is pending**. Fast answer/hangup still carries a reset risk (see [#804](https://github.com/tangeai/xiaotai/issues/804)). Two targeted checks on `49eda131` apply only to that earlier commit.
 - Cloud OTA defaults to off in the 3.0 shared build, and the single-slot `factory` layout has no dual-slot rollback. `boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json` remains `status: bring-up` until full hardware sign-off completes.
-- For early bring-up firmware history (18 incremental revisions on rev3.2), see the [Chinese board guide](README.md#早期固件的记录).
+- Early rev3.2 tests used app-only writes and sample signaling. They did not verify cloud login or full-image installation. Check the C6 version and record `AT+NET` after setup. Stop flashing if the upgrade result is uncertain.
 
 ### Hardware validated (historical `44036bb1` rev3.2 baseline)
 

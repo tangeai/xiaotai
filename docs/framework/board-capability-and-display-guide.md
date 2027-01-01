@@ -652,7 +652,16 @@ python3 tools/generate_3_0_config.py --board "$board" --product "$product" --out
 python3 tools/generate_3_0_config.py --board "$board" --product "$product" --out "$out" --check
 ```
 
-第一条命令成功时输出 `[]`。生成器会先检查板卡和产品能否组合，`--check` 会逐字节比对生成结果。变更配置后先重新生成，再比对。
+注册板卡后，在仓库根目录查看清单，将 `<id>` 替换为实际板卡 ID，再预览构建命令。
+
+```bash
+python3 tools/build.py --list-boards
+python3 tools/build.py --board <id> --dry-run
+```
+
+生成配置和预览命令只能检查配置与调度。新芯片、新板 PR 投向 `3.1`，完整编译与实板验证分别记录。
+
+上方 `--validate-only` 校验成功时输出 `[]`。生成器会先检查板卡和产品能否组合，`--check` 会逐字节比对生成结果。变更配置后先重新生成，再比对。
 
 单板生成默认使用板卡的默认变体。要选其他变体，请在生成和比对时都加上 `--variant <名称>`。变体中的每项外设描述会整体替换顶层的同名描述，未列出的外设沿用顶层配置。顶层 `keys` 由所有变体共用，可读键数必须符合每个变体的按键规格。
 
@@ -682,14 +691,14 @@ python3 tools/check_3_0_boundaries.py
 
 以下为[组装根](../adr/0006-composition-root.md)的接线约定。借还与绑定入口只声明接口，现有固件仍沿用原有渲染路径。只有组装根同时使用[⑤ 层显示契约](../../hal/include/xiaotai/hal_live.h)和[① 层界面契约](../../app/status_panel/include/xiaotai/ui_live.h)。显示描述符的布局、按键能力和零初始化方式保持不变。
 
-1. 在启动任务上完成 `xiaotai_hal_live_prepare`、`xiaotai_live_ui_install` 和可选视频源安装。只有选择伴侣界面、有 RGB565 输出和有效视频源时才借用加速。无视频时仍可安装伴侣界面。无屏或仅状态面板产品无需链接伴侣工厂。
+1. 在启动任务上完成 `xiaotai_hal_live_prepare`、`xiaotai_live_ui_install` 和可选视频源安装。只有选择小钛界面、有 RGB565 输出和有效视频源时才借用加速。无视频时仍可安装小钛界面。无屏或仅状态面板产品无需链接小钛界面工厂。
 2. 在组装根中为本次启动保留地址固定、全零的 `xiaotai_hal_live_accel_t`。调用 `xiaotai_hal_live_accel_borrow(&loan)` 后，只有成功才取得归还责任。`XIAOTAI_ERR_NOT_SUPPORTED` 时走软件绘制，其他错误中止本次启动。不要把栈上临时副本交给归还函数。
-3. 调用 `xiaotai_live_ui_companion_bind(&loan.ops, loan.ctx, &ui)`，未借用时可传两个空指针。伴侣工厂从公开快照复制面板与视频源，不查询外设。成功后立即保存 `ui.cleanup`，再校验 `ui.options`、构造应用并启动框架。两套界面不能同时轮询和送显。
+3. 调用 `xiaotai_live_ui_companion_bind(&loan.ops, loan.ctx, &ui)`，未借用时可传两个空指针。小钛界面工厂从公开快照复制面板与视频源，不查询外设。成功后立即保存 `ui.cleanup`，再校验 `ui.options`、构造应用并启动框架。两套界面不能同时轮询和送显。
 4. 框架启动失败、重置和进程退出共用逆序清理。先停止前台刷新并确认框架已停止，再调用本次的 `ui.cleanup`，等它收回帧并停止渲染后才用原记录调用 `xiaotai_hal_live_accel_release`。最后用 `xiaotai_live_ui_reset` 清除本次安装的面板和视频源。只撤销本次成功取得的资源。框架仍活动时保留记录，待停机后再清理。归还失败时保留原记录和提供方，禁止开始下一轮借用。
 
 绑定时先校验参数、框架和已有绑定的状态，再检查显示能力和容量。即使没有视频源，也要检查整屏大小。注册显示面时，由 `xiaotai_ui_surface_register` 判断引擎是否已初始化，再检查注册槽。
 
-只有能力不支持（`NOT_SUPPORTED`）、整屏或视频画布的大小或对齐超出容量（`INVALID_SIZE`）、注册槽不足（`NO_MEM`）允许归还本次借用后改用状态面板。其他绑定错误均中止启动，包括引擎已初始化时的 `INVALID_STATE`。仅画布分配失败时保留伴侣界面。
+只有能力不支持（`NOT_SUPPORTED`）、整屏或视频画布的大小或对齐超出容量（`INVALID_SIZE`）、注册槽不足（`NO_MEM`）允许归还本次借用后改用状态面板。其他绑定错误均中止启动，包括引擎已初始化时的 `INVALID_STATE`。仅画布分配失败时保留小钛界面。
 
 归还时先拒绝空指针（`INVALID_ARG`），再判断记录是否为空。空记录即使在框架活动时也返回成功，不影响其他借用。非空记录在框架活动时返回 `INVALID_STATE`，停机后仍须用原记录归还。
 
