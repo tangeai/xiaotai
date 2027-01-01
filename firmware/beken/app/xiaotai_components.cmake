@@ -539,7 +539,7 @@ endif()")
 
     # 9. L1 UI & console front-end
     set(_panel_rel src/status_panel.c src/status_panel_font.c src/touch_ui.c
-                   src/status_panel_cjk.c src/live_screen.c
+                   src/status_panel_cjk.c src/live_screen.c src/live_screen_render.c src/live_screen_app.c
                    "${repo_root}/app/ui_core/src/key_gesture.c")
     if(cjk_def)
         list(APPEND _panel_rel src/status_panel_cjk16.c)

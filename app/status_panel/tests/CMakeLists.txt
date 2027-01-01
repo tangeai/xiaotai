@@ -4,6 +4,7 @@ xiaotai_host_test(touch_ui SOURCES touch_ui_test.c LINK xiaotai_status_panel)
 xiaotai_host_test(key_gesture SOURCES key_gesture_test.c ../../ui_core/src/key_gesture.c
                   INCLUDE_ONLY xiaotai_framework xiaotai_port INCLUDE ../../ui_core/include)
 
+list(TRANSFORM panel_screen_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/../" OUTPUT_VARIABLE screen_units)
 list(TRANSFORM panel_live_sources PREPEND "../" OUTPUT_VARIABLE live_screen_sources)
 list(APPEND live_screen_sources ../../ui_core/src/key_gesture.c)
 # Keep literal test names visible to the layer discovery in pre_pr_check.py.
@@ -51,7 +52,7 @@ if(XIAOTAI_HOST_SANITIZE)
              "-I${XIAOTAI_ROOT}/port/host/include"
              "-I${CMAKE_CURRENT_SOURCE_DIR}/../include" "-I${CMAKE_CURRENT_SOURCE_DIR}/../src"
              "-I${CMAKE_CURRENT_SOURCE_DIR}/../../ui_core/include"
-             "${CMAKE_CURRENT_SOURCE_DIR}/../src/live_screen.c")
+             ${screen_units})
 endif()
 
 # ① needs no header of ②: only the contract, the common foundation and the port.
@@ -110,7 +111,7 @@ endforeach()
 if(reduced_product)
     # These replays normally use the library's live screen, which may omit call / AI keys.
     foreach(target app_live_call_hangup live_assembly_smoke app_live_video_display)
-        target_sources(${target} PRIVATE ../src/live_screen.c)
+        target_sources(${target} PRIVATE ${screen_units})
     endforeach()
 endif()
 foreach(target live_screen app_live_key_under_touch_failure app_live_key_under_touch_failure_standalone
