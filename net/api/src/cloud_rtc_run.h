@@ -128,6 +128,7 @@ typedef struct CloudRtc {
 #endif
     xiaotai_media_audio_pair_t formats;
     CloudAudioCaps audio_caps;
+    uint32_t video_codecs; /* immutable after READY */
     CloudAudioRing audio_q;
     Lane video;
     uint8_t *pool;

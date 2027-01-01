@@ -296,16 +296,12 @@ static void build_profile_fields(xiaotai_cloud_service_profile_fields *out)
     const xiaotai_media_video_capabilities_t caps = cloud_link.video;
     cloud_coord_unlock();
     live_profile_scenes(out, caps);
-    /* Boot reports available video directions. Only an explicit withdrawal
-     * should send an empty array. VoIP always describes both directions. */
+    /* Stream omits absent directions. Calls explicitly withdraw them with
+     * empty arrays, and VoIP always describes both directions. */
     if (out->stream.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE)
         out->stream.up_video = XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN;
     if (out->stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE)
         out->stream.down_video = XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN;
-    if (out->call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE)
-        out->call.up_video = XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN;
-    if (out->call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE)
-        out->call.down_video = XIAOTAI_CLOUD_SERVICE_CODEC_UNKNOWN;
     xiaotai_firmware_t fw = {.version = NULL};
     xiaotai_firmware(&fw);
     /* The profile requires three numeric components. The all-zero sentinel

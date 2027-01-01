@@ -186,7 +186,7 @@ static inline bool live_sess_deadline_expired(int64_t deadline_us)
 static inline xiaotai_video_mode_t live_sess_preferred_video(live_sess_video_query_t query)
 {
     const xiaotai_video_mode_t mode = query ? query() : XIAOTAI_VIDEO_OFF;
-    return mode == XIAOTAI_VIDEO_H264 || mode == XIAOTAI_VIDEO_MJPEG ? mode : XIAOTAI_VIDEO_OFF;
+    return (unsigned)mode <= XIAOTAI_VIDEO_H265 ? mode : XIAOTAI_VIDEO_OFF;
 }
 
 /* Coordinator & shared infrastructure (live_session.c, session_*.c). */

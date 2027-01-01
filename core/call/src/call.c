@@ -271,7 +271,8 @@ static void picture(const xiaotai_call_video_t *video)
         ++s.status.video_dropped;
         return;
     }
-    if (video->codec == XIAOTAI_VIDEO_MJPEG && xiaotai_mjpeg_check(video->data, video->size) != XIAOTAI_MJPEG_OK) {
+    if ((video->codec != XIAOTAI_VIDEO_H264 && video->codec != XIAOTAI_VIDEO_MJPEG) ||
+        (video->codec == XIAOTAI_VIDEO_MJPEG && xiaotai_mjpeg_check(video->data, video->size) != XIAOTAI_MJPEG_OK)) {
         ++s.status.video_rejected;
         return;
     }
@@ -369,8 +370,9 @@ void call_use_sim(cloud_sim *sim)
 xiaotai_err_t xiaotai_call_configure_cloud(const xiaotai_call_cloud_config_t *config)
 {
 #if CORE_DEVICE_CALL
-    if (!config || !config->session || (unsigned)config->video_mode > XIAOTAI_VIDEO_MJPEG)
+    if (!config || !config->session || (unsigned)config->video_mode > XIAOTAI_VIDEO_H265)
         return XIAOTAI_ERR_INVALID_ARG;
+    if (config->video_mode == XIAOTAI_VIDEO_H265) return XIAOTAI_ERR_NOT_SUPPORTED;
     if ((s.running && xiaotai_framework_active()) || (!s.running && (s.configured || s.cloud)))
         return XIAOTAI_ERR_INVALID_STATE;
     s.running = false;

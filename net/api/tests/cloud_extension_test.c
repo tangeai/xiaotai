@@ -11,8 +11,7 @@
 #include "xiaotai_mqtt_host.h"
 #include "xiaotai_os_host.h"
 #include "xiaotai_mem_host.h"
-#undef NDEBUG
-#include <assert.h>
+#include "../../../tests/host/support/host_check.h"
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -318,7 +317,7 @@ static CS(room_signal) room_event;
 static CS(contacts_updated) update;
 static atomic_uint updates;
 static atomic_uint wx_count, wx_emitted, room_count;
-static CS(call_signal) calls[12];
+static CS(call_signal) calls[24];
 static atomic_uint signals, commands, keys, sent, received;
 static bool final_command_seen;
 static _Atomic(const char *) room_update;
@@ -360,7 +359,7 @@ static void extra_event(const xiaotai_event_t *e, void *ctx)
         memcpy(&room_event, e->data, sizeof room_event);
         room_count++;
     } else if (!strcmp(e->name, XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL)) {
-        assert(signals < 12 && e->size == sizeof calls[0]);
+        assert(signals < sizeof calls / sizeof *calls && e->size == sizeof calls[0]);
         memcpy(&calls[signals], e->data, e->size);
         signals++;
     } else if (!strcmp(e->name, XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL)) {
@@ -979,10 +978,18 @@ static const Profile profiles[] = {
 };
 static const Profile *profile;
 static atomic_uint profile_received;
-static atomic_bool hold_caps;
+static atomic_bool hold_caps, hevc_backend;
+static const uint8_t hevc_key[] = {0, 0, 1, 64, 1, 2, 0, 0, 1, 66, 1, 2,
+                                   0, 0, 1, 68, 1, 2, 0, 0, 1, 38, 1, 2};
 static const xiaotai_rtc_caps_t *profile_caps(void *self)
 {
     (void)self;
+    static const xiaotai_rtc_caps_t video = {
+        .video = true, .key_requests = true, .services = true,
+        .video_codecs = XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H265) |
+                        XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H264) |
+                        XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_MJPEG)};
+    if (hevc_backend) return &video;
     static const xiaotai_rtc_caps_t fixed = {.alaw_16k_up_opus_16k_down = true};
     static const xiaotai_rtc_caps_t duplex = {.opus_16k_duplex = true};
     if (!profile)
@@ -1073,6 +1080,8 @@ static xiaotai_err_t send_frame(void *self, xiaotai_rtc_conn_t c, const xiaotai_
         other.codec = XIAOTAI_RTC_AUDIO_OPUS_16K;
         up.on_frame(up.ctx, c, &other, data, n);
         assert(received == before);
+    } else if (n == sizeof hevc_key && !memcmp(data, hevc_key, n)) {
+        ASSERT_HOST(f->key && f->stream == 9 && f->codec == XIAOTAI_RTC_VIDEO_H265);
     } else if (!f->key)
         assert(f->stream == 9 && f->codec == XIAOTAI_RTC_VIDEO_H264 &&
                n == sizeof delta_frame && !memcmp(data, delta_frame, n));
@@ -1091,7 +1100,9 @@ static xiaotai_err_t send_frame(void *self, xiaotai_rtc_conn_t c, const xiaotai_
 static xiaotai_frame_result_t down(uint64_t gen, const xiaotai_media_frame_t *f)
 {
     assert(gen == 32 && f->timestamp_ms == 123 && f->data);
-    if (f->key)
+    if (f->size == sizeof hevc_key && !memcmp(f->data, hevc_key, f->size))
+        ASSERT_HOST(f->key && f->format == XIAOTAI_FRAME_H265);
+    else if (f->key)
         assert(f->format == (f->data[0] ? XIAOTAI_FRAME_MJPEG : XIAOTAI_FRAME_H264));
     else if (f->format == XIAOTAI_FRAME_H264)
         assert(f->size == sizeof delta_frame && !memcmp(f->data, delta_frame, f->size));
@@ -1443,10 +1454,32 @@ static void message(xiaotai_mqtt_t *client, bool notify, const char *json)
 #define CODEC(name) XIAOTAI_CLOUD_SERVICE_CODEC_##name
 #define VOIP(name) XIAOTAI_CLOUD_SERVICE_VOIP_##name
 
+static const struct {
+    const char *array;
+    uint8_t codec;
+} video_offers[] = {
+    {"[\"h265\",\"h264\",\"mjpeg\"]", XIAOTAI_CLOUD_SERVICE_VIDEO_SET(XIAOTAI_CLOUD_SERVICE_VIDEO_BITS_ALL)},
+    {"[\"mjpeg\",\"h264\",\"h265\"]", XIAOTAI_CLOUD_SERVICE_VIDEO_SET(XIAOTAI_CLOUD_SERVICE_VIDEO_BITS_ALL)},
+    {"[\"h265\"]", CODEC(H265)},
+    {"[]", CODEC(NONE)},
+    {"[\"h265\",\"h264\",\"h265\"]", CODEC(UNKNOWN)},
+    {"[\"h265\",\"future\"]", CODEC(UNKNOWN)},
+};
+
 static void peer_profiles(Session *s, xiaotai_mqtt_t *client)
 {
     CS(contact) items[6];
     CS(contact_stats) stats;
+    char json[320];
+    for (size_t i = 0; i < sizeof video_offers / sizeof *video_offers; ++i) {
+        snprintf(json, sizeof json, "{\"code\":200,\"data\":{\"contacts\":[{\"type\":\"device\","
+                 "\"device_id\":\"a\",\"profiles\":{\"call\":{\"up_video_mt\":%s,\"down_video_mt\":%s}}}]}}",
+                 video_offers[i].array, video_offers[i].array);
+        response = json;
+        ASSERT_HOST(!CS(contacts)(s, items, 6, &stats) && stats.count == 1);
+        ASSERT_HOST(items[0].peer_video.up_video == video_offers[i].codec &&
+                   items[0].peer_video.down_video == video_offers[i].codec);
+    }
     response = "{\"code\":200,\"data\":{\"contacts\":["
                "{\"type\":\"device\",\"device_id\":\"a\",\"up_video_mt\":[],\"down_video_mt\":[]},"
                "{\"type\":\"device\",\"device_id\":\"b\",\"profiles\":{\"call\":{\"up_video_mt\":[\"h264\"]}}},"
@@ -1772,7 +1805,28 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
                         "\"down_video_mt\":[\"mjpeg\",\"h264\"]},\"voip\":{}}";
     assert(!CS(profile)(s, &variant));
     profile = variant;
+    profile.call.up_video = XIAOTAI_CLOUD_SERVICE_VIDEO_SET(XIAOTAI_CLOUD_SERVICE_VIDEO_BITS_ALL);
+    profile.call.down_video = CODEC(H265);
+    profile.stream = profile.call;
+    expected_profiles = "\"call\":{\"up_video_mt\":[\"h265\",\"h264\",\"mjpeg\"],\"down_video_mt\":[\"h265\"]}";
+    ASSERT_HOST(!CS(profile)(s, &profile));
+    ASSERT_HOST(strstr(http_profile, "\"stream\":{\"up_video_mt\":[\"h265\",\"h264\",\"mjpeg\"]"));
+    const uint8_t invalid_sets[] = {XIAOTAI_CLOUD_SERVICE_VIDEO_SET(0), XIAOTAI_CLOUD_SERVICE_VIDEO_SET(9)};
+    for (unsigned i = 0; i < sizeof invalid_sets; ++i) {
+        profile.call.up_video = invalid_sets[i];
+        ASSERT_HOST(CS(profile)(s, &profile) == XIAOTAI_ERR_INVALID_ARG);
+    }
+    profile = variant;
+    profile.call.up_audio = XIAOTAI_CLOUD_SERVICE_VIDEO_SET(1);
+    ASSERT_HOST(CS(profile)(s, &profile) == XIAOTAI_ERR_INVALID_ARG);
+    profile = variant;
     profile.voip.op = 2;
+    profile.voip.up_video = CODEC(H265);
+    ASSERT_HOST(CS(profile)(s, &profile) == XIAOTAI_ERR_INVALID_ARG);
+    profile.voip.up_video = XIAOTAI_CLOUD_SERVICE_VIDEO_SET(3);
+    ASSERT_HOST(CS(profile)(s, &profile) == XIAOTAI_ERR_INVALID_ARG);
+    expected_profiles = "\"profiles\":{\"stream\":{},\"call\":{\"up_video_mt\":[\"h264\",\"mjpeg\"],"
+                        "\"down_video_mt\":[\"mjpeg\",\"h264\"]},\"voip\":{}}";
     profile.voip.up_video = 5;
     assert(CS(profile)(s, &profile) == XIAOTAI_ERR_INVALID_ARG);
     profile.voip = (CS(profile_scene)){.op = 1};
@@ -2055,6 +2109,21 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         assert(sig->online_generation == first && sig->kind == frames[i].kind);
         assert(!strcmp(sig->room_id, "out") && !sig->caller_id[0]);
     }
+    for (unsigned kind = 0; kind < 2; ++kind) {
+        for (size_t i = 0; i < sizeof video_offers / sizeof *video_offers; ++i) {
+            char json[320];
+            const unsigned index = signals;
+            snprintf(json, sizeof json, "{\"type\":\"%s\",\"payload\":{\"room_id\":\"multi\",\"caller_id\":\"me\","
+                     "\"call_type\":\"video\",\"profiles\":{\"call\":{\"up_video_mt\":%s,\"down_video_mt\":%s}}}}",
+                     types[kind], video_offers[i].array, video_offers[i].array);
+            message(one, false, json);
+            wait_count(&signals, index + 1);
+            ASSERT_HOST(calls[index].kind == kind && calls[index].peer_video.up_video == video_offers[i].codec &&
+                       calls[index].peer_video.down_video == video_offers[i].codec);
+            ASSERT_HOST(calls[index].video_dir == (xiaotai_cloud_service_video_bits(video_offers[i].codec)
+                                                   ? VOIP(SENDRECV) : VOIP(AUDIO)));
+        }
+    }
     assert(!CS(session_destroy)(&other));
     online_client = one;
 }
@@ -2262,6 +2331,7 @@ static void incoming_bridge_cases(Session *s, unsigned *arrivals)
         {"\"profiles\":{\"voip\":{\"down_video_mt\":\"h264\",\"up_video_mt\":\"mjpeg\"}},",
          VOIP(SENDRECV), 0, 0, CODEC(MJPEG), CODEC(H264)},
         {"\"down_video_mt\":\"none\",", VOIP(AUDIO), 0, 0, 0, CODEC(NONE)},
+        {"\"down_video_mt\":\"h265\",", VOIP(AUDIO), 0, 0, 0, 0},
         {"\"down_video_mt\":\"future\",", VOIP(AUDIO), 0, 0, 0, 0},
         {"\"down_video_mt\":\"h264\",\"down_video_mt\":\"none\",", VOIP(AUDIO), 0, 0, 0, 0},
         {"\"profiles\":{\"voip\":{}},", VOIP(AUDIO), 0, 0, 0, 0},
@@ -2928,6 +2998,7 @@ static void bridge_cases(Session *s)
     char role[65] = "old";
     assert(CS(ai_role_id)(s, access.ref, role, 64) == XIAOTAI_ERR_INVALID_SIZE && !role[0]);
     assert(!CS(ai_role_id)(s, access.ref, role, sizeof role) && strlen(role) == 64);
+    hevc_backend = true;
     assert(!CS(rtc_start)(s, RTC(DIAL), 32));
     expect(32, RTC(READY));
     assert(!xiaotai_cloud_media_bridge_bind(s, 32, &opt, &sink));
@@ -3053,6 +3124,12 @@ static void bridge_cases(Session *s)
     ASSERT_VOIP(!CS(rtc_request_key)(s, 32, 9) && sent == delivered && keys == 1);
     frame_producer = false;
     frame_us = 0;
+    xiaotai_media_frame_t hevc = {XIAOTAI_FRAME_H265, hevc_key, sizeof hevc_key, 123, true};
+    xiaotai_media_frame_t no_vps = {XIAOTAI_FRAME_H265, hevc_key + 6, sizeof hevc_key - 6, 123, true};
+    ASSERT_HOST(sink(32, &no_vps) == XIAOTAI_FRAME_INVALID);
+    ASSERT_HOST(sink(32, &hevc) == XIAOTAI_FRAME_OK);
+    wait_count(&sent, ++delivered);
+    ASSERT_HOST(received == delivered);
     lose_key = true;
     assert(!CS(rtc_request_key)(s, 32, 9));
     expect(32, RTC(ENDED));
@@ -3060,6 +3137,7 @@ static void bridge_cases(Session *s)
     permit_stop = true;
     expect(32, RTC(CLOSED));
     idle(s, 32);
+    hevc_backend = false;
     assert(sink(32, &a) == XIAOTAI_FRAME_INACTIVE);
     assert(!CS(ai_access)(s, &access));
     assert(!CS(rtc_start)(s, RTC(DIAL), 33));
@@ -3068,6 +3146,7 @@ static void bridge_cases(Session *s)
     expect(33, RTC(CONNECTED));
     assert(!xiaotai_cloud_media_bridge_bind(s, 33, &opt, &sink));
     assert(sink(32, &a) == XIAOTAI_FRAME_INACTIVE);
+    ASSERT_HOST(sink(33, &hevc) == XIAOTAI_FRAME_INVALID);
     hold_send = fail_send = true;
     assert(sink(33, &a) == XIAOTAI_FRAME_OK);
     assert(xiaotai_signal_take(&dialing, 3000));

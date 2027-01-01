@@ -96,6 +96,7 @@ static xiaotai_frame_result_t submit_audio(media_session_t *s, const xiaotai_med
 
 xiaotai_frame_result_t xt_stream_submit_locked(media_session_t *s, const xiaotai_media_frame_t *f, bool audio)
 {
+    if (f->format == XIAOTAI_FRAME_H265) return XIAOTAI_FRAME_INVALID;
     if (audio) return submit_audio(s, f);
     if (!s->cfg.down_video) {
         if (!s->lanes[XIAOTAI_FRAME_VIDEO].result) return XIAOTAI_FRAME_INACTIVE;

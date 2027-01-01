@@ -1148,9 +1148,11 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
         if (phase == STARTING && r->started) {
             /* Backend capabilities are borrowed on the owner only. Publish
              * a value snapshot before making this generation ready. */
-            const CloudAudioCaps caps = cloud_audio_caps(b.ops->caps ? b.ops->caps(b.self) : NULL);
+            const xiaotai_rtc_caps_t *backend = b.ops->caps ? b.ops->caps(b.self) : NULL;
+            const CloudAudioCaps caps = cloud_audio_caps(backend);
             xiaotai_critical_enter(&r->lock);
             r->audio_caps = caps;
+            r->video_codecs = backend && backend->video ? backend->video_codecs : 0;
             r->phase = READY;
             xiaotai_critical_exit(&r->lock);
             if ((r->result = emit(r, RTC(READY))))

@@ -3,8 +3,7 @@
 #include "xiaotai/media_frame.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/port/os.h"
-#undef NDEBUG
-#include <assert.h>
+#include "../../../tests/host/support/host_check.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -914,6 +913,17 @@ int main(int argc, char **argv)
     test_race_set_capture_refresh_vs_inputs_and_stop(17);
     terminal();
     assert(xiaotai_media_prepare(27, NULL) == XIAOTAI_MEDIA_INVALID);
+    const unsigned positions[3][3] = {{0, 1, 4}, {2, 3, 5}, {6, 7, 8}};
+    for (unsigned u = 0; u < 3; ++u)
+        for (unsigned d = 0; d < 3; ++d)
+            ASSERT_HOST(xiaotai_video_duplex_bit(u + 1, d + 1) == (1U << positions[u][d]));
+    ASSERT_HOST(!xiaotai_video_duplex_bit(0, 1) && !xiaotai_video_duplex_bit(1, 4));
+    const xiaotai_media_config_t unsupported[] = {
+        {.video = XIAOTAI_VIDEO_H265}, {.down_video = XIAOTAI_VIDEO_H265},
+        {.video = XIAOTAI_VIDEO_MJPEG, .down_video = XIAOTAI_VIDEO_H265},
+    };
+    for (unsigned i = 0; i < sizeof unsupported / sizeof *unsupported; ++i)
+        ASSERT_HOST(xiaotai_media_prepare(28 + i, &unsupported[i]) == XIAOTAI_MEDIA_UNSUPPORTED);
 done:
     xiaotai_signal_deinit(&entered);
     xiaotai_signal_deinit(&resume);

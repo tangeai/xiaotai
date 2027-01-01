@@ -10,8 +10,191 @@ static xiaotai_cloud_service_call_signal device_video_answer(void)
     };
 }
 
+/* Independent exhaustive oracle: compare the published rectangle with
+ * every legal subset, including the cases with only one usable direction. */
+static void test_three_codec_projection(void)
+{
+    const uint8_t all = XIAOTAI_CLOUD_SERVICE_VIDEO_BITS_ALL;
+    const unsigned count[] = {0, 1, 1, 2, 1, 2, 2, 3};
+    const unsigned priority[] = {0, 2, 1, 3, 4, 6, 5, 7};
+    uint16_t pairs[8][8] = {0};
+    for (unsigned u = 0; u <= all; ++u)
+        for (unsigned d = 0; d <= all; ++d)
+            for (unsigned i = 0; i < 3; ++i)
+                for (unsigned j = 0; j < 3; ++j)
+                    if ((u & (1U << i)) && (d & (1U << j)))
+                        pairs[u][d] |= xiaotai_video_duplex_bit(i + 1, j + 1);
+    xiaotai_media_video_capabilities_t caps = {
+        .up_mask = all << 1, .down_mask = all << 1, .screen_width = 320, .screen_height = 240};
+    for (unsigned mask = 0; mask < 512; ++mask) {
+        caps.duplex_mask = mask;
+        xiaotai_cloud_service_profile_fields profile = {0};
+        live_profile_scenes(&profile, caps);
+        const unsigned up = xiaotai_cloud_service_video_bits(profile.call.up_video);
+        const unsigned down = xiaotai_cloud_service_video_bits(profile.call.down_video);
+        ASSERT_HOST(!(pairs[up][down] & ~mask));
+        ASSERT_HOST(!!(up && down) == !!mask);
+        ASSERT_HOST(profile.voip.up_video <= XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG &&
+                   profile.voip.down_video <= XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
+        for (unsigned u = 0; u <= all; ++u) {
+            for (unsigned d = 0; d <= all; ++d) {
+                if ((pairs[u][d] & ~mask) || (mask && (!u || !d))) continue;
+                ASSERT_HOST(count[up] + count[down] >= count[u] + count[d]);
+                if (count[up] + count[down] != count[u] + count[d]) continue;
+                ASSERT_HOST(priority[up] > priority[u] || (up == u && priority[down] >= priority[d]));
+            }
+        }
+    }
+    caps.up_mask = caps.down_mask = 1U << XIAOTAI_VIDEO_H265;
+    xiaotai_cloud_service_profile_fields profile = {0};
+    live_profile_scenes(&profile, caps);
+    ASSERT_HOST(profile.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H265 &&
+               profile.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_H265);
+    ASSERT_HOST(profile.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
+               profile.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
+}
+
+static void test_call_profile_projection(void)
+{
+    const uint8_t h = XIAOTAI_CLOUD_SERVICE_CODEC_H264, m = XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG;
+    const uint8_t both = XIAOTAI_CLOUD_SERVICE_VIDEO_SET(3U), none = XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    /* Indexed by the four concurrent pairs HH, HM, MH and MM, least significant first. */
+    const xiaotai_cloud_service_peer_video expected[] = {
+        {both, none}, {h, h}, {h, m}, {h, both},
+        {m, h}, {both, h}, {h, m}, {both, h},
+        {m, m}, {h, h}, {both, m}, {both, m},
+        {m, both}, {both, h}, {both, m}, {both, both},
+    };
+    const uint8_t codecs = (1U << XIAOTAI_VIDEO_H264) | (1U << XIAOTAI_VIDEO_MJPEG);
+    xiaotai_media_video_capabilities_t caps = {
+        .up_mask = codecs, .down_mask = codecs, .screen_width = 320, .screen_height = 240};
+    for (unsigned mask = 0; mask < sizeof expected / sizeof *expected; ++mask) {
+        caps.duplex_mask = mask;
+        xiaotai_cloud_service_profile_fields profile = {0};
+        live_profile_scenes(&profile, caps);
+        ASSERT_HOST(profile.call.up_video == expected[mask].up_video);
+        ASSERT_HOST(profile.call.down_video == expected[mask].down_video);
+        ASSERT_HOST(profile.call_layout.has_video_layout && profile.call_layout.has_down_video_rotation == !!mask);
+        ASSERT_HOST(profile.voip.up_video <= m && profile.voip.down_video <= m);
+    }
+}
+
+static void test_device_codec_intersection(void)
+{
+    const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
+    const uint8_t h = XIAOTAI_VIDEO_H264, m = XIAOTAI_VIDEO_MJPEG;
+    const uint8_t hevc = XIAOTAI_VIDEO_H265, jpeg = 1U << m;
+    const uint8_t both = (1U << h) | jpeg, all = both | (1U << hevc);
+    const uint8_t three = XIAOTAI_CLOUD_SERVICE_VIDEO_SET(XIAOTAI_CLOUD_SERVICE_VIDEO_BITS_ALL);
+    const uint8_t avc = XIAOTAI_CLOUD_SERVICE_CODEC_H264;
+    const uint8_t hm = XIAOTAI_CLOUD_SERVICE_CODEC_H264_THEN_MJPEG;
+    const uint8_t mh = XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG_THEN_H264;
+    const uint8_t mj = XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG, none = XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    const struct {
+        uint8_t down_mask;
+        uint16_t duplex;
+        xiaotai_cloud_service_peer_video peer;
+        uint8_t up, down;
+    } cases[] = {
+        {all, 0x1ff, {three, three}, hevc, hevc}, /* concurrency withdrawn before answer */
+        {all, 0x1ff, {three, three}, hevc, hevc},
+        {all, 0x1ff, {avc, avc}, h, h},
+        {all, 0x1ff, {mj, mj}, m, m},
+        {all, 0x1ff, {three, none}, 0, hevc},
+        {all, 0x1ff, {none, three}, hevc, 0},
+        {all, 0x01, {three, three}, h, h},
+        {all, xiaotai_video_duplex_bit(hevc, h) | xiaotai_video_duplex_bit(h, hevc), {three, three}, hevc, h},
+        {both, 0x0f, {mh, hm}, h, h},
+        {both, 0x0f, {hm, mh}, h, h},
+        {jpeg, 0x0a, {hm, mj}, m, m},
+        {both, 0x08, {hm, mh}, m, m},
+        {0, 0, {hm, mj}, m, 0},
+        {jpeg, 0x0a, {hm, none}, 0, m},
+        {both, 0, {none, mj}, m, 0},
+        {both, 0, {hm, none}, 0, 0},
+        {both, 0x0f, {none, none}, 0, 0},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        boot_with_pump(1000, 1000, &pump);
+        test_caps = (xiaotai_media_video_capabilities_t){
+            .up_mask = all, .down_mask = cases[i].down_mask, .duplex_mask = cases[i].duplex,
+            .screen_width = 320, .screen_height = 240};
+        install_extensions(&g_cloud);
+        const xiaotai_cloud_service_call_signal sig = {
+            .online_generation = 1, .kind = XIAOTAI_CLOUD_SERVICE_CALL_INCOMING,
+            .room_id = "codec", .caller_id = "peer", .video = true,
+            .video_dir = XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV, .peer_video = cases[i].peer};
+        ASSERT_HOST(!xiaotai_live_feed_call_signal(&sig));
+        settle();
+        if (!cases[i].up && !cases[i].down) {
+            ASSERT_HOST(call_idle() && g_cloud.call_reject_calls == 1 && !g_media.prepare_calls);
+            continue;
+        }
+        ASSERT_HOST(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
+        if (i == 0) {
+            /* Both paths remain available, but this pair lost concurrency during ringing. */
+            test_caps.duplex_mask = xiaotai_video_duplex_bit(h, h);
+            live_set_video_caps(test_caps);
+            view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+            ASSERT_HOST(call_idle() && !g_media.prepare_calls && g_cloud.call_reject_calls == 1);
+            continue;
+        }
+        view_post(XIAOTAI_UI_ANSWER, snap_now().call.generation);
+        ASSERT_HOST(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+        ASSERT_HOST(g_media.prepared == cases[i].up && g_media.down == cases[i].down);
+        ASSERT_HOST(!!(call_resources & XIAOTAI_RESOURCE_CAMERA) == !!cases[i].up);
+        ASSERT_HOST(!!(call_resources & XIAOTAI_RESOURCE_SCREEN) == !!cases[i].down);
+        closed_event(g_cloud.last_rtc_gen);
+    }
+
+    /* A final answer may change both codecs within the granted directions. */
+    boot_with_pump(1000, 1000, &pump);
+    test_caps = (xiaotai_media_video_capabilities_t){
+        .up_mask = all, .down_mask = all, .duplex_mask = 0x1ff, .screen_width = 320, .screen_height = 240};
+    install_extensions(&g_cloud);
+    const xiaotai_cloud_service_contact cached = {.id = "device", .peer_video = {three, three}};
+    ASSERT_HOST(!xiaotai_live_set_contacts(&cached, 1));
+    view_post(XIAOTAI_UI_VIDEO_DIAL, snap_now().contacts_generation);
+    ASSERT_HOST((call_resources & XIAOTAI_RESOURCE_CAMERA) && (call_resources & XIAOTAI_RESOURCE_SCREEN));
+    xiaotai_cloud_service_call_signal narrowed = device_video_answer();
+    narrowed.peer_video = (xiaotai_cloud_service_peer_video){avc, mj};
+    ASSERT_HOST(!xiaotai_live_feed_call_signal(&narrowed));
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
+    ASSERT_HOST(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && g_media.prepared == m && g_media.down == h);
+    closed_event(g_cloud.last_rtc_gen);
+
+    /* Refresh the cached H.264 offer on answer, without acquiring a new direction. */
+    boot_with_pump(1000, 1000, &pump);
+    test_caps = (xiaotai_media_video_capabilities_t){.up_mask = all};
+    install_extensions(&g_cloud);
+    view_post(XIAOTAI_UI_VIDEO_DIAL, snap_now().contacts_generation);
+    ASSERT_HOST((call_resources & XIAOTAI_RESOURCE_CAMERA) && !(call_resources & XIAOTAI_RESOURCE_SCREEN));
+    xiaotai_cloud_service_call_signal answer = device_video_answer();
+    answer.peer_video.down_video = mj;
+    ASSERT_HOST(!xiaotai_live_feed_call_signal(&answer));
+    feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "out-room-1");
+    ASSERT_HOST(snap_now().call.state == XIAOTAI_UI_CALL_TALKING && g_media.prepared == m && !g_media.down);
+    closed_event(g_cloud.last_rtc_gen);
+
+    const xiaotai_cloud_service_contact rows[] = {
+        {.id = "device", .peer_video.down_video = mj},
+        {.id = "first", .source = XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT, .peer_video.down_video = mj},
+    };
+    ASSERT_HOST(!xiaotai_live_set_contacts(rows, 2));
+    const xiaotai_ui_snapshot_t snap = snap_now();
+    xiaotai_ui_contact_t device;
+    xiaotai_ui_wechat_contact_t wechat;
+    ASSERT_HOST(!xiaotai_ui_contact(snap.contacts_generation, 0, &device));
+    ASSERT_HOST(!xiaotai_ui_wechat_contact(snap.wechat_contacts_revision, 0, &wechat));
+    ASSERT_HOST(device.video_dir == XIAOTAI_UI_CALL_VIDEO_SENDONLY);
+    ASSERT_HOST(wechat.reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX] == XIAOTAI_UI_CALL_VIDEO_NONE);
+}
+
 static void test_contact_video_directions(void)
 {
+    test_device_codec_intersection();
+    test_call_profile_projection();
+    test_three_codec_projection();
     boot_env(1000, 1000);
     test_caps = (xiaotai_media_video_capabilities_t){
         .up_mask = 1U << XIAOTAI_VIDEO_H264, .down_mask = 1U << XIAOTAI_VIDEO_MJPEG,

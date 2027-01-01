@@ -45,7 +45,8 @@ static bool valid(xiaotai_video_mode_t mode, const xiaotai_media_frame_t *f)
 {
     if (!f->data || !f->size) return false;
     if (mode == XIAOTAI_VIDEO_H264) return f->format == XIAOTAI_FRAME_H264 && annex_b(f);
-    return f->format == XIAOTAI_FRAME_MJPEG && f->key && xiaotai_mjpeg_check(f->data, f->size) == XIAOTAI_MJPEG_OK;
+    return mode == XIAOTAI_VIDEO_MJPEG && f->format == XIAOTAI_FRAME_MJPEG && f->key &&
+           xiaotai_mjpeg_check(f->data, f->size) == XIAOTAI_MJPEG_OK;
 }
 
 xiaotai_frame_result_t media_video_submit_locked(media_session_t *s, const xiaotai_media_frame_t *f)
@@ -598,6 +599,8 @@ __attribute__((weak)) const media_decoder_ops_t *media_decoder(void)
 #endif
 }
 
+static const xiaotai_video_mode_t video_order[] = {XIAOTAI_VIDEO_H265, XIAOTAI_VIDEO_H264, XIAOTAI_VIDEO_MJPEG};
+
 xiaotai_media_status_t xiaotai_media_get_video_capabilities(xiaotai_media_video_capabilities_t *out)
 {
     if (!out) return XIAOTAI_MEDIA_INVALID;
@@ -609,7 +612,8 @@ xiaotai_media_status_t xiaotai_media_get_video_capabilities(xiaotai_media_video_
     }
     const xiaotai_camera_t *camera = MEDIA_HAS_DEVICES ? xiaotai_hal_camera(0) : NULL;
     const media_decoder_ops_t *d = media_decoder();
-    for (unsigned mode = 1; mode <= XIAOTAI_VIDEO_MJPEG; ++mode) {
+    for (unsigned i = 0; i < sizeof video_order / sizeof *video_order; ++i) {
+        const xiaotai_video_mode_t mode = video_order[i];
         xiaotai_camera_mode_t selection;
         const media_encoder_ops_t *ops;
         if (!select_video(camera, mode, &selection, &ops)) {
@@ -623,10 +627,10 @@ xiaotai_media_status_t xiaotai_media_get_video_capabilities(xiaotai_media_video_
         }
         if (d && d->query && d->open && d->submit && d->close && d->query(0, mode)) out->down_mask |= 1u << mode;
     }
-    for (unsigned up = 1; up <= 2; ++up)
-        for (unsigned down = 1; down <= 2; ++down)
+    for (unsigned up = 1; up <= XIAOTAI_VIDEO_H265; ++up)
+        for (unsigned down = 1; down <= XIAOTAI_VIDEO_H265; ++down)
             if ((out->up_mask & (1u << up)) && (out->down_mask & (1u << down)) && d->query(up, down))
-                out->duplex_mask |= 1u << (2 * (up - 1) + down - 1);
+                out->duplex_mask |= xiaotai_video_duplex_bit(up, down);
     return XIAOTAI_MEDIA_OK;
 }
 
@@ -635,8 +639,8 @@ xiaotai_video_mode_t xiaotai_media_get_preferred_video_mode(void)
     const xiaotai_camera_t *c = MEDIA_HAS_DEVICES ? xiaotai_hal_camera(0) : NULL;
     xiaotai_camera_mode_t mode;
     const media_encoder_ops_t *ops;
-    if (!select_video(c, XIAOTAI_VIDEO_H264, &mode, &ops)) return XIAOTAI_VIDEO_H264;
-    if (!select_video(c, XIAOTAI_VIDEO_MJPEG, &mode, &ops)) return XIAOTAI_VIDEO_MJPEG;
+    for (unsigned i = 0; i < sizeof video_order / sizeof *video_order; ++i)
+        if (!select_video(c, video_order[i], &mode, &ops)) return video_order[i];
     return XIAOTAI_VIDEO_OFF;
 }
 

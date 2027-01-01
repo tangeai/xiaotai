@@ -50,6 +50,11 @@ void xiaotai_live_set_assembly(const xiaotai_live_assembly_hooks_t *hooks);
 xiaotai_err_t xiaotai_live_set_book(const xiaotai_cloud_service_contact *items, size_t count,
                                     const xiaotai_cloud_service_contact_stats *stats);
 
+static inline bool live_video_duplex(uint16_t mask, unsigned up, unsigned down)
+{
+    return (mask & xiaotai_video_duplex_bit(up, down)) != 0U;
+}
+
 /* Never infer concurrent support from two independent directions, and never
  * select downlink video on a headless board without a display screen. */
 static inline void live_video_pair(xiaotai_media_video_capabilities_t caps, bool duplex,
@@ -65,8 +70,7 @@ static inline void live_video_pair(xiaotai_media_video_capabilities_t caps, bool
         if (!duplex || !has_screen) return;
         for (unsigned vi = 0U; vi < 2U; ++vi) {
             const unsigned v = order[vi];
-            if ((caps.down_mask & (1U << v)) &&
-                (caps.duplex_mask & (1U << (2U * (u - 1U) + v - 1U)))) {
+            if ((caps.down_mask & (1U << v)) && live_video_duplex(caps.duplex_mask, u, v)) {
                 *up = (uint8_t)u;
                 *down = (uint8_t)v;
                 return;
@@ -77,6 +81,7 @@ static inline void live_video_pair(xiaotai_media_video_capabilities_t caps, bool
 
 static inline uint8_t live_preferred_codec(uint8_t mask)
 {
+    if (mask & (1U << XIAOTAI_VIDEO_H265)) return XIAOTAI_VIDEO_H265;
     if (mask & (1U << XIAOTAI_VIDEO_H264)) return XIAOTAI_VIDEO_H264;
     if (mask & (1U << XIAOTAI_VIDEO_MJPEG)) return XIAOTAI_VIDEO_MJPEG;
     return XIAOTAI_VIDEO_OFF;
@@ -84,16 +89,75 @@ static inline uint8_t live_preferred_codec(uint8_t mask)
 
 static inline uint8_t live_profile_video(uint8_t mode)
 {
+    if (mode == XIAOTAI_VIDEO_H265) return XIAOTAI_CLOUD_SERVICE_CODEC_H265;
     if (mode == XIAOTAI_VIDEO_H264) return XIAOTAI_CLOUD_SERVICE_CODEC_H264;
     if (mode == XIAOTAI_VIDEO_MJPEG) return XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG;
     return XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
 }
 
+enum {
+    LIVE_H264_MASK = 1U << XIAOTAI_VIDEO_H264,
+    LIVE_MJPEG_MASK = 1U << XIAOTAI_VIDEO_MJPEG,
+    LIVE_H265_MASK = 1U << XIAOTAI_VIDEO_H265,
+    LIVE_VIDEO_MASK = LIVE_H265_MASK | LIVE_H264_MASK | LIVE_MJPEG_MASK,
+};
+
+/* Cloud bits start at H264, while media reserves bit zero for OFF. */
+_Static_assert(LIVE_H264_MASK == (XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H264 << 1) &&
+               LIVE_MJPEG_MASK == (XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_MJPEG << 1) &&
+               LIVE_H265_MASK == (XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H265 << 1), "video mask mapping");
+
+static inline unsigned live_video_count(uint8_t mask)
+{
+    return !!(mask & LIVE_H265_MASK) + !!(mask & LIVE_H264_MASK) + !!(mask & LIVE_MJPEG_MASK);
+}
+
+static inline unsigned live_video_priority(uint8_t mask)
+{
+    return (mask & LIVE_H265_MASK ? 4U : 0U) | (mask & LIVE_H264_MASK ? 2U : 0U) |
+           (mask & LIVE_MJPEG_MASK ? 1U : 0U);
+}
+
+/* For each of at most eight uplink subsets, keep every decoder compatible
+ * with ALL its encoders. A smaller downlink set cannot improve the score. */
+static inline void live_call_profile_masks(xiaotai_media_video_capabilities_t caps, uint8_t *up, uint8_t *down)
+{
+    const unsigned send = caps.up_mask & LIVE_VIDEO_MASK;
+    const unsigned receive = caps.screen_width && caps.screen_height ? caps.down_mask & LIVE_VIDEO_MASK : 0;
+    unsigned best = 0;
+    *up = *down = 0;
+    for (unsigned u = send; ; u = (u - 1U) & send) {
+        unsigned d = receive;
+        for (unsigned i = 1; i <= XIAOTAI_VIDEO_H265; ++i) {
+            if (!(u & (1U << i))) continue;
+            for (unsigned j = 1; j <= XIAOTAI_VIDEO_H265; ++j)
+                if (!live_video_duplex(caps.duplex_mask, i, j)) d &= ~(1U << j);
+        }
+        /* Lexicographic order: duplex, total breadth, uplink, downlink. */
+        const unsigned score = ((u && d) << 9) | ((live_video_count(u) + live_video_count(d)) << 6) |
+                               (live_video_priority(u) << 3) | live_video_priority(d);
+        if (score > best) {
+            best = score;
+            *up = (uint8_t)u;
+            *down = (uint8_t)d;
+        }
+        if (!u) break;
+    }
+}
+
+static inline uint8_t live_profile_video_mask(uint8_t mask)
+{
+    mask &= LIVE_VIDEO_MASK;
+    if (mask & (mask - 1U)) return XIAOTAI_CLOUD_SERVICE_VIDEO_SET(mask >> 1);
+    return live_profile_video(live_preferred_codec(mask));
+}
+
+/* VoIP advertises one codec per direction. */
 static inline void live_call_profile(xiaotai_media_video_capabilities_t caps, uint8_t *up, uint8_t *down)
 {
     live_video_pair(caps, true, up, down);
     if (!*up && caps.screen_width && caps.screen_height) {
-        *down = live_preferred_codec(caps.down_mask);
+        *down = live_preferred_codec(caps.down_mask & (LIVE_H264_MASK | LIVE_MJPEG_MASK));
     }
 }
 

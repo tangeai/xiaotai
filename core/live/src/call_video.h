@@ -27,28 +27,41 @@ static inline void live_agree_video_locked(live_call_video_t pair)
     live_view_agree_video_locked(g_live.call.orig_video_dir);
 }
 
-static inline bool live_peer_supports_codec(uint8_t codec, uint8_t mode)
+static inline uint8_t live_peer_video_mask(uint8_t codec, bool wechat)
 {
-    return mode && (codec == live_profile_video(mode) ||
-                    codec == XIAOTAI_CLOUD_SERVICE_CODEC_H264_THEN_MJPEG ||
-                    codec == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG_THEN_H264);
+    if (wechat && codec != XIAOTAI_CLOUD_SERVICE_CODEC_H264 && codec != XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG)
+        return 0;
+    return (uint8_t)(xiaotai_cloud_service_video_bits(codec) << 1);
+}
+
+static inline void live_published_video_locked(bool wechat, uint8_t *up, uint8_t *down)
+{
+    if (!wechat) {
+        live_call_profile_masks(g_live.caps, up, down);
+        return;
+    }
+    live_call_profile(g_live.caps, up, down);
+    if (*up) *up = 1U << *up;
+    if (*down) *down = 1U << *down;
 }
 
 /* Match only codecs in the published local profile. A signal may narrow
  * either direction but cannot grant a stream absent from the offer. */
-static inline live_call_video_t live_match_video_locked(xiaotai_cloud_service_peer_video peer, uint8_t dir)
+static inline live_call_video_t live_match_video_locked(xiaotai_cloud_service_peer_video peer, uint8_t dir, bool wechat)
 {
 #if XIAOTAI_FEATURE_VIDEO_CALL
-    live_call_video_t pair;
-    live_call_profile(g_live.caps, &pair.up, &pair.down);
-    if ((dir != XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY && dir != XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV) ||
-        !live_peer_supports_codec(peer.down_video, pair.up)) pair.up = 0;
-    if ((dir != XIAOTAI_CLOUD_SERVICE_VOIP_RECVONLY && dir != XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV) ||
-        !live_peer_supports_codec(peer.up_video, pair.down)) pair.down = 0;
+    uint8_t up, down;
+    live_published_video_locked(wechat, &up, &down);
+    live_call_video_t pair = {0};
+    if (dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY || dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV)
+        pair.up = live_preferred_codec(up & live_peer_video_mask(peer.down_video, wechat));
+    if (dir == XIAOTAI_CLOUD_SERVICE_VOIP_RECVONLY || dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV)
+        pair.down = live_preferred_codec(down & live_peer_video_mask(peer.up_video, wechat));
     return pair;
 #else
     (void)peer;
     (void)dir;
+    (void)wechat;
     return (live_call_video_t){0};
 #endif
 }
@@ -64,7 +77,7 @@ static inline live_call_video_t live_incoming_voip_video_locked(const xiaotai_cl
             peer.down_video = sig->bridge_up;
         if (sig->bridge_down == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG) peer.up_video = sig->bridge_down;
     }
-    return live_match_video_locked(peer, sig->video_dir);
+    return live_match_video_locked(peer, sig->video_dir, true);
 }
 
 static inline live_call_video_t live_dial_video_locked(uint8_t action, uint16_t index)
@@ -75,5 +88,5 @@ static inline live_call_video_t live_dial_video_locked(uint8_t action, uint16_t 
     if (wx && index >= g_live.wechat_entry_count) return (live_call_video_t){0};
     return live_match_video_locked(wx ? g_live.wechats[index].peer_video : g_live.devices[index].peer_video,
         action == XIAOTAI_UI_DEVICE_VIDEO_SENDONLY ? XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY
-                                                    : XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV);
+                                                    : XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV, wx);
 }
