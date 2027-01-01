@@ -66,10 +66,19 @@ def legacy_product(*, voice, ring):
 
 class PolicyGenerationTest(unittest.TestCase):
     def test_wake_words_cmake(self):
-        self.assertNotIn(b"XIAOTAI_WAKE_WORDS", gen.render(REPO, SZPI_BOARD, P4_PRODUCT)[gen.CMAKE_NAME])
         data = gen.read_json(P4_PRODUCT)
+        local = data["interaction"]["voice"].get("local", {})
+        cmake = gen.render(REPO, SZPI_BOARD, P4_PRODUCT)[gen.CMAKE_NAME].decode()
+        expected = []
+        if "wake_words" in local:
+            phrases = ";".join(" ".join(word.split()) for word in local["wake_words"])
+            expected = [f'set(XIAOTAI_WAKE_WORDS "{phrases}")']
+        self.assertEqual([line for line in cmake.splitlines() if "XIAOTAI_WAKE_WORDS" in line], expected)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "product.json"
+            local.pop("wake_words", None)
+            path.write_text(json.dumps(data), encoding="utf-8")
+            self.assertNotIn(b"XIAOTAI_WAKE_WORDS", gen.render(REPO, SZPI_BOARD, path)[gen.CMAKE_NAME])
             for words, expected in (([], ""), ([" ni   hao "], "ni hao"),
                                     (["ni hao", "HH EY1"], "ni hao;HH EY1")):
                 data["interaction"]["voice"]["local"] = {"wake_words": words}
@@ -2395,6 +2404,7 @@ class DeclarativeBoardTests(unittest.TestCase):
             root = Path(tmp).resolve() / "repo"
             for name in ("tools/build.py", "tools/build_3_0.py", "tools/generate_3_0_config.py",
                          gen.VERSION_FILE, gen.NEEDS_HEADER, gen.COMPANION, "product/interaction/profiles.json",
+                         "core/media/sense/third_party/xiaozhi-wake/src/xz_wake_vocab.c",
                          "product/assets/audio/prompts/ap_provisioning_guide_8k.wav"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO / name, root / name)
