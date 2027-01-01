@@ -784,7 +784,10 @@ static void test_issue_161_book_capacity(void)
     assert(xiaotai_live_set_book(items, 2U * EACH, &stats) == XIAOTAI_OK);
     g_ai313_assert_off_owner = false;
     const xiaotai_ui_request_t quick = make_req(XIAOTAI_UI_WECHAT_AUDIO_DIAL, snap_now().contacts_generation);
-    assert(xiaotai_ui_post(&quick) == XIAOTAI_OK);
+    /* Cloud/media setup queues passive-view reconciliation. Drain it before
+     * the nonblocking post, keeping the original book generation. */
+    settle();
+    ASSERT_HOST(xiaotai_ui_post(&quick) == XIAOTAI_OK);
     settle();
     assert(g_ai313_wx_calls == 1U && !strcmp(g_ai313_wx_contact.wx_user_openid, "wx-0"));
 
@@ -1507,10 +1510,15 @@ static void test_issue_313_actions_25_26_27_full(void)
     settle();
     assert(snap_now().call.state == XIAOTAI_UI_CALL_RINGING);
     fix.reset_err = XIAOTAI_OK;
+    fix.pause_reset = true;
     fix.observed_snap_ok = fix.observed_reprov_bit_clear = fix.observed_reset_bit_clear = false;
-    assert(xiaotai_ui_post(&req_reset) == XIAOTAI_OK);
+    ASSERT_HOST(xiaotai_ui_post(&req_reset) == XIAOTAI_OK);
+    /* The reject worker marks itself idle before posting the final drain.
+     * Synchronize with the hook itself, then let the owner finish dispatch. */
+    ASSERT_HOST(xiaotai_signal_take(&fix.entered, 2000U));
+    xiaotai_signal_give(&fix.release);
     settle();
-    assert(atomic_load(&fix.reset_calls) == 2U);
+    ASSERT_HOST(atomic_load(&fix.reset_calls) == 2U);
     assert(fix.observed_snap_ok && fix.observed_reprov_bit_clear && fix.observed_reset_bit_clear &&
            fix.observed_no_activity);
     s = snap_now();

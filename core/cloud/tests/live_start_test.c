@@ -3916,8 +3916,8 @@ static void actions25_27_http_responder(void *ctx, const xiaotai_http_host_reque
 
 static void wait_owner_settled(void)
 {
-    assert(xiaotai_run(owner_sync_barrier_cb, NULL) == XIAOTAI_OK);
-    assert(xiaotai_signal_take(&g_sync_sig, 3000U));
+    ASSERT_HOST(xiaotai_run(owner_sync_barrier_cb, NULL) == XIAOTAI_OK);
+    ASSERT_HOST(xiaotai_signal_take(&g_sync_sig, 3000U));
 }
 
 typedef struct {
@@ -5654,8 +5654,9 @@ static void test_bind_voice(void)
         if (scenario == CANCEL) {
             const xiaotai_ui_request_t replay = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof replay,
                 .action = XIAOTAI_UI_BIND_REPLAY_CODE, .generation = snap.binding.generation};
+            wait_owner_settled();
             assert(xiaotai_ui_post_external(&replay) == XIAOTAI_ERR_NOT_ALLOWED);
-            assert(!xiaotai_ui_post(&replay));
+            ASSERT_HOST(xiaotai_ui_post(&replay) == XIAOTAI_OK);
             voice_wait(&voice_starts, 2);
             assert(atomic_load(&voice_fetches) == 1);
         }
@@ -5693,7 +5694,10 @@ static void test_bind_voice(void)
                           scenario == REPROVISION ? XIAOTAI_UI_REPROVISION : XIAOTAI_UI_BIND_CANCEL,
                 .generation = scenario == CANCEL || scenario == REFRESH ? snap.binding.generation : 0};
             atomic_store(&g_defer_net_reprovision_done, true);
-            assert(!xiaotai_ui_post(&req));
+            /* voice_starts is published inside prompt_start. In particular
+             * replay still has to leave dispatch and reacquire the live lock. */
+            wait_owner_settled();
+            ASSERT_HOST(xiaotai_ui_post(&req) == XIAOTAI_OK);
         }
         voice_wait(&voice_frees, scenario == REFRESH ? 2 : 1);
         if (scenario < FAILURE) voice_wait(&voice_erases, scenario == REFRESH ? 2 : 1);
