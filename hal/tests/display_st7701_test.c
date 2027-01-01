@@ -25,8 +25,22 @@
 #ifdef XIAOTAI_HAL_STRIP_TEST
 #include "hal_display_strip.h"
 #include "xiaotai/board_ops.h"
+#include "xiaotai/hal_live.h"
+#include "ppa_internal.h"
+#include "driver/ppa.h"
 
-const xiaotai_board_ops_t *xiaotai_board_selected(void) { return NULL; }
+static xiaotai_display_t view;
+static const xiaotai_display_t *board_display(void *ctx, size_t index)
+{
+    (void)ctx;
+    return index == 0 ? &view : NULL;
+}
+
+const xiaotai_board_ops_t *xiaotai_board_selected(void)
+{
+    static const xiaotai_board_ops_t ops = {.display = board_display};
+    return &ops;
+}
 #endif
 
 static int s_dsi_tok, s_disp_tok, s_job_tok, s_rst_tok, s_bl_gpio_tok, s_pwm_tok;
@@ -418,6 +432,43 @@ static void check_cached_strip_growth_oom(const xiaotai_display_t *disp, uint16_
     assert(memcmp(g.dma_source, pixels, g.dma_bytes) == 0);
     check_idle_cleanup(disp);
 }
+
+#ifdef XIAOTAI_HAL_STRIP_TEST
+static void check_panel_view(const xiaotai_display_t *panel, const xiaotai_display_t *other)
+{
+    /* Generated boards publish a value copy with their own descriptor flags. */
+    view = *panel;
+    view.desc.flags |= XIAOTAI_DISPLAY_FULL_UI_CAPABLE;
+    uint32_t needs = 0;
+    xiaotai_live_display_t live = {0};
+    assert(!xiaotai_hal_live_prepare(&needs, &live) && live.strip_rows == 120);
+    static uint16_t pixels[800 * 120];
+    unsigned submits = g.submit_count;
+    for (unsigned y = 0; y < 480; y += 120) {
+        assert(!live.present(0, y, 800, 120, pixels));
+        const ppa_srm_oper_config_t *srm = mock_last_srm();
+        assert(srm->in.buffer != pixels && srm->out.buffer == g.dma_source);
+        ++submits;
+        assert(g.submit_count == submits && g.dma_bytes == sizeof(pixels));
+        assert(g.dma_source[0] == 0x55 && g.dma_source[sizeof(pixels) - 1] == 0x55);
+    }
+    hal_display_strip_t slot, second;
+    assert(!hal_display_strip_acquire(&view, sizeof(pixels), &slot) && *slot.data == g.dma_source);
+    xiaotai_display_t copy = *other;
+    assert(copy.self != view.self && copy.present == view.present);
+    assert(!hal_display_strip_acquire(&copy, 128, &second) && *second.data != *slot.data);
+    assert(!copy.set_backlight(copy.self, 0) && !*second.data && *slot.data == g.dma_source);
+    copy.self = NULL;
+    assert(hal_display_strip_acquire(&copy, 128, &second) == XIAOTAI_ERR_NOT_SUPPORTED && !second.data);
+    copy = view;
+    copy.present = NULL;
+    assert(hal_display_strip_acquire(&copy, 128, &second) == XIAOTAI_ERR_NOT_SUPPORTED && !second.data);
+    assert(!view.set_backlight(view.self, 0));
+    xiaotai_hal_live_test_stop();
+    xt_ppa_test_reset();
+    assert(!xiaotai_mem_host_outstanding());
+}
+#endif
 
 int main(void)
 {
@@ -870,6 +921,9 @@ int main(void)
     assert(disp_rtl->present(disp_rtl->self, &v_left, full_pixels) == XIAOTAI_OK);
     assert(g.pwm_live == 1 && g.bl_gpio_live == 0 && g.last_ppm == 200000u);
     check_idle_cleanup(disp_rtl);
+#ifdef XIAOTAI_HAL_STRIP_TEST
+    check_panel_view(disp_rtl, disp);
+#endif
 
     puts("hal_display_st7701: ok");
     return 0;

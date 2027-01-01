@@ -13,6 +13,8 @@ typedef struct {
 } hal_display_strip_t;
 
 typedef struct hal_display_strip_provider {
+    /* Stable original. Board views copy the non-null (self, present) pair
+     * and may override descriptor fields. Only the provider can unregister. */
     const xiaotai_display_t *display;
     xiaotai_err_t (*acquire)(void *self, size_t bytes, hal_display_strip_t *out);
     struct hal_display_strip_provider *next;

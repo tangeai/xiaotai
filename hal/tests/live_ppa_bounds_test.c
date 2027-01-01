@@ -32,10 +32,11 @@ static uint8_t *slot;
 static const void *presented;
 static bool busy, detach;
 static size_t slot_capacity;
+static int panel;
 
 static xiaotai_err_t offer_strip(void *self, size_t bytes, hal_display_strip_t *out)
 {
-    (void)self;
+    assert(self == &panel);
     assert(bytes <= sizeof(strip));
     if (busy) return XIAOTAI_ERR_BUSY;
     slot = strip;
@@ -123,6 +124,7 @@ static xiaotai_err_t disp_present(void *self, const xiaotai_rect_t *area, const 
 }
 
 static const xiaotai_display_t s_disp = {
+    .self = &panel,
     .desc = {
         .width = 64U,
         .height = 32U,
@@ -135,6 +137,33 @@ static const xiaotai_display_t s_disp = {
 };
 
 static const xiaotai_display_t *selected = &s_disp;
+
+static xiaotai_err_t other_present(void *self, const xiaotai_rect_t *area, const void *pixels)
+{
+    (void)self; (void)area; (void)pixels;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static void check_provider_identity(const xiaotai_display_t *view)
+{
+    hal_display_strip_t loan;
+    xiaotai_display_t other = *view;
+    other.present = other_present;
+    assert(hal_display_strip_acquire(&other, 128, &loan) == XIAOTAI_ERR_NOT_SUPPORTED && !loan.data);
+    hal_display_strip_provider_t rejected = {.display = &other, .acquire = offer_strip};
+    other.present = NULL;
+    hal_display_strip_register(&rejected);
+    assert(hal_display_strip_acquire(&other, 128, &loan) == XIAOTAI_ERR_NOT_SUPPORTED && !loan.data);
+    other = *view;
+    other.self = NULL;
+    hal_display_strip_register(&rejected);
+    assert(hal_display_strip_acquire(&other, 128, &loan) == XIAOTAI_ERR_NOT_SUPPORTED && !loan.data);
+    /* A duplicate registration cannot retire the original on rollback. */
+    rejected.display = view;
+    hal_display_strip_register(&rejected);
+    hal_display_strip_unregister(&rejected);
+    assert(!hal_display_strip_acquire(view, 128, &loan) && loan.data == &slot);
+}
 
 static const xiaotai_display_t *board_display(void *ctx, size_t idx)
 {
@@ -150,6 +179,8 @@ const xiaotai_board_ops_t *xiaotai_board_selected(void)
 
 int main(void)
 {
+    xiaotai_display_t view = s_disp;
+    selected = &view;
     uint32_t needs = 0U;
     xiaotai_live_display_t out = {0};
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
@@ -275,13 +306,14 @@ int main(void)
     hal_display_strip_provider_t provider = {.display = &s_disp, .acquire = offer_strip};
     hal_display_strip_register(&provider);
     hal_display_strip_register(&provider);
+    check_provider_identity(&view);
     s_present_err = XIAOTAI_ERR_TIMEOUT;
     assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_ERR_TIMEOUT);
-    assert(presented == strip && s_last_op.dst == strip);
+    assert(presented == strip && s_last_op.dst == strip && s_last_op.dst_owner == &slot);
     unsigned submitted = s_present_calls;
     busy = true;
     assert(out.present(0, 0, 16, 4, strip_b) == XIAOTAI_ERR_BUSY);
-    assert(s_present_calls == submitted && strip[0] == 0xaa);
+    assert(s_present_calls == submitted && strip[0] == 0xaa && s_ppa_srm_calls == 3);
     busy = false;
     s_present_err = XIAOTAI_OK;
     assert(!out.present(0, 0, 16, 4, strip_b) && s_present_calls == submitted + 1);
@@ -290,6 +322,8 @@ int main(void)
     assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_ERR_TIMEOUT);
     assert(!slot && !slot_capacity && presented != strip && strip[0] == 0xbb && s_present_first_px == 0xaaaa);
     hal_display_strip_unregister(&provider);
+    hal_display_strip_t retired;
+    assert(hal_display_strip_acquire(&view, 128, &retired) == XIAOTAI_ERR_NOT_SUPPORTED && !retired.data);
     detach = false;
     const void *fallback_strip = presented;
     s_present_err = XIAOTAI_ERR_BUSY;

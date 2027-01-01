@@ -118,4 +118,7 @@ typedef struct {
 
 esp_err_t ppa_register_client(const ppa_client_config_t *config, ppa_client_handle_t *ret_client);
 esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t ppa_client, const ppa_srm_oper_config_t *config);
+#ifdef XIAOTAI_PPA_MOCK_ONLY
+const ppa_srm_oper_config_t *mock_last_srm(void);
+#endif
 esp_err_t ppa_do_fill(ppa_client_handle_t ppa_client, const ppa_fill_oper_config_t *config);
