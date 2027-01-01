@@ -12,20 +12,20 @@ static bool lease_key_eq(xiaotai_lease_key_t a, xiaotai_lease_key_t b)
 static void release_lease_owner(live_lease_t *slot)
 {
     if (!slot) return;
-    xiaotai_lease_key_t key = {0};
+    xiaotai_lease_key_t key = {.id = 0};
     bool active = false;
     live_lock_acquire();
     if (slot->active && slot->key.id != 0U && slot->key.generation != 0U) {
         key = slot->key;
         active = true;
     }
-    *slot = (live_lease_t){0};
+    *slot = (live_lease_t){.key = {.id = 0}};
     if (slot == &g_live.fg_lease) g_live.fg_lease_draining_rtc_gen = 0U;
     else if (slot == &g_live.call.lease) g_live.call.lease_draining_rtc_gen = 0U;
     live_lock_release();
     if (!active || !xiaotai_framework_active() || !xiaotai_on_owner()) return;
 
-    xiaotai_lease_snapshot_t snap = {0};
+    xiaotai_lease_snapshot_t snap = {.pending = 0};
     if (xiaotai_lease_snapshot(key, &snap) != XIAOTAI_OK) return;
     if (snap.pending != 0U) {
         (void)xiaotai_lease_cancel(key);
@@ -82,8 +82,8 @@ void live_sess_lease_release_owner(live_lease_t *slot)
 
 bool live_sess_fg_lease_usable_owner(void)
 {
-    xiaotai_lease_key_t key = {0};
-    xiaotai_lease_key_t media_key = {0};
+    xiaotai_lease_key_t key = {.id = 0};
+    xiaotai_lease_key_t media_key = {.id = 0};
     bool ok = false;
     bool has_media = false;
     live_lock_acquire();
@@ -103,7 +103,7 @@ bool live_sess_fg_lease_usable_owner(void)
     }
     live_lock_release();
     if (!ok || !xiaotai_framework_active() || !xiaotai_on_owner()) return false;
-    xiaotai_lease_snapshot_t snap = {0};
+    xiaotai_lease_snapshot_t snap = {.pending = 0};
     if (xiaotai_lease_snapshot(key, &snap) != XIAOTAI_OK) return false;
     if (snap.returning != 0U || snap.recovering != 0U || snap.held == 0U) {
         live_lock_acquire();
@@ -115,7 +115,7 @@ bool live_sess_fg_lease_usable_owner(void)
         return false;
     }
     if (has_media) {
-        xiaotai_lease_snapshot_t msnap = {0};
+        xiaotai_lease_snapshot_t msnap = {.pending = 0};
         if (xiaotai_lease_snapshot(media_key, &msnap) != XIAOTAI_OK) return false;
         if (msnap.returning != 0U || msnap.recovering != 0U || msnap.held == 0U) {
             live_lock_acquire();
@@ -132,7 +132,7 @@ bool live_sess_fg_lease_usable_owner(void)
 
 void live_sess_cancel_pending_fg_owner(bool count_failure)
 {
-    live_lease_t lease = {0};
+    live_lease_t lease = {.key = {.id = 0}};
     bool had = false;
     live_lock_acquire();
     if (g_live.pending_fg.lease.active) {
@@ -155,7 +155,7 @@ void live_sess_cancel_pending_dial_owner(bool publish_failure)
     live_lock_acquire();
     if (g_live.call.pending_dial.active) {
         gen = g_live.call.pending_dial.biz_gen;
-        g_live.call.pending_dial = (live_pending_dial_t){0};
+        g_live.call.pending_dial = (live_pending_dial_t){.active = false};
         had = true;
         live_publish_locked();
     }
@@ -197,18 +197,18 @@ static bool end_room_locked(bool stopping, bool revoked)
 
 live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
 {
-    live_sess_fg_cleanup_t cleanup = {0};
+    live_sess_fg_cleanup_t cleanup = {.cloud = XIAOTAI_OK};
     uint64_t biz_gen = 0U;
     uint64_t rtc_gen = 0U;
     bool rtc_started = false;
     bool was_room = false;
     bool preserve_assignment = false;
     bool stopping = false;
-    xiaotai_cloud_service_room room_copy = {0};
-    xiaotai_cloud_service_link link_copy = {0};
+    xiaotai_cloud_service_room room_copy = {.id = ""};
+    xiaotai_cloud_service_link link_copy = {.room = {.id = ""}};
 
     xiaotai_cloud_service_session *cs = NULL;
-    xiaotai_live_cloud_ops_t cops = {0};
+    xiaotai_live_cloud_ops_t cops = {.ai_access = NULL};
     bool has_cloud = false;
 
     live_lock_acquire();
@@ -404,9 +404,9 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
     switch (ev.change) {
     case XIAOTAI_LEASE_GRANTED: {
         bool promote_fg = false;
-        live_pending_fg_t pfg = {0};
+        live_pending_fg_t pfg = {.kind = LIVE_PENDING_FG_NONE};
         bool promote_dial = false;
-        live_pending_dial_t pdial = {0};
+        live_pending_dial_t pdial = {.active = false};
         uint32_t dial_mask = 0U;
         bool promote_answer = false;
         uint64_t ans_gen = 0U;
@@ -424,7 +424,7 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
             if (g_live.call.pending_dial.active) {
                 pdial = g_live.call.pending_dial;
                 dial_mask = g_live.call.lease.mask;
-                g_live.call.pending_dial = (live_pending_dial_t){0};
+                g_live.call.pending_dial = (live_pending_dial_t){.active = false};
                 promote_dial = true;
             } else if (g_live.call.handover_gen != 0U && live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING) {
                 ans_gen = live_snap_locked()->call.generation;
@@ -436,7 +436,7 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
         live_lock_release();
 
         if (promote_fg) {
-            xiaotai_lease_snapshot_t snap = {0};
+            xiaotai_lease_snapshot_t snap = {.pending = 0};
             const bool usable = xiaotai_lease_snapshot(pfg.lease.key, &snap) == XIAOTAI_OK &&
                                 snap.held == pfg.lease.mask && snap.pending == 0U && snap.returning == 0U;
             bool sys_busy = false;
@@ -461,7 +461,7 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
             }
             xiaotai_live_wipe(&pfg, sizeof pfg);
         } else if (promote_dial) {
-            xiaotai_lease_snapshot_t snap = {0};
+            xiaotai_lease_snapshot_t snap = {.pending = 0};
             const bool usable = xiaotai_lease_snapshot(ev.key, &snap) == XIAOTAI_OK &&
                                 snap.held == dial_mask && snap.pending == 0U && snap.returning == 0U;
             if (!usable) {
@@ -543,10 +543,10 @@ void live_session_on_lease_event(const xiaotai_event_t *event, void *ctx)
             live_publish_locked();
         } else if (g_live.call.lease.active && !g_live.call.lease.granted &&
                    lease_key_eq(g_live.call.lease.key, ev.key)) {
-            g_live.call.lease = (live_lease_t){0};
+            g_live.call.lease = (live_lease_t){.key = {.id = 0}};
             if (g_live.call.pending_dial.active) {
                 dial_gen = g_live.call.pending_dial.biz_gen;
-                g_live.call.pending_dial = (live_pending_dial_t){0};
+                g_live.call.pending_dial = (live_pending_dial_t){.active = false};
                 fail_dial = true;
             } else if (g_live.call.handover_gen != 0U && live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING) {
                 ans_gen = live_snap_locked()->call.generation;
