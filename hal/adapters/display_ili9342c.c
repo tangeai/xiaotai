@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/drivers/display_ili9342c.h"
 #include "spi_lcd_internal.h"
-#include "../ili9342c/init.h"
+#include "../drivers/ili9342c/init.h"
 #include "xiaotai/port/os.h"
 
 /* Use the same power/gamma sequence as the portable driver. In particular

@@ -55,6 +55,6 @@ def compile_board(root, src, work):
     cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
     compiler = [cc] if cc else [sys.executable, "-m", "ziglang", "cc"]
     subprocess.run([*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-c", "-o", str(work / "board.o"),
-                    "-Ihal/include", "-Ihal/drivers/include", "-Ihal/drivers/assembly", "-Ihal/drivers/camera/include",
+                    "-Ihal/include", "-Ihal/drivers/include", "-Ihal/assembly", "-Ihal/drivers/camera/include",
                     "-Ihal/drivers/hosted/include", "-Iport/include", "-Iport/esp-idf/include", str(src)],
                    cwd=root, check=True)

@@ -137,7 +137,7 @@ wifi-set "<Wi-Fi 名称>" "<密码>"
 | 项 | 参数 |
 |---|---|
 | 采集 | ES8311，16 kHz 16 位，I2S0（MCLK 19、BCLK 20、WS 22、DIN 21、DOUT 23，MCLK 256×，DMA 4×160 帧）两槽总线格式；板上单麦克风（默认增益 24 dB，6 dB 步进 0–30 dB） |
-| 放音 | ES8311 DAC，NS4150B 功放由 TCA9554（`0x20`）P7 高有效使能；音量 1–100 映射到 **−46.0～+3.5 dB**（0.5 dB 步进，含 +3.5 dB 功放电平补偿），0 为静音（**−95.5 dB**），以 `hal/drivers/esp-idf/audio_es8311.c` 与 `hal/drivers/es8311/es8311.c` 源码为准 |
+| 放音 | ES8311 DAC，NS4150B 功放由 TCA9554（`0x20`）P7 高有效使能；音量 1–100 映射到 **−46.0～+3.5 dB**（0.5 dB 步进，含 +3.5 dB 功放电平补偿），0 为静音（**−95.5 dB**），以 `hal/adapters/audio_es8311.c` 与 `hal/drivers/es8311/es8311.c` 源码为准 |
 | 回声消除（AEC） | 无（`esp32c6` `idf_component.yml` 未引入 `esp-sr`，`BUS_CODEC_AEC` 未启用） |
 | 网络音频 | 3.0 默认 G.711 A 律（`alaw` / `g711a`），8 kHz 单声道 |
 | 视频 | 无（无摄像头） |

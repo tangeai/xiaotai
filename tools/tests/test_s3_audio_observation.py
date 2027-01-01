@@ -4,7 +4,7 @@ import unittest
 from test_s3_product_regressions import ROOT, MEDIA, function, run_c
 
 COMMON = ROOT / 'platforms/esp-idf/components/starter_media_common/include/starter_media.h'
-BOARD = ROOT / 'hal/drivers/esp-idf/audio_es8311.c'
+BOARD = ROOT / 'hal/adapters/audio_es8311.c'
 
 class AudioObservation(unittest.TestCase):
     def test_same_capture_window_and_session_boundaries(self):

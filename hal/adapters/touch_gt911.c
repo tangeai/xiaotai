@@ -6,7 +6,7 @@
  * allocations. */
 #include "xiaotai/drivers/touch_gt911.h"
 #include "xiaotai/hal.h"
-#include "../drivers/esp-idf/i2c_bus_esp.h"
+#include "i2c_bus_esp.h"
 #include "../drivers/gt911/gt911.h"
 
 #include <limits.h>

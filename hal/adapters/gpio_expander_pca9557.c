@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "../drivers/esp-idf/i2c_bus_esp.h"
+#include "i2c_bus_esp.h"
 #include "../drivers/pca9557/pca9557.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/chip.h"

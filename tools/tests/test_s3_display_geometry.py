@@ -118,7 +118,7 @@ int main(void) {
         panel = manifest["peripherals"]["display"]
         self.assertTrue(cfg["touch_mirror_x"] and cfg["touch_mirror_y"])
         self.assertFalse(cfg.get("touch_swap_xy", False))
-        source = (ROOT / "hal/drivers/esp-idf/display_spi_lcd.c").read_text()
+        source = (ROOT / "hal/adapters/spi_lcd.c").read_text()
         run_c(f"#define WIDTH {panel['width']}\n#define HEIGHT {panel['height']}\n" + r'''
 #include <assert.h>
 #include <stdbool.h>

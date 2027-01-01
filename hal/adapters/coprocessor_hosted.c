@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/drivers/coprocessor_hosted.h"
+#include "xiaotai/hal.h"
 
 #include <stdio.h>
 #include <string.h>

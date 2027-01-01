@@ -14,7 +14,7 @@ class CsiCaptureFormat(unittest.TestCase):
         self.assertEqual(cam["driver"], "csi")
         self.assertEqual((cam["sensor_address"], cam["sensor_id_reg"], cam["sensor_id"]),
                          (0x36, 0x300A, 0x5647))
-        driver = (ROOT / "hal/drivers/camera/esp-idf/camera_csi.c").read_text(encoding="utf-8")
+        driver = (ROOT / "hal/adapters/camera_csi.c").read_text(encoding="utf-8")
         self.assertIn("xiaotai_camera_csi_create", driver)
 
 

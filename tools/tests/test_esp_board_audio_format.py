@@ -92,7 +92,7 @@ endif()
         self.assertEqual(adc["driver"], "es7210")
         self.assertEqual((adc["tdm_slots"], adc["mic_slot"], adc["reference_slot"]), (4, 2, 1))
         self.assertEqual(audio["driver"], "es8311")
-        driver = (ROOT / "hal/drivers/esp-idf/audio_es8311.c").read_text()
+        driver = (ROOT / "hal/adapters/audio_es8311.c").read_text()
         self.assertIn("xiaotai_audio_es8311_create", driver)
         self.assertIn(".reference_mask = reference_slot(a)", driver)
 

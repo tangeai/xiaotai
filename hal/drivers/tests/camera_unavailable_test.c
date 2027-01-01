@@ -5,6 +5,7 @@
 #endif
 #include <assert.h>
 #include "xiaotai/drivers/camera_dvp.h"
+#include "xiaotai/hal.h"
 #include "xiaotai/drivers/h264_encoder.h"
 #include "xiaotai/drivers/jpeg_encoder.h"
 

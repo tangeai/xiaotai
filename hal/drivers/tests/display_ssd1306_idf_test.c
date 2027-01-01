@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "xiaotai/drivers/display_ssd1306.h"
+#include "xiaotai/hal.h"
 #include "xiaotai_mem_host.h"
 
 struct xiaotai_i2c_bus {

@@ -86,7 +86,7 @@ class LauncherWifiTest(unittest.TestCase):
                 (work / "xiaotai_board_gen.c").write_bytes(board_codegen.render(selected, gen.c_string))
                 subprocess.run([*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror",
                                 "-Ihal/include", "-Ihal/drivers/include", "-Iport/include",
-                                "-Ihal/drivers/assembly", "-Iport/esp-idf/include",
+                                "-Ihal/assembly", "-Iport/esp-idf/include",
                                 "hal/adapters/network_wifi.c", recorder, "-o", exe], check=True, cwd=ROOT)
                 subprocess.run([exe, str(int(declared))], check=True)
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "xiaotai/drivers/display_spi_lcd.h"
+#include "xiaotai/hal.h"
 #include "xiaotai/port/spi.h"
 
 typedef xiaotai_err_t (*xiaotai_spi_lcd_init_t)(const xiaotai_spi_panel_ops_t *, xiaotai_spi_panel_t *);

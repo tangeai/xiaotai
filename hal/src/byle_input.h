@@ -5,6 +5,7 @@
  * schedules live_prepare after its guard. Creation takes no sample. */
 #include <string.h>
 #include "xiaotai/drivers/button_gpio.h"
+#include "xiaotai/hal.h"
 #include "xiaotai_sdk_managed.h"
 
 static inline xiaotai_err_t xt_byle_input_create(int pb1, const char *role,

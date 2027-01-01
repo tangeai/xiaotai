@@ -20,7 +20,7 @@
 | `test_contact_entry.py` | C 回放 `starter_product` 联系人行和右键，只进详情不拨号，空列表无动作 | [状态屏](../../../app/status_panel/src/live_screen.c)有直接提交拨号动作的路径；待迁的是目标映射和防误拨，先明确两种入口的交互语义 |
 | `test_screen_event_lifetime.py` | 静态查 `starter_product` 仅在 LVGL 初始化时注册一次全屏回调，重绘只清子项 | [状态屏测试](../../../app/status_panel/tests/live_screen_test.c)走输入与绘制，不是同一对象树。旧注册语句检查可退役，换页后单击不重复触发需另核 |
 | `test_audio_resampler.sh` | C 链接 `starter_media_common`，16→8 kHz 查直流、正负交替输入抑制、拆块与整块一致 | [媒体测试](../../../core/media/tests/media_test.c)查直流和桥接后 6 kHz 衰减；奈奎斯特输入及分块逐样本比对待迁至 [down2](../../../core/media/src/resample.c) |
-| `test_camera_sensor_policy.sh` | C 编译旧 `starter_media_camera_policy.h`，收 GC0308、GC2145，拒 OV2640 | [DVP 驱动](../../../hal/drivers/camera/esp-idf/camera_dvp.c)传入板表的两个 PID，[芯片端口](../../../port/common/camera_dvp.c)校验实际标识。[原厂桩测试](../../../port/esp-idf/tests/camera_dvp_idf_test.c)覆盖主选、备选和不匹配 |
+| `test_camera_sensor_policy.sh` | C 编译旧 `starter_media_camera_policy.h`，收 GC0308、GC2145，拒 OV2640 | [DVP 驱动](../../../hal/adapters/camera_dvp.c)传入板表的两个 PID，[芯片端口](../../../port/common/camera_dvp.c)校验实际标识。[原厂桩测试](../../../port/esp-idf/tests/camera_dvp_idf_test.c)覆盖主选、备选和不匹配 |
 | `test_jpeg_collector.sh` | C 编译旧 `starter_media` 内的收集器和测试，查分块、空结束回调不丢帧、越界拒绝 | [软件 JPEG](../../../port/esp-idf/codec_jpeg.c)改为整帧编码，不再接收分块结束回调。[长度回放](../../../port/esp-idf/tests/codec_jpeg_length_idf_test.c)验证编码器报成功时，恰好满容量可交付，零、负值及超容量均报错且交付零字节，下一帧仍能成功 |
 
 ## 旧工程构建：20 个策略脚本仍用
@@ -37,7 +37,7 @@
 |---|---|---|
 | `check_aec_policy.sh` | 旧板配置、媒体、重采样及锁文件：esp-sr 2.4.7、麦克风与参考槽、双工及编解码 | [S3 依赖](../../../firmware/esp-idf/common/chips/esp32s3/main/idf_component.yml)锁 2.6.1；[AEC 测试](../../../core/media/tests/aec_test.c)之外，板级通道与各业务采样率待迁 |
 | `check_i2s_resource_policy.sh` | `board_adapter.c` 与旧媒体共用 I2S0 时钟、收发资源 | [ES8311 驱动测试](../../../hal/drivers/tests/audio_es8311_idf_test.c)使用测试配置；待按本板生成参数核并发开停与共享时钟 |
-| `check_audio_capture_policy.sh` **读** | 媒体、启动、平台和 RTC：MIC1、发送返回值、发现地址、TLS、发送缓冲与背压 | [音频驱动](../../../hal/drivers/esp-idf/audio_es8311.c)与 [RTC 适配](../../../net/rtc/tirtc/src/rtc_tirtc.c)分层；发送仍认非负值，缓冲按 SDK 和外存分档，采集与背压用例待分开迁 |
+| `check_audio_capture_policy.sh` **读** | 媒体、启动、平台和 RTC：MIC1、发送返回值、发现地址、TLS、发送缓冲与背压 | [音频驱动](../../../hal/adapters/audio_es8311.c)与 [RTC 适配](../../../net/rtc/tirtc/src/rtc_tirtc.c)分层；发送仍认非负值，缓冲按 SDK 和外存分档，采集与背压用例待分开迁 |
 | `check_downlink_audio_policy.sh` | 旧 RTC、媒体和控制台：订阅代次、解码、播放、阻塞、写失败及铃声抢占 | [媒体音频](../../../core/media/src/audio.c)与会话分工；各阶段失败及可观测性待迁，不能只看收帧数 |
 | `check_camera_realtime_policy.sh` | 默认及生效配置、旧媒体：相机任务 CPU1、目标 8 fps | 共享 S3 默认配置为 `CONFIG_CAMERA_CORE1=y`，本地媒体相机任务也绑定 CPU1。实战派 H5 对讲查看目标 12 fps，通话 8 fps，实际帧率与网络并发待实板验证 |
 | `check_media_cpu_fairness_policy.sh` | 旧媒体和语音循环让出 CPU，保护双核空闲任务看门狗 | 新媒体与 JPEG 驱动分离；负载下调度和看门狗检查待迁 |

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/drivers/display_ili9342c.h"
+#include "xiaotai/hal.h"
 #include <assert.h>
 #include <stddef.h>
 #include <stdalign.h>

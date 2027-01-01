@@ -2,6 +2,7 @@
 /* Quad SPI AMOLED with optional CST92xx or CST820 touch. */
 #include "panel_transfer.h"
 #include "xiaotai/drivers/display_co5300.h"
+#include "xiaotai/hal.h"
 
 #include <stdio.h>
 #include <string.h>

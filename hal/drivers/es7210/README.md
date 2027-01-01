@@ -19,7 +19,7 @@ TDM I2S 四槽共用 SDOUT1，SCLK 1.024 MHz，顺序为 MIC1/3/2/4。
   及同目录 board.json 采用七位地址 0x40，选择 MIC1 和 MIC3，
   MIC3 为 0 dB 电气回采。板级资料与现有驱动可交叉核对，未在此探测实物。
 - [SZPI V1.0.1](../../../boards/lckfb/szpi-esp32s3/README.md)
-  及 hal/drivers/esp-idf/audio_es8311.c 使用 0x41、四槽、MIC1/2 为 24 dB、
+  及 hal/adapters/audio_es8311.c 使用 0x41、四槽、MIC1/2 为 24 dB、
   MIC3 回采。旧版 boards/lckfb/esp32s3/board_adapter.c 的地址 0x82 同样
   对应 0x41。现有板级配置不等于每块实物的装配证据。
 
@@ -29,6 +29,6 @@ TDM I2S 四槽共用 SDOUT1，SCLK 1.024 MHz，顺序为 MIC1/3/2/4。
 总线失联时无法保证硬件已关断，需保留资源重试关闭。实例字段为私有状态，
 不得并发读取。
 
-生成板在 16 kHz 下由 `hal/drivers/esp-idf/audio_es8311.c` 装配控制面，
+生成板在 16 kHz 下由 `hal/adapters/audio_es8311.c` 装配控制面，
 与其他器件共用串行化 I²C 总线。播放先启钟，ES7210 配置完成并解除静音后再开采集。
 采播通过 ⑦ PCM 通道传输。AW88298 工厂的非 16 kHz 调用保留原有 SDK ADC 配置。

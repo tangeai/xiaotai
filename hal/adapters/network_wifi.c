@@ -6,6 +6,7 @@
  * both credential buffers on any read/validation failure without logging
  * credential contents. */
 #include "xiaotai/drivers/network_wifi.h"
+#include "xiaotai/hal.h"
 
 #include <stdio.h>
 #include <string.h>

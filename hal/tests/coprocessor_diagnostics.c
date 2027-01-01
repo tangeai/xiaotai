@@ -3,6 +3,7 @@
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/coprocessor.h"
 #include "xiaotai/drivers/coprocessor_hosted.h"
+#include "xiaotai/hal.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
