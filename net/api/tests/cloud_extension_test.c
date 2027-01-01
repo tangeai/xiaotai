@@ -1370,25 +1370,26 @@ static void verify_dial_log(Session *s, bool failed)
 {
     FILE *log = tmpfile();
     int saved = dup(STDERR_FILENO);
-    assert(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+    if (!log || saved < 0 || dup2(fileno(log), STDERR_FILENO) < 0) abort();
     if (failed) stopped_batch(s, 55, true, DIAL_FAILURE, 14831000, XIAOTAI_FAIL);
     else stopped_batch(s, 19, true, NO_RESULT, 16000000, XIAOTAI_ERR_TIMEOUT);
-    fflush(stderr);
-    assert(dup2(saved, STDERR_FILENO) >= 0);
+    if (fflush(stderr) || dup2(saved, STDERR_FILENO) < 0) abort();
     close(saved);
     rewind(log);
     char line[512];
     unsigned reports = 0;
     while (fgets(line, sizeof line, log)) {
         if (!strstr(line, "dial_stop=")) continue;
-        assert(strstr(line, failed ? "dial_stop=backend_error" : "dial_stop=dial_timeout"));
-        assert(strstr(line, failed ? "elapsed_ms=14831" : "elapsed_ms=16000"));
-        assert(strstr(line, failed ? "detail=-42" : "detail=-71"));
-        assert(!strstr(line, "agent") && !strstr(line, "access"));
+        /* STOPPED(-71) must not overwrite the earlier dial failure (-42). */
+        const char *report = failed ? "dial_stop=backend_error rtc=55 elapsed_ms=14831 "
+                                    : "dial_stop=dial_timeout rtc=19 elapsed_ms=16000 ";
+        const char *detail = strstr(line, " detail=");
+        if (!strstr(line, report) || !detail || strcmp(detail, failed ? " detail=-42\n" : " detail=-71\n") ||
+            strstr(line, "agent") || strstr(line, "access")) abort();
         ++reports;
     }
     fclose(log);
-    assert(reports == 1);
+    if (reports != 1) abort();
 }
 
 static void verify_id(Session *s, unsigned gen, const char *id, const CS(login_fields) *login)

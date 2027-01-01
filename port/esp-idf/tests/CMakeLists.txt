@@ -172,6 +172,8 @@ xiaotai_host_test(port_spi_panel_idf SOURCES panel_idf_test.c ../panel_idf.c
                   INCLUDE panel_idf ../../common LINK xiaotai_port)
 target_compile_definitions(port_spi_panel_idf PRIVATE PANEL_CO5300=1 PANEL_ST7796=1)
 
+xiaotai_host_test(port_coproc_exit_guard SOURCES coproc_exit_guard_test.c LINK pthread)
+
 include(../camera_csi.cmake)
 add_library(csi_native_usage INTERFACE)
 target_compile_definitions(csi_native_usage INTERFACE CSI_PRIVATE_VIDEO_FLAGS=1)
