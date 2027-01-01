@@ -1444,6 +1444,46 @@ static void message(xiaotai_mqtt_t *client, bool notify, const char *json)
 #define CODEC(name) XIAOTAI_CLOUD_SERVICE_CODEC_##name
 #define VOIP(name) XIAOTAI_CLOUD_SERVICE_VOIP_##name
 
+static void peer_codec_cases(Session *s)
+{
+    static const struct {
+        const char *array, *single;
+        uint8_t device, wechat;
+    } cases[] = {
+        {"[\"h265\",\"h264\"]", "\"H264\"", CODEC(H264), CODEC(H264)},
+        {"[\"h265\"]", "\"h265\"", CODEC(NONE), CODEC(NONE)},
+        {"[\"H264\",\"JPEG\"]", "\"Jpeg\"", CODEC(H264_THEN_MJPEG), CODEC(MJPEG)},
+        {"[\"Mjpeg\",\"jpeg\"]", "\"MJPEG\"", CODEC(MJPEG), CODEC(MJPEG)},
+        {"[\"av1\",\"h264\",\"vp8\"]", "\"av1\"", CODEC(H264), CODEC(NONE)},
+        {"[\"av1\"]", "\"none\"", CODEC(NONE), CODEC(NONE)},
+        {"[\"none\"]", "\"future-codec\"", CODEC(NONE), CODEC(NONE)},
+        {"[\"H265\",\"jpeg\",\"Mjpeg\",\"av1\",\"h264\",\"H264\"]", "\"\\u0048264\"",
+         CODEC(MJPEG_THEN_H264), CODEC(H264)},
+        {"\"h264\"", "[\"h264\"]", CODEC(UNKNOWN), CODEC(UNKNOWN)},
+        {"[\"h264\",\"jpeg\",3]", "3", CODEC(UNKNOWN), CODEC(UNKNOWN)},
+        {"[true]", "false", CODEC(UNKNOWN), CODEC(UNKNOWN)},
+        {"[{}]", "{}", CODEC(UNKNOWN), CODEC(UNKNOWN)},
+        {"[[]]", "[]", CODEC(UNKNOWN), CODEC(UNKNOWN)},
+        {"[null]", "null", CODEC(UNKNOWN), CODEC(UNKNOWN)},
+        {"[\"h264\",\"\"]", "\"\"", CODEC(UNKNOWN), CODEC(UNKNOWN)},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        char json[384];
+        int n = snprintf(json, sizeof json, "{\"code\":200,\"data\":{\"contacts\":["
+                         "{\"type\":\"device\",\"device_id\":\"a\",\"profiles\":{\"call\":{\"up_video_mt\":%s}}},"
+                         "{\"type\":\"voip\",\"device_id\":\"w\",\"down_video_mt\":%s}]}}",
+                         cases[i].array, cases[i].single);
+        assert(n > 0 && (size_t)n < sizeof json);
+        response = json;
+        CS(contact) items[2];
+        CS(contact_stats) stats;
+        assert(!CS(contacts)(s, items, 2, &stats) && stats.count == 2);
+        assert(items[0].peer_video.up_video == cases[i].device);
+        assert(items[1].peer_video.down_video == cases[i].wechat);
+        response = NULL;
+    }
+}
+
 static void peer_profiles(Session *s, xiaotai_mqtt_t *client)
 {
     CS(contact) items[6];
@@ -1462,8 +1502,8 @@ static void peer_profiles(Session *s, xiaotai_mqtt_t *client)
     assert(items[1].peer_video.up_video == CODEC(H264) && !items[1].peer_video.down_video);
     assert(items[2].peer_video.up_video == CODEC(MJPEG_THEN_H264));
     assert(items[2].peer_video.down_video == CODEC(H264_THEN_MJPEG));
-    for (unsigned i = 3; i <= 4; ++i)
-        assert(!items[i].peer_video.up_video && !items[i].peer_video.down_video);
+    assert(items[3].peer_video.up_video == CODEC(H264) && items[3].peer_video.down_video == CODEC(UNKNOWN));
+    assert(!items[4].peer_video.up_video && !items[4].peer_video.down_video);
     CS(wechat_entry) entry;
     assert(!CS(wechat_contact_get)(s, 0, &entry));
     assert(entry.peer_video.up_video == CODEC(MJPEG) && entry.peer_video.down_video == CODEC(NONE));
@@ -1548,6 +1588,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     assert(!CS(online_generation)(s, &first) && first);
     xiaotai_mqtt_t *one = online_client;
     contact_notifications(one, first);
+    peer_codec_cases(s);
     peer_profiles(s, one);
     Session *other;
     assert(!CS(session_create)(opt, &other) && !CS(session_login)(other, login, 500));
@@ -2010,12 +2051,14 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         int n =
             snprintf(json, sizeof json,
                      "{\"type\":\"%s\",\"payload\":{\"room_id\":\"abc\",\"caller_id\":\"me\","
-                     "\"call_type\":\"video\",\"up_video_mt\":[\"h264\"]}}",
+                     "\"call_type\":\"video\",\"profiles\":{\"call\":{\"up_video_mt\":[\"h265\",\"H264\"],"
+                     "\"down_video_mt\":[\"av1\"]}}}}",
                      types[i]);
         assert(!xiaotai_mqtt_host_message(i % 2 ? online_client : one, "device/sn_fixture/cmd", json,
                                             n, 1, 5, false, false, NULL, 0));
         wait_count(&signals, i + 1);
         assert(calls[i].video && calls[i].peer_video.up_video == CODEC(H264));
+        assert(calls[i].peer_video.down_video == CODEC(NONE));
         assert(calls[i].video_dir == VOIP(RECVONLY));
         assert(calls[i].online_generation == (i % 2 ? second : first) && calls[i].kind == i);
         assert(!strcmp(calls[i].room_id, "abc") && !strcmp(calls[i].caller_id, "me"));
@@ -2263,7 +2306,7 @@ static void incoming_bridge_cases(Session *s, unsigned *arrivals)
         {"\"profiles\":{\"voip\":{\"down_video_mt\":\"h264\",\"up_video_mt\":\"mjpeg\"}},",
          VOIP(SENDRECV), 0, 0, CODEC(MJPEG), CODEC(H264)},
         {"\"down_video_mt\":\"none\",", VOIP(AUDIO), 0, 0, 0, CODEC(NONE)},
-        {"\"down_video_mt\":\"future\",", VOIP(AUDIO), 0, 0, 0, 0},
+        {"\"down_video_mt\":\"future\",", VOIP(AUDIO), 0, 0, 0, CODEC(NONE)},
         {"\"down_video_mt\":\"h264\",\"down_video_mt\":\"none\",", VOIP(AUDIO), 0, 0, 0, 0},
         {"\"profiles\":{\"voip\":{}},", VOIP(AUDIO), 0, 0, 0, 0},
         {"\"profiles\":null,", VOIP(AUDIO), 0, 0, 0, 0},

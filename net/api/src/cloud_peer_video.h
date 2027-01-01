@@ -2,6 +2,7 @@
 #pragma once
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/json_view.h"
+#include <string.h>
 
 /* Ambiguous fields cannot authorize a direction, even when the first value is valid. */
 static inline xiaotai_json_view_t peer_field(xiaotai_json_view_t object, const char *name)
@@ -20,27 +21,37 @@ static inline xiaotai_json_view_t peer_field(xiaotai_json_view_t object, const c
 #define PEER_CODEC(name) XIAOTAI_CLOUD_SERVICE_CODEC_##name
 static inline uint8_t peer_encoding(xiaotai_json_view_t value)
 {
-    if (xiaotai_json_view_equals(&value, "h264")) return PEER_CODEC(H264);
-    if (xiaotai_json_view_equals(&value, "mjpeg")) return PEER_CODEC(MJPEG);
-    return PEER_CODEC(UNKNOWN);
+    if (value.type != XIAOTAI_JSON_STRING || value.length == 2) return PEER_CODEC(UNKNOWN);
+    /* Longer names cannot match any codec supported by 3.0. */
+    char name[sizeof "mjpeg"];
+    size_t length;
+    if (xiaotai_json_view_string(&value, name, sizeof name, &length)) return PEER_CODEC(NONE);
+    for (size_t i = 0; i < length; ++i)
+        if (name[i] >= 'A' && name[i] <= 'Z') name[i] += 'a' - 'A';
+    if (length == 4 && !memcmp(name, "h264", 4)) return PEER_CODEC(H264);
+    if ((length == 5 && !memcmp(name, "mjpeg", 5)) || (length == 4 && !memcmp(name, "jpeg", 4)))
+        return PEER_CODEC(MJPEG);
+    return PEER_CODEC(NONE);
 }
 
-/* Mirror scene() on the profile writer. A partially understood list is not a valid offer. */
 static inline uint8_t peer_codecs(xiaotai_json_view_t field, bool wechat)
 {
-    if (wechat)
-        return xiaotai_json_view_equals(&field, "none") ? PEER_CODEC(NONE) : peer_encoding(field);
+    if (wechat) return peer_encoding(field);
     if (field.type != XIAOTAI_JSON_ARRAY) return PEER_CODEC(UNKNOWN);
     xiaotai_json_view_iter_t iter;
     xiaotai_json_view_t value;
     xiaotai_json_view_iter(&field, &iter);
-    if (!xiaotai_json_view_next(&iter, NULL, &value)) return PEER_CODEC(NONE);
-    uint8_t first = peer_encoding(value);
-    if (!first || !xiaotai_json_view_next(&iter, NULL, &value)) return first;
-    uint8_t second = peer_encoding(value);
-    if (!second || first == second || xiaotai_json_view_next(&iter, NULL, &value))
-        return PEER_CODEC(UNKNOWN);
-    return first == PEER_CODEC(H264) ? PEER_CODEC(H264_THEN_MJPEG) : PEER_CODEC(MJPEG_THEN_H264);
+    uint8_t result = PEER_CODEC(NONE);
+    /* Preserve first occurrence order and validate even after both codecs matched. */
+    while (xiaotai_json_view_next(&iter, NULL, &value)) {
+        uint8_t codec = peer_encoding(value);
+        if (codec == PEER_CODEC(UNKNOWN)) return PEER_CODEC(UNKNOWN);
+        if (codec == PEER_CODEC(NONE) || codec == result) continue;
+        if (result == PEER_CODEC(NONE)) result = codec;
+        else if (result == PEER_CODEC(H264)) result = PEER_CODEC(H264_THEN_MJPEG);
+        else if (result == PEER_CODEC(MJPEG)) result = PEER_CODEC(MJPEG_THEN_H264);
+    }
+    return result;
 }
 #undef PEER_CODEC
 
