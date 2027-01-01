@@ -287,11 +287,11 @@ static void check_compact_geometry(capture_surface_t *s, lv_obj_t *obj)
 
 static const xiaotai_view_item_t ap_steps[] = {
     {.label = "1. 手机连接设备热点（无需密码）\n提示“无互联网”是正常的", .detail = "XiaoTai-A1B2"},
-    {.label = "2. 选择家庭 Wi-Fi 并输入密码\n配网页没自动弹出？用浏览器访问", .detail = "http://192.168.6.1"},
+    {.label = "2. 选择要连接的 Wi-Fi 并输入密码\n配网页没自动弹出？用浏览器访问", .detail = "http://192.168.6.1"},
 };
 
 static const xiaotai_view_t ap_view = {
-    .kind = XIAOTAI_VIEW_CODE, .id = "setup.ap", .title = "配置网络", .subtitle = "让设备连接家庭 Wi-Fi",
+    .kind = XIAOTAI_VIEW_CODE, .id = "setup.ap", .title = "配置网络", .subtitle = "连接 2.4 GHz Wi-Fi，让设备上线",
     .items = ap_steps, .item_count = 2,
 };
 
