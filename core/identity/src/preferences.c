@@ -227,7 +227,7 @@ xiaotai_err_t xiaotai_preferences_configure(const xiaotai_preferences_config_t *
     enter();
     const bool used = s.used;
     if (!used) {
-        s.config = config ? *config : (xiaotai_preferences_config_t){0};
+        s.config = config ? *config : (xiaotai_preferences_config_t){.bindings = NULL};
         snapshot_t *old = s.snapshot;
         s.snapshot = image;
         image = old;
@@ -762,7 +762,7 @@ static void clear_slot(unsigned index)
     const uint8_t text = s.text_slot[index];
     if (text) s.text_used &= ~SLOT(text - 1U);
     s.text_slot[index] = 0;
-    s.changes[index] = (change_t){0};
+    s.changes[index] = (change_t){.due = 0};
     atomic_fetch_sub(&s_pending, 1U);
 }
 
@@ -1051,7 +1051,7 @@ static xiaotai_err_t pump(bool force, int64_t deadline)
     const slots_t blocked = force ? 0 : blocked_controls(tick);
     xiaotai_err_t err = XIAOTAI_OK;
     for (unsigned groups = 0; groups < PREF_SLOTS; ++groups) {
-        batch_t batch = {0};
+        batch_t batch = {.space = NULL};
         const int64_t now = force ? xiaotai_time_us() : tick;
         if (force && now >= deadline) { err = XIAOTAI_ERR_TIMEOUT; break; }
         enter();
@@ -1212,7 +1212,7 @@ void xiaotai_preferences_stats(xiaotai_preferences_stats_t *stats)
 {
     if (!stats) return;
     if (!ensure_lock()) {
-        *stats = (xiaotai_preferences_stats_t){0};
+        *stats = (xiaotai_preferences_stats_t){.loads = 0U};
         return;
     }
     enter();

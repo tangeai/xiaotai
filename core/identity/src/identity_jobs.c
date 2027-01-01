@@ -121,7 +121,7 @@ static void release(identity_job_t *job)
 {
     records_lock();
     bool drain = job->silent && !job->finished;
-    *job = (identity_job_t){0};
+    *job = (identity_job_t){.active = false};
     if (drain && !draining()) clear_pending();
     records_unlock();
 }
@@ -186,7 +186,7 @@ static void committed(xiaotai_err_t result, void *ctx)
 
 static xiaotai_err_t run_reload(identity_job_t *job)
 {
-    xiaotai_identity_t loaded = {0};
+    xiaotai_identity_t loaded = {.device_id = ""};
     xiaotai_identity_state_t state;
     bool recovery = false;
     const xiaotai_err_t err = identity_load_recover(&job->settings, &loaded, &state, &recovery);
@@ -477,7 +477,7 @@ xiaotai_err_t identity_load_recover(const xiaotai_identity_settings_t *settings,
 
 xiaotai_err_t first_identity_replace(uint32_t generation, const char *id, const char *key)
 {
-    xiaotai_identity_t candidate = {0};
+    xiaotai_identity_t candidate = {.device_id = ""};
     if (!id || !key || !*id || !*key || strnlen(id, sizeof candidate.device_id) == sizeof candidate.device_id ||
         strnlen(key, sizeof candidate.device_key) == sizeof candidate.device_key) return XIAOTAI_ERR_INVALID_ARG;
     if (!xiaotai_identity_ready() || xiaotai_in_isr()) return XIAOTAI_ERR_INVALID_STATE;
@@ -519,7 +519,7 @@ static xiaotai_err_t install_verified(const xiaotai_identity_t *candidate)
     if (!job) return XIAOTAI_ERR_BUSY;
 
     const xiaotai_identity_settings_t settings = job->settings;
-    xiaotai_identity_t stored = {0};
+    xiaotai_identity_t stored = {.device_id = ""};
     xiaotai_identity_state_t state = xiaotai_identity_state();
     xiaotai_err_t err = XIAOTAI_OK;
     if (state == XIAOTAI_IDENTITY_UNREADABLE || job->pending) {
@@ -580,7 +580,7 @@ xiaotai_err_t first_identity_read(char *id, size_t id_cap, char *key, size_t key
     xiaotai_identity_wipe(key, key_cap);
     if (!xiaotai_identity_ready() || xiaotai_identity_state() == XIAOTAI_IDENTITY_UNREADABLE)
         return XIAOTAI_ERR_INVALID_STATE;
-    xiaotai_identity_t stored = {0};
+    xiaotai_identity_t stored = {.device_id = ""};
     xiaotai_err_t err = xiaotai_identity_get(&stored);
     if (!err && (id_cap < sizeof stored.device_id || key_cap < sizeof stored.device_key))
         err = XIAOTAI_ERR_INVALID_SIZE;
@@ -595,7 +595,7 @@ xiaotai_err_t first_identity_read(char *id, size_t id_cap, char *key, size_t key
 static xiaotai_err_t with_candidate(const char *id, const char *key, bool install)
 {
     if (!id || !key || !*id || !*key) return XIAOTAI_ERR_INVALID_ARG;
-    xiaotai_identity_t input = {0};
+    xiaotai_identity_t input = {.device_id = ""};
     size_t n = strnlen(id, sizeof input.device_id);
     size_t k = strnlen(key, sizeof input.device_key);
     if (n == sizeof input.device_id || k == sizeof input.device_key) return XIAOTAI_ERR_INVALID_SIZE;
@@ -605,7 +605,7 @@ static xiaotai_err_t with_candidate(const char *id, const char *key, bool instal
     if (install) {
         err = install_verified(&input);
     } else {
-        xiaotai_identity_t stored = {0};
+        xiaotai_identity_t stored = {.device_id = ""};
         err = xiaotai_identity_get(&stored);
         if (!err && !first_identity_equal(&stored, &input)) err = XIAOTAI_ERR_INVALID_RESPONSE;
         xiaotai_identity_wipe(&stored, sizeof stored);
@@ -634,7 +634,7 @@ xiaotai_err_t first_identity_hold(const char *id, const char *key)
     records_unlock();
     xiaotai_err_t err = trusted ? first_identity_check(id, key) : XIAOTAI_ERR_INVALID_STATE;
     if (!err) {
-        xiaotai_identity_t durable = {0}, active = {0};
+        xiaotai_identity_t durable = {.device_id = ""}, active = {.device_id = ""};
         xiaotai_identity_state_t state;
         err = xiaotai_identity_get(&active);
         if (!err) err = xiaotai_identity_layout_read(&job->settings, &durable, &state);
