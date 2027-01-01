@@ -4,7 +4,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Latest Stable](https://img.shields.io/badge/Stable-v2.1.6-brightgreen.svg)](docs/downloads.en.md) [![3.0 Pre-release](https://img.shields.io/badge/3.0%20Track-10%20Boards-orange.svg)](https://github.com/tangeai/xiaotai/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![v3.0.0](https://img.shields.io/badge/Release-v3.0.0-brightgreen.svg)](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) [![v2.1.6](https://img.shields.io/badge/2.x-v2.1.6-blue.svg)](docs/downloads.en.md)
 
 **One MIT-licensed seven-layer firmware platform across the ESP32 family (S3 / P4 / C6 / C3 / S31), BK7258, and RV1106 Linux.**
 
@@ -20,16 +20,16 @@ XiaoTai 3.0 separates **mechanism in the core framework** from **policy in the p
 
 | Your goal | Recommended path | Jump right in |
 |---|---|---|
-| **I already have a board (quick flash)** | 3.0 candidates cover all 10 boards; use the `v2.1` line for 2.x hardware-verified stable images | [Firmware downloads (Stable + 3.0)](docs/downloads.en.md) · [Flashing steps](#flash-the-firmware) |
-| **I am choosing hardware (10-board matrix)** | Compare chips, displays, touch, cameras, validation scope, and flashing tools | [Complete board catalog](docs/boards/README.en.md) · [GitHub Releases](https://github.com/tangeai/xiaotai/releases) |
+| **I already have a board (quick flash)** | `v3.0.0` release covers all 10 boards; use `v2.1` for 2.x hardware-verified maintenance builds | [v3.0.0 Release](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) · [Firmware downloads](docs/downloads.en.md) · [Flashing steps](#flash-the-firmware) |
+| **I am choosing hardware (10-board matrix)** | Compare chips, displays, touch, cameras, validation scope, and flashing tools | [Complete board catalog](docs/boards/README.en.md) · [v3.0.0 Release](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) |
 | **I want to customize or port a board** | Explore the 7-layer framework, `product.json`, or upgrade from 2.x | [Architecture & development](ARCHITECTURE.en.md) · [2.x to 3.0 migration guide](docs/migration/2.x-to-3.0.en.md) |
 
 ### Release channels at a glance
 
 | Channel | Current version | Coverage | Validation status & best fit |
 |---|---|---|---|
-| **3.0 pre-release** | `v3.0.0-rc.*` (see Releases) | **All 10 registered boards** (ESP32 family + BK7258 + RV1106) | Isolated builds & host checks passed; see each release's notes for hardware validation scope → [GitHub Releases](https://github.com/tangeai/xiaotai/releases) · [3.0 candidates](docs/downloads.en.md#30-pre-release-candidates-all-10-boards) |
-| **2.x stable maintenance** | `v2.1` line (latest `v2.1.6`) | 5 released 2.x boards | **Hardware verified** (per each board's release notes); best for ready-to-use flashing → [2.x Downloads](docs/downloads.en.md#stable-releases-v21-line) |
+| **3.0 release (Latest)** | [`v3.0.0`](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (`3.0.0+build.1000`) | **All 10 registered boards** (ESP32 family + BK7258 + RV1106) | **Compiled; host & CI verified** (all 10 boards / 12 assets passed identity & SHA-256 checks); rebuilt release binaries are **pending hardware validation** (see release notes for scope) → [v3.0.0 Release](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) · [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt) |
+| **2.x stable maintenance** | `v2.1` line (latest `v2.1.6`) | 5 released 2.x boards | **Hardware verified** (per each board's release notes); best for ready-to-use 2.x maintenance → [2.x Downloads](docs/downloads.en.md#stable-releases-v21-line) |
 
 **Online service**: Individuals can self-register and bind test devices at [xiaotai.chat](https://xiaotai.chat) with no current usage or duration cap. WeChat calling works through the Tange XiaoTai Mini Program with no extra credentials; custom model APIs and self-hosted backends are also supported.
 
@@ -37,20 +37,24 @@ XiaoTai 3.0 separates **mechanism in the core framework** from **policy in the p
 
 Match the exact hardware model and PCB (printed circuit board) revision; boards sharing a chip cannot swap images.
 
-The table lists **all 10 boards registered on the 3.0 track**. Fetch pre-release and future release packages from [GitHub Releases](https://github.com/tangeai/xiaotai/releases) and [Firmware downloads](docs/downloads.en.md); see the [complete board catalog](docs/boards/README.en.md) for specs and validation details.
+The table lists **all 10 boards in the v3.0.0 release**. See the [v3.0.0 Release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) for full notes and the [complete board catalog](docs/boards/README.en.md) for specs and validation details.
 
 | Board image | Model and 3.0 board ID | Form factor & key features (pruned by hardware/build) | Download & guide |
 |---|---|---|---|
-| <img src="docs/images/boards/lckfb-esp32s3.webp" alt="LCKFB ShiZhanPai ESP32-S3 board" width="180"> | LCKFB ShiZhanPai ESP32-S3<br>PCB V1.0.1 · ESP32-S3<br>`lckfb-szpi-esp32s3` | 320×240 touchscreen + camera<br>AI chat, WeChat calls, browser live view & talkback, group intercom | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[Flashing guide](docs/boards/lckfb-szpi-esp32s3/README.en.md#flashing) |
-| <img src="docs/images/boards/m5stack-cores3-lite.webp" alt="M5Stack CoreS3-Lite board" width="180"> | M5Stack CoreS3-Lite<br>K128-Lite · ESP32-S3<br>`m5stack-cores3-lite` | 320×240 touchscreen + camera<br>AI chat, WeChat calls, browser live view & talkback, group intercom | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[Flashing guide](docs/boards/m5stack-cores3-lite/README.en.md#flashing) |
-| <img src="docs/images/boards/waveshare-esp32p4-touch-lcd-43c-v10.webp" alt="Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 board" width="180"> | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3<br>PCB V1.0 · ESP32-P4<br>`waveshare-esp32p4-touch-lcd-43c-v10` | 4.3" 800×480 touchscreen + camera<br>Two-way audio/video calls, browser live view & talkback, AI chat, group intercom | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[Flashing guide](docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.en.md#flashing) |
-| <img src="docs/images/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5.webp" alt="Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 board" width="180"> | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5<br>rev3 · ESP32-P4<br>`waveshare-esp32-p4-wifi6-touch-lcd-3-5` | 3.5" 480×320 touchscreen + camera<br>Two-way audio/video calls, browser live view & talkback, AI chat, group intercom | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[Flashing guide](docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.en.md#flashing) |
-| <img src="docs/images/boards/waveshare-esp32-c6-touch-amoled-1-8-v2.webp" alt="Waveshare ESP32-C6-Touch-AMOLED-1.8 V2 board" width="180"> | Waveshare ESP32-C6-Touch-AMOLED-1.8 V2<br>HW V2 · ESP32-C6<br>`waveshare-esp32-c6-touch-amoled-1-8-v2` | 1.8" AMOLED touchscreen (no camera, no PSRAM)<br>T1 lightweight profile: provisioning, binding & touch UI (no live view) | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[Flashing guide](docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/README.en.md#flashing) |
-| <img src="docs/images/boards/xmini-c3-v3.webp" alt="Xmini-C3 V3 board" width="180"> | Xmini-C3 V3<br>V3 wiring · ESP32-C3<br>`xmini-c3-v3` | 128×64 monochrome OLED + 1 button (no camera/touch)<br>T1 baseline: single-key & status display (no live view) | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[Flashing guide](docs/boards/xmini-c3-v3/README.en.md#flashing) |
-| <img src="docs/images/boards/espressif-esp-mosaico-v3.webp" alt="Espressif ESP-Mosaico ESP32-S31 board" width="180"> | Espressif ESP-Mosaico<br>V1.0 / V1.2 · ESP32-S31<br>`espressif-esp-mosaico-v3` | 480×480 AMOLED touchscreen + 1 button (no camera)<br>AI chat, WeChat/device calls (one-way receive video), group intercom | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[Flashing guide](docs/boards/espressif-esp-mosaico-v3/README.en.md#flashing) |
-| <img src="docs/images/boards/lckfb-bk7258.webp" alt="LCKFB ShiZhanPai BK7258 board" width="180"> | LCKFB ShiZhanPai BK7258<br>BK7258 dual-core<br>`lckfb-bk7258` | Touchscreen + buttons + camera<br>AI chat, WeChat calls, browser live view & talkback, group intercom | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[Flashing guide](docs/boards/lckfb-bk7258/README.en.md#flashing) |
-| <img src="docs/images/boards/mgkfb-bk7258.webp" alt="MGKFB BK7258 AI toy board with dual-eye displays" width="180"> | MGKFB BK7258 AI toy board<br>Dual-eye displays · 8 MiB Flash<br>`mgkfb-bk7258` | Dual-eye displays + physical buttons + optional camera<br>AI chat, WeChat calls, group intercom (web-managed), browser live view & talkback (with camera) | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[Flashing guide](docs/boards/mgkfb-bk7258/README.en.md#flashing) |
-| <img src="docs/images/boards/luckfox-pico-ultra-w.webp" alt="Luckfox Pico Ultra W board with touchscreen and camera" width="180"> | Luckfox Pico Ultra W<br>Rockchip RV1106 · Buildroot Linux<br>`luckfox-pico-ultra-w` | 720×720 touchscreen + MIS5001 camera<br>Two-way WeChat audio/video calls, browser live view & talkback, AI chat, group intercom | [GitHub Releases](https://github.com/tangeai/xiaotai/releases) · [Build from source](boards/luckfox/pico-ultra-w/download/README.md#build-from-source)<br>[Flashing guide](boards/luckfox/pico-ultra-w/flash.en.md) |
+| <img src="docs/images/boards/lckfb-esp32s3.webp" alt="LCKFB ShiZhanPai ESP32-S3 board" width="180"> | LCKFB ShiZhanPai ESP32-S3<br>PCB V1.0.1 · ESP32-S3<br>`lckfb-szpi-esp32s3` | 320×240 touchscreen + camera<br>AI chat, WeChat calls, browser live view & talkback, group intercom | [v3.0.0_lckfb-szpi-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-szpi-esp32s3_merged.bin)<br>[Flashing guide](docs/boards/lckfb-szpi-esp32s3/README.en.md#flashing) |
+| <img src="docs/images/boards/m5stack-cores3-lite.webp" alt="M5Stack CoreS3-Lite board" width="180"> | M5Stack CoreS3-Lite<br>K128-Lite · ESP32-S3<br>`m5stack-cores3-lite` | 320×240 touchscreen + camera<br>AI chat, WeChat calls, browser live view & talkback, group intercom | [v3.0.0_m5stack-cores3-lite_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_m5stack-cores3-lite_merged.bin)<br>[Flashing guide](docs/boards/m5stack-cores3-lite/README.en.md#flashing) |
+| <img src="docs/images/boards/waveshare-esp32p4-touch-lcd-43c-v10.webp" alt="Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 board" width="180"> | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3<br>PCB V1.0 · ESP32-P4<br>`waveshare-esp32p4-touch-lcd-43c-v10` | 4.3" 800×480 touchscreen + camera<br>Two-way audio/video calls, browser live view & talkback, AI chat, group intercom | [v3.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin)<br>[Flashing guide](docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.en.md#flashing) |
+| <img src="docs/images/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5.webp" alt="Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 board" width="180"> | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5<br>rev3 · ESP32-P4<br>`waveshare-esp32-p4-wifi6-touch-lcd-3-5` | 3.5" 480×320 touchscreen + camera<br>Two-way audio/video calls, browser live view & talkback, AI chat, group intercom | [v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin)<br>[Flashing guide](docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.en.md#flashing) |
+| <img src="docs/images/boards/waveshare-esp32-c6-touch-amoled-1-8-v2.webp" alt="Waveshare ESP32-C6-Touch-AMOLED-1.8 V2 board" width="180"> | Waveshare ESP32-C6-Touch-AMOLED-1.8 V2<br>HW V2 · ESP32-C6<br>`waveshare-esp32-c6-touch-amoled-1-8-v2` | 1.8" AMOLED touchscreen (no camera, no PSRAM)<br>T1 lightweight profile: provisioning, binding & touch UI (no live view) | [v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin)<br>[Flashing guide](docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/README.en.md#flashing) |
+| <img src="docs/images/boards/xmini-c3-v3.webp" alt="Xmini-C3 V3 board" width="180"> | Xmini-C3 V3<br>V3 wiring · ESP32-C3<br>`xmini-c3-v3` | 128×64 monochrome OLED + 1 button (no camera/touch)<br>T1 baseline: single-key & status display (no live view) | [v3.0.0_xmini-c3-v3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_xmini-c3-v3_merged.bin)<br>[Flashing guide](docs/boards/xmini-c3-v3/README.en.md#flashing) |
+| <img src="docs/images/boards/espressif-esp-mosaico-v3.webp" alt="Espressif ESP-Mosaico ESP32-S31 board" width="180"> | Espressif ESP-Mosaico<br>V1.0 / V1.2 · ESP32-S31<br>`espressif-esp-mosaico-v3` | 480×480 AMOLED touchscreen + 1 button (no camera)<br>AI chat, WeChat/device calls (one-way receive video), group intercom | [v3.0.0_espressif-esp-mosaico-v3_app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3_app.bin) · [v3.0.0_espressif-esp-mosaico-v3.irisfw](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3.irisfw)<br>[Flashing guide](docs/boards/espressif-esp-mosaico-v3/README.en.md#flashing) |
+| <img src="docs/images/boards/lckfb-bk7258.webp" alt="LCKFB ShiZhanPai BK7258 board" width="180"> | LCKFB ShiZhanPai BK7258<br>BK7258 dual-core<br>`lckfb-bk7258` | Touchscreen + buttons + camera<br>AI chat, WeChat calls, browser live view & talkback, group intercom | [v3.0.0_lckfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-bk7258_all-app.bin)<br>[Flashing guide](docs/boards/lckfb-bk7258/README.en.md#flashing) |
+| <img src="docs/images/boards/mgkfb-bk7258.webp" alt="MGKFB BK7258 AI toy board with dual-eye displays" width="180"> | MGKFB BK7258 AI toy board<br>Dual-eye displays · 8 MiB Flash<br>`mgkfb-bk7258` | Dual-eye displays + physical buttons + optional camera<br>AI chat, WeChat calls, group intercom (web-managed), browser live view & talkback (with camera) | [v3.0.0_mgkfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_mgkfb-bk7258_all-app.bin)<br>[Flashing guide](docs/boards/mgkfb-bk7258/README.en.md#flashing) |
+| <img src="docs/images/boards/luckfox-pico-ultra-w.webp" alt="Luckfox Pico Ultra W board with touchscreen and camera" width="180"> | Luckfox Pico Ultra W<br>Rockchip RV1106 · Buildroot Linux<br>`luckfox-pico-ultra-w` | 720×720 touchscreen + MIS5001 camera<br>Two-way WeChat audio/video calls, browser live view & talkback, AI chat, group intercom | [v3.0.0 Release](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) · [Build from source](boards/luckfox/pico-ultra-w/download/README.md#build-from-source)<br>[Flashing guide](boards/luckfox/pico-ultra-w/flash.en.md) |
+
+> **Luckfox first-install bundle**: Eligible `luckfox-pico-ultra-w` boards can fetch [v3.0.0_luckfox-pico-ultra-w_usb.zip](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_luckfox-pico-ultra-w_usb.zip) (3,737,032 B) for Windows ADB first installation only.
+>
+> **Checksum manifest**: Verify every downloaded `v3.0.0` asset against [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt) (1,178 B, SHA-256 `0a2cbe9d48291cd97fb252ce996f7119cfbc6a3f6a1d246483ded4d67f732376`).
 
 ### 2.x stable maintenance (5 released boards)
 
@@ -70,9 +74,9 @@ Real device scenes:
 
 ## Flash the firmware
 
-Flashing tools and data-safety rules vary by chip family. Confirm whether you want a **2.x stable release** or a **3.0 pre-release candidate**, and review the [flashing safety notes](docs/downloads.en.md#flashing-safety-notes) first.
+Flashing tools and data-safety rules vary by chip family. Confirm whether you want the **`v3.0.0` release** or a **2.x maintenance release**, and review the [flashing safety notes](docs/downloads.en.md#flashing-safety-notes) first.
 
-1. **Fetch and verify.** Get 2.x stable images from [Firmware downloads](docs/downloads.en.md), or download 3.0 candidate packages from [GitHub Releases](https://github.com/tangeai/xiaotai/releases) and verify SHA-256 against `SHA256SUMS.txt`.
+1. **Fetch and verify.** Download `v3.0.0` assets from the board table above or the [v3.0.0 Release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0), and verify SHA-256 with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt) (`shasum -a 256 -c v3.0.0_SHA256SUMS.txt`); fetch 2.x maintenance builds from [Firmware downloads](docs/downloads.en.md#stable-releases-v21-line).
 2. **Connect and back up.** Use a data-capable USB cable and close serial monitors. Follow your chip family's backup rules and never run a blind full-chip erase.
 3. **Write using the platform rules.**
    - **ESP32-S3 / P4 / C6 / C3 full images**: Use the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) (desktop Chrome/Edge, **Espressif** → **Local BIN**) or `esptool` to flash `_merged.bin` at `0x0`. This overwrites NVS Wi-Fi and binding data; on Waveshare P4 4.3-inch, never power off during the first-boot C6 update.
@@ -82,7 +86,7 @@ Flashing tools and data-safety rules vary by chip family. Confirm whether you wa
 
 ![Local BIN in the production web flasher showing the full image start address 0x0](docs/images/flashing/web-flasher-local-bin.en.png)
 
-The screenshot shows an ESP32 full-image flash as an example. Find images and checksums on [Firmware downloads](docs/downloads.en.md) and [GitHub Releases](https://github.com/tangeai/xiaotai/releases).
+The screenshot shows an ESP32 full-image flash as an example. Find images and checksums on the [v3.0.0 Release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) and [Firmware downloads](docs/downloads.en.md).
 
 ## First use
 
@@ -100,11 +104,12 @@ The screenshot shows an ESP32 full-image flash as an example. Find images and ch
 
 ## Build from source
 
-No local toolchain is needed to flash prebuilt releases. To customize XiaoTai 3.0 or build from source, clone the repository and inspect the board registry:
+No local toolchain is needed to flash prebuilt releases. To reproduce `v3.0.0` or customize XiaoTai 3.0 from source, clone the repository, check out `v3.0.0`, and inspect the board registry:
 
 ```bash
 git clone https://github.com/tangeai/xiaotai.git
 cd xiaotai
+git checkout v3.0.0
 python3 tools/build.py --list-boards
 python3 tools/build.py --validate
 ```

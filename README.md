@@ -4,7 +4,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![Latest Stable](https://img.shields.io/badge/Stable-v2.1.6-brightgreen.svg)](docs/downloads.md) [![3.0 Pre-release](https://img.shields.io/badge/3.0%20Track-10%20Boards-orange.svg)](https://github.com/tangeai/xiaotai/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE) [![v3.0.0](https://img.shields.io/badge/Release-v3.0.0-brightgreen.svg)](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) [![v2.1.6](https://img.shields.io/badge/2.x-v2.1.6-blue.svg)](docs/downloads.md)
 
 **一套 MIT 开源七层架构，覆盖 ESP32 全系（S3 / P4 / C6 / C3 / S31）、BK7258 与 RV1106 Linux。** 支持 **AI（人工智能）实时对话、微信音视频通话、网页实时查看与对讲、多人对讲与设备互呼**；具体可用能力按板卡硬件、网络链路与构建配置裁剪，刷机方式因芯片平台而异。
 
@@ -18,35 +18,39 @@
 
 | 你的目标 | 推荐路径 | 直达入口 |
 |---|---|---|
-| **我已有开发板（快速刷机）** | 3.0 候选覆盖全 10 板；需要 2.x 已实板稳定版可取 `v2.1` 历史线 | [固件下载（稳定版 + 3.0 候选）](docs/downloads.md) · [烧录步骤](#烧录) |
-| **我要选购板卡（10 块板矩阵）** | 按芯片、屏幕、触摸、摄像头、验证状态与烧录方式对比选型 | [完整开发板目录](docs/boards/README.md) · [GitHub Releases](https://github.com/tangeai/xiaotai/releases) |
+| **我已有开发板（快速刷机）** | `v3.0.0` 正式版覆盖全 10 板；需要 2.x 历史维护稳定版可取 `v2.1` 线 | [v3.0.0 正式版](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) · [固件下载页](docs/downloads.md) · [烧录步骤](#烧录) |
+| **我要选购板卡（10 块板矩阵）** | 按芯片、屏幕、触摸、摄像头、验证状态与烧录方式对比选型 | [完整开发板目录](docs/boards/README.md) · [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) |
 | **我要二次开发 / 移植新板** | 了解七层底座、声明式产品清单或从 2.x 升级到 3.0 | [架构与二次开发](ARCHITECTURE.md) · [2.x 到 3.0 迁移指南](docs/migration/2.x-to-3.0.md) |
 
 ### 版本通道一目了然
 
 | 通道 | 当前版本 | 覆盖范围 | 验证状态与适用场景 |
 |---|---|---|---|
-| **3.0 预发布候选** | `v3.0.0-rc.*`（以 Releases 最新页为准） | **全 10 块已登记开发板**（ESP32 全系 + BK7258 + RV1106） | 隔离构建与主机验包已通过，实板验证状态以各版 Release Notes 为准 → [GitHub Releases](https://github.com/tangeai/xiaotai/releases) · [3.0 候选说明](docs/downloads.md#30-预发布候选全-10-板) |
-| **2.x 历史维护稳定版** | `v2.1` 稳定线（最新 `v2.1.6`） | 5 块 2.x 已发布开发板 | **已实板验证**（以各板发布记录为准），适合即刷即用与日常运行 → [2.x 下载索引](docs/downloads.md#正式稳定版v21-稳定线) |
+| **3.0 正式版（Latest）** | [`v3.0.0`](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)（`3.0.0+build.1000`） | **全 10 块已登记开发板**（ESP32 全系 + BK7258 + RV1106） | **已编译、主机与 CI 已验证**（10 板 12 份资产已通过身份与 SHA-256 核验），正式版重编镜像**待实板验证**（详见发布说明） → [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) · [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt) |
+| **2.x 历史维护稳定版** | `v2.1` 维护线（最新 `v2.1.6`） | 5 块 2.x 已发布开发板 | **已实板验证**（以各板发布记录为准），适合即刷即用与 2.x 维护场景 → [2.x 下载索引](docs/downloads.md#正式稳定版v21-稳定线) |
 
 **在线服务说明**：个人可在 [xiaotai.chat](https://xiaotai.chat) 自助注册并绑定测试设备，当前暂无用量与时长限制；微信通话已由「探鸽小钛」小程序接入，无需个人额外申请资质；也支持对接自有模型接口或自建业务服务器。
 
 ## 选择开发板和固件
 
-请按实物型号、PCB（印刷电路板）版本核对开发板；相同芯片的固件不可混用。下表列出 **3.0 架构已登记的全部 10 款开发板**；最新候选与未来正式发布包统一从 [GitHub Releases](https://github.com/tangeai/xiaotai/releases) 与[固件下载页](docs/downloads.md)获取，更多硬件与验证详情见[完整开发板目录](docs/boards/README.md)。
+请按实物型号、PCB（印刷电路板）版本核对开发板；相同芯片的固件不可混用。下表列出 **v3.0.0 正式版覆盖的全部 10 款开发板**；完整发布说明见 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)，更多硬件与验证详情见[完整开发板目录](docs/boards/README.md)。
 
 | 开发板图片 | 型号与 3.0 板卡 ID | 形态与主要能力（按硬件与配置裁剪） | 下载与指南 |
 |---|---|---|---|
-| <img src="docs/images/boards/lckfb-esp32s3.webp" alt="立创·实战派 ESP32-S3 开发板" width="180"> | 立创·实战派 ESP32-S3<br>PCB V1.0.1 · ESP32-S3<br>`lckfb-szpi-esp32s3` | 320×240 触摸屏 + 摄像头<br>AI 对话、微信通话、网页实时查看与对讲、多人对讲 | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[烧录指南](docs/boards/lckfb-szpi-esp32s3/README.md#烧录) |
-| <img src="docs/images/boards/m5stack-cores3-lite.webp" alt="M5Stack CoreS3-Lite 开发板" width="180"> | M5Stack CoreS3-Lite<br>K128-Lite · ESP32-S3<br>`m5stack-cores3-lite` | 320×240 触摸屏 + 摄像头<br>AI 对话、微信通话、网页实时查看与对讲、多人对讲 | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[烧录指南](docs/boards/m5stack-cores3-lite/README.md#烧录) |
-| <img src="docs/images/boards/waveshare-esp32p4-touch-lcd-43c-v10.webp" alt="微雪 ESP32-P4-WIFI6-Touch-LCD-4.3 开发板" width="180"> | 微雪 ESP32-P4-WIFI6-Touch-LCD-4.3<br>PCB V1.0 · ESP32-P4<br>`waveshare-esp32p4-touch-lcd-43c-v10` | 4.3 寸 800×480 触摸屏 + 摄像头<br>双向音视频通话、网页实时查看与对讲、AI 对话、多人对讲 | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[烧录指南](docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.md#烧录) |
-| <img src="docs/images/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5.webp" alt="微雪 ESP32-P4-WIFI6-Touch-LCD-3.5 开发板" width="180"> | 微雪 ESP32-P4-WIFI6-Touch-LCD-3.5<br>rev3 · ESP32-P4<br>`waveshare-esp32-p4-wifi6-touch-lcd-3-5` | 3.5 寸 480×320 触摸屏 + 摄像头<br>双向音视频通话、网页实时查看与对讲、AI 对话、多人对讲 | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[烧录指南](docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#烧录) |
-| <img src="docs/images/boards/waveshare-esp32-c6-touch-amoled-1-8-v2.webp" alt="微雪 ESP32-C6-Touch-AMOLED-1.8 V2 开发板" width="180"> | 微雪 ESP32-C6-Touch-AMOLED-1.8 V2<br>硬件 V2 · ESP32-C6<br>`waveshare-esp32-c6-touch-amoled-1-8-v2` | 1.8 寸 AMOLED 触摸屏（无摄、无 PSRAM）<br>T1 轻量形态，配网、绑定与触控显示（无实时查看） | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[烧录指南](docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/README.md#烧录) |
-| <img src="docs/images/boards/xmini-c3-v3.webp" alt="Xmini-C3 V3 开发板" width="180"> | Xmini-C3 V3<br>V3 接线 · ESP32-C3<br>`xmini-c3-v3` | 128×64 单色 OLED + 单键（无摄、无触摸）<br>T1 基础形态，单键与状态屏交互（无实时查看） | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[烧录指南](docs/boards/xmini-c3-v3/README.md#烧录) |
-| <img src="docs/images/boards/espressif-esp-mosaico-v3.webp" alt="乐鑫 ESP-Mosaico ESP32-S31 开发板" width="180"> | 乐鑫 ESP-Mosaico<br>V1.0 / V1.2 · ESP32-S31<br>`espressif-esp-mosaico-v3` | 480×480 AMOLED 触摸屏 + 单键（无摄）<br>AI 对话、微信/设备通话（可单向接收视频）、多人对讲 | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[烧录指南](docs/boards/espressif-esp-mosaico-v3/README.md#烧录) |
-| <img src="docs/images/boards/lckfb-bk7258.webp" alt="立创·实战派 BK7258 开发板" width="180"> | 立创·实战派 BK7258<br>BK7258 双核<br>`lckfb-bk7258` | 触摸屏 + 按键 + 摄像头<br>AI 对话、微信通话、网页实时查看与对讲、多人对讲 | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[烧录指南](docs/boards/lckfb-bk7258/README.md#烧录) |
-| <img src="docs/images/boards/mgkfb-bk7258.webp" alt="觅感 AI 玩具开发板 BK7258 双屏眼睛" width="180"> | 觅感 AI 玩具开发板 BK7258<br>双屏眼睛 · 8 MiB Flash<br>`mgkfb-bk7258` | 双屏眼睛 + 实体按键 + 可选摄像头<br>AI 对话、微信通话、多人对讲（网页管理）、网页实时查看与对讲（装摄时） | [GitHub Releases](https://github.com/tangeai/xiaotai/releases)<br>[烧录指南](docs/boards/mgkfb-bk7258/README.md#烧录) |
-| <img src="docs/images/boards/luckfox-pico-ultra-w.webp" alt="幸狐 Luckfox Pico Ultra W 开发板、触摸屏和摄像头" width="180"> | 幸狐 Luckfox Pico Ultra W<br>Rockchip RV1106 · Buildroot Linux<br>`luckfox-pico-ultra-w` | 720×720 触摸屏 + MIS5001 摄像头<br>微信音视频通话、网页看画面对讲、AI 对话、多人对讲 | [GitHub Releases](https://github.com/tangeai/xiaotai/releases) · [源码编译](boards/luckfox/pico-ultra-w/download/README.md#从源码编译)<br>[烧录指南](boards/luckfox/pico-ultra-w/flash.md) |
+| <img src="docs/images/boards/lckfb-esp32s3.webp" alt="立创·实战派 ESP32-S3 开发板" width="180"> | 立创·实战派 ESP32-S3<br>PCB V1.0.1 · ESP32-S3<br>`lckfb-szpi-esp32s3` | 320×240 触摸屏 + 摄像头<br>AI 对话、微信通话、网页实时查看与对讲、多人对讲 | [v3.0.0_lckfb-szpi-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-szpi-esp32s3_merged.bin)<br>[烧录指南](docs/boards/lckfb-szpi-esp32s3/README.md#烧录) |
+| <img src="docs/images/boards/m5stack-cores3-lite.webp" alt="M5Stack CoreS3-Lite 开发板" width="180"> | M5Stack CoreS3-Lite<br>K128-Lite · ESP32-S3<br>`m5stack-cores3-lite` | 320×240 触摸屏 + 摄像头<br>AI 对话、微信通话、网页实时查看与对讲、多人对讲 | [v3.0.0_m5stack-cores3-lite_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_m5stack-cores3-lite_merged.bin)<br>[烧录指南](docs/boards/m5stack-cores3-lite/README.md#烧录) |
+| <img src="docs/images/boards/waveshare-esp32p4-touch-lcd-43c-v10.webp" alt="微雪 ESP32-P4-WIFI6-Touch-LCD-4.3 开发板" width="180"> | 微雪 ESP32-P4-WIFI6-Touch-LCD-4.3<br>PCB V1.0 · ESP32-P4<br>`waveshare-esp32p4-touch-lcd-43c-v10` | 4.3 寸 800×480 触摸屏 + 摄像头<br>双向音视频通话、网页实时查看与对讲、AI 对话、多人对讲 | [v3.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin)<br>[烧录指南](docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.md#烧录) |
+| <img src="docs/images/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5.webp" alt="微雪 ESP32-P4-WIFI6-Touch-LCD-3.5 开发板" width="180"> | 微雪 ESP32-P4-WIFI6-Touch-LCD-3.5<br>rev3 · ESP32-P4<br>`waveshare-esp32-p4-wifi6-touch-lcd-3-5` | 3.5 寸 480×320 触摸屏 + 摄像头<br>双向音视频通话、网页实时查看与对讲、AI 对话、多人对讲 | [v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin)<br>[烧录指南](docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md#烧录) |
+| <img src="docs/images/boards/waveshare-esp32-c6-touch-amoled-1-8-v2.webp" alt="微雪 ESP32-C6-Touch-AMOLED-1.8 V2 开发板" width="180"> | 微雪 ESP32-C6-Touch-AMOLED-1.8 V2<br>硬件 V2 · ESP32-C6<br>`waveshare-esp32-c6-touch-amoled-1-8-v2` | 1.8 寸 AMOLED 触摸屏（无摄、无 PSRAM）<br>T1 轻量形态，配网、绑定与触控显示（无实时查看） | [v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin)<br>[烧录指南](docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/README.md#烧录) |
+| <img src="docs/images/boards/xmini-c3-v3.webp" alt="Xmini-C3 V3 开发板" width="180"> | Xmini-C3 V3<br>V3 接线 · ESP32-C3<br>`xmini-c3-v3` | 128×64 单色 OLED + 单键（无摄、无触摸）<br>T1 基础形态，单键与状态屏交互（无实时查看） | [v3.0.0_xmini-c3-v3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_xmini-c3-v3_merged.bin)<br>[烧录指南](docs/boards/xmini-c3-v3/README.md#烧录) |
+| <img src="docs/images/boards/espressif-esp-mosaico-v3.webp" alt="乐鑫 ESP-Mosaico ESP32-S31 开发板" width="180"> | 乐鑫 ESP-Mosaico<br>V1.0 / V1.2 · ESP32-S31<br>`espressif-esp-mosaico-v3` | 480×480 AMOLED 触摸屏 + 单键（无摄）<br>AI 对话、微信/设备通话（可单向接收视频）、多人对讲 | [v3.0.0_espressif-esp-mosaico-v3_app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3_app.bin) · [v3.0.0_espressif-esp-mosaico-v3.irisfw](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3.irisfw)<br>[烧录指南](docs/boards/espressif-esp-mosaico-v3/README.md#烧录) |
+| <img src="docs/images/boards/lckfb-bk7258.webp" alt="立创·实战派 BK7258 开发板" width="180"> | 立创·实战派 BK7258<br>BK7258 双核<br>`lckfb-bk7258` | 触摸屏 + 按键 + 摄像头<br>AI 对话、微信通话、网页实时查看与对讲、多人对讲 | [v3.0.0_lckfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-bk7258_all-app.bin)<br>[烧录指南](docs/boards/lckfb-bk7258/README.md#烧录) |
+| <img src="docs/images/boards/mgkfb-bk7258.webp" alt="觅感 AI 玩具开发板 BK7258 双屏眼睛" width="180"> | 觅感 AI 玩具开发板 BK7258<br>双屏眼睛 · 8 MiB Flash<br>`mgkfb-bk7258` | 双屏眼睛 + 实体按键 + 可选摄像头<br>AI 对话、微信通话、多人对讲（网页管理）、网页实时查看与对讲（装摄时） | [v3.0.0_mgkfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_mgkfb-bk7258_all-app.bin)<br>[烧录指南](docs/boards/mgkfb-bk7258/README.md#烧录) |
+| <img src="docs/images/boards/luckfox-pico-ultra-w.webp" alt="幸狐 Luckfox Pico Ultra W 开发板、触摸屏和摄像头" width="180"> | 幸狐 Luckfox Pico Ultra W<br>Rockchip RV1106 · Buildroot Linux<br>`luckfox-pico-ultra-w` | 720×720 触摸屏 + MIS5001 摄像头<br>微信音视频通话、网页看画面对讲、AI 对话、多人对讲 | [v3.0.0 正式版](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) · [源码编译](boards/luckfox/pico-ultra-w/download/README.md#从源码编译)<br>[烧录指南](boards/luckfox/pico-ultra-w/flash.md) |
+
+> **幸狐首装包**：符合前提的 `luckfox-pico-ultra-w` 设备可下载 [v3.0.0_luckfox-pico-ultra-w_usb.zip](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_luckfox-pico-ultra-w_usb.zip)（3,737,032 B），仅用于 Windows ADB 首装。
+>
+> **全量校验清单**：下载后请用 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)（1,178 B，SHA-256 `0a2cbe9d48291cd97fb252ce996f7119cfbc6a3f6a1d246483ded4d67f732376`）逐一核对 SHA-256。
 
 ### 2.x 稳定版历史维护（5 块已发布开发板）
 
@@ -66,9 +70,9 @@
 
 ## 烧录
 
-不同芯片平台的刷机工具与分区保护要求不同。开始前先确认目标版本（2.x 稳定版或 3.0 候选版），并核对[固件下载页安全须知](docs/downloads.md#烧录前安全须知)。
+不同芯片平台的刷机工具与分区保护要求不同。开始前先确认目标版本（`v3.0.0` 正式版或 2.x 历史维护稳定版），并核对[固件下载页安全须知](docs/downloads.md#烧录前安全须知)。
 
-1. **获取并校验固件。** 2.x 稳定版从[固件下载页](docs/downloads.md)获取；3.0 候选包从 [GitHub Releases](https://github.com/tangeai/xiaotai/releases) 下载，并按同页 `SHA256SUMS.txt` 核验 SHA-256。
+1. **获取并校验固件。** `v3.0.0` 正式版从上方板卡表或 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 下载，并按 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt) 执行 `shasum -a 256 -c v3.0.0_SHA256SUMS.txt` 核验 SHA-256；2.x 历史维护稳定版从[固件下载页](docs/downloads.md#正式稳定版v21-稳定线)获取。
 2. **连接设备并做好备份。** 用数据线连接开发板并关闭占用串口的终端。按芯片平台选择对应工具与保护策略，切勿盲目全片擦除。
 3. **按芯片平台写入。**
    - **ESP32-S3 / P4 / C6 / C3 整片**：可用[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)（Chrome / Edge，选 **乐鑫 Espressif** → **本地 BIN**）或 `esptool` 写入 `_merged.bin`，起始地址 `0x0`。写入会覆盖 NVS（非易失性存储）中的 Wi-Fi 与绑定信息；微雪 P4 4.3 寸首次开机更新板载 C6 期间切勿断电。
@@ -78,7 +82,7 @@
 
 ![生产网页烧录工具的本地 BIN 界面，显示整片起始地址 0x0](docs/images/flashing/web-flasher-local-bin.png)
 
-上图以 ESP32 系列本地整片烧录为例。完整镜像、版本说明与校验入口见[固件下载页](docs/downloads.md)与 [GitHub Releases](https://github.com/tangeai/xiaotai/releases)。
+上图以 ESP32 系列本地整片烧录为例。完整镜像、版本说明与校验入口见 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 与[固件下载页](docs/downloads.md)。
 
 ## 首次体验
 
@@ -96,11 +100,12 @@
 
 ## 从源码编译
 
-只体验固件无需安装工具链。进行 3.0 二次开发或定制产品时，先拉取源码并核对已注册板卡清单：
+只体验固件无需安装工具链。按 `v3.0.0` 正式版复现构建或进行 3.0 二次开发时，先拉取源码、检出 `v3.0.0` 标签并核对已注册板卡清单：
 
 ```bash
 git clone https://github.com/tangeai/xiaotai.git
 cd xiaotai
+git checkout v3.0.0
 python3 tools/build.py --list-boards
 python3 tools/build.py --validate
 ```
