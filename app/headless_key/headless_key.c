@@ -92,7 +92,7 @@ static xiaotai_key_gesture_kind_t advance(xiaotai_key_slot_t *slot, const xiaota
     }
     if (slot->down) {
         if (now - slot->pressed_at_ms >= long_ms) {
-            *slot = (xiaotai_key_slot_t){0};
+            *slot = (xiaotai_key_slot_t){.down = false};
         } else if (edges == XIAOTAI_LIVE_KEY_RELEASED) {
             slot->down = false;
             if (slot->pending_click && now - slot->released_at_ms <= window) {
@@ -111,16 +111,16 @@ xiaotai_err_t headless_key_poll(headless_key_t *key, const xiaotai_interaction_p
 {
     if (!key) return XIAOTAI_ERR_INVALID_ARG;
     if (!input || !policy || (policy->key_binding_count && !policy->key_bindings)) {
-        key->main = (xiaotai_key_slot_t){0};
+        key->main = (xiaotai_key_slot_t){.down = false};
         return XIAOTAI_ERR_INVALID_ARG;
     }
     if (!key->ready && uptime_ms < 3000U) return XIAOTAI_OK;
     key->ready = true; /* Don't re-enter the startup guard on counter wrap. */
-    xiaotai_live_input_t sample = {0};
+    xiaotai_live_input_t sample = {.keys = 0};
     if (input->poll) {
         xiaotai_err_t rc = input->poll(&sample);
         if (rc != XIAOTAI_OK) {
-            key->main = (xiaotai_key_slot_t){0};
+            key->main = (xiaotai_key_slot_t){.down = false};
             return rc;
         }
     }
@@ -129,7 +129,7 @@ xiaotai_err_t headless_key_poll(headless_key_t *key, const xiaotai_interaction_p
     uint32_t edges = xiaotai_key_gesture_filter_keys(declared_keys, sample.keys) & mask;
     const uint32_t required = XIAOTAI_LIVE_KEY_CAPS_EXPLICIT | XIAOTAI_LIVE_KEY_CAP_MAIN;
     if (edges == mask || (declared_keys & required) != required) {
-        key->main = (xiaotai_key_slot_t){0};
+        key->main = (xiaotai_key_slot_t){.down = false};
         if (!wake) return XIAOTAI_OK;
     }
     bool pending = key->main.down || key->main.pending_click;
@@ -139,18 +139,18 @@ xiaotai_err_t headless_key_poll(headless_key_t *key, const xiaotai_interaction_p
     xiaotai_err_t err = xiaotai_ui_snapshot(&ui);
     xiaotai_key_ctx_t ctx;
     if (err != XIAOTAI_OK || !context(&ui, &ctx)) {
-        key->main = (xiaotai_key_slot_t){0};
+        key->main = (xiaotai_key_slot_t){.down = false};
         return err;
     }
     if (pending && (key->context != ctx || key->ai_generation != ui.ai.generation ||
                     key->call_generation != ui.call.generation)) {
         const bool was_down = key->main.down;
-        key->main = (xiaotai_key_slot_t){0};
+        key->main = (xiaotai_key_slot_t){.down = false};
         if (was_down) edges = 0;
     }
     if (wake && ctx == XIAOTAI_KEY_CTX_IDLE && !ui.mic_muted &&
         policy->voice.enabled_mode == XIAOTAI_POLICY_ENABLED) {
-        key->main = (xiaotai_key_slot_t){0};
+        key->main = (xiaotai_key_slot_t){.down = false};
         return post(&ui, XIAOTAI_UI_AI_START, 0);
     }
     key->context = ctx;
