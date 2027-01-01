@@ -164,6 +164,7 @@ xt_module(xt_net
     net/discovery/src/discovery.c net/discovery/src/endpoint_url.c
     net/api/src/cloud_ai_wire.c net/api/src/cloud_protocol.c net/api/src/cloud_contacts.c
     net/api/src/api.c net/api/src/api_http.c net/api/src/cloud_service.c net/api/src/cloud_requests.c
+    net/api/src/cloud_notices.c net/api/src/cloud_voip.c
     net/api/src/cloud_binding.c net/api/src/cloud_hw_ctrl.c net/api/src/cloud_rtc.c net/api/src/live_pump.c
     net/api/src/cloud_recognition.c net/api/src/recognition_json.c)
 target_compile_definitions(xt_net PUBLIC CONFIG_XIAOTAI_NET_PROVISION_PORTAL=0

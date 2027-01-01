@@ -119,7 +119,8 @@ endif()
 
 xiaotai_host_test(cloud_service SOURCES cloud_service_test.c cloud_extension_test.c
     cloud_control_contract.c cloud_media_bridge_contract.c
-    ../src/cloud_binding.c ../src/cloud_requests.c ${rtc_sources} LINK xiaotai_api)
+    ../src/cloud_binding.c ../src/cloud_requests.c
+    ../src/cloud_notices.c ../src/cloud_voip.c ${rtc_sources} LINK xiaotai_api)
 target_compile_definitions(cloud_service PRIVATE CLOUD_INTERLEAVING_TEST XIAOTAI_CLOUD_TIRTC=1)
 target_link_options(cloud_service PRIVATE
     LINKER:--wrap=xiaotai_json_parse
