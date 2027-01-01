@@ -40,6 +40,13 @@ endfunction()
 set(XT_FEATURE_MODEL_SLOT 0)
 set(XT_IMAGE_MODEL_SLOT 1)
 option(XT_KWS "Include a verified local wake model and its classifier" OFF)
+set(XT_KWS_XIAOZHI "OFF" CACHE STRING "XZWK model tier (OFF, tiny, small)")
+if(NOT XT_KWS_XIAOZHI MATCHES "^(OFF|tiny|small)$")
+    message(FATAL_ERROR "XT_KWS_XIAOZHI must be OFF, tiny or small")
+endif()
+if(XT_KWS AND XT_KWS_XIAOZHI)
+    message(FATAL_ERROR "XT_KWS and XT_KWS_XIAOZHI are mutually exclusive")
+endif()
 include("${XT_ROOT}/port/linux/${XIAOTAI_BOARD_TARGET}/target.cmake")
 
 if(XT_KWS)
@@ -250,13 +257,31 @@ if(XT_KWS)
     target_link_libraries(${XT_LINUX_PROGRAM} PRIVATE xt_wake "${tflm}" m)
     set_property(TARGET ${XT_LINUX_PROGRAM} PROPERTY LINKER_LANGUAGE CXX)
     target_link_options(${XT_LINUX_PROGRAM} PRIVATE -static-libstdc++ -static-libgcc)
+elseif(XT_KWS_XIAOZHI)
+    include("${XT_ROOT}/core/media/sense/xiaozhi.cmake")
+    set(wake_dir "${XT_GENERATED}/wake")
+    set(model "${wake_dir}/xiaozhi_${XT_KWS_XIAOZHI}.c")
+    add_custom_target(xt_wake_assets
+        COMMAND "${Python3_EXECUTABLE}" "${XT_ROOT}/tools/firmware/fetch_xiaozhi_wake_models.py"
+            --offline --cache-dir "${XT_XIAOZHI_CACHE}" --model "xzwk-v1-${XT_KWS_XIAOZHI}.xzwk"
+            --embed-out "${model}"
+        BYPRODUCTS "${model}" VERBATIM)
+    add_dependencies(xt_media xt_wake_assets)
+    xt_add_xiaozhi(xt_media "${model}" "${XT_WAKE_PHRASE}")
+    # Existing consumers use this as a capability flag. Inside xt_media
+    # it selects Voicute, so keep it off the producer's compile line.
+    target_compile_definitions(xt_media INTERFACE XT_WAKE_MODEL=1)
 endif()
 
+set(wake_manifest "${KWS_RUNTIME}/build-manifest.txt")
+if(XT_KWS_XIAOZHI)
+    set(wake_manifest "${wake_dir}/xiaozhi-manifest.txt")
+endif()
 add_custom_target(xt_receipt ALL
     COMMAND "${Python3_EXECUTABLE}" "${BSP}/tools/receipt.py"
         "${CMAKE_BINARY_DIR}" "${XT_GENERATED}" "${XT_LABEL}"
-        "$<BOOL:${XT_KWS}>" "$<BOOL:${XT_RKNN}>" "$<BOOL:${XT_RGA}>"
-        "${KWS_RUNTIME}/build-manifest.txt"
+        "$<OR:$<BOOL:${XT_KWS}>,$<BOOL:${XT_KWS_XIAOZHI}>>" "$<BOOL:${XT_RKNN}>" "$<BOOL:${XT_RGA}>"
+        "${wake_manifest}"
     DEPENDS ${XT_LINUX_PROGRAM} xt_peripherals tirtc-supervisor
     BYPRODUCTS "${CMAKE_BINARY_DIR}/features.json" VERBATIM)
 

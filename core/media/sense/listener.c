@@ -272,7 +272,7 @@ xiaotai_media_status_t xiaotai_media_enable_local(uint64_t g, const Options *opt
     if (!reap(0)) return XIAOTAI_MEDIA_BUSY;
     for (unsigned i = 0; i < REC_BUFFER_COUNT; i++)
         if (owner.loans[i].pcm) return XIAOTAI_MEDIA_BUSY;
-#ifndef XT_WAKE_MODEL
+#if !defined(XT_WAKE_MODEL) && !defined(XT_WAKE_XIAOZHI)
     if (options->flags & XIAOTAI_MEDIA_LOCAL_SCORES) return XIAOTAI_MEDIA_UNSUPPORTED;
 #endif
     local.options = *options;

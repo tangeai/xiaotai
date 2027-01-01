@@ -141,6 +141,26 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     target_compile_definitions(core_media_wake_model PRIVATE XT_WAKE_MODEL=1 XT_FEATURE_MODEL_SLOT=1
         XT_WAKE_TEST_DRIVER=1)
 
+    include(../sense/xiaozhi.cmake)
+    set(synthetic "${CMAKE_CURRENT_BINARY_DIR}/synthetic.c")
+    add_custom_command(OUTPUT "${synthetic}"
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/xiaozhi_fixture.py" "${synthetic}"
+        DEPENDS xiaozhi_fixture.py "${media_root}/tools/firmware/fetch_xiaozhi_wake_models.py" VERBATIM)
+    xiaotai_host_test(core_media_xiaozhi
+        SOURCES xiaozhi_wake_test.c ../sense/listener.c ../sense/speech.c ../sense/capture.c
+                ../sense/wake.c ${stream_support}
+        LINK xiaotai_port m INCLUDE ${stream_includes} INCLUDE_ONLY ${stream_interfaces})
+    xt_add_xiaozhi(core_media_xiaozhi "${synthetic}" "ni hao xiao tai")
+    target_compile_options(core_media_xiaozhi PRIVATE "$<$<CONFIG:Release>:-DNDEBUG>")
+    target_link_options(core_media_xiaozhi PRIVATE LINKER:--wrap=xiaotai_time_us LINKER:--gc-sections)
+    if(XIAOTAI_HOST_SANITIZE)
+        add_test(NAME core_media_wake_conflict COMMAND "${CMAKE_C_COMPILER}" -std=c11
+            -DXT_WAKE_MODEL=1 -DXT_WAKE_XIAOZHI=1 -fsyntax-only -x c
+            "${CMAKE_CURRENT_SOURCE_DIR}/../sense/wake.h")
+        set_tests_properties(core_media_wake_conflict PROPERTIES LABELS media
+            PASS_REGULAR_EXPRESSION "Voicute and xiaozhi wake backends are mutually exclusive")
+    endif()
+
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
         pkg_check_modules(STREAM_OPUS QUIET IMPORTED_TARGET opus)
