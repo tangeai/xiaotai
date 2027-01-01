@@ -134,6 +134,25 @@ def run(root: Path, *extra: str, env=None):
 
 
 class RepositoryTest(unittest.TestCase):
+    def test_smoke_missing_sdk_warning_is_scoped(self):
+        execute = subprocess.run
+        generation = []
+
+        def without_sdk(cmd, **kwargs):
+            if "--generate-only" in cmd:
+                cmd = [*cmd, "--tirtc-dir", ""]
+                generation.append(execute(cmd, stderr=subprocess.PIPE, **kwargs))
+                return generation[-1]
+            return execute(cmd, **kwargs)
+
+        with patch.dict(os.environ):
+            os.environ.pop("_XIAOTAI_TIRTC_WARNED", None)
+            os.environ.pop("XIAOTAI_BUILD_PROFILE", None)
+            with patch.object(subprocess, "run", side_effect=without_sdk):
+                boundaries.board_smoke.smoke(REPO)
+            self.assertNotIn("_XIAOTAI_TIRTC_WARNED", os.environ)
+        self.assertNotIn(b"esp32c3-idf6.1", generation[0].stderr)
+
     def test_git_utf8_baseline(self):
         with patch.object(subprocess, "run", wraps=subprocess.run) as run:
             _, _, error = boundaries._load_trusted_baseline(REPO, b"", "HEAD")

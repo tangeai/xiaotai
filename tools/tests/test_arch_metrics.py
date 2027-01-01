@@ -276,6 +276,36 @@ class MetricsTest(MetricsRepo):
         self.write("tools/3_0_policy.json", "[]")
         self.assertIn("ERROR R3 hal/src/a.c weak", self.cli("--diff", "HEAD", expected=1))
 
+    def test_layout_owner_issues(self):
+        path = "tools/firmware_layout_allowlist.txt"
+        self.write("gh", '#!/bin/sh\ncase "$2" in */42) echo open ;; *) echo closed ;; esac\n')
+        (self.root / "gh").chmod(0o755)
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
+            for content, count in (("", 0), ("  #99\n\n", 0), ("  #99\nfirmware/demo\t#42  \n", 1)):
+                self.write(path, content)
+                with self.subTest(content=content):
+                    self.assertIn(f"Verified {count} open issues", self.cli("--check-orphan-issues"))
+            self.write(path, "# ignored\nfirmware/demo  #99\n")
+            out = self.cli("--check-orphan-issues", expected=1)
+            self.assertIn(path, out)
+            self.assertIn("#99 closed", out)
+            for ref in ("", "#0", "#42bad"):
+                self.write(path, f"firmware/demo  {ref}")
+                self.cli("--check-orphan-issues", expected=1)
+
+    def test_pr_friction_summary(self):
+        self.write("boards/demo/panel/board.json", "{}")
+        self.commit("add panel")
+        self.write("port/demo/new.c", "new")
+        self.commit("add port")
+        md = self.cli("--format", "md")
+        for row in ("同芯片新板 | 4 | 1 | 0", "新芯片 | 8 | 1 | 0",
+                    "boards/demo/panel", "port/demo", "预算内"):
+            self.assertIn(row, md)
+        workflow = TOOL.parents[1] / ".github/workflows/gates-3.0.yml"
+        lines = [line.strip() for line in workflow.read_text(encoding="utf-8").splitlines()]
+        self.assertIn('python3 tools/arch_metrics.py --format md >> "$GITHUB_STEP_SUMMARY"', lines)
+
     def test_orphan_gate(self):
         self.write("tools/3_0_product_policy.json", '[{"path":"core/b.c","issue":977}]')
         self.write("tools/3_0_policy.json", '[{"id":"grant","issue":1}]')

@@ -343,6 +343,26 @@ class CheckPrReadyTests(_TempGitRepoMixin, unittest.TestCase):
                 return item
         raise AssertionError(f"未找到检查项 {check_id}，已有：{[c['id'] for c in report['checks']]}")
 
+    def test_thread_inventory_warning(self):
+        self.write("tools/diagnostics/thread_inventory.py", 'import sys\nprint("inventory warning", file=sys.stderr)\n')
+        _, report = self.run_pr_ready("--base", "baseline", "--quick")
+        check = self.find_check(report, "thread_inventory")
+        self.assertEqual(check["status"], "WARN")
+        self.assertIn("inventory warning", check["details"])
+
+    def test_thread_inventory(self):
+        script = Path("tools/diagnostics/thread_inventory.py")
+        self.write(str(script), (REPO / script).read_text(encoding="utf-8"))
+        self.write("common/threads.json", '{"threads":[]}')
+        code, report = self.run_pr_ready("--base", "baseline", "--quick")
+        self.assertEqual(self.find_check(report, "thread_inventory")["status"], "PASS")
+        self.write("common/work.c", "void start(void) { pthread_create(&id, NULL, run, NULL); }")
+        code, report = self.run_pr_ready("--base", "baseline", "--quick")
+        check = self.find_check(report, "thread_inventory")
+        self.assertEqual(check["status"], "FAIL")
+        self.assertIn("unregistered", str(check["details"]))
+        self.assertNotEqual(code, 0)
+
     def test_conflict_detection_via_merge_tree(self):
         self.write("shared.txt", "line-base\n")
         self.commit_all("chore: 基线文件\n\nRefs #940")

@@ -1304,6 +1304,18 @@ def _missing_tool_reason(name: str) -> str:
     return ""
 
 
+def check_thread_inventory(root: Path) -> CheckResult:
+    script = "tools/diagnostics/thread_inventory.py"
+    result = run_cmd([sys.executable, "-B", script, "--root", str(root)], cwd=root)
+    lines = (result.stdout + result.stderr).splitlines()
+    if result.returncode:
+        return CheckResult("thread_inventory", "线程清单", STATUS_FAIL, "线程清单检查失败",
+                           lines[:20], f"核对 common/threads.json 后重跑 python3 {script}")
+    if result.stderr.strip():
+        return CheckResult("thread_inventory", "线程清单", STATUS_WARN, "线程清单检查有提醒", lines[:20])
+    return CheckResult("thread_inventory", "线程清单", STATUS_PASS, result.stdout.strip())
+
+
 def check_arch_metrics(root: Path, base: str) -> CheckResult:
     script = root / "tools/arch_metrics.py"
     if not script.is_file():
@@ -1575,6 +1587,8 @@ def run_pr_ready(
     checks.extend(check_board_naming_and_matrix(root, base, all_changed, full=full, quick=quick))
     if any((directory / "tools/arch_metrics.py").is_file() for directory in (root, ROOT)):
         checks.append(check_arch_metrics(root, base))
+    if (root / "tools/diagnostics/thread_inventory.py").is_file() or (root / "common/threads.json").is_file():
+        checks.append(check_thread_inventory(root))
     checks.extend(check_core_gates(root, base, all_changed, full=full))
 
     summary = {

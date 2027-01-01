@@ -34,6 +34,9 @@ def smoke(root):
         out = work / "out"
         env = os.environ.copy()
         env.pop("XIAOTAI_TIRTC_DIR", None)
+        # This fixture compiles only the generated board table. Keep SDK validation
+        # and release errors active, but omit the dev link warning in this child.
+        env["_XIAOTAI_TIRTC_WARNED"] = "1"
         subprocess.run([sys.executable, "-B", "tools/build_3_0.py", "--board", str(board),
                         "--product", "products/companion/product.json", "--out", str(out), "--generate-only"],
                        cwd=root, check=True, env=env, stdout=subprocess.PIPE)
