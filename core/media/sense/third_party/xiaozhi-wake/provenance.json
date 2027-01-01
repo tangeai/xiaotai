@@ -1,0 +1,58 @@
+{
+  "upstream_repository": "https://github.com/78/xiaozhi-wake",
+  "upstream_commit": "1f78092c90296c6e5c38625522ee0d9111d89275",
+  "files": {
+    "LICENSE": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/LICENSE",
+      "sha256": "71e0e769fa391f533d42114fd16e0da82379dd6cee4d5fc85b6c13df4a8eebc6"
+    },
+    "include/xz_wake.h": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/include/xz_wake.h",
+      "sha256": "7405829c34c8717251d1f6d645823d16e24a1b46a27312a77b3bcf41ea25b7d6"
+    },
+    "include/xz_wake_decoder.h": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/include/xz_wake_decoder.h",
+      "sha256": "8da54ea844f3be8b138fa37c039a207efaeda5aaafe82eb77dbc6b6e33c8f42d"
+    },
+    "include/xz_wake_fbank.h": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/include/xz_wake_fbank.h",
+      "sha256": "75c4d9a45f56d5f6b857050968498157c3119a5f1a3cd705238d05f85eabaa56"
+    },
+    "include/xz_wake_format.h": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/include/xz_wake_format.h",
+      "sha256": "acf60af9581d4486637a2930e53c7b96f24140b46365a3b11a87525eeb6f3a88"
+    },
+    "include/xz_wake_net.h": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/include/xz_wake_net.h",
+      "sha256": "d076a785669a999effca931b357d6efec04ea3302c8688f7ae65853e0f6b7666"
+    },
+    "include/xz_wake_vocab.h": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/include/xz_wake_vocab.h",
+      "sha256": "4b3e871e0ba7785223d8d25ddb875ba74edbe523286e41493bb712d663d8c355"
+    },
+    "src/xz_wake.c": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/src/xz_wake.c",
+      "sha256": "1087d0d788cc6ee21c4c07759d5985dfd06bba0cc9ffb6231b27251467309070"
+    },
+    "src/xz_wake_decoder.c": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/src/xz_wake_decoder.c",
+      "sha256": "02974113e4d4639ecb7555152f7849016ea07881b22e571712a55b3b2d605643"
+    },
+    "src/xz_wake_fbank.c": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/src/xz_wake_fbank.c",
+      "sha256": "4377a5fe64ea8278087af75cc9becf94e4add5ecdfa584a776143a19f677edd6"
+    },
+    "src/xz_wake_fbank_tables.h": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/src/xz_wake_fbank_tables.h",
+      "sha256": "1c9a27cfdb5b1ae7d80ec87d3f450cb08e1c55e3b40779b300dc8331ae2b78c6"
+    },
+    "src/xz_wake_net.c": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/src/xz_wake_net.c",
+      "sha256": "56422b7dcf851ee3955b37d713c522a66eb86cc72f2eeb4c4fe5e5d5472b2ad0"
+    },
+    "src/xz_wake_vocab.c": {
+      "source": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/src/xz_wake_vocab.c",
+      "sha256": "8c20eade65fc9571ced50889c508e2d7107072f5029219636832eae164a5e977"
+    }
+  }
+}

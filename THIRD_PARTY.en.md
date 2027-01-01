@@ -71,6 +71,10 @@ Build the [optional runtime dependencies](core/media/sense/third_party/voicute-k
 | [KissFFT](https://github.com/mborgerding/kissfft/tree/7bce4153c6bc8aba2db0e889e576f9d00505cbe1) `7bce4153c6bc8aba2db0e889e576f9d00505cbe1` | [BSD-3-Clause](https://github.com/mborgerding/kissfft/blob/7bce4153c6bc8aba2db0e889e576f9d00505cbe1/LICENSES/BSD-3-Clause) | `37633006b38debe37ef03925c079ae24956cef3a2c06d6f5ff428679b957d7d6` |
 | [printf](https://github.com/eyalroz/printf/tree/f8ed5a9bd9fa8384430973465e94aa14c925872d) `f8ed5a9bd9fa8384430973465e94aa14c925872d` | [MIT](https://github.com/eyalroz/printf/blob/f8ed5a9bd9fa8384430973465e94aa14c925872d/LICENSE) | `4ca4f5d72eb7a0ff591ae09f72d9f2e34c22485935ff464d25022c6bd3991c6d` |
 
+The [78/xiaozhi-wake](https://github.com/78/xiaozhi-wake/tree/1f78092c90296c6e5c38625522ee0d9111d89275) C99 inference engine uses the [MIT license](core/media/sense/third_party/xiaozhi-wake/LICENSE). The [source records](core/media/sense/third_party/xiaozhi-wake/provenance.json) cover the sources, headers and license at commit `1f78092c90296c6e5c38625522ee0d9111d89275`.
+
+The [pretrained model manifest](core/media/sense/third_party/xiaozhi-wake/models_manifest.json) records external download URLs and checksums. This repository does not distribute `.xzwk` files. [Upstream](https://github.com/78/xiaozhi-wake/blob/1f78092c90296c6e5c38625522ee0d9111d89275/README.md) lists LibriSpeech (CC BY 4.0), AISHELL-1/3 (Apache-2.0), AliMeeting (CC BY-SA 4.0) and Synthetic RIR (MIT), with no noncommercial (NC) datasets. Closed-source commercial products can avoid CC BY-SA 4.0 by training replacement weights with the upstream [training/](https://github.com/78/xiaozhi-wake/tree/1f78092c90296c6e5c38625522ee0d9111d89275/training) pipeline and independently selected data.
+
 ## External JL701N development environment
 
 Developers obtain the Byle AI Audio UI SDK and ByleStudio toolchain under the vendor's terms. This repository records the [versions and digests](third_party/byle-sdk.pin), verification tools and [setup instructions](port/byle/README.md).

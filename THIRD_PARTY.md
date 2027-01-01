@@ -66,6 +66,10 @@ SHA-256 `889c451000f3a3fc02799ad34448ff6aacc4a976e0a458f5085c7b818de82342`
 | [KissFFT](https://github.com/mborgerding/kissfft/tree/7bce4153c6bc8aba2db0e889e576f9d00505cbe1) `7bce4153c6bc8aba2db0e889e576f9d00505cbe1` | [BSD-3-Clause](https://github.com/mborgerding/kissfft/blob/7bce4153c6bc8aba2db0e889e576f9d00505cbe1/LICENSES/BSD-3-Clause) | `37633006b38debe37ef03925c079ae24956cef3a2c06d6f5ff428679b957d7d6` |
 | [printf](https://github.com/eyalroz/printf/tree/f8ed5a9bd9fa8384430973465e94aa14c925872d) `f8ed5a9bd9fa8384430973465e94aa14c925872d` | [MIT](https://github.com/eyalroz/printf/blob/f8ed5a9bd9fa8384430973465e94aa14c925872d/LICENSE) | `4ca4f5d72eb7a0ff591ae09f72d9f2e34c22485935ff464d25022c6bd3991c6d` |
 
+[78/xiaozhi-wake](https://github.com/78/xiaozhi-wake/tree/1f78092c90296c6e5c38625522ee0d9111d89275) 的 C99 推理引擎使用 [MIT](core/media/sense/third_party/xiaozhi-wake/LICENSE) 许可。提交 `1f78092c90296c6e5c38625522ee0d9111d89275` 的[逐文件来源和校验值](core/media/sense/third_party/xiaozhi-wake/provenance.json)覆盖源码、头文件和许可原文。
+
+[预训练权重清单](core/media/sense/third_party/xiaozhi-wake/models_manifest.json)仅记录外部下载地址和校验信息，仓库不分发 `.xzwk` 文件。[上游列出的训练语料](https://github.com/78/xiaozhi-wake/blob/1f78092c90296c6e5c38625522ee0d9111d89275/README.md)包括 LibriSpeech（CC BY 4.0）、AISHELL-1/3（Apache-2.0）、AliMeeting（CC BY-SA 4.0）和 Synthetic RIR（MIT），无非商业限制（NC）语料。闭源商业产品如需避开 CC BY-SA 4.0，可用上游 [training/](https://github.com/78/xiaozhi-wake/tree/1f78092c90296c6e5c38625522ee0d9111d89275/training) 和自行选定的语料训练替换权重。
+
 ## JL701N 外部开发环境
 
 百里 AI Audio UI SDK 与 ByleStudio 工具链由开发者按厂商许可自行取得。仓库只保存[固定版本与摘要](third_party/byle-sdk.pin)、验证工具和[环境步骤](port/byle/README.md)。

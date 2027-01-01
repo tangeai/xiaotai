@@ -1,0 +1,19 @@
+{
+  "upstream_commit": "1f78092c90296c6e5c38625522ee0d9111d89275",
+  "models": {
+    "xzwk-v1-small.xzwk": {
+      "url": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/models/xzwk-v1-small.xzwk",
+      "size_bytes": 510784,
+      "magic": "XZWK",
+      "version": 1,
+      "sha256": "b0dfaa78ac1193d5dc64c0db5fffd8b0e2befc9d269057db2739a2f5d0ccc7b2"
+    },
+    "xzwk-v1-tiny.xzwk": {
+      "url": "https://raw.githubusercontent.com/78/xiaozhi-wake/1f78092c90296c6e5c38625522ee0d9111d89275/models/xzwk-v1-tiny.xzwk",
+      "size_bytes": 164304,
+      "magic": "XZWK",
+      "version": 1,
+      "sha256": "d81ed76e7c0ca7d7a367da04bc20d4ee755c827813d72ea8516e58b393f1e41c"
+    }
+  }
+}
