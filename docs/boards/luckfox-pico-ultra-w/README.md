@@ -10,8 +10,14 @@
 
 ## 烧录与应用安装
 
-- **首次安装**。下载 [rc.4 预发布包](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) `v3.0.0-rc.4_luckfox-pico-ultra-w_usb.zip` 或使用[本地生成的 ZIP](#从源码生成安装包)。公开包按同页 SHA-256 核验，失败时停止。它只含应用及配套安装文件，没有整机镜像或固定烧录偏移。
-- **Windows 安装**。按[烧录与安装指南](../../../boards/luckfox/pico-ultra-w/flash.md)解压，联网执行 `.\install.cmd check`，确认 `Package verified.`。准备原厂系统，启用触摸，确认 ADB 调试连接与系统根证书可用后再运行安装器。看到 `Success` 后重启并核对版本，转到[首次使用](#首次使用)。
+| 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| [v3.0.0_luckfox-pico-ultra-w_usb.zip](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_luckfox-pico-ultra-w_usb.zip) | 3,737,032 | `05e0f239ce90e1bc5d0f4c8e090a716b5ffae50f65a4fadc5e152016c9971f44` |
+
+解压前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
+
+- **首次安装**。下载 [v3.0.0 正式版](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) `v3.0.0_luckfox-pico-ultra-w_usb.zip` 或使用[本地生成的 ZIP](#从源码生成安装包)。公开包按同页 SHA-256 核验，失败时停止。它只含应用及配套安装文件，没有整机镜像或固定烧录偏移。
+- **Windows 安装**。按[烧录与安装指南](../../../boards/luckfox/pico-ultra-w/flash.md)解压，联网执行 `.\install.cmd check`，确认 `Package verified.`。准备原厂系统，启用触摸，确认 ADB 调试连接与系统根证书可用后再运行安装器。看到 `Success` 后重启并核对运行期版本 `3.0.0`，转到[首次使用](#首次使用)。
 - **自制整机镜像**。先[编译应用](#编译)，再[制作整机固件](#制作整机固件)，将小钛集成到 `update.img` 中。整机烧录会覆盖用户分区。
 - **更新已有小钛**。在目标版本源码中按[编译](#编译)用 `--package` 生成完整的 `<标签>.tar`。此包包含所需的运行库，保留原有分区、内核、驱动和图像参数。USB 首装包里的 `app.tar` 需要从全新 250607 系统补齐原厂库，不能单独升级。
 
@@ -288,6 +294,10 @@ rm -f -- "$fixture"
 | 提示本地控制不可用 | 服务运行用户、`/run/luckfox-tirtc` 权限、同一目录下的单实例锁 |
 
 ## 验证状态与已知限制
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)（build 1000）已编译，主机或 CI 已验证。重新编译的正式版镜像待实板验证。
+
+### 历史记录
 
 [rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 已编译，待实板验证。以下为历史记录，不能据此认定公开 ZIP 已在目标板完成首装。
 

@@ -3,7 +3,7 @@ name: Reject main PRs
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
 
 permissions:
   contents: read
@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require 3.1, 3.0 or 2.1 unless this is a release PR
+      - name: Require the release label for main
         env:
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
@@ -27,5 +27,5 @@ jobs:
               exit 0
               ;;
           esac
-          echo "main 只接受带 release 标签的发版 PR。3.0 仅接收 Bug 修复，新功能/新芯片/新驱动请提到 3.1；2.1 紧急修复请提到 2.1。"
+          echo "main 只接受带 release 标签的发版 PR。开发 PR 请改投 3.1，并将唯一版本标签设为 3.1。2.1 仅保留作历史维护。"
           exit 1

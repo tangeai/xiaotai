@@ -2,15 +2,21 @@
 
 [3.0 AT commands and USB backup (Chinese)](AT.md) · [ESP32 and BK7258 serial commands](../../development/SERIAL_COMMANDS.en.md)
 
-[Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#m5stack-cores3-lite)
+[Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#sha-256)
 
 [中文](README.md) · [English](README.en.md)
 
-Board ID: `m5stack-cores3-lite`. For the 3.0 candidate see [v3.0.0-rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4). The stable download is separate.
+Board ID: `m5stack-cores3-lite`. For the 3.0 release see [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0). The 2.x image is archived separately.
 
 Short-phrase recognition, AI interruption and double-talk still need regression testing. See [Validation status and limitations](#validation-status-and-limitations).
 
 ## Flashing
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| [v3.0.0_m5stack-cores3-lite_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_m5stack-cores3-lite_merged.bin) | 6,030,656 | `d2de1853fd505c3799fc47439643ee18e07142c0b7259450aace17b2153b828f` |
+
+Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
 
 ### Confirm the board
 
@@ -24,12 +30,12 @@ FT6336U uses the FT5x06 driver family in the board manifest. [Back up NVS before
 
 Connect the Type-C port with a USB data cable. Hold the bottom reset button for about 3 seconds and release it when the green LED lights up. The board enters download mode when the LED goes out. Close any serial monitor using this port.
 
-Back up first. Compare SHA-256 with `v3.0.0-rc.4_SHA256SUMS.txt` on the [release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4). Stop on a mismatch. Flash the merged BIN at `0x0` with esptool or the browser's local BIN mode below. It overwrites nonvolatile storage (NVS). Set up Wi-Fi and bind again.
+Back up first. Compare SHA-256 with `v3.0.0_SHA256SUMS.txt` on the [release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0). Stop on a mismatch. Flash the merged BIN at `0x0` with esptool or the browser's local BIN mode below. It overwrites nonvolatile storage (NVS). Set up Wi-Fi and bind again.
 
 1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Under **芯片平台** (chip platform), select **乐鑫 Espressif（ESP32 系列）**. Click **连接设备** (connect device) and select the board’s serial port in the browser prompt. Check that the tool detects ESP32-S3.
-2. For 3.0 choose **本地 BIN** (local BIN) and open `v3.0.0-rc.4_m5stack-cores3-lite_merged.bin` from the candidate release, not the 2.x file `v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin`.
+2. For 3.0 choose **本地 BIN** (local BIN) and open `v3.0.0_m5stack-cores3-lite_merged.bin` from the release, not the 2.x file `v2.1.6_m5stack-cores3-lite_ili9342c_merged.bin`.
 3. Confirm the complete image starts at `0x0` and click **开始烧录** (start flashing). Keep the board connected until **烧录过程** (flash log) reports completion.
-4. At 115200 baud check `xiaotai_app`, then check `AT+HELP` and use `AT+VERSION` if listed to verify board ID and embedded version. The project name alone is shared.
+4. At 115200 baud check `xiaotai_app`, then check `AT+HELP` and use `AT+VERSION` if listed to verify board ID and embedded version `3.0.0`. The project name alone is shared.
 
 ![XiaoTai Web Flasher with m5stack-cores3-lite selected](../../images/flashing/xiaotai-m5stack-cores3-lite.png)
 
@@ -40,6 +46,8 @@ Compare its SHA-256 with the release notes. Use `Get-FileHash -Algorithm SHA256 
 ## First use
 
 Confirm the complete `_merged.bin` was flashed at `0x0` and the device rebooted, then configure Wi-Fi and bind.
+
+When the setup hotspot is ready, the device plays a local voice prompt. Scan a QR code only after connecting to Wi-Fi, for device binding or contact authorization. See [First use](../../../README.en.md#first-use).
 
 1. **Wi-Fi**. When prompted, join the open `XiaoTai-` hotspot on a phone or computer. Ignore the offline warning. On the setup page, select a 2.4 GHz network and submit its password. If needed, open `http://192.168.6.1`. If the hotspot reappears, check the password and signal.
 2. **Binding**. When the six-digit code appears, reconnect to the internet and sign in or register on the [XiaoTai device page](https://xiaotai.chat/devices). Enter the current code under Add device. Check that the board shows its home screen and appears in your device list.
@@ -62,6 +70,8 @@ Wi-Fi and binding credentials are stored in NVS; source code contains no account
 ## Audio and video parameters
 
 The 3.0 network default is mono G.711 A-law (PCMA, `alaw`) at 8 kHz. AI uses this format both ways by default. Requests specify `g711a`. Responses also accept `alaw`. Check the hardware and network rates separately.
+
+### Historical records
 
 rc.4 uses 24 dB ES7210 microphone gain and keeps acoustic echo cancellation (AEC) state in internal SRAM. Test speech alone, playback alone and double-talk. Listen for clipped word beginnings. Check GC0308 orientation and frame rate at the receiver.
 
@@ -134,7 +144,7 @@ python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
 python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
 ```
 
-The only 3.0 variant is `default`, with a fixed ILI9342C panel and the LVGL companion UI. The application and symbols are `output/cores3/build/xiaotai_app.bin` and `xiaotai_app.elf`.
+The only 3.0 variant is `default`, with a fixed ILI9342C panel and the LVGL XiaoTai UI. The application and symbols are `output/cores3/build/xiaotai_app.bin` and `xiaotai_app.elf`.
 
 To retain settings, read the partition table and `otadata` and check `output/cores3/build/flasher_args.json`. The `legacy-dual-ota` slots start at `0x20000` and `0x720000`.
 
@@ -172,6 +182,10 @@ For touch, check I²C0 SDA12/SCL11 and address 0x38; native landscape coordinate
 For silence, check RX14/TX13, codec addresses, and AW88298 register 0x06 64fs readback, then test speech-only, speaker-only, and double-talk slots. GPIO0 must not be a button input.
 
 ## Validation status and limitations
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (build 1000) passed build and host checks. Hardware validation of the rebuilt release image is pending.
+
+### Historical records
 
 rc.4 was built and awaits hardware validation. Results of 15/15 and 3/3 on `49eda131` apply only to that earlier commit. Repeat touch, short-phrase, double-talk and cold-boot tests on the exact image.
 

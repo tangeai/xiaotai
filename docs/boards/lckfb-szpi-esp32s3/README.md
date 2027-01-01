@@ -4,15 +4,21 @@
 
 [3.0 AT 速查与 USB 备份](AT.md) · [ESP32 与 BK7258 串口命令](../../development/SERIAL_COMMANDS.md)
 
-[返回开发板目录](../README.md) · [固件下载与发布说明](../../downloads.md#lckfb-esp32s3)
+[返回开发板目录](../README.md) · [固件下载与发布说明](../../downloads.md#sha-256)
 
 [中文](README.md) · [English](README.en.md)
 
-板卡 ID：`lckfb-szpi-esp32s3`（`xiaotai_app`），适用 PCB V1.0.1。当前 3.0 候选版见
-[v3.0.0-rc.6](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6)。同一块板的
+板卡 ID：`lckfb-szpi-esp32s3`（`xiaotai_app`），适用 PCB V1.0.1。3.0 正式版见
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)。同一块板的
 [2.x 正式版 `lckfb-esp32s3`](../lckfb-esp32s3/README.md) 使用独立工程，不要混用两个工程的产物。
 
 ## 烧录
+
+| 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| [v3.0.0_lckfb-szpi-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-szpi-esp32s3_merged.bin) | 6,037,088 | `7016dfa7a27c87a04963b83dd5074c4edf5eb5f351e0a3436d1739fc35a25c01` |
+
+烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
 
 ### 确认开发板（USB 防串板与 MAC 核对）
 
@@ -25,10 +31,10 @@
 
 在 macOS 上请选用对应的 `/dev/cu.*` 设备，并在串口工具中关闭自动切换 DTR/RTS，避免打开监视器时意外触发复位或进入下载模式。
 
-### 候选版整片安装（命令行与网页烧录）
+### 正式版整片安装（命令行与网页烧录）
 
-从 [v3.0.0-rc.6 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6) 下载
-`v3.0.0-rc.6_lckfb-szpi-esp32s3_merged.bin`，对照同页 `v3.0.0-rc.6_SHA256SUMS.txt` 核验 SHA-256
+从 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 下载
+`v3.0.0_lckfb-szpi-esp32s3_merged.bin`，对照同页 `v3.0.0_SHA256SUMS.txt` 核验 SHA-256
 （Windows 用 `Get-FileHash -Algorithm SHA256`，Linux 用 `sha256sum`，macOS 用 `shasum -a 256`）。板型或校验值不符就停止。
 
 **整片包从 `0x0` 写入会覆盖 NVS（非易失存储）中的 Wi-Fi 和绑定。** 写入前请关闭串口监视器，先在仓外私有目录备份分区表
@@ -42,15 +48,15 @@ python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x9000
 python3 -m esptool --chip esp32s3 -p <串口> --after no-reset read-flash 0x10000 0x2000 szpi-otadata.bin
 
 # 2. 校验 SHA-256 后从 0x0 写入整片镜像
-python3 -m esptool --chip esp32s3 -p <串口> write-flash --verify 0x0 v3.0.0-rc.6_lckfb-szpi-esp32s3_merged.bin
+python3 -m esptool --chip esp32s3 -p <串口> write-flash --verify 0x0 v3.0.0_lckfb-szpi-esp32s3_merged.bin
 ```
 
 也可用 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)完成整片烧录：
 
 1. 在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备** 并选择已核对的本板串口，确认识别到 ESP32-S3。
-2. 切换至 **本地 BIN**，打开已核验 SHA-256 的 `v3.0.0-rc.6_lckfb-szpi-esp32s3_merged.bin`（不要选 2.x 的 `lckfb-esp32s3` 镜像）。
+2. 切换至 **本地 BIN**，打开已核验 SHA-256 的 `v3.0.0_lckfb-szpi-esp32s3_merged.bin`（不要选 2.x 的 `lckfb-esp32s3` 镜像）。
 3. 确认起始地址为 `0x0`，点击 **开始烧录** 并保持 USB 连接直到完成。
-4. 重启后打开 115200 8N1 串口日志，核对项目名 `xiaotai_app`，发 `AT+HELP` 与 `AT+VERSION` 核对板卡 ID `lckfb-szpi-esp32s3` 与版本 `3.0.0-rc.6`（build 6）。
+4. 重启后打开 115200 8N1 串口日志，核对项目名 `xiaotai_app`，发 `AT+HELP` 与 `AT+VERSION` 核对板卡 ID `lckfb-szpi-esp32s3` 与版本 `3.0.0`（build 1000）。
 
 > **整片首刷与双槽试启动的确认日志差异**：整片 `0x0` 首刷的初始 `otadata` 会直接置 `ota_seq=1` 为已生效状态，
 > 不会进入待验证试启动流程，因此开机日志**不会打印** `confirmed valid (rollback cancelled)`，属正常行为。
@@ -91,11 +97,13 @@ python3 -m esptool --chip esp32s3 -p <串口> write-flash @flash_args
 
 正常上电或复位时请松开 BOOT，以免进入下载模式。应用启动后有约 0.2 秒的按键保护窗口，期间误按 BOOT 不会中断启动。
 
+配网热点就绪时，设备会播放本地语音提示。扫码仅用于联网后的设备绑定或联系人授权，详见[首次体验](../../../README.md#首次体验)。
+
 1. **配置 Wi-Fi**：没有存过 Wi-Fi 时，屏幕显示配网引导并广播开放热点 `XiaoTai-XXXX`（无密码）。用手机连接该热点（提示“无互联网”属正常）；配网页未自动弹出时访问 `http://192.168.6.1`，选择 2.4 GHz Wi-Fi 并提交密码。已存 Wi-Fi 连续 5 次连不上时也会重新打开热点且保留原设置。
 2. **扫码或手动绑定**：联网后屏幕同时展示绑定二维码与六位数字验证码（保留前导零）。
    - **扫码绑定**：用手机扫描屏幕二维码，打开 `https://xiaotai.chat/bind/qr/open?code=<6位码>` 按页面提示确认即可。
    - **手动绑定**：若不便扫码，在浏览器登录[小钛设备页](https://xiaotai.chat/devices)，进入“添加设备”并输入屏幕上的六位验证码；码过期时使用刷新后的新码。
-3. **进入首页**：绑定成功后自动进入 [LVGL 伴侣界面](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)，可通过触摸屏或 GPIO0 BOOT 键操作。开机仅初始化屏、背光和按键，音频和摄像头按需开启。
+3. **进入首页**：绑定成功后自动进入 [LVGL 小钛界面](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)，可通过触摸屏或 GPIO0 BOOT 键操作。开机仅初始化屏、背光和按键，音频和摄像头按需开启。
 
 ### GPIO0 BOOT 键交互映射
 
@@ -110,8 +118,8 @@ python3 -m esptool --chip esp32s3 -p <串口> write-flash @flash_args
 | 来电振铃 | 单击 / 双击或长按 0.7 s | 单击接听；双击或长按 0.7 s 拒接 |
 | 呼出 / 通话中 | 单击 | 取消呼出或挂断通话 |
 | 多人对讲房内 | 按住 / 松开 | 按住开麦发言（PTT），松开停麦回听（待机不绑定入房，房内不绑定双击退房） |
-| 待机 | 按住 3 s–10 s 松手 | 触发重新配网（保留绑定） |
-| 待机 | 按住满 10 s | 触发恢复出厂独立救援 |
+| 待机 | 按满 3 秒且未到 10 秒时松手 | 仅重新配网，保留绑定身份 |
+| 待机 | 按满 10 秒 | 立即恢复出厂设置，即使此时松手也会清除凭据和 Wi-Fi 配置 |
 
 ## 规格
 
@@ -203,16 +211,20 @@ python3 tools/run_3_0_host_tests.py
 
 ## 验证状态与已知限制
 
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)（build 1000）已编译，主机或 CI 已验证。重新编译的正式版镜像待实板验证。
+
+### 历史记录
+
 以下基线按实际测试镜像分别记录，未测或未闭环项均如实标注待实板验证。
 
-### 已实板验证（`v3.0.0-rc.5` 基线，PCB V1.0.1）
+#### 已实板验证（`v3.0.0-rc.5` 基线，PCB V1.0.1）
 
 - **离线基础项**：上电启动、ST7789 显示与背光（含 [#969](https://github.com/tangeai/xiaotai/pull/969) 片选前 Mode 2 预热）、FT5x06 触摸、GPIO0 BOOT 键及串口 AT 诊断全部通过。
 - **在线稳定性项**：AI 语音对话 24/24 通过；活跃会话 NVS 调音持久化 20/20 通过；长稳内存观测 0 B 内存漂移 PASS。
 - **专项缺陷闭环验证**：[#969](https://github.com/tangeai/xiaotai/pull/969)（ST7789 预热）、[#1158](https://github.com/tangeai/xiaotai/pull/1158)（实时查看断网、并发状态查询与启动稳定性）、[#1183](https://github.com/tangeai/xiaotai/pull/1183)（绑定二维码 `/bind/qr/open?code=` 入口与六位码）、[#1221](https://github.com/tangeai/xiaotai/pull/1221)（来电抢占多人对讲保留房间分配）、[#1222](https://github.com/tangeai/xiaotai/pull/1222)（多人对讲开麦保留共享音频输出）均已完成实板验证。
 
-### 待实板验证（`v3.0.0-rc.6` 镜像与未闭环项）
+#### 待实板验证（`v3.0.0-rc.6` 镜像与未闭环项）
 
-- `v3.0.0-rc.6`（build 6）为当前最新预发布候选镜像，已完成编译与主机验包，尚待在实板上复测上述核心链路。
+- `v3.0.0-rc.6`（build 6）为当时的候选镜像，已完成编译与主机验包，尚待在实板上复测上述核心链路。
 - 尚未闭环的手工与异常场景仍待实板复测：2.x→3.0 非活动槽就地升级及断电自动回退、真断电冷启动、强双讲/弱网长稳压测以及全量手工交互项回归。
 - 3.0 共享工程默认关闭云端在线升级（OTA），`boards/lckfb/szpi-esp32s3/board.json` 当前保持 `status: bring-up`，待全量手工验收闭环后再切换状态。

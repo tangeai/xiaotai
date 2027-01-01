@@ -6,18 +6,24 @@
 
 [中文](README.md) · [English](README.en.md)
 
-板卡 ID：`waveshare-esp32p4-touch-lcd-43c-v10`。以下以 3.0 候选版 [v3.0.0-rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 为例，请勿混用正式版下载页的其他版本。
+板卡 ID：`waveshare-esp32p4-touch-lcd-43c-v10`。以下以 3.0 正式版 [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 为例，请勿混用正式版下载页的其他版本。
 
 ## 烧录
+
+| 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| [v3.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin) | 8,850,816 | `eab5147e908c87ad597f9343b768fd346ce508b12a82be1a72ce5a8728e84f2d` |
+
+烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
 
 ### 网页烧录
 
 用 USB 数据线连接标有 **USB TO UART** 的 Type-C 接口。关闭占用该串口的日志终端。
 
-先备份，按 [rc.4 校验清单](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 中 `v3.0.0-rc.4_SHA256SUMS.txt` 的 SHA-256 核验文件。校验不符就停止。整片包用 esptool 或下方网页工具的本地 BIN 模式从 `0x0` 写入，会覆盖 NVS（非易失存储）。写完需要重新配网和绑定。
+先备份，按 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 中 `v3.0.0_SHA256SUMS.txt` 的 SHA-256 核验文件。校验不符就停止。整片包用 esptool 或下方网页工具的本地 BIN 模式从 `0x0` 写入，会覆盖 NVS（非易失存储）。写完需要重新配网和绑定。
 
 1. 用电脑上的 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备**，在浏览器弹窗中选择本板串口。若连接失败，按住 BOOT，按一下 RESET，再松开 BOOT。确认识别到 ESP32-P4。如果显示 ESP32-C6，请检查接线。
-2. 选择 **本地 BIN**，打开候选版完整镜像 `v3.0.0-rc.4_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin`。
+2. 选择 **本地 BIN**，打开正式版完整镜像 `v3.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin`。
 3. 确认完整镜像起始地址为 `0x0`，点击 **开始烧录**。写入期间保持 USB 连接，在 **烧录过程** 中查看结果。
 4. 打开 **串口日志**（115200 波特）。首启先运行 `factory` 槽的 `xiaotai_c6_factory_updater`，再自动重启进入 `ota_0` 的 `xiaotai_app`。**更新期间切勿断电、拔线或按复位键。**
 
@@ -30,9 +36,11 @@ Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路
 
 ## 首次使用
 
-> **首启请等待，切勿断电。** 完整包从 `0x0` 写入后，P4 会先核对板载 C6 固件，必要时更新。此时主界面和 AT 控制台可能尚未就绪。等 `xiaotai_app` 启动后再配网，先发 `AT+HELP`，再用可用的 `AT+VERSION` 核对板卡 ID 和 `3.0.0-rc.4`，不能只看共享工程名。
+> **首启请等待，切勿断电。** 完整包从 `0x0` 写入后，P4 会先核对板载 C6 固件，必要时更新。此时主界面和 AT 控制台可能尚未就绪。等 `xiaotai_app` 启动后再配网，先发 `AT+HELP`，再用可用的 `AT+VERSION` 核对板卡 ID 和 `3.0.0`，不能只看共享工程名。
 
 ### 1. 配置 Wi-Fi
+
+配网热点就绪时，设备会播放本地语音提示。扫码仅用于联网后的设备绑定或联系人授权，详见[首次体验](../../../README.md#首次体验)。
 
 首次烧录、清除过 Wi-Fi 或已保存网络连接失败时，屏幕显示配网引导，并广播无密码的
 `XiaoTai-XXXX` 热点。用手机连接该热点；提示“无互联网”属于正常现象。配网页没有
@@ -82,6 +90,8 @@ Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路
 ## 音视频参数
 
 ES7210 采集，ES8311 播放。3.0 默认网络音频为 G.711 A 律（`alaw`），8 kHz 单声道。AI 默认双向使用此格式，请求写 `g711a`，响应兼容 `alaw`。
+
+### 历史记录
 
 OV5647 的安装方向与屏幕方向分开。rc.4 的摄像头清单为 `rotation=3`，后续 3.0 源码改为 `rotation=1`。核对时记录实际版本并在接收端检查方向、帧率和码率。800×480 是屏幕尺寸。
 
@@ -206,6 +216,10 @@ VoIP。音视频分别记录实际帧率、码率、丢帧、首包、AEC 参考
 - 会话结束后异常：检查旧 generation（会话代次）回调是否被拒绝，以及相机和音频资源是否释放。
 
 ## 验证状态与已知限制
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)（build 1000）已编译，主机或 CI 已验证。重新编译的正式版镜像待实板验证。
+
+### 历史记录
 
 rc.4 已编译，待实板验证。快速接听和挂断有复位风险。复现时保存版本、启动槽、复位原因和脱敏日志，避免连续重试。
 

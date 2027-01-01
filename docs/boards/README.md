@@ -2,13 +2,13 @@
 
 [中文](README.md) · [English](README.en.md)
 
-先看板上丝印、屏幕和 PCB（印刷电路板）版次，再点型号打开操作指南。[正式版索引](../downloads.md)按板维护。表中「—」表示该索引没有对应条目。
+先看板上丝印、屏幕和 PCB（印刷电路板）版次，再点型号打开操作指南。「—」表示没有 2.x 归档。
 
-[3.0 候选版 rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 提供 10 款板的 11 个安装文件。下载时按表中的 3.0 板卡 ID 匹配文件名，并与同页 `v3.0.0-rc.4_SHA256SUMS.txt` 的 SHA-256 校验值比对。校验失败就停止，重新下载。
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 正式版（Latest）覆盖十款板。按 3.0 板卡 ID [下载对应文件并核对 SHA-256](../downloads.md#sha-256)，不符时停止。
 
 立创实战派 S3 是同一块板的两个工程。2.x 用 [`lckfb-esp32s3`](lckfb-esp32s3/README.md)，3.0 用 [`lckfb-szpi-esp32s3`](lckfb-szpi-esp32s3/README.md)。下表所列 10 款板对应 11 份清单。
 
-| 型号与指南 | 硬件识别 | 正式版 | 3.0 板卡 ID | rc.4 安装方式 |
+| 型号与指南 | 硬件识别 | 2.x 归档 | 3.0 板卡 ID | v3.0.0 安装方式 |
 |---|---|---|---|---|
 | [立创实战派 S3](lckfb-szpi-esp32s3/README.md) | PCB V1.0.1 · ST7789 · 16 MB Flash / 8 MB PSRAM | [2.x](../downloads.md#lckfb-esp32s3) | `lckfb-szpi-esp32s3` | esptool `_merged.bin` @ `0x0` |
 | [M5Stack CoreS3-Lite](m5stack-cores3-lite/README.md) | K128-Lite · ILI9342C · 16 MB Flash / 8 MB PSRAM | [2.x](../downloads.md#m5stack-cores3-lite) | `m5stack-cores3-lite` | esptool `_merged.bin` @ `0x0` |
@@ -27,11 +27,21 @@
 - 两款 BK7258 须保留射频校准和工厂数据，不能互刷。
 - 幸狐需先装原厂 Buildroot 250607。已有小钛请用完整更新 `.tar`，详见[安装指南](../../boards/luckfox/pico-ultra-w/flash.md)。
 
+### SHA-256
+
+[v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)
+
+SHA-256 `0a2cbe9d48291cd97fb252ce996f7119cfbc6a3f6a1d246483ded4d67f732376`
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 十板已编译，主机或 CI 已验证。正式版重新编译后未重跑实板，待实板验证。发布说明中的实板结果仅覆盖 rc.8 的立创 S3 与微雪 P4 4.3C 指定场景。
+
+### 历史记录
+
 **验证范围**　rc.4（`31507dd2`，build 4）十板已编译，主机验包记录见发布页，均待实板验证。C6 主控板与 Xmini C3 跳过语音测试。前置提交 `49eda131` 的 CoreS3-Lite 和 P4 3.5 英寸专项结果仅适用于当时固件。
 
 ## 未发布的开发板
 
-以下两款均不在 rc.4 安装包中，待实板验证。
+以下两款均不在 v3.0.0 正式版安装包中，待实板验证。
 
 | 型号与指南 | 板卡 ID | 硬件与适配范围 |
 |---|---|---|

@@ -1,5 +1,9 @@
 # 立创·实战派 ESP32-S3（320×240 彩屏）· 3.0 板卡清单
 
+[v3.0.0 正式版下载与 SHA-256](../../../docs/downloads.md#sha-256) · [安装指南](../../../docs/boards/lckfb-szpi-esp32s3/README.md)。按 `lckfb-szpi-esp32s3` 选包，重启后核对 `3.0.0`（build 1000）。
+
+[中文详页](../../../docs/boards/lckfb-szpi-esp32s3/README.md) · [English guide](../../../docs/boards/lckfb-szpi-esp32s3/README.en.md) · 固件版本与验证范围以详页为准。
+
 3.0 的 schema 2 板卡清单：只写硬件事实。共享产品清单（应用、交互偏好、可选功能）在 [`products/companion`](../../../products/companion/product.json)。
 
 工程是各板共用的 [`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，S3 的依赖和 `sdkconfig` 默认值在 [`firmware/esp-idf/common/chips/esp32s3`](../../../firmware/esp-idf/common/chips/esp32s3)。

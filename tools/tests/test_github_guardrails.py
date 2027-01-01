@@ -483,14 +483,14 @@ class RepositoryGateTests(unittest.TestCase):
             "已实板验证",
             "待实板验证",
             "需求来源",
-            "3.0 缺陷修复、必要测试和文档修正提到 `3.0`",
-            "新功能、新板、新芯片和新驱动提到 `3.1`",
-            "`2.1` 紧急修复提到 `2.1`",
-            "禁止直接向 `main` 提 PR",
-            "从已验证的 `3.0` 同步到 `main`",
+            "所有开发 PR 请以 **`3.1`** 为目标分支",
+            "`base=3.1`",
+            "唯一版本标签为 `3.1`",
+            "`2.1` 仅保留作历史维护",
+            "`main` 仅供维护者同步正式发布",
             "发版 PR 必须带 `release` 标签",
             "唯一版本标签",
-            "向 `3.0` 或 `3.1` 提交时填写",
+            "开发 PR 请填写",
             "整片 BIN", "IrisFW", "Linux USB 首装包",
             "① 界面与交互",
             "⑦ 芯片 SDK 与统一芯片接口",
@@ -576,13 +576,49 @@ class RepositoryGateTests(unittest.TestCase):
         self.assertNotIn("  push:", license_checks)
         self.assertIn("group: license-checks-${{ github.workflow }}-${{ github.ref }}", license_checks)
         self.assertIn("cancel-in-progress: true", license_checks)
-        for name in ("host-tests", "gates-3.0", "gates-shared", "protected-paths", "reject-main-pr"):
+        for name in ("host-tests", "gates-3.0", "gates-shared", "protected-paths", "reject-main-pr",
+                     "pr-base-branch-guard"):
             with self.subTest(workflow=name):
                 text = (workflows / (name + ".yml")).read_text(encoding="utf-8")
                 fallback = "github.run_id" if name in ("host-tests", "gates-3.0", "gates-shared") else "github.ref"
                 group = "group: ${{ github.workflow }}-${{ github.event.pull_request.number || " + fallback + " }}"
                 self.assertIn(group, text)
                 self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
+
+    def test_main_guard_requires_both_release_author_and_actor(self):
+        text = (REPO / ".github/workflows/pr-base-branch-guard.yml").read_text(encoding="utf-8")
+        self.assertIn("pull_request:\n    branches: [main]", text)
+        self.assertNotIn("pull_request_target", text)
+        self.assertIn("types: [opened, reopened, synchronize, edited]", text)
+        self.assertIn("permissions:\n  contents: read", text)
+        self.assertIn("concurrency:", text)
+        self.assertIn("PR_AUTHOR: ${{ github.event.pull_request.user.login }}", text)
+        script = text.split("run: |", 1)[1]
+        self.assertNotIn("${{", script)
+        admin = "tangeai-60"
+        for author, actor, expected in (
+            (admin, admin, 0), ("contributor", admin, 1),
+            (admin, "contributor", 1), ("contributor", "contributor", 1),
+        ):
+            with self.subTest(author=author, actor=actor), tempfile.TemporaryDirectory() as tmp:
+                summary = Path(tmp) / "summary"
+                summary.touch()
+                result = subprocess.run(
+                    [find_bash(sys.platform), "-e", "-c", script],
+                    env=dict(os.environ, PR_AUTHOR=author, GITHUB_ACTOR=actor,
+                             GITHUB_STEP_SUMMARY=summary.as_posix()),
+                    capture_output=True, encoding="utf-8",
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+                report = summary.read_text(encoding="utf-8")
+                if expected:
+                    self.assertIn("::error::", result.stdout)
+                    for output in (report, result.stdout):
+                        for hint in ("稳定发布主干", "release-only", "Edit", "3.1"):
+                            self.assertIn(hint, output)
+                else:
+                    self.assertEqual(report, "")
+                    self.assertNotIn("::error::", result.stdout)
 
     def test_hygiene_ci_checks_full_history_against_event_base(self):
         text = (REPO / ".github/workflows/gates-shared.yml").read_text(encoding="utf-8")
@@ -613,6 +649,9 @@ class RepositoryGateTests(unittest.TestCase):
         reject = (REPO / ".github" / "workflows" / "reject-main-pr.yml").read_text(encoding="utf-8")
         self.assertIn("branches: [main]", reject)
         self.assertIn("release", reject)
+        self.assertIn("types: [opened, synchronize, reopened, labeled, unlabeled, edited]", reject)
+        self.assertIn("开发 PR 请改投 3.1", reject)
+        self.assertIn("2.1 仅保留作历史维护", reject)
         triage = (REPO / ".github" / "workflows" / "issue-triage.yml").read_text(encoding="utf-8")
         self.assertIn("needs-triage", triage)
         self.assertIn("layer:", triage)

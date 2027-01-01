@@ -2,7 +2,7 @@
 
 本目录为 Beken BK7258（Armino SMP 架构）提供 3.0 架构第 ⑦ 层统一芯片接口（`port/include/xiaotai/port/`）与 `port/contract.json` 平台实现，并复用 `port/common/` 的公共逻辑（总线校验与虚拟 GPIO、KV worker、时钟门控与 NTP 编解码、控制台行缓冲、HTTP 校验规则、日志门控与持久化、MQTT 配置与停机状态机）。
 
-> **二进制与制品声明**：本仓库不收录任何工具链或 SDK 二进制文件。编译固件前请按以下步骤从官方源获取并校验 SDK 与交叉编译工具链。
+> **二进制与制品声明**：本端口不收录新增的工具链或 SDK 二进制文件。[仓库规则](../../tools/github_guardrails.py)单独登记的历史预编译库仅限原工程使用。编译固件前请按以下步骤从官方源获取并校验 SDK 与交叉编译工具链。
 
 ## 一、固定 SDK 与工具链基线
 
@@ -10,7 +10,7 @@
 
 | 依赖项 | 固定版本 / 标识 | 官方来源 | 校验值（SHA-256） |
 |---|---|---|---|
-| Armino SDK | `bk_avdk_smp` 分支 `release/v3.1.1.10`，锁定提交 `398cab28b938e69ba2071a597daf00845dd080b6`（短号 `398cab28`） | [GitHub 官方仓库](https://github.com/bekencorp/bk_avdk_smp)（[分支 `release/v3.1.1.10`](https://github.com/bekencorp/bk_avdk_smp/tree/release/v3.1.1.10) / [Gitee 镜像](https://gitee.com/bekencorp/bk_avdk_smp.git)） | 由 `git rev-parse HEAD` 核对精确提交 |
+| Armino SDK | `bk_avdk_smp` 标签（Tag）`release/v3.1.1.10`，锁定提交 `398cab28b938e69ba2071a597daf00845dd080b6`（短号 `398cab28`） | [GitHub 官方仓库](https://github.com/bekencorp/bk_avdk_smp)（[标签（Tag）`release/v3.1.1.10`](https://github.com/bekencorp/bk_avdk_smp/tree/release/v3.1.1.10) / [Gitee 镜像](https://gitee.com/bekencorp/bk_avdk_smp.git)） | 由 `git rev-parse HEAD` 核对精确提交 |
 | 交叉工具链 | `gcc-arm-none-eabi-10.3-2021.10`（`arm-none-eabi-gcc 10.3.1 20210824`） | [Arm 官方下载页](https://developer.arm.com/downloads/-/gnu-rm) / [Beken 官方工具链目录](https://dl.bekencorp.com/tools/toolchain/arm/)（`gcc-arm-none-eabi-10.3-2021.10-x86_64-linux.tar.bz2`） | `97dbb4f019ad1650b732faffcc881689cedc14e2b7ee863d390e0a41ef16c9a3` |
 
 ## 二、本地环境搭建步骤
@@ -18,6 +18,8 @@
 建议在 Linux（或 WSL2）主机上执行，默认将工具放置在仓库根目录下被 `.gitignore` 忽略的 `.tools/` 目录中（严禁提交到仓库）：
 
 ### 1. 获取并校验 Armino SDK（`bk_avdk_smp`）
+
+下方 `--branch` 指定标签，检出后用 `git rev-parse HEAD` 核对锁定提交。
 
 ```bash
 mkdir -p .tools

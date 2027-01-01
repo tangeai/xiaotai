@@ -12,8 +12,14 @@ The board ID is [`luckfox-pico-ultra-w`](../../../boards/luckfox/pico-ultra-w/bo
 
 ## Install the application
 
-- **First installation**. Get `v3.0.0-rc.4_luckfox-pico-ultra-w_usb.zip` from [rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) or [build a local ZIP](#build-the-usb-kit). Verify the public ZIP against the release SHA-256 and stop on mismatch. This kit has no system image or flash offset.
-- **Windows**. See the [guide](../../../boards/luckfox/pico-ultra-w/flash.en.md). Extract the kit and run `.\install.cmd check` online. Wait for `Package verified.` Prepare the stock OS and touch, verify ADB and the system CA bundle, then run the installer. After `Success`, restart and verify the version.
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| [v3.0.0_luckfox-pico-ultra-w_usb.zip](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_luckfox-pico-ultra-w_usb.zip) | 3,737,032 | `05e0f239ce90e1bc5d0f4c8e090a716b5ffae50f65a4fadc5e152016c9971f44` |
+
+Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
+
+- **First installation**. Get `v3.0.0_luckfox-pico-ultra-w_usb.zip` from [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) or [build a local ZIP](#build-the-usb-kit). Verify the public ZIP against the release SHA-256 and stop on mismatch. This kit has no system image or flash offset.
+- **Windows**. See the [guide](../../../boards/luckfox/pico-ultra-w/flash.en.md). Extract the kit and run `.\install.cmd check` online. Wait for `Package verified.` Prepare the stock OS and touch, verify ADB and the system CA bundle, then run the installer. After `Success`, restart and verify `3.0.0` for the release kit.
 - **Custom full image**. [Build the app](#build), then [create a full image](#create-the-full-image) to include XiaoTai in `update.img`. Flashing erases user data.
 - **Updating XiaoTai**. From the target version’s source, [build](#build) a complete `<label>.tar` with `--package`. This preserves the existing partitions, kernel, drivers and image settings. The `app.tar` inside the USB kit relies on libraries from a clean 250607 image and cannot be used as a standalone update.
 
@@ -273,6 +279,10 @@ Check package hashes, `current`, library permissions and audio configuration on 
 For each H.264 send or privacy revision, the media worker may reopen a silent camera once after 550 ms without a frame. The original three-second publishing timeout still applies. Check that a fresh key frame arrives when leaving privacy mode.
 
 ## Verification and known limitations
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (build 1000) passed build and host checks. Hardware validation of the rebuilt release image is pending.
+
+### Historical records
 
 [rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) was built and awaits hardware validation. The following earlier checks do not validate the public ZIP on hardware.
 

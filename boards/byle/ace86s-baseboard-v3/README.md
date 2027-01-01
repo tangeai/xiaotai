@@ -1,5 +1,7 @@
 # 百里 ACE86S Module + Baseboard V3
 
+开发板目录 · [中文](../../../docs/boards/README.md) · [English](../../../docs/boards/README.en.md)
+
 [板表](board.json) 描述 JL701N（BR28）的无屏接法，状态为 `bring-up`。
 唯一变体 `default` 使用[共享诊断工程](../../../firmware/byle/app/README.md)。
 [同内容的测试样本](board.sample.json) 供独立 HAL 主机测试读取，构建工具只登记 `board.json`。
