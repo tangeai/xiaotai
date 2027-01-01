@@ -135,9 +135,12 @@ file(WRITE "${CMAKE_BINARY_DIR}/selection" "${src}\n${defs}")
             product = root / "companion/product.json"
             product.parent.mkdir()
             data = json.loads(PRODUCT.read_bytes())
+            voice = data["interaction"]["voice"]
             for words in (None, [], ["ni hao", "HH EY1"]):
-                if words is not None:
-                    data["interaction"]["voice"]["local"] = {"wake_words": words}
+                if words is None:
+                    voice.pop("local", None)
+                else:
+                    voice["local"] = {"wake_words": words}
                 product.write_text(json.dumps(data), encoding="utf-8")
                 for tier, phrase in (("tiny", "xiao zhi"), ("small", None), (None, None)):
                     with self.subTest(words=words, tier=tier):
@@ -158,6 +161,10 @@ file(WRITE "${CMAKE_BINARY_DIR}/selection" "${src}\n${defs}")
                                 patch.object(subprocess, "run", side_effect=embed) as run:
                             self.assertEqual(idf.main(), 0)
                         config = (out / "project/generated" / idf.gen.CMAKE_NAME).read_text()
+                        if words is None:
+                            self.assertNotIn("XIAOTAI_WAKE_WORDS", config)
+                        else:
+                            self.assertIn(f'set(XIAOTAI_WAKE_WORDS "{";".join(words)}")', config)
                         if not tier or (words == [] and not phrase):
                             run.assert_not_called()
                             self.assertNotIn("XT_KWS", config)
@@ -179,8 +186,6 @@ file(WRITE "${CMAKE_BINARY_DIR}/selection" "${src}\n${defs}")
                         self.assertIn(f'set(XT_KWS_XIAOZHI "{tier}")', config)
                         default = "ni hao xiao tai" if words is None else ""
                         self.assertIn(f'set(XT_WAKE_PHRASE "{phrase or default}")', config)
-                        if words is not None:
-                            self.assertIn(f'set(XIAOTAI_WAKE_WORDS "{";".join(words)}")', config)
 
 
 if __name__ == "__main__":

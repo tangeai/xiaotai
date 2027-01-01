@@ -299,16 +299,19 @@ class FeaturePruning(unittest.TestCase):
             with self.subTest(bits=bits):
                 out = self.root / bits / "generated"
                 product = json.loads(COMPANION.read_text(encoding="utf-8"))
-                product.update(required_features=enabled_features(bits), optional_features=[])
+                features = enabled_features(bits)
+                product.update(required_features=features, optional_features=[])
+                if {"call", "wechat", "ai_talk", "room", "video_call"}.isdisjoint(features):
+                    product["interaction"]["voice"].pop("local", None)
                 path = out.parent / "product.json"
                 path.parent.mkdir()
                 path.write_text(json.dumps(product), encoding="utf-8")
                 generate(out, path)
-                _, variables, components = self.config(out, enabled_features(bits))
+                _, variables, components = self.config(out, features)
                 expected = {"xiaotai_framework"}
                 for module, flags in (("call", "call wechat video_call"), ("contacts", "wechat"),
                                       ("ai_chat", "ai_talk"), ("intercom", "room")):
-                    if set(flags.split()).intersection(enabled_features(bits)):
+                    if set(flags.split()).intersection(features):
                         expected.add("xiaotai_" + module)
                 self.assertEqual(set(variables["SHARED_COMPONENTS"].split()), expected)
                 self.assertTrue(expected <= components)
