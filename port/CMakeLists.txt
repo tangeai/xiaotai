@@ -216,6 +216,13 @@ if(ESP_PLATFORM)
         target_include_directories(${COMPONENT_LIB} PRIVATE "${mqtt_dir}/lib/include")
         target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:--wrap=outbox_delete_expired")
     endif()
+    # Only the dual-core IDF RISC-V port has this lazy ownership table.
+    if(IDF_TARGET MATCHES "^(esp32p4|esp32s31)$" AND CONFIG_FREERTOS_NUMBER_OF_CORES EQUAL 2
+       AND NOT CONFIG_FREERTOS_SMP)
+        target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/coproc_exit_guard.c")
+        target_link_options(${COMPONENT_LIB} INTERFACE
+                            "LINKER:--wrap=vTaskDelete" "LINKER:--wrap=vTaskDeleteWithCaps")
+    endif()
     # Retain early driver log limits even if every app log is compiled out.
     target_link_options(${COMPONENT_LIB} INTERFACE "LINKER:-u,xiaotai_log_start")
     # Nothing calls into esp-idf/cache_arbiter.c; keep its start-up constructor.
