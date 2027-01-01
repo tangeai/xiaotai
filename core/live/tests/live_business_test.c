@@ -3607,14 +3607,15 @@ static void test_device_call_video_profiles(void)
     };
 
     /* 1. Full capability set shared across three scenes:
-     *    stream = (H264, NONE), voip = (H264, MJPEG), call = (H264, MJPEG). */
+     *    stream = (H264, NONE), voip = (H264, MJPEG), call = ([H264, MJPEG], [MJPEG]). */
     xiaotai_cloud_service_profile_fields pf = {0};
     live_profile_scenes(&pf, full_caps);
     assert(pf.stream.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
            pf.stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
     assert(pf.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
            pf.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
-    assert(pf.call.up_video == pf.voip.up_video && pf.call.down_video == pf.voip.down_video);
+    assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264_THEN_MJPEG &&
+           pf.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
 
     /* 2. Outgoing device duplex video. */
     memset(&g_live_asm, 0, sizeof g_live_asm);
@@ -3770,7 +3771,8 @@ static void test_device_call_video_profiles(void)
            pf.stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
     assert(pf.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
            pf.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
-    assert(pf.call.up_video == pf.voip.up_video && pf.call.down_video == pf.voip.down_video);
+    assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264_THEN_MJPEG &&
+           pf.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
 
     memset(&g_live_asm, 0, sizeof g_live_asm);
     boot_with_pump(600, 600, &pump);
@@ -3900,7 +3902,7 @@ static void test_device_call_video_profiles(void)
     }
 
     /* 9. Camera-less recv-only screen board (up_mask=0, down_mask=H264|MJPEG, screen=800x480):
-     *    both call types prefer H264 downlink. */
+     *    device calls publish both decoders; WeChat publishes only H264. */
     const xiaotai_media_video_capabilities_t recv_both = {
         .up_mask = 0U,
         .down_mask = (1U << XIAOTAI_VIDEO_H264) | (1U << XIAOTAI_VIDEO_MJPEG),
@@ -3914,7 +3916,8 @@ static void test_device_call_video_profiles(void)
            pf.stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
     assert(pf.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
            pf.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264);
-    assert(pf.call.up_video == pf.voip.up_video && pf.call.down_video == pf.voip.down_video);
+    assert(pf.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE &&
+           pf.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264_THEN_MJPEG);
 
     /* 9a. Incoming WeChat video on recv-only screen board -> down=H264 + stream 1 + PULL_VIDEO. */
     memset(&g_live_asm, 0, sizeof g_live_asm);

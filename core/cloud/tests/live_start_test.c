@@ -333,7 +333,6 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
             assert(q->body && q->body_size < sizeof json);
             memcpy(json, q->body, q->body_size);
             memcpy(g_last_profile_json, json, sizeof g_last_profile_json);
-            assert(!strstr(json, "\"up_video_mt\":[]") && !strstr(json, "\"down_video_mt\":[]"));
             assert(!!strstr(json, "\"stream\":{\"up_audio_mt\":[\"alaw\"]") == TEST_PROFILE_LIVE_VIEW);
             assert(!!strstr(json, "\"call\":{\"up_audio_mt\":[\"alaw\"]") == (TEST_PROFILE_CALL || TEST_PROFILE_VIDEO_CALL));
             assert(!!strstr(json, "\"voip\":{\"up_audio_mt\":\"alaw\"") == TEST_PROFILE_WECHAT);
@@ -3435,7 +3434,7 @@ static void test_profile_directions(void)
            !audio.voip_layout.has_video_layout);
 
     /* Full capability set (H264|MJPEG up, MJPEG down, duplex_mask=0x0A, screen 800x480):
-     * stream = (H264, NONE), voip = (H264, MJPEG), call = (H264, MJPEG). */
+     * stream = (H264, NONE), voip = (H264, MJPEG), call = ([H264, MJPEG], [MJPEG]). */
     const xiaotai_media_video_capabilities_t full_caps = {
         .up_mask = (1U << XIAOTAI_VIDEO_H264) | (1U << XIAOTAI_VIDEO_MJPEG),
         .down_mask = 1U << XIAOTAI_VIDEO_MJPEG,
@@ -3452,7 +3451,7 @@ static void test_profile_directions(void)
            full_profile.stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
     assert(full_profile.voip.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
            full_profile.voip.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
-    assert(full_profile.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
+    assert(full_profile.call.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264_THEN_MJPEG &&
            full_profile.call.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG);
 
     /* 800x480 screen + H.264 up + MJPEG down (duplex) -> VoIP screen capped to 640x480,
@@ -3636,7 +3635,7 @@ static void test_issue_160_build_profile_fields_end_to_end_json(void)
     char voip_obj[512] = {0};
 
     /* 1. Full capability screen device (up=H264|MJPEG, down=MJPEG, duplex=0x0A, screen=800x480):
-     *    Device calls advertise the same codec pair as WeChat. */
+     *    Device calls publish both encoders while WeChat keeps its preferred pair. */
     run_profile_json_case(TEST_PROFILE_BOARD_FULL, full_json, sizeof full_json);
     assert(extract_json_object(full_json, "\"stream\":", stream_obj, sizeof stream_obj));
     assert(extract_json_object(full_json, "\"call\":", call_obj, sizeof call_obj));
@@ -3644,7 +3643,7 @@ static void test_issue_160_build_profile_fields_end_to_end_json(void)
 
     assert(strstr(stream_obj, "\"up_video_mt\":[\"h264\"]") != NULL);
     assert(strstr(stream_obj, "\"down_video_mt\"") == NULL);
-    assert(strstr(call_obj, "\"up_video_mt\":[\"h264\"]"));
+    assert(strstr(call_obj, "\"up_video_mt\":[\"h264\",\"mjpeg\"]"));
     assert(strstr(call_obj, "\"down_video_mt\":[\"mjpeg\"]"));
     assert(strstr(call_obj, "\"down_audio_mt\":[\"alaw\"]"));
     assert(strstr(voip_obj, "\"up_video_mt\":\"h264\"") != NULL);
@@ -3660,7 +3659,7 @@ static void test_issue_160_build_profile_fields_end_to_end_json(void)
 
     assert(strstr(stream_obj, "\"up_video_mt\"") == NULL);
     assert(strstr(stream_obj, "\"down_video_mt\"") == NULL);
-    assert(!strstr(call_obj, "up_video_mt"));
+    assert(strstr(call_obj, "\"up_video_mt\":[]"));
     assert(strstr(call_obj, "\"down_video_mt\":[\"mjpeg\"]"));
     assert(strstr(voip_obj, "\"up_video_mt\":\"none\"") != NULL);
     assert(strstr(voip_obj, "\"down_video_mt\":\"mjpeg\"") != NULL);
@@ -3746,8 +3745,9 @@ static void panel_http_responder(void *ctx, const xiaotai_http_host_request_t *q
     assert(extract_json_object(g_last_profile_json, "\"call\":", call, sizeof call));
     assert(strstr(stream, "\"up_video_mt\":[\"h264\"]"));
     assert(strstr(stream, "\"aspect_ratio\":0.75,"));
-    assert(strstr(call, "\"up_video_mt\":[\"h264\"]"));
-    assert(!!strstr(call, "\"down_video_mt\":[\"mjpeg\"]") == !!(g_prepare_needs & XIAOTAI_NEED_DISPLAY));
+    assert(strstr(call, "\"up_video_mt\":[\"h264\",\"mjpeg\"]"));
+    assert(strstr(call, (g_prepare_needs & XIAOTAI_NEED_DISPLAY)
+                            ? "\"down_video_mt\":[\"mjpeg\"]" : "\"down_video_mt\":[]"));
     assert(strstr(voip, "\"up_video_mt\":\"h264\""));
     if (g_prepare_needs & XIAOTAI_NEED_DISPLAY) {
         assert(strstr(voip, "\"down_video_mt\":\"mjpeg\""));
@@ -5792,10 +5792,16 @@ int main(int argc, char **argv)
         run_profile_json_case(mode, json, sizeof json);
         assert(atomic_load(&pool_attempts) == (duplex || receive || unknown ? 1U : 0U));
         assert(!strstr(json, "rtc_video_rx_pool"));
+        char call[512], stream[512];
+        assert(extract_json_object(json, "\"call\":", call, sizeof call));
+        assert(extract_json_object(json, "\"stream\":", stream, sizeof stream));
+        assert(!strstr(call, "\"none\"") && !strstr(stream, "\"down_video_mt\""));
         if (send_only) {
-            assert(strstr(json, "\"up_video_mt\":[\"h264\"]") && !strstr(json, "\"down_video_mt\":["));
+            assert(strstr(stream, "\"up_video_mt\":[\"h264\"]"));
+            assert(strstr(call, "\"up_video_mt\":[\"h264\",\"mjpeg\"]") && strstr(call, "\"down_video_mt\":[]"));
         } else if (!strcmp(scenario, "audio")) {
-            assert(!strstr(json, "\"up_video_mt\":[") && !strstr(json, "\"down_video_mt\":["));
+            assert(!strstr(stream, "\"up_video_mt\""));
+            assert(strstr(call, "\"up_video_mt\":[]") && strstr(call, "\"down_video_mt\":[]"));
             assert(strstr(json, "\"up_video_mt\":\"none\"") && strstr(json, "\"down_video_mt\":\"none\""));
         }
         return 0;

@@ -214,7 +214,9 @@ class CameraRotationReportTest(unittest.TestCase):
 #define live_preferred_codec(mask) XIAOTAI_CLOUD_SERVICE_CODEC_H264
 #define live_call_profile(caps, up, down) (*(up) = XIAOTAI_CLOUD_SERVICE_CODEC_H264)
 #define live_profile_video(codec) (codec)
-''' + function(production, "live_profile_scenes") + r'''
+#define live_call_profile_masks(caps, up, down) (*(up) = (1U << XIAOTAI_VIDEO_H264) | (1U << XIAOTAI_VIDEO_MJPEG))
+#define live_profile_video_mask(mask) ((mask) ? XIAOTAI_CLOUD_SERVICE_CODEC_H264_THEN_MJPEG : XIAOTAI_CLOUD_SERVICE_CODEC_NONE)
+''' + function(production, "call_layout") + "\n" + function(production, "live_profile_scenes") + r'''
 static void check(unsigned turns, unsigned expected) {
     xiaotai_media_video_capabilities_t caps = {.up_rotation_deg = turns * 90U};
     xiaotai_cloud_service_profile_fields profile = {0};
