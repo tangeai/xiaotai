@@ -53,11 +53,13 @@ GRANTS = {
 ACTING = {"mic", "call", "camera"}
 CLOSING = (r"AT\+AI STOP", r"AT\+ROOM (?:LISTEN|LEAVE)", r"AT\+CALL (?:HANGUP|REJECT)", r"AT\+VIEW CLOSE")
 
+SECRET_KEY = r"(?:ssid|ssid_hex|psk|password|token|secret|code|pin)"
 SECRETS = (
     (re.compile(r"TIR[0-9A-Z]{6,}"), "TIR<id>"),
     (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "<ip>"),
     (re.compile(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b"), "<mac>"),
-    (re.compile(r"((?:ssid|ssid_hex|psk|password|token|secret|code|pin)[=:]\s*)[^\s,]+", re.I), r"\1<hidden>"),
+    (re.compile(rf'("{SECRET_KEY}"\s*:\s*)("(?:\\.|[^"\\])*"|[^\s,}}]+)', re.I), r'\1"<hidden>"'),
+    (re.compile(rf"({SECRET_KEY}[=:]\s*)[^\s,]+", re.I), r"\1<hidden>"),
     (re.compile(r"(JOIN )\d{6},\d{4}"), r"\1<room>"),
     (re.compile(r"https?://[^\s\"']+"), "<url>"),
     (re.compile(r"\b1[3-9]\d{9}\b"), "<phone>"),
@@ -72,6 +74,10 @@ def redact(text: str) -> str:
 
 class Failed(Exception):
     """The case did not meet its pass condition."""
+
+
+class CloseFailed(Failed):
+    """A rejected close must not be sent again by cleanup or a later case."""
 
 
 class Gone(Exception):
@@ -140,11 +146,24 @@ class Port:
                     raise
                 self.clock.sleep(0.5)
 
-    def read(self, n: int) -> bytes:
-        return self._run(lambda p: p.read(n))
+    def _bounded(self, operation, setting, until):
+        """Limit blocking serial I/O to the remaining observation window."""
+        def perform(port):
+            timeout = getattr(port, setting, None)
+            if until is None or timeout is None or self.clock.now() + timeout <= until:
+                return operation(port)
+            try:
+                setattr(port, setting, max(0, until - self.clock.now()))
+                return operation(port)
+            finally:
+                setattr(port, setting, timeout)
+        return self._run(perform)
 
-    def write(self, data: bytes):
-        return self._run(lambda p: p.write(data))
+    def read(self, n: int, until: float | None = None) -> bytes:
+        return self._bounded(lambda p: p.read(n), "timeout", until)
+
+    def write(self, data: bytes, until: float | None = None):
+        return self._bounded(lambda p: p.write(data), "write_timeout", until)
 
 
 class Link:
@@ -153,15 +172,16 @@ class Link:
     def __init__(self, port, clock=Clock, record: Callable[[str], None] | None = None, grants=()):
         self.port, self.clock, self.record, self.grants = port, clock, record, set(grants)
         self.lines: list[Line] = []
+        self.polls: list[dict] = []
         self.partial = b""
         self.deadline: float | None = None
         self.resets_expected = 0
         self.base: tuple[float, float] | None = None    # uptime ms, host time it was read at
 
     # -- input ---------------------------------------------------------------
-    def pump(self) -> bool:
+    def pump(self, until: float | None = None) -> bool:
         try:
-            data = self.port.read(4096)
+            data = self.port.read(4096, until) if isinstance(self.port, Port) else self.port.read(4096)
         except OSError as error:
             raise Gone("串口断了：%s" % type(error).__name__) from error
         if not data:
@@ -227,41 +247,81 @@ class Link:
         if need not in self.grants:
             raise Refused("没有「%s」的许可，不发：%s" % (need, redact(command)))
 
-    def ask(self, command: str, seconds: float = 5.0, ok: bool | None = True) -> Reply:
+    def ask(self, command: str, seconds: float = 5.0, ok: bool | None = True, *,
+            until: float | None = None) -> Reply:
         """Sends one command and reads up to its final line. ok=None takes both."""
         self.allowed(command)
         start, at = self.clock.now(), self.mark()
+        end = self.left(seconds)
+        if until is not None:
+            end = min(end, until)
+        if start >= end:
+            raise Failed("%s：已到截止时间" % redact(command))
         try:
-            self.port.write(command.encode("ascii") + b"\r\n")
+            data = command.encode("ascii") + b"\r\n"
+            if isinstance(self.port, Port):
+                self.port.write(data, end if until is not None else None)
+            else:
+                self.port.write(data)
         except OSError as error:
             raise Gone("串口断了：%s" % type(error).__name__) from error
+        failure = CloseFailed if any(re.fullmatch(p, command) for p in CLOSING) else Failed
         if self.record:
             self.record("%.3f > %s" % (start, redact(command)))
-        end = self.left(seconds)
         while True:
             for i in range(at, len(self.lines)):
                 hit = FINAL.match(self.lines[i].text)
-                if hit:
+                if hit and self.lines[i].at <= end:
                     reply = Reply(command, hit[1] == "OK", hit[1], [x.text for x in self.lines[at:i]],
                                   self.lines[i].at - start)
                     if ok is not None and reply.ok != ok:
-                        raise Failed("%s 应答 %s" % (redact(command), reply.final))
+                        raise failure("%s 应答 %s" % (redact(command), reply.final))
                     return reply
             if self.clock.now() >= end:
-                raise Failed("%s：%g 秒没有应答" % (redact(command), seconds))
-            self.pump()
+                raise failure("%s：%g 秒没有应答" % (redact(command), end - start))
+            self.pump(end if until is not None else None)
 
     def poll(self, command: str, head: str, test: Callable[[dict[str, str]], bool], seconds: float, what: str,
-             every: float = 0.5) -> dict[str, str]:
-        """Repeats a read-only command until its row passes `test`."""
-        end, last = self.left(seconds), {}
-        while True:
-            last = self.ask(command).row(head)
-            if test(last):
-                return last
-            if self.clock.now() >= end:
-                raise Failed("%s：%g 秒没到，最后是 %s" % (what, seconds, redact(json.dumps(last, ensure_ascii=False))))
-            self.settle(every)
+             every: float | None = None) -> dict[str, str]:
+        """Observe one status at a time. Keep the first complete reply even on failure."""
+        if command != "AT+" + head or head not in ("ROOM", "AI", "VIEW", "CALL", "NET"):
+            raise Refused("只轮询无参状态命令：" + redact(command))
+        start, end = self.clock.now(), self.left(seconds)
+        audit = {"command": command, "first_reply": None, "first_seconds": None, "busy_count": 0}
+        self.polls.append(audit)
+        last = "无应答"
+        while self.clock.now() < end:
+            try:
+                reply = self.ask(command, ok=None, until=end)
+            except Failed as error:
+                if self.clock.now() < end:
+                    raise
+                raise Failed("%s：%g 秒没到，最后是 %s，%s" % (what, seconds, last, error)) from error
+            if audit["first_reply"] is None:
+                audit["first_reply"] = "\n".join([*reply.lines, reply.final])
+                audit["first_seconds"] = reply.seconds
+            if reply.final == "ERROR: BUSY":
+                audit["busy_count"] += 1
+                last = reply.final
+            elif not reply.ok:
+                raise Failed("%s 应答 %s" % (command, reply.final))
+            else:
+                row = reply.row(head)
+                last = redact(json.dumps(row, ensure_ascii=False))
+                if head == "NET":
+                    valid = row.get("connected") in ("0", "1")
+                elif head == "CALL":
+                    valid = row.get("state") in ("idle", "ringing", "dialing", "answering", "connecting", "talking")
+                else:
+                    valid = row.get("state") in ("idle", "connecting", "active", "ending")
+                if not valid:
+                    raise Failed("%s 状态无效：%s" % (command, last))
+                if test(row):
+                    return row
+            now = self.clock.now()
+            interval = every if every is not None and every > 0 else (0.1 if now - start < 2 else 0.25)
+            self.clock.sleep(max(0, min(interval, end - now)))
+        raise Failed("%s：%g 秒没到，最后是 %s" % (what, seconds, last))
 
 
 @dataclass
@@ -343,10 +403,7 @@ def go_idle(link: Link, seconds: float = 25.0) -> None:
         if link.clock.now() >= end:
             raise Failed("收尾后 %g 秒还没回到空闲：%s" % (seconds, "、".join(still.values())))
         for command in still:
-            try:
-                link.ask(command, 20, ok=None)  # a slow platform can hold the answer for 15 s
-            except Failed:
-                pass
+            link.ask(command, 20)  # a slow platform can hold the answer for 15 s
         link.settle(1.0)
 
 
@@ -424,16 +481,15 @@ class Runner:
     def _one(self, case: Case) -> str | None:
         link, t = self.bench.link, self.bench.link.clock.now()
         link.deadline, status, detail, data, gone = t + case.seconds, "pass", "", None, None
+        first_poll = len(link.polls)
         try:
             data = case.run(self.bench)
             if case.manual:
                 status = "manual"
-        except Failed as error:
-            status, detail = "fail", str(error)
-        except Refused as error:
-            status, detail = "fail", str(error)
-        except Gone as error:
+        except (Gone, CloseFailed) as error:
             status, detail, gone = "fail", str(error), str(error)
+        except (Failed, Refused) as error:
+            status, detail = "fail", str(error)
         except Exception as error:  # a bug in the case must not leave the board open
             status, detail = "fail", "脚本自己出错：%s %s" % (type(error).__name__, str(error)[:160])
         link.deadline = None
@@ -444,11 +500,14 @@ class Runner:
                 link.resets_expected = 0
                 self._alive()
                 go_idle(link)
-            except Failed as error:
-                status, detail = "fail", (detail + "；" if detail else "") + "收尾没做成：" + str(error)
-            except (Gone, Refused) as error:
+            except (Gone, Refused, CloseFailed) as error:
                 gone = str(error)
                 status, detail = "fail", (detail + "；" if detail else "") + gone
+            except Failed as error:
+                status, detail = "fail", (detail + "；" if detail else "") + "收尾没做成：" + str(error)
+        if len(link.polls) > first_poll:
+            data = dict(data or {})
+            data["polls"] = [dict(p, first_reply=redact(p["first_reply"] or "")) for p in link.polls[first_poll:]]
         self._put(case, status, detail, link.clock.now() - t, data)
         return gone
 
