@@ -161,7 +161,7 @@ xiaotai_err_t xiaotai_engine_identity_init(void)
     const xiaotai_err_t store = identity_install_setting_store();
     if (store != XIAOTAI_OK) return store;
 
-    xiaotai_identity_t loaded = {0};
+    xiaotai_identity_t loaded = {.device_id = ""};
     xiaotai_identity_state_t state = XIAOTAI_IDENTITY_ABSENT;
     bool recovery = false;
     const xiaotai_err_t read = identity_load_recover(&s_settings, &loaded, &state, &recovery);
