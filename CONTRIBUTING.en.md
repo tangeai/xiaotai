@@ -4,34 +4,33 @@
 
 [中文](CONTRIBUTING.md) · [English](CONTRIBUTING.en.md)
 
-Start fixes for XiaoTai 3.0 on `3.0`. Start features, chips and drivers on `3.1`. Describe the scenario, reproduction steps or expected outcome in an issue before choosing a branch and test plan.
+Use `3.1` for all new issues and development PRs. Describe the scenario, reproduction steps or expected outcome in an issue before choosing a test plan.
 
 ## Prepare the environment
 
 ### Branch, PR, and release workflow
 
-`main` is the default branch. Maintainers synchronize this stable release line from `3.0`. Check the [per-board stable index](docs/downloads.en.md) for installable firmware. Verify the default branch, source `VERSION` and available downloads separately.
+**Branch from the latest `3.1` and target `3.1` in your PR.** This is the sole active development branch for fixes, tests, documentation, features, boards, chips and drivers. The `3.0` branch is retired and no longer accepts feature requests, bug reports or PRs. We retain `2.1` for legacy maintenance only.
 
-| Task | Start and pull request (PR) target | Requirement |
-|---|---|---|
-| 3.0 fixes, necessary tests and documentation corrections | `3.0` → `3.0` | Sole version label `3.0` |
-| Features, new boards, chips and drivers | `3.1` → `3.1` | Sole version label `3.1` |
-| Urgent 2.1 fixes | `2.1` → `2.1` | Verify the upstream branch exists. If absent, ask a maintainer to confirm the base. Port fixes separately as needed. |
-| Maintainer release sync | `3.0` → `main` | Release PRs only, with `release` |
+**Check version labels before submission and merge.** Each new issue and development PR must have exactly one version label, `3.1`. Correct missing or conflicting labels first. Add labels such as `documentation` and `interface-change` as needed. Ask a maintainer if you lack labeling rights.
 
-**Check version labels before submission and merge.** Each 3.x issue and PR must carry exactly one matching version label. Correct missing, conflicting or mismatched labels first. Labels such as `documentation` and `interface-change` can coexist. Ask a maintainer if you lack labeling rights.
+The default branch `main` tracks the latest stable release (currently `v3.0.0`). Only maintainers sync releases to it. Immutable Git tags such as `v3.0.0` permanently archive past releases.
 
-The [main branch check](.github/workflows/reject-main-pr.yml) tests for `release`. Authors and reviewers still check scope, version labels and target. Keep routine work off `main`, avoid `develop` and never push directly to a long-lived branch.
+Check the [per-board stable index](docs/downloads.en.md) for installable firmware. Verify the default branch, source `VERSION` and available downloads separately.
 
-For a 3.0 documentation fix, first inspect your workspace, existing issues and open PRs. Preserve local work. Create one short-lived branch per issue from the latest target using `fix/`, `feat/`, `docs/` or `chore/`.
+For PRs targeting `main`, the [maintainer check](.github/workflows/pr-base-branch-guard.yml) requires both the PR author and the workflow actor to be `tangeai-60`. The [release check](.github/workflows/reject-main-pr.yml) requires the `release` label.
+
+If you selected `main` by mistake, click Edit at the top right of the PR, change the base to `3.1` and check the version label. Avoid `develop` and never push directly to a long-lived branch.
+
+For a documentation fix, first inspect your workspace, existing issues and open PRs. Preserve local work. Create one short-lived branch per issue using `fix/`, `feat/`, `docs/` or `chore/`.
 
 ```bash
 git status --short --branch
-git fetch origin 3.0
-git switch -c docs/board-guide origin/3.0
+git fetch origin 3.1
+git switch -c docs/board-guide origin/3.1
 ```
 
-For features, use `git fetch origin 3.1` and `git switch -c feat/new-device origin/3.1`. External contributors fork first, configure `upstream`, branch from `upstream/<target>`, push to their fork and open a PR against the matching upstream line.
+External contributors fork first, configure `upstream`, branch from `upstream/3.1`, push to their fork and open a PR against the upstream `3.1` branch.
 
 ### GitHub settings and acceptance
 
@@ -290,11 +289,11 @@ Preserve historical validation, hardware sources, hashes, design rationale and l
 
 ## Before committing
 
-Before opening a PR or submitting revisions, synchronize and check first. This example uses 3.0. Substitute the actual target for other lines. Rebase on the latest target and rerun before merge.
+Before opening a PR or submitting revisions, synchronize and check first. Rebase on the latest `3.1` and rerun checks before merge.
 
 ```bash
-git fetch origin 3.0
-python3 tools/check_pr_ready.py --base origin/3.0
+git fetch origin 3.1
+python3 tools/check_pr_ready.py --base origin/3.1
 bash tools/check.sh
 python3 tools/check_3_0_boundaries.py
 python3 tools/build.py --validate

@@ -1,0 +1,32 @@
+name: Guard release branch
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check-actor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check release maintainer
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [[ "$PR_AUTHOR" == "tangeai-60" && "$GITHUB_ACTOR" == "tangeai-60" ]]; then
+            exit 0
+          fi
+
+          zh='`main` 为稳定发布主干，仅限维护者发版同步。请点击页面右上角 Edit，将本 PR 的目标分支（base）切换为 `3.1`，并确保唯一版本标签为 `3.1`。'
+          en='`main` is the release-only default branch. Click Edit at the top right to retarget this PR to `3.1` and use `3.1` as the only version label.'
+          printf '%s\n\n%s\n' "$zh" "$en" >> "$GITHUB_STEP_SUMMARY"
+          printf '::error::%s %s\n' "$zh" "$en"
+          exit 1

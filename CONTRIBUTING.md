@@ -4,34 +4,29 @@
 
 [中文](CONTRIBUTING.md) · [English](CONTRIBUTING.en.md)
 
-修复小钛 3.0 的问题，从 `3.0` 开始。增加功能、芯片或驱动，从 `3.1` 开始。先在议题中写清使用场景、复现步骤或预期效果，再选择目标分支和验证方式。
+所有新议题和开发 PR 统一走 `3.1`。先在议题中写清使用场景、复现步骤或预期效果，再确定验证方式。
 
 ## 准备环境
 
 ### 分支、PR 与发布流程
 
-`main` 是默认分支，由维护者从 `3.0` 同步稳定发布线。下载固件请查[各板正式索引](docs/downloads.md)。默认分支、源码中的 `VERSION` 和设备可以安装的版本分别核对。
+**从最新的 `3.1` 创建短分支，向 `3.1` 提交开发 PR。** 这是唯一活跃开发分支，接收缺陷修复、测试、文档、新功能、板卡、芯片和驱动。`3.0` 已退役，不再接收新需求、Bug 或 PR，`2.1` 仅保留作历史维护。
 
-| 任务 | 从哪条线分支，向哪里提拉取请求（PR） | 要求 |
-|---|---|---|
-| 修复 3.0 缺陷、必要的测试与文档纠错 | `3.0` → `3.0` | 唯一版本标签 `3.0` |
-| 新功能、新板适配、新芯片、新驱动 | `3.1` → `3.1` | 唯一版本标签 `3.1` |
-| 2.1 紧急修复 | `2.1` → `2.1` | 先确认上游维护分支可用。缺失时由维护者确认基线。必要时另提移植修复 |
-| 维护者发版同步 | `3.0` → `main` | 仅发版 PR，必须带 `release` |
+**提交与合并前核对版本标签。** 每个新议题和开发 PR 都必须以 `3.1` 为唯一版本标签。缺失、重复或不匹配时先纠正。`documentation`、`interface-change` 等用途标签可叠加。无打标权限请维护者处理。
 
-**版本标签是提交与合并前的硬性检查。** 3.x 议题和 PR 必须各有且只有一个与目标线一致的版本标签。缺失、同时标 `3.0` 和 `3.1`、或与目标不符时先纠正。`documentation`、`interface-change` 等用途标签可叠加，不能替代版本标签。无打标权限请维护者处理。
+默认分支 `main` 对应最新稳定版（当前为 `v3.0.0`），仅由维护者发版同步。历史正式版以不可变的 Git 标签（如 `v3.0.0`）永久归档。下载固件请查[各板正式索引](docs/downloads.md)。默认分支、源码中的 `VERSION` 和设备可安装的版本分别核对。
 
-[主分支检查](.github/workflows/reject-main-pr.yml)核对 `release` 标签。贡献者和评审人仍须核对工作内容、版本标签和目标分支。不要从 `main` 开日常开发分支，不建 `develop`，不直接推送长期分支。
+对目标为 `main` 的 PR，[维护者检查](.github/workflows/pr-base-branch-guard.yml)要求 PR 作者和工作流触发者均为 `tangeai-60`，[发版检查](.github/workflows/reject-main-pr.yml)要求 `release` 标签。误选 `main` 时，点击 PR 右上角 Edit，将目标分支改为 `3.1` 并核对版本标签。不建 `develop`，不直接推送长期分支。
 
-以下示例用于修复 3.0 文档。先检查工作区、已有议题和开放 PR，保留本地工作。每个议题从最新目标线创建一个短分支，按用途命名为 `fix/`、`feat/`、`docs/` 或 `chore/`。
+以修正文档为例，先检查工作区、已有议题和开放 PR，保留本地工作。每个议题创建一个短分支，按用途命名为 `fix/`、`feat/`、`docs/` 或 `chore/`。
 
 ```bash
 git status --short --branch
-git fetch origin 3.0
-git switch -c docs/board-guide origin/3.0
+git fetch origin 3.1
+git switch -c docs/board-guide origin/3.1
 ```
 
-新功能改用 `git fetch origin 3.1` 和 `git switch -c feat/new-device origin/3.1`。外部贡献者先 Fork，将上游配置为 `upstream`，从 `upstream/<目标分支>` 分出，推到自己的 Fork，再向上游同名目标提交。
+外部贡献者先 Fork，将上游配置为 `upstream`，从 `upstream/3.1` 分出，推到自己的 Fork，再向上游 `3.1` 提交。
 
 ### GitHub 设置与验收
 
@@ -261,11 +256,11 @@ python3 -m unittest discover -s tools/tests -v
 
 ## 提交前检查
 
-提 PR 和每次追加修改后，先同步并自查。以下以 3.0 为例，其他开发线换成实际基线。合并前变基到最新目标分支并重跑检查。
+提 PR 和每次追加修改后，先同步并自查。合并前变基到最新的 `3.1` 并重跑检查。
 
 ```bash
-git fetch origin 3.0
-python3 tools/check_pr_ready.py --base origin/3.0
+git fetch origin 3.1
+python3 tools/check_pr_ready.py --base origin/3.1
 bash tools/check.sh
 python3 tools/check_3_0_boundaries.py
 python3 tools/build.py --validate
