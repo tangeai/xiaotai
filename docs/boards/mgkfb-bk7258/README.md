@@ -12,7 +12,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 |---|---:|---|
-| [v3.0.0_mgkfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_mgkfb-bk7258_all-app.bin) | 3,383,520 | `7a5c239db9c1b27931241e89bc13facb1bccc3b6edc79913fa61c4760a27f7f3` |
+| [v3.0.0_mgkfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_mgkfb-bk7258_all-app.bin) | 3,384,480 | `e860ac9866e9cd05f699fcead517bcbd5db576205b83df85ad167d899d0d62ac` |
 
 烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
 

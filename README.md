@@ -48,9 +48,9 @@
 | <img src="docs/images/boards/mgkfb-bk7258.webp" alt="觅感 AI 玩具开发板 BK7258 双屏眼睛" width="180"> | 觅感 AI 玩具开发板 BK7258<br>双屏眼睛 · 8 MiB Flash<br>`mgkfb-bk7258` | 双屏眼睛 + 实体按键 + 可选摄像头<br>AI 对话、微信通话、多人对讲（网页管理）、网页实时查看与对讲（装摄时） | [v3.0.0_mgkfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_mgkfb-bk7258_all-app.bin)<br>[烧录指南](docs/boards/mgkfb-bk7258/README.md#烧录) |
 | <img src="docs/images/boards/luckfox-pico-ultra-w.webp" alt="幸狐 Luckfox Pico Ultra W 开发板、触摸屏和摄像头" width="180"> | 幸狐 Luckfox Pico Ultra W<br>Rockchip RV1106 · Buildroot Linux<br>`luckfox-pico-ultra-w` | 720×720 触摸屏 + MIS5001 摄像头<br>微信音视频通话、网页看画面对讲、AI 对话、多人对讲 | [v3.0.0 正式版](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) · [源码编译](boards/luckfox/pico-ultra-w/download/README.md#从源码编译)<br>[烧录指南](boards/luckfox/pico-ultra-w/flash.md) |
 
-> **幸狐首装包**：符合前提的 `luckfox-pico-ultra-w` 设备可下载 [v3.0.0_luckfox-pico-ultra-w_usb.zip](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_luckfox-pico-ultra-w_usb.zip)（3,737,032 B），仅用于 Windows ADB 首装。
+> **幸狐首装包**：符合前提的 `luckfox-pico-ultra-w` 设备可下载 [v3.0.0_luckfox-pico-ultra-w_usb.zip](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_luckfox-pico-ultra-w_usb.zip)（3,738,050 B），仅用于 Windows ADB 首装。
 >
-> **全量校验清单**：下载后请用 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)（1,178 B，SHA-256 `0a2cbe9d48291cd97fb252ce996f7119cfbc6a3f6a1d246483ded4d67f732376`）逐一核对 SHA-256。
+> **全量校验清单**：下载后请用 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)（1,178 B，SHA-256 `25ab141516478ea08f99cf1256549fa953eead94687289e4a6108c45dd8bef13`）逐一核对 SHA-256。
 
 ### 2.x 稳定版历史维护（5 块已发布开发板）
 

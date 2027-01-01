@@ -14,7 +14,7 @@ Onboard ESP32-C6 provides Wi-Fi over ESP-Hosted 3.0.7. See [v3.0.0](https://gith
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| [v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin) | 6,816,528 | `ca707c13364599042b789e5dd42b514a7e539e00508cb18294d2f15e7acb323d` |
+| [v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin) | 6,818,192 | `f41560455ef7da10ad5a95afc2f3b9102966d65955905c23b686432f9b391503` |
 
 Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
 
@@ -251,7 +251,7 @@ Download both official release images and verify every SHA-256 before flashing:
 
 - Transitional image: [v0.5.5_waveshare-esp32p4-3.5_merged.bin](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.5/v0.5.5_waveshare-esp32p4-3.5_merged.bin) ([checksums](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.5/SHA256SUMS.txt))
   - SHA-256: `3a8cf0e6ccc7e80b0fbb0b2dc5749ae3b7827d7ee2a4c8de31d41e1365415378`
-- Return image: [v3.0.0 merged image for this board](#full-chip-installation-esptool--web-flasher), SHA-256 `ca707c13364599042b789e5dd42b514a7e539e00508cb18294d2f15e7acb323d` (verify against `v3.0.0_SHA256SUMS.txt`).
+- Return image: [v3.0.0 merged image for this board](#full-chip-installation-esptool--web-flasher), SHA-256 `f41560455ef7da10ad5a95afc2f3b9102966d65955905c23b686432f9b391503` (verify against `v3.0.0_SHA256SUMS.txt`).
 
 1. **Flash the transitional image.** Connect to the UART / USB TO UART port (not USB OTG), close serial monitors, and verify ESP32-P4 rev3.1–3.99 and 16 MB Flash with `esptool flash-id` (`flash_id` on 4.x). Write `v0.5.5` at `0x0` (not `0x10000`). Do not download or flash C6 firmware separately.
 2. **Wait for automatic C6 update and verify version.** Keep powered and monitor UART0 at 115200. Do not press buttons, cut power, or re-flash during the SDIO update. After reboot, confirm `firmware 3.0.7-xiaotai.5 verified after activation; no update`, or send `AT+COMPANION` and verify `project=eh_cp_wifi_sta`, `version=3.0.7-xiaotai.5`, `protocol=3.0.7`, and `OK`.
