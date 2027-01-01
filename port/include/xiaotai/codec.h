@@ -27,6 +27,7 @@ typedef enum {
     XIAOTAI_CODEC_H264 = 4,   /* video: one Annex-B access unit per frame */
     XIAOTAI_CODEC_PCM16 = 5,  /* audio: interleaved signed 16-bit samples, native byte order */
     XIAOTAI_CODEC_G711U = 6,  /* audio: ITU-T G.711 mu-law, one byte per sample */
+    XIAOTAI_CODEC_H265 = 7,   /* video: one Annex-B access unit per frame */
 } xiaotai_codec_t;
 
 /* Audio or video, for the values above; NONE and values this build does not
@@ -34,7 +35,8 @@ typedef enum {
 #define XIAOTAI_CODEC_IS_AUDIO(codec) \
     ((codec) == XIAOTAI_CODEC_G711A || (codec) == XIAOTAI_CODEC_OPUS || (codec) == XIAOTAI_CODEC_PCM16 || \
      (codec) == XIAOTAI_CODEC_G711U)
-#define XIAOTAI_CODEC_IS_VIDEO(codec) ((codec) == XIAOTAI_CODEC_JPEG || (codec) == XIAOTAI_CODEC_H264)
+#define XIAOTAI_CODEC_IS_VIDEO(codec) \
+    ((codec) == XIAOTAI_CODEC_JPEG || (codec) == XIAOTAI_CODEC_H264 || (codec) == XIAOTAI_CODEC_H265)
 
 /* Shared value type for operation tables, available with port headers alone.
  * All zero means a legacy initializer rebuilt with the current headers.

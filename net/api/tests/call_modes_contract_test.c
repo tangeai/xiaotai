@@ -8,6 +8,27 @@
 #endif
 #define OFFSET(type, field, pos) CHECK(offsetof(type, field) == (pos), #type "." #field)
 
+CHECK(XIAOTAI_CLOUD_SERVICE_CODEC_H265 == 7, "H265 appended");
+CHECK(XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H264 == 1 && XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_MJPEG == 2 &&
+      XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H265 == 4 && XIAOTAI_CLOUD_SERVICE_VIDEO_BITS_ALL == 7,
+      "video membership bits");
+#ifdef __cplusplus
+constexpr bool check_video_sets()
+{
+    constexpr uint8_t legacy[] = {0, 0, 0, 1, 2, 3, 3, 4};
+    for (unsigned i = 0; i < 256; ++i) {
+        const unsigned expected = i < 8 ? legacy[i] : (i > 0x80 && i <= 0x87 ? i - 0x80 : 0);
+        if (xiaotai_cloud_service_video_bits((uint8_t)i) != expected)
+            return false;
+    }
+    for (unsigned bits = 1; bits <= 7; ++bits)
+        if (XIAOTAI_CLOUD_SERVICE_VIDEO_SET(bits) != (0x80U | bits))
+            return false;
+    return true;
+}
+static_assert(check_video_sets());
+#endif
+
 typedef xiaotai_cloud_service_contact Contact;
 typedef xiaotai_cloud_service_wechat_entry Wechat;
 typedef xiaotai_cloud_service_call_signal Call;

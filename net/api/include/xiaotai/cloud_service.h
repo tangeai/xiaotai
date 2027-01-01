@@ -48,14 +48,50 @@ typedef enum {
     XIAOTAI_CLOUD_SERVICE_CODEC_H264,
     XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG,
     XIAOTAI_CLOUD_SERVICE_CODEC_H264_THEN_MJPEG,
-    XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG_THEN_H264
+    XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG_THEN_H264,
+    XIAOTAI_CLOUD_SERVICE_CODEC_H265 = 7
 } xiaotai_cloud_service_codec;
+
+/* Unordered video capabilities share the existing one-byte codec fields.
+ * The tag distinguishes sets from legacy codes. Never discard unknown bits
+ * from a received set or interpret the tag as a wire codec. */
+#define XIAOTAI_CLOUD_SERVICE_VIDEO_SET_TAG 0x80U
+#define XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H264 (1U << 0)
+#define XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_MJPEG (1U << 1)
+#define XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H265 (1U << 2)
+#define XIAOTAI_CLOUD_SERVICE_VIDEO_BITS_ALL \
+    (XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H264 | XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_MJPEG | \
+     XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H265)
+#define XIAOTAI_CLOUD_SERVICE_VIDEO_SET(bits) ((uint8_t)(XIAOTAI_CLOUD_SERVICE_VIDEO_SET_TAG | (bits)))
+
+#ifdef __cplusplus
+constexpr
+#endif
+static inline uint8_t xiaotai_cloud_service_video_bits(uint8_t codec)
+{
+    if (codec & XIAOTAI_CLOUD_SERVICE_VIDEO_SET_TAG) {
+        const unsigned bits = codec & ~XIAOTAI_CLOUD_SERVICE_VIDEO_SET_TAG;
+        return (bits & ~XIAOTAI_CLOUD_SERVICE_VIDEO_BITS_ALL) ? 0 : (uint8_t)bits;
+    }
+    switch (codec) {
+    case XIAOTAI_CLOUD_SERVICE_CODEC_H264: return XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H264;
+    case XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG: return XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_MJPEG;
+    case XIAOTAI_CLOUD_SERVICE_CODEC_H265: return XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H265;
+    case XIAOTAI_CLOUD_SERVICE_CODEC_H264_THEN_MJPEG:
+    case XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG_THEN_H264:
+        return XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H264 | XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_MJPEG;
+    default: return 0;
+    }
+}
 
 /* op 省略场景时保留原值，清空发送空对象，替换完整提交该场景。
  * 非替换时方向全零。替换时至少一项非零，各方向取上述编码，UNKNOWN
- * 省略字段（未知），NONE 明确撤回。stream/call 按优先级发数组（撤回为
- * 空数组），voip 仅发单编码字符串或 "none"。音频只允许 PCMA，视频
- * 只允许 H264 或 MJPEG 及其有序组合。非法组合返回 INVALID_ARG。 */
+ * 省略字段（未知），NONE 明确撤回。音频仅支持 PCMA，视频单编码可取
+ * H265、H264 或 MJPEG。stream/call 发数组（撤回为空数组），保留既有
+ * 有序组合的顺序。VIDEO_SET 仅用于 stream/call 视频方向，按固定优先级
+ * h265 > h264 > mjpeg 序列化。voip 仅发单编码字符串或 "none"。
+ * 空集合 0x80、含未知位的集合、音频或 voip 使用 VIDEO_SET 等非法组合
+ * 均返回 INVALID_ARG。 */
 typedef struct {
     uint8_t op, up_audio, down_audio, up_video, down_video;
 } xiaotai_cloud_service_profile_scene;
@@ -477,7 +513,8 @@ typedef enum {
     XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT
 } xiaotai_cloud_service_contact_source;
 
-/* 对端视角的已上报视频编码，取 xiaotai_cloud_service_codec 视频值。
+/* 对端视角的已上报视频编码，可取 xiaotai_cloud_service_codec 视频值
+ * 或 VIDEO_SET。用 xiaotai_cloud_service_video_bits() 解析各方向的能力，
  * 本端上行与对端下行、本端下行与对端上行分别求交集。UNKNOWN（零）、
  * NONE 和非法值均不提供该方向能力。联系人按刷新代使用，信令按本次呼叫使用。 */
 typedef struct xiaotai_cloud_service_peer_video {

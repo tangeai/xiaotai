@@ -31,11 +31,12 @@ typedef enum {
     XIAOTAI_FRAME_H264,  /* one Annex B access unit, key = IDR with SPS/PPS */
     XIAOTAI_FRAME_MJPEG, /* one complete JPEG, always key */
     XIAOTAI_FRAME_ALAW_16K = 3, /* mono A-law uplink */
-    XIAOTAI_FRAME_OPUS_16K = 4  /* mono Opus, downlink in the standard pair */
+    XIAOTAI_FRAME_OPUS_16K = 4, /* mono Opus, downlink in the standard pair */
+    XIAOTAI_FRAME_H265 = 5     /* one Annex B access unit, key = IRAP/IDR with VPS/SPS/PPS */
 } xiaotai_frame_format_t;
 
 typedef struct {
-    xiaotai_frame_format_t format; /* only H264 and MJPEG are video */
+    xiaotai_frame_format_t format; /* video: H264, MJPEG or reserved H265 */
     const uint8_t *data;           /* non-null, read only */
     size_t size;                   /* bytes, positive; PCMA downlink 1..320 */
     uint32_t timestamp_ms;         /* source monotonic milliseconds modulo 2^32 */

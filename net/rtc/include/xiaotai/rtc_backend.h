@@ -42,6 +42,9 @@ typedef enum {
     XIAOTAI_RTC_VIDEO_H264,
     /* One complete JPEG image (FF D8 .. FF D9); every frame is a key frame. */
     XIAOTAI_RTC_VIDEO_MJPEG,
+    /* Skip audio tags 3 (A-law) and 4 (Opus). H.265 carries one Annex B
+     * access unit. Unsupported backends must return XIAOTAI_ERR_NOT_SUPPORTED. */
+    XIAOTAI_RTC_VIDEO_H265 = 5,
 } xiaotai_rtc_video_codec_t;
 
 /* AUDIO metadata local to this interface. Never cast a media frame tag,

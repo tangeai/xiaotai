@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "xiaotai/media.h"
+#include "xiaotai/media_control.h"
 #include "xiaotai/mjpeg.h"
 
 #define CHECK(condition)                                                                  \
@@ -194,6 +195,11 @@ static void mjpeg(void)
 
 int main(void)
 {
+    const unsigned invalid_modes[] = {4U, 255U, (unsigned)-1};
+    for (size_t i = 0; i < sizeof(invalid_modes) / sizeof(invalid_modes[0]); ++i) {
+        CHECK(xiaotai_video_duplex_bit(invalid_modes[i], XIAOTAI_VIDEO_H265) == 0);
+        CHECK(xiaotai_video_duplex_bit(XIAOTAI_VIDEO_H265, invalid_modes[i]) == 0);
+    }
     alaw();
     converters();
     bridge();
