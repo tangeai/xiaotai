@@ -36,7 +36,7 @@ jobs:
             BASE="origin/$BASE_REF"
           fi
           echo '## 架构指标' >> "$GITHUB_STEP_SUMMARY"
-          python3 tools/arch_metrics.py --format md | sed '/^### Git history/,$d' >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/arch_metrics.py --format md >> "$GITHUB_STEP_SUMMARY"
           status=0
           python3 tools/arch_metrics.py --diff "$BASE" | tee "$RUNNER_TEMP/metrics.diff" || status=$?
           sed 's/^/    /' "$RUNNER_TEMP/metrics.diff" >> "$GITHUB_STEP_SUMMARY"
