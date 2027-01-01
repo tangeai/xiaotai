@@ -103,20 +103,25 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
     for (unsigned i = 0; i < 4; ++i) {
         unsigned c = fields[i];
         if (!c) continue;
-        if (i < 2 ? c > CODEC(PCMA) : (c == CODEC(PCMA) || c > (voip ? CODEC(MJPEG) : CODEC(MJPEG_THEN_H264))))
+        const uint8_t bits = xiaotai_cloud_service_video_bits(c);
+        if (i < 2 ? c > CODEC(PCMA) : c != CODEC(NONE) && (!bits || (voip && c > CODEC(MJPEG))))
             return false;
-        if (voip)
+        if (voip) {
             xiaotai_json_put_string(w, keys[i], codec[c]);
-        else {
-            xiaotai_json_array_begin(w, keys[i]);
-            if (c == CODEC(H264_THEN_MJPEG) || c == CODEC(MJPEG_THEN_H264)) {
-                bool h264_first = c == CODEC(H264_THEN_MJPEG);
-                xiaotai_json_put_string(w, NULL, h264_first ? "h264" : "mjpeg");
-                xiaotai_json_put_string(w, NULL, h264_first ? "mjpeg" : "h264");
-            } else if (c != CODEC(NONE))
-                xiaotai_json_put_string(w, NULL, codec[c]);
-            xiaotai_json_array_end(w);
+            continue;
         }
+        xiaotai_json_array_begin(w, keys[i]);
+        if (c == CODEC(PCMA)) {
+            xiaotai_json_put_string(w, NULL, codec[c]);
+        } else if (c == CODEC(MJPEG_THEN_H264)) {
+            xiaotai_json_put_string(w, NULL, "mjpeg");
+            xiaotai_json_put_string(w, NULL, "h264");
+        } else {
+            if (bits & XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H265) xiaotai_json_put_string(w, NULL, "h265");
+            if (bits & XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H264) xiaotai_json_put_string(w, NULL, "h264");
+            if (bits & XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_MJPEG) xiaotai_json_put_string(w, NULL, "mjpeg");
+        }
+        xiaotai_json_array_end(w);
     }
     if (value.up_audio == CODEC(PCMA) || value.down_audio == CODEC(PCMA)) {
         xiaotai_json_put_int(w, "audio_rate", 8000);

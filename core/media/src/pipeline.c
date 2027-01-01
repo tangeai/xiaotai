@@ -277,12 +277,16 @@ xiaotai_media_status_t xiaotai_media_prepare_audio_profile(uint64_t g, const xia
 #endif
         (policy && !cfg->playback) || (profile && cfg->video != XIAOTAI_VIDEO_H264) ||
         (!cfg->capture && !cfg->decode_audio && !cfg->video && !cfg->down_video) ||
-        cfg->down_video > XIAOTAI_VIDEO_MJPEG || (cfg->transmit && !cfg->capture) ||
-        (cfg->playback && !cfg->decode_audio) || (unsigned)cfg->video > XIAOTAI_VIDEO_MJPEG)
+        cfg->down_video > XIAOTAI_VIDEO_H265 || (cfg->transmit && !cfg->capture) ||
+        (cfg->playback && !cfg->decode_audio) || (unsigned)cfg->video > XIAOTAI_VIDEO_H265)
         return leave(XIAOTAI_MEDIA_INVALID);
 #if !defined(XIAOTAI_MEDIA_STREAM_IO) || !XIAOTAI_MEDIA_STREAM_IO
     if (profile >= XIAOTAI_H264_HD_WIDE) return leave(XIAOTAI_MEDIA_UNSUPPORTED);
 #endif
+    /* Neither backend has an HEVC path. Reject before opening audio or
+     * allowing the legacy missing-decoder fallback to drop this direction. */
+    if (cfg->video == XIAOTAI_VIDEO_H265 || cfg->down_video == XIAOTAI_VIDEO_H265)
+        return leave(XIAOTAI_MEDIA_UNSUPPORTED);
     media_unlock();
     /* Freeze the uplink budget before any gate change. Eight 20 ms
      * packets bound PTT backlog to 160 ms, including a borrowed head. */
@@ -313,7 +317,7 @@ xiaotai_media_status_t xiaotai_media_prepare_audio_profile(uint64_t g, const xia
         xiaotai_media_video_capabilities_t caps;
         xiaotai_media_get_video_capabilities(&caps);
         unsigned down = cfg->down_video;
-        bool supported = cfg->video ? (caps.duplex_mask & (1u << (2 * (cfg->video - 1) + down - 1)))
+        bool supported = cfg->video ? (caps.duplex_mask & (xiaotai_video_duplex_bit(cfg->video, down)))
                                     : (caps.down_mask & (1u << down));
         const media_decoder_ops_t *d = media_decoder();
         xiaotai_media_status_t dec_res = supported && d ? d->open(down) : XIAOTAI_MEDIA_UNSUPPORTED;

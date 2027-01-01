@@ -765,8 +765,8 @@ static uint8_t signal_video(const xiaotai_json_doc_t *doc, int obj, bool video, 
     if (!raw || xiaotai_json_view_parse(raw, len, NULL, &view)) return CLOUD(VOIP_AUDIO);
     *peer = peer_profile(view, wx != NULL);
     if (!video) return CLOUD(VOIP_AUDIO);
-    bool send = peer->down_video >= CLOUD(CODEC_H264);
-    bool receive = peer->up_video >= CLOUD(CODEC_H264);
+    bool send = xiaotai_cloud_service_video_bits(peer->down_video) != 0;
+    bool receive = xiaotai_cloud_service_video_bits(peer->up_video) != 0;
 #if XIAOTAI_FEATURE_WECHAT
     if (wx) {
         bool outgoing = wx->attempt != 0;

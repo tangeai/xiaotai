@@ -20,6 +20,7 @@ static inline xiaotai_json_view_t peer_field(xiaotai_json_view_t object, const c
 #define PEER_CODEC(name) XIAOTAI_CLOUD_SERVICE_CODEC_##name
 static inline uint8_t peer_encoding(xiaotai_json_view_t value)
 {
+    if (xiaotai_json_view_equals(&value, "h265")) return PEER_CODEC(H265);
     if (xiaotai_json_view_equals(&value, "h264")) return PEER_CODEC(H264);
     if (xiaotai_json_view_equals(&value, "mjpeg")) return PEER_CODEC(MJPEG);
     return PEER_CODEC(UNKNOWN);
@@ -28,18 +29,25 @@ static inline uint8_t peer_encoding(xiaotai_json_view_t value)
 /* Mirror scene() on the profile writer. A partially understood list is not a valid offer. */
 static inline uint8_t peer_codecs(xiaotai_json_view_t field, bool wechat)
 {
-    if (wechat)
-        return xiaotai_json_view_equals(&field, "none") ? PEER_CODEC(NONE) : peer_encoding(field);
+    if (wechat) {
+        if (xiaotai_json_view_equals(&field, "none")) return PEER_CODEC(NONE);
+        const uint8_t codec = peer_encoding(field);
+        return codec == PEER_CODEC(H265) ? PEER_CODEC(UNKNOWN) : codec;
+    }
     if (field.type != XIAOTAI_JSON_ARRAY) return PEER_CODEC(UNKNOWN);
     xiaotai_json_view_iter_t iter;
     xiaotai_json_view_t value;
     xiaotai_json_view_iter(&field, &iter);
-    if (!xiaotai_json_view_next(&iter, NULL, &value)) return PEER_CODEC(NONE);
-    uint8_t first = peer_encoding(value);
-    if (!first || !xiaotai_json_view_next(&iter, NULL, &value)) return first;
-    uint8_t second = peer_encoding(value);
-    if (!second || first == second || xiaotai_json_view_next(&iter, NULL, &value))
-        return PEER_CODEC(UNKNOWN);
+    uint8_t first = PEER_CODEC(NONE), bits = 0;
+    while (xiaotai_json_view_next(&iter, NULL, &value)) {
+        const uint8_t codec = peer_encoding(value);
+        const uint8_t bit = xiaotai_cloud_service_video_bits(codec);
+        if (!bit || (bits & bit)) return PEER_CODEC(UNKNOWN);
+        if (!bits) first = codec;
+        bits |= bit;
+    }
+    if (!(bits & (bits - 1U))) return first;
+    if (bits & XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H265) return XIAOTAI_CLOUD_SERVICE_VIDEO_SET(bits);
     return first == PEER_CODEC(H264) ? PEER_CODEC(H264_THEN_MJPEG) : PEER_CODEC(MJPEG_THEN_H264);
 }
 #undef PEER_CODEC

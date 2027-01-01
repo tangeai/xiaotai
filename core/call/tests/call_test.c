@@ -596,6 +596,7 @@ static void video_end_to_end(void)
     on_owner(peer_broken_jpeg);
     CHECK(s_videos == 3);
     /* Refused without sending: no codec, empty, too big. */
+    CHECK(video(XIAOTAI_VIDEO_H265, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_NOT_SUPPORTED);
     CHECK(video(XIAOTAI_VIDEO_OFF, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_NOT_SUPPORTED);
     CHECK(video((xiaotai_video_mode_t)9, true, KEY_AU, sizeof KEY_AU) == XIAOTAI_ERR_NOT_SUPPORTED);
     CHECK(video(XIAOTAI_VIDEO_H264, true, KEY_AU, 0) == XIAOTAI_ERR_INVALID_SIZE);
@@ -717,6 +718,9 @@ static void without_simulator(void)
 
 static void configuration(void)
 {
+    const xiaotai_call_cloud_config_t unsupported = {
+        .session = (void *)&s_loop, .video_mode = XIAOTAI_VIDEO_H265};
+    CHECK(xiaotai_call_configure_cloud(&unsupported) == XIAOTAI_ERR_NOT_SUPPORTED);
     CHECK(xiaotai_call_configure_cloud(NULL) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(xiaotai_call_configure_cloud(&(xiaotai_call_cloud_config_t){0}) == XIAOTAI_ERR_INVALID_ARG);
     CHECK(!strcmp(xiaotai_call_end_name(XIAOTAI_CALL_END_SYSTEM), "system"));

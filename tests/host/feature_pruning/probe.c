@@ -6,7 +6,7 @@
 #include "xiaotai/net_api_live.h"
 #include "xiaotai_http_host.h"
 
-#include <assert.h>
+#include "../support/host_check.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -95,7 +95,7 @@ static void install_providers(xiaotai_cloud_service_session *session)
     xiaotai_live_set_media(&media);
     live_set_video_caps((xiaotai_media_video_capabilities_t){
         .up_mask = 1U << XIAOTAI_VIDEO_H264, .down_mask = 1U << XIAOTAI_VIDEO_H264,
-        .duplex_mask = 1U << (3U * (XIAOTAI_VIDEO_H264 - 1U)), .screen_width = 320, .screen_height = 240,
+        .duplex_mask = xiaotai_video_duplex_bit(XIAOTAI_VIDEO_H264, XIAOTAI_VIDEO_H264), .screen_width = 320, .screen_height = 240,
     });
     assert(!xiaotai_live_refresh_net_snapshot());
     assert(!xiaotai_live_set_online(true, login));

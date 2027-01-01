@@ -34,9 +34,15 @@ static bool match_answer_locked(bool video, uint8_t dir, xiaotai_cloud_service_p
 {
     if (!live_snap_locked()->call.video) return true;
     if (!video) return accept_audio_locked();
-    live_call_video_t pair = live_match_video_locked(peer, dir);
-    if (pair.up != g_live.call.video_mode) pair.up = 0;
-    if (pair.down != g_live.call.down) pair.down = 0;
+    const bool wechat = live_snap_locked()->call_is_wechat;
+    live_call_video_t pair = live_match_video_locked(peer, dir, wechat);
+    /* A device answer can correct a cached codec, but cannot add a direction
+     * for which the dial did not acquire the camera or screen. */
+    const uint32_t held = g_live.call.lease.granted ? g_live.call.lease.mask : 0;
+    if (!(held & XIAOTAI_RESOURCE_CAMERA) || !g_live.call.video_mode ||
+        (wechat && pair.up != g_live.call.video_mode)) pair.up = 0;
+    if (!(held & XIAOTAI_RESOURCE_SCREEN) || !g_live.call.down ||
+        (wechat && pair.down != g_live.call.down)) pair.down = 0;
     if (!live_video_direction(pair)) return accept_audio_locked();
     live_agree_video_locked(pair);
     return true;
@@ -251,7 +257,7 @@ static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
         live_diag_count_dup_ring();
         return;
     }
-    const live_call_video_t pair = live_match_video_locked(sig->peer_video, sig->video ? sig->video_dir : 0);
+    const live_call_video_t pair = live_match_video_locked(sig->peer_video, sig->video ? sig->video_dir : 0, false);
     const bool video = live_video_direction(pair) != XIAOTAI_UI_CALL_VIDEO_NONE;
     if (live_sess_system_busy_locked() || (sig->video && !video && !can_fallback_to_audio(false))) {
         xiaotai_cloud_service_session *cs = g_live.cloud_session;

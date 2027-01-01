@@ -5,7 +5,7 @@
 #include "xiaotai/intercom.h"
 #include "xiaotai/board_ops.h"
 
-#include <assert.h>
+#include "../../../tests/host/support/host_check.h"
 #include <string.h>
 
 const xiaotai_board_ops_t *xiaotai_board_selected(void) { return NULL; }
@@ -289,7 +289,7 @@ int main(void)
     assert(!xiaotai_live_set_online(true, 5));
     live_set_video_caps((xiaotai_media_video_capabilities_t){
         .up_mask = 1U << XIAOTAI_VIDEO_H264, .down_mask = 1U << XIAOTAI_VIDEO_H264,
-        .duplex_mask = 1U << (3U * (XIAOTAI_VIDEO_H264 - 1U)), .screen_width = 320, .screen_height = 240,
+        .duplex_mask = xiaotai_video_duplex_bit(XIAOTAI_VIDEO_H264, XIAOTAI_VIDEO_H264), .screen_width = 320, .screen_height = 240,
     });
     assert(!xiaotai_live_set_contacts(contacts, 2));
     check_contact_video();

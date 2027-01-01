@@ -564,12 +564,13 @@ void live_sess_start_answer_owner(uint64_t gen)
     sys_busy = live_sess_system_busy_locked();
     uint8_t up = 0, down = 0;
 #if XIAOTAI_FEATURE_VIDEO_CALL
-    live_call_profile(g_live.caps, &up, &down);
+    live_published_video_locked(live_snap_locked()->call_is_wechat, &up, &down);
 #endif
+    const unsigned send = g_live.call.video_mode, receive = g_live.call.down;
     bool unavailable = live_snap_locked()->call.video &&
         (!XIAOTAI_FEATURE_VIDEO_CALL || !live_snap_locked()->call.video_dir ||
-         (g_live.call.video_mode && g_live.call.video_mode != up) ||
-         (g_live.call.down && g_live.call.down != down));
+         (send && !(up & (1U << send))) || (receive && !(down & (1U << receive))) ||
+         (send && receive && !live_video_duplex(g_live.caps.duplex_mask, send, receive)));
     if (unavailable && live_audio_fallback() && (live_snap_locked()->call_is_wechat || XIAOTAI_FEATURE_CALL)) {
         live_agree_video_locked((live_call_video_t){0});
         live_view_set_call_video_locked(0);

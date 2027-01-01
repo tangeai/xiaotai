@@ -258,6 +258,7 @@ static void fill_jpeg_yuv420_config(xiaotai_hal_video_encoder_config_t *cfg, con
 static xiaotai_err_t query_encoder(xiaotai_codec_t codec, const xiaotai_camera_mode_t *mode,
                                    const xiaotai_camera_desc_t *desc)
 {
+    if (codec != XIAOTAI_CODEC_H264 && codec != XIAOTAI_CODEC_JPEG) return XIAOTAI_ERR_NOT_SUPPORTED;
     xiaotai_hal_video_encoder_caps_t caps;
     xiaotai_err_t err = xiaotai_hal_video_encoder_query(codec, &caps);
     if (err) return err;
@@ -302,6 +303,7 @@ static xiaotai_err_t open_encoder(xiaotai_codec_t codec, const xiaotai_camera_mo
                                   const xiaotai_camera_desc_t *desc, xiaotai_h264_profile_t profile,
                                   media_encoder_t **out)
 {
+    if (codec != XIAOTAI_CODEC_H264 && codec != XIAOTAI_CODEC_JPEG) return XIAOTAI_ERR_NOT_SUPPORTED;
     if (encoder_slot.handle) {
         xiaotai_err_t pending_err = close_encoder(&encoder_slot);
         if (pending_err) return pending_err;

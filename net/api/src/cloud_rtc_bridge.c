@@ -294,16 +294,23 @@ void cloud_rtc_live_set_notify(void (*notify)(void))
 }
 
 #if CLOUD_VIDEO
+_Static_assert(XIAOTAI_FRAME_H265 == 5 && XIAOTAI_RTC_VIDEO_H265 == 5, "HEVC frame tags");
+
+static bool predictive(const Frame *f)
+{
+    return f->format == XIAOTAI_FRAME_H264 || f->format == XIAOTAI_FRAME_H265;
+}
+
 static bool valid_video(const Frame *f)
 {
     if (f->format == XIAOTAI_FRAME_MJPEG)
         return f->key && f->size >= 4 && f->data[0] == 0xff && f->data[1] == 0xd8 &&
                f->data[f->size - 2] == 0xff && f->data[f->size - 1] == 0xd9;
-    if (f->format != XIAOTAI_FRAME_H264)
-        return false;
-    /* Inspect Annex B framing only. An IDR without both parameter sets
-     * cannot be the first picture after loss. */
-    bool sps = false, pps = false, idr = false, delta = false, start = false;
+    if (!predictive(f)) return false;
+    /* Annex B framing only. Recovery requires all parameter sets before
+     * the first random access picture. HEVC also needs a VPS. */
+    const bool hevc = f->format == XIAOTAI_FRAME_H265;
+    bool vps = !hevc, sps = false, pps = false, random_access = false, delta = false, start = false;
     size_t zeros = 0;
     for (size_t i = 0; i < f->size; i++) {
         uint8_t byte = f->data[i];
@@ -315,32 +322,32 @@ static bool valid_video(const Frame *f)
             if (++i == f->size || (f->data[i] & 128))
                 return false;
             start = true;
-            unsigned nal = f->data[i] & 31;
-            if (!nal || nal >= 24)
+            const unsigned nal = hevc ? (f->data[i] >> 1) & 63U : f->data[i] & 31U;
+            if (hevc) {
+                if (++i == f->size || !(f->data[i] & 7U)) return false;
+                if (nal == 32) vps = true;
+            } else if (!nal || nal >= 24) {
                 return false;
-            if (nal == 7)
-                sps = true;
-            if (nal == 8)
-                pps = true;
-            if (nal == 5) {
-                if (!sps || !pps)
-                    return false;
-                idr = true;
             }
-            if (nal == 1)
-                delta = true;
+            if (nal == (hevc ? 33U : 7U)) sps = true;
+            if (nal == (hevc ? 34U : 8U)) pps = true;
+            if (hevc ? (nal >= 16 && nal <= 21) : nal == 5) {
+                if (!vps || !sps || !pps) return false;
+                random_access = true;
+            }
+            if (hevc ? nal <= 9 : nal == 1) delta = true;
         } else if (!start)
             return false;
         zeros = 0;
     }
-    return f->key ? idr && !delta : delta && !idr;
+    return f->key ? random_access && !delta : delta && !random_access;
 }
 
-/* Only a successfully accepted H.264 IDR with parameter sets (valid_video)
+/* Only an accepted random access picture with parameter sets
  * can start or restore a prediction chain. JPEG pictures are independent. */
 static void video_result(bool *need_key, const Frame *f, Result result)
 {
-    if (result != XIAOTAI_FRAME_OK || f->format != XIAOTAI_FRAME_H264)
+    if (result != XIAOTAI_FRAME_OK || !predictive(f))
         *need_key = true;
     else if (f->key)
         *need_key = false;
@@ -362,7 +369,7 @@ static Result enqueue_video(Run *r, Lane *lane, const Frame *f)
     /* AGAIN retires this picture and tells media_take to request a fresh
      * key. Don't copy stale IDRs into a queue that is still draining. */
     if (full || (need_key && !f->key) ||
-        (f->format == XIAOTAI_FRAME_H264 && resume_us && xiaotai_time_us() < resume_us))
+        (predictive(f) && resume_us && xiaotai_time_us() < resume_us))
         return XIAOTAI_FRAME_AGAIN;
     uint8_t *copy = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, f->size);
     if (!copy)
@@ -376,7 +383,8 @@ static Result enqueue_video(Run *r, Lane *lane, const Frame *f)
         .media = XIAOTAI_RTC_MEDIA_VIDEO,
         .stream = r->bridge.video_stream,
         .key = f->key, .timestamp_ms = f->timestamp_ms,
-        .codec = f->format == XIAOTAI_FRAME_H264 ? XIAOTAI_RTC_VIDEO_H264 : XIAOTAI_RTC_VIDEO_MJPEG};
+        .codec = f->format == XIAOTAI_FRAME_H265 ? XIAOTAI_RTC_VIDEO_H265 :
+                 f->format == XIAOTAI_FRAME_H264 ? XIAOTAI_RTC_VIDEO_H264 : XIAOTAI_RTC_VIDEO_MJPEG};
     lane->data = copy;
     lane->size = f->size;
     return XIAOTAI_FRAME_OK;
@@ -398,7 +406,8 @@ static Result uplink(uint64_t generation, const Frame *f)
     xiaotai_critical_exit(&r->lock);
     if (generation == r->generation && ready && !session_draining(r->session) &&
         !xiaotai_task_is_current(&r->task)) {
-        const bool is_video = f->format == XIAOTAI_FRAME_H264 || f->format == XIAOTAI_FRAME_MJPEG;
+        const bool is_video = f->format == XIAOTAI_FRAME_H264 || f->format == XIAOTAI_FRAME_MJPEG ||
+                              f->format == XIAOTAI_FRAME_H265;
         if (!is_video) {
             if (!cloud_audio_up(r->formats.up, f))
                 result = XIAOTAI_FRAME_INVALID;
@@ -411,6 +420,9 @@ static Result uplink(uint64_t generation, const Frame *f)
                 if (result == XIAOTAI_FRAME_OK) wake(r);
             }
 #if CLOUD_VIDEO
+        } else if (f->format == XIAOTAI_FRAME_H265 &&
+                   !(r->video_codecs & XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H265))) {
+            result = XIAOTAI_FRAME_INVALID;
         } else if (!lane_try_produce(r, &r->video)) {
             result = XIAOTAI_FRAME_AGAIN;
         } else {
@@ -576,12 +588,15 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
         bridge.downlink(r->generation, &f);
 #if CLOUD_VIDEO
     } else if (wire->media == XIAOTAI_RTC_MEDIA_VIDEO && wire->stream == bridge.video_stream) {
+        const bool hevc = wire->codec == XIAOTAI_RTC_VIDEO_H265 &&
+                          (r->video_codecs & XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H265));
         if (!data || !size || (r->down_need_key && !wire->key) ||
-            (wire->codec != XIAOTAI_RTC_VIDEO_H264 && wire->codec != XIAOTAI_RTC_VIDEO_MJPEG)) {
+            (!hevc && wire->codec != XIAOTAI_RTC_VIDEO_H264 && wire->codec != XIAOTAI_RTC_VIDEO_MJPEG)) {
             r->down_need_key = true;
             return;
         }
-        f.format = wire->codec == XIAOTAI_RTC_VIDEO_H264 ? XIAOTAI_FRAME_H264 : XIAOTAI_FRAME_MJPEG;
+        f.format = hevc ? XIAOTAI_FRAME_H265 :
+                   wire->codec == XIAOTAI_RTC_VIDEO_H264 ? XIAOTAI_FRAME_H264 : XIAOTAI_FRAME_MJPEG;
         Result result = valid_video(&f) ? bridge.downlink(r->generation, &f) : XIAOTAI_FRAME_INVALID;
         video_result(&r->down_need_key, &f, result);
 #endif
@@ -728,7 +743,7 @@ static void transmit_frame(Run *r, xiaotai_rtc_backend_t b, const uint64_t *audi
     /* Subscription may lag connection. Drop this frame without stalling the next one. */
     const bool transient = err == XIAOTAI_ERR_BUSY || err == XIAOTAI_ERR_TIMEOUT;
 #if CLOUD_VIDEO
-    if (!audio && ((transient && frame->codec == XIAOTAI_RTC_VIDEO_H264) || (!err && frame->key)))
+    if (!audio && ((transient && frame->codec != XIAOTAI_RTC_VIDEO_MJPEG) || (!err && frame->key)))
         video_send_result(r, err, detail);
 #endif
     int64_t *warning = audio ? &r->next_send_warning : &r->next_video_warning;

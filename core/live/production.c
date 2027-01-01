@@ -243,13 +243,28 @@ xiaotai_live_media_ops_t xiaotai_live_media_ops_production(void)
     };
 }
 
+static xiaotai_cloud_service_video_layout call_layout(xiaotai_media_video_capabilities_t caps, bool up, bool down)
+{
+    return (xiaotai_cloud_service_video_layout){
+        .up_width = up ? caps.up_width : 0U,
+        .up_height = up ? caps.up_height : 0U,
+        .camera_rotation_deg = up ? caps.up_rotation_deg : 0U,
+        .has_video_layout = up,
+        .has_mirror = up || down,
+        .has_down_video_rotation = down,
+        .video_res_mode = down ? XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN
+                               : XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE,
+    };
+}
+
 void live_profile_scenes(xiaotai_cloud_service_profile_fields *out,
                          xiaotai_media_video_capabilities_t caps)
 {
     const uint8_t stream_up = XIAOTAI_FEATURE_LIVE_VIEW ? live_preferred_codec(caps.up_mask) : 0;
-    uint8_t voip_up = 0, voip_down = 0;
+    uint8_t voip_up = 0, voip_down = 0, call_up = 0, call_down = 0;
 #if XIAOTAI_FEATURE_VIDEO_CALL
     live_call_profile(caps, &voip_up, &voip_down);
+    live_call_profile_masks(caps, &call_up, &call_down);
 #endif
 
     out->stream = (xiaotai_cloud_service_profile_scene){
@@ -266,15 +281,19 @@ void live_profile_scenes(xiaotai_cloud_service_profile_fields *out,
         .up_video = live_profile_video(voip_up),
         .down_video = live_profile_video(voip_down),
     };
-    out->call = out->voip;
-    const bool voip_has_up = out->voip.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
-    const bool voip_has_down = out->voip.down_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    out->call = (xiaotai_cloud_service_profile_scene){
+        .op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,
+        .up_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .down_audio = XIAOTAI_CLOUD_SERVICE_CODEC_PCMA,
+        .up_video = live_profile_video_mask(call_up),
+        .down_video = live_profile_video_mask(call_down),
+    };
     /* Report real display dimensions (capped at 640x480) only when downlink
      * video is enabled; otherwise report 1x1 placeholder dimensions so
      * uplink-only and headless VoIP profiles stay compatible without
      * advertising a downlink video target. */
-    out->screen_width = voip_has_down ? (caps.screen_width > 640U ? 640U : caps.screen_width) : 1U;
-    out->screen_height = voip_has_down ? (caps.screen_height > 480U ? 480U : caps.screen_height) : 1U;
+    out->screen_width = voip_down ? (caps.screen_width > 640U ? 640U : caps.screen_width) : 1U;
+    out->screen_height = voip_down ? (caps.screen_height > 480U ? 480U : caps.screen_height) : 1U;
 
     const xiaotai_cloud_service_video_layout absent = {0};
     const bool stream_has_up = out->stream.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
@@ -290,21 +309,6 @@ void live_profile_scenes(xiaotai_cloud_service_profile_fields *out,
                                }
                              : absent;
 
-    out->voip_layout = (voip_has_up || voip_has_down)
-                           ? (xiaotai_cloud_service_video_layout){
-                                 .up_width = voip_has_up ? caps.up_width : 0U,
-                                 .up_height = voip_has_up ? caps.up_height : 0U,
-                                 .camera_rotation_deg = voip_has_up ? caps.up_rotation_deg : 0U,
-                                 .has_video_layout = voip_has_up,
-                                 .has_mirror = true,
-                                 .hor_mirror = false,
-                                 .vert_mirror = false,
-                                 .has_down_video_rotation = voip_has_down,
-                                 .down_video_rotation_deg = 0U,
-                                 .video_res_mode = voip_has_down
-                                                       ? XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_FIT_SCREEN
-                                                       : XIAOTAI_CLOUD_SERVICE_VIDEO_RES_MODE_NONE,
-                             }
-                           : absent;
-    out->call_layout = out->voip_layout;
+    out->voip_layout = call_layout(caps, voip_up, voip_down);
+    out->call_layout = call_layout(caps, call_up, call_down);
 }

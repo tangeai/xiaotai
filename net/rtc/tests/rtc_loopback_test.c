@@ -76,6 +76,8 @@ int main(void)
     video.key = false;
     CHECK(xiaotai_rtc_session_send(&s, &video, picture, 100) == XIAOTAI_OK);
     CHECK(s_frame.codec == XIAOTAI_RTC_VIDEO_MJPEG && !s_frame.key && s_size == 100);
+    video.codec = XIAOTAI_RTC_VIDEO_H265;
+    CHECK(xiaotai_rtc_session_send(&s, &video, picture, 100) == XIAOTAI_ERR_NOT_SUPPORTED);
     video.codec = XIAOTAI_RTC_VIDEO_NONE;
     CHECK(xiaotai_rtc_session_send(&s, &video, picture, 100) == XIAOTAI_ERR_NOT_SUPPORTED);
     video.codec = 7;

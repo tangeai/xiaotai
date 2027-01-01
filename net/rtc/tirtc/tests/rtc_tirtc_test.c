@@ -7,8 +7,6 @@
  * and uninit done once only; the services (WHIP connect, the command channel
  * with its own ring, audio subscription). Built twice: with the fake's jitter-buffer call
  * and (FAKE_TIRTC_NO_JITTER) without it, as the official 2.6.3 package is. */
-#undef NDEBUG
-#include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -282,6 +280,8 @@ static void one_call(void)
     video.key = false;
     CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_OK);
     CHECK(fake_tirtc.sent.media == TIRTC_VIDEO_JPEG && !TIRTC_IS_KEY_FRAME(fake_tirtc.sent.flags));
+    video.codec = XIAOTAI_RTC_VIDEO_H265;
+    CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_ERR_NOT_SUPPORTED);
     video.codec = XIAOTAI_RTC_VIDEO_NONE;
     CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_ERR_NOT_SUPPORTED);
     xiaotai_rtc_tirtc_stats_t vs1;

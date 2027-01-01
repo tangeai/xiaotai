@@ -55,7 +55,7 @@ xiaotai_media_status_t xiaotai_media_get_video_capabilities(xiaotai_media_video_
         out->up_rotation_deg = cam->desc.rotation < 4 ? cam->desc.rotation * 90u : 0;
         /* This backend uses independent native H.264 and software JPEG.
          * Do not advertise the inverse pair or two hardware consumers. */
-        if (out->down_mask) out->duplex_mask = 1u << (2 * (XIAOTAI_VIDEO_H264 - 1) + XIAOTAI_VIDEO_MJPEG - 1);
+        if (out->down_mask) out->duplex_mask = xiaotai_video_duplex_bit(XIAOTAI_VIDEO_H264, XIAOTAI_VIDEO_MJPEG);
     }
     return XIAOTAI_MEDIA_OK;
 }
@@ -71,8 +71,8 @@ xiaotai_media_status_t xt_stream_decoder_open(media_session_t *s)
 {
     xiaotai_media_video_capabilities_t caps;
     xiaotai_media_get_video_capabilities(&caps);
-    if (s->cfg.down_video != XIAOTAI_VIDEO_MJPEG || !caps.down_mask ||
-        (s->cfg.video && (s->cfg.video != XIAOTAI_VIDEO_H264 || !caps.duplex_mask)))
+    if (s->cfg.down_video != XIAOTAI_VIDEO_MJPEG || !(caps.down_mask & (1U << s->cfg.down_video)) ||
+        (s->cfg.video && !(caps.duplex_mask & xiaotai_video_duplex_bit(s->cfg.video, s->cfg.down_video))))
         return XIAOTAI_MEDIA_UNSUPPORTED;
     int rc = xt_canvas_open(s->generation, 15, caps.screen_width, caps.screen_height);
     if (rc) return rc == -ENOMEM ? XIAOTAI_MEDIA_NO_MEMORY : rc == -EBUSY ? XIAOTAI_MEDIA_BUSY : XIAOTAI_MEDIA_IO;
