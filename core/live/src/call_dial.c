@@ -299,36 +299,16 @@ void live_sess_start_dial_owner(uint64_t book_gen, uint16_t index, uint8_t actio
 
 void live_sess_call_hangup_action_owner(uint64_t generation)
 {
-    char room[64] = {0};
-    bool match = false;
-    xiaotai_cloud_service_session *cs = NULL;
-    xiaotai_err_t (*tell)(xiaotai_cloud_service_session *, const char *) = NULL;
     live_lock_acquire();
     const uint8_t state = live_snap_locked()->call.state;
-    if (live_snap_locked()->call.generation == generation &&
-        state != XIAOTAI_UI_CALL_IDLE && state != XIAOTAI_UI_CALL_RINGING) {
-        match = true;
-        memcpy(room, g_live.call_room, sizeof room);
-        cs = g_live.cloud_session;
-        if (state == XIAOTAI_UI_CALL_DIALING) {
-            tell = g_live.cloud_ops.call_cancel;
-        } else if (!live_snap_locked()->call_is_wechat && live_snap_locked()->call.incoming &&
-                   state == XIAOTAI_UI_CALL_ANSWERING && g_live.call.access == CALL_ACCESS_NONE) {
-            /* CONNECTING precedes call_info dispatch. From then on hangup must
-             * share its business slot, even before access or RTC readiness. */
-            tell = g_live.cloud_ops.call_reject;
-        } else {
-            tell = g_live.cloud_ops.call_hangup;
-        }
-    }
+    const bool match = live_snap_locked()->call.generation == generation &&
+                       state != XIAOTAI_UI_CALL_IDLE && state != XIAOTAI_UI_CALL_RINGING;
     live_lock_release();
     if (!match) {
         live_diag_count_stale();
         return;
     }
-    live_sess_add_call_notice(LIVE_NOTICE_END, cs, tell, room);
     live_sess_finish_call_owner(generation, XIAOTAI_UI_LOCAL_HANGUP, true);
-    live_sess_start_call_notices();
 }
 
 #if CORE_ANY_CALL

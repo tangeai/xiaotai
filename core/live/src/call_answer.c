@@ -16,14 +16,10 @@ void live_sess_on_answer_timeout(void *ctx)
         live_lock_release();
         return;
     }
-    char room[64] = {0};
-    xiaotai_cloud_service_session *cs = g_live.cloud_session;
-    xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
     if (live_snap_locked()->call.generation == gen && live_sess_deadline_expired(g_live.call.answer_deadline_us) &&
         (live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING ||
          live_snap_locked()->call.state == XIAOTAI_UI_CALL_ANSWERING ||
          live_snap_locked()->call.state == XIAOTAI_UI_CALL_CONNECTING)) {
-        if (!live_snap_locked()->call.incoming) memcpy(room, g_live.call_room, sizeof room);
         g_live.call.answer_timer_id = 0U;
         ++g_sess.view_depth;
         expired = true;
@@ -33,9 +29,7 @@ void live_sess_on_answer_timeout(void *ctx)
         live_diag_count_stale();
         return;
     }
-    live_sess_add_call_notice(LIVE_NOTICE_END, cs, cops.call_cancel, room);
     live_sess_finish_call_owner(gen, XIAOTAI_UI_ANSWER_TIMEOUT, true);
-    live_sess_start_call_notices();
     live_lock_acquire();
     live_sess_leave_view_locked();
     live_lock_release();

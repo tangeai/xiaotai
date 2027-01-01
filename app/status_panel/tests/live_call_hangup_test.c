@@ -7,6 +7,7 @@
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "live_internal.h"
@@ -281,7 +282,9 @@ static void next_call_survives(const char *name, uint32_t declared_keys, bool pe
     }
     const xiaotai_ui_call_t *call = &s_screen.last_snapshot.call;
     assert(call->state == XIAOTAI_UI_CALL_RINGING && call->generation == next);
-    assert(atomic_load(&s_hangups) == 0U && atomic_load(&s_rejects) == 0U);
+    /* The timeout ends only the answered call. A platform cancel needs no reply. */
+    if (atomic_load(&s_rejects) || atomic_load(&s_hangups) != (peer ? 0U : 1U) ||
+        (!peer && strcmp(s_hangup_room, "room-a"))) abort();
     printf("  [pass] %s\n", name);
 }
 

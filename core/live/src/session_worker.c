@@ -71,10 +71,14 @@ xiaotai_err_t xiaotai_live_wait_workers_idle(uint32_t timeout_ms)
              g_live.draining_rtc_gen || g_sess.cancel_pending.attempt || live_sess_has_voip_rejection_locked() ||
              live_sess_has_pending_room_drain_locked() || g_live.call.notice_count || live_watch_owned_locked() ||
              live_ota_borrowed_locked());
-        const bool running = retiring || g_live.ai.io_reserving || g_live.ai.worker != AI_STOPPED ||
+        /* With admission sealed the owner retry timer is gone. The reset
+         * barrier must also cover queued notices awaiting a worker stack. */
+        const bool drain = g_live.ai.io_stopping && g_live.call.notice_count != 0U;
+        const bool running = retiring || drain || g_live.ai.io_reserving || g_live.ai.worker != AI_STOPPED ||
                              live_sess_call_notice_thread_locked();
         live_lock_release();
         if (!running && live_local_sound_idle()) return XIAOTAI_OK;
+        if (drain) live_sess_start_call_notices();
         if (!timeout_ms || xiaotai_time_us() >= deadline) return XIAOTAI_ERR_BUSY;
         if (!live_sess_wait_progress(deadline, 50U) && !atomic_load(&s_progress_ready))
             return XIAOTAI_ERR_BUSY;
@@ -100,8 +104,8 @@ void xiaotai_live_reset(void)
     live_sess_notify_progress();
     if (!live_session_prepare_reset()) {
         /* A timed-out drain retains the sealed session, but the caller may
-         * retire its binding on return. Join the bounded HTTP worker first. */
-        live_sess_join_reject_worker();
+         * retire its binding on return. Join both HTTP lanes first. */
+        live_sess_join_notice_workers();
         XIAOTAI_LOGW(LIVE_TAG, "reset timed out, retaining sealed session");
         return;
     }
@@ -163,7 +167,6 @@ static void free_ai_io(live_ai_io_op_t *op)
 bool live_session_prepare_reset(void)
 {
     live_local_sound_pause();
-    live_sess_drop_call_notices();
     live_lock_acquire();
     live_opening_reset_locked();
     live_sess_cancel_ai_connect_timer_locked();
@@ -178,6 +181,12 @@ bool live_session_prepare_reset(void)
     g_live.view.passive_retry_count = 0U;
     g_live.ai.failure = AI_FAIL_NONE;
     live_sess_clear_ai_handoff_locked();
+    /* The worker may have published a room just before admission closed.
+     * Its queued owner completion can no longer consume it. */
+    if (ai_result_pending(g_live.ai.target) && g_live.ai.handoff_target_kind == LIVE_AI_HANDOFF_DEVICE_CALL &&
+        !g_live.ai.handoff_target_err)
+        live_sess_cancel_late_dial_locked(g_live.ai.handoff_target_online_gen, g_live.ai.handoff_target_biz_gen,
+                                          g_live.ai.handoff_target_call_room);
     live_sess_clear_ai_handoff_target_locked();
     g_live.ai.cancel_drain_rtc_gen = 0U;
     g_live.ai.end_stop_rtc_gen = 0U;
@@ -198,7 +207,15 @@ bool live_session_prepare_reset(void)
     g_live.ai.io_count = 0U;
     live_lock_release();
     for (size_t i = 0U; i < count; ++i) free_ai_io(pending[i]);
-    if (!drain_view_for_reset()) return false;
+    const bool drained = drain_view_for_reset();
+    /* A failed owner fence closes admission immediately. The caller still
+     * joins both lanes before the borrowed session can be retired. */
+    live_lock_acquire();
+    if (!drained || !g_live_variant.notice_stop_us)
+        g_live_variant.notice_stop_us = xiaotai_time_us() + (drained ? 500000LL : 0);
+    live_lock_release();
+    live_sess_notify_progress();
+    if (!drained) return false;
     /* Never wipe g_live or drain cloud while an in-flight async worker holds
      * BUSINESS or references g_live/cloud_session. */
     if (xiaotai_live_wait_workers_idle(20000U) != XIAOTAI_OK) return false;

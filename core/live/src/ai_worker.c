@@ -118,6 +118,9 @@ static void post_ai_handoff_target_done(live_ai_handoff_kind_t kind, uint64_t bi
         if (access_ref) g_live.ai.handoff_target_access_ref = *access_ref;
         else memset(&g_live.ai.handoff_target_access_ref, 0, sizeof g_live.ai.handoff_target_access_ref);
         post = true;
+    } else if (kind == LIVE_AI_HANDOFF_DEVICE_CALL && !err) {
+        /* Reset sealed admission before the worker could publish its result. */
+        live_sess_cancel_late_dial_locked(online_gen, biz_gen, call_room);
     }
     live_lock_release();
 
@@ -216,7 +219,8 @@ static bool target_current(const live_ai_io_op_t *op)
     live_lock_acquire();
     const bool valid = g_live.cloud_session == op->cs && g_live.online_gen == op->online_gen &&
                        (op->kind == LIVE_CALL_DIAL
-                            ? live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
+                            ? (op->wechat || op->biz_gen > g_live_variant.account_epoch) &&
+                              live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
                               live_snap_locked()->call.generation == op->biz_gen &&
                               !live_sess_deadline_expired(g_live.call.answer_deadline_us)
                             : live_snap_locked()->room.state == XIAOTAI_UI_SESSION_CONNECTING &&
@@ -515,19 +519,6 @@ static void record_voip_attempt(const live_ai_io_op_t *op)
     live_lock_release();
 }
 #endif
-#if CORE_DEVICE_CALL
-static bool device_dial_needs_cancel(const live_ai_io_op_t *op)
-{
-    live_lock_acquire();
-    const bool still_dial = !g_live.ai.io_stopping && g_live.cloud_online &&
-                            g_live.online_gen == op->online_gen &&
-                            live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
-                            live_snap_locked()->call.generation == op->biz_gen;
-    const bool compensate = !still_dial && g_live_variant.account != ACCOUNT_REVOKED;
-    live_lock_release();
-    return compensate;
-}
-#endif
 #if CORE_ANY_CALL
 static void dial_call_worker(const live_ai_io_op_t *op)
 {
@@ -536,7 +527,8 @@ static void dial_call_worker(const live_ai_io_op_t *op)
     const bool same_dial = !g_live.ai.io_stopping &&
                            live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
                            live_snap_locked()->call.generation == op->biz_gen;
-    const bool valid = same_dial && g_live.cloud_online && g_live.online_gen == op->online_gen &&
+    const bool valid = same_dial && (op->wechat || op->biz_gen > g_live_variant.account_epoch) &&
+                       g_live.cloud_online && g_live.online_gen == op->online_gen &&
                        !live_sess_deadline_expired(g_live.call.answer_deadline_us);
     const bool still_open_offline = same_dial && !valid;
     if (!valid && !still_open_offline && g_live.ai.target == AI_INFLIGHT) g_live.ai.target = AI_EMPTY;
@@ -572,13 +564,6 @@ static void dial_call_worker(const live_ai_io_op_t *op)
         do {
             err = op->cops.call_request(op->cs, op->handoff.peer_id, op->video, room, sizeof room);
         } while (live_sess_busy_again(&wait, err, op, target_current));
-        if (err == XIAOTAI_OK && room[0] != '\0' && device_dial_needs_cancel(op)) {
-            /* Compensate immediately off-owner if user hung up, timed out,
-             * went offline, or reset while call_request was in-flight. */
-            if (op->cops.call_cancel) (void)op->cops.call_cancel(op->cs, room);
-            room[0] = '\0';
-            err = XIAOTAI_ERR_INVALID_STATE;
-        }
     }
 #endif
     post_ai_handoff_target_done(op->wechat ? LIVE_AI_HANDOFF_WECHAT_CALL : LIVE_AI_HANDOFF_DEVICE_CALL,

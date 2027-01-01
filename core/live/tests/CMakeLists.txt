@@ -64,6 +64,13 @@ if(TEST desk_live_business)
         add_test(NAME desk_live_unbind_${peer} COMMAND desk_live_business unbind_${peer})
         set_tests_properties(desk_live_unbind_${peer} PROPERTIES LABELS live TIMEOUT 30)
     endforeach()
+    foreach(scenario call_rollback call_disconnect call_dial_end call_answer_end call_reset_end call_delivery
+                     ring_link call_reconnect_reject call_reconnect_talk call_reconnect_rtc
+                     call_reconnect_dial call_reconnect_retry call_reconnect_rebind call_reconnect_device
+                     call_reset_timeout)
+        add_test(NAME desk_live_business_${scenario} COMMAND desk_live_business ${scenario})
+        set_tests_properties(desk_live_business_${scenario} PROPERTIES LABELS live TIMEOUT 10)
+    endforeach()
     add_test(NAME desk_live_business_call_http COMMAND desk_live_business call_http)
     set_tests_properties(desk_live_business_call_http PROPERTIES LABELS live TIMEOUT 30)
     add_test(NAME desk_live_business_busy COMMAND desk_live_business busy)
