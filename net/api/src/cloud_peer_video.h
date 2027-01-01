@@ -2,6 +2,7 @@
 #pragma once
 #include "xiaotai/cloud_service.h"
 #include "xiaotai/json_view.h"
+#include <string.h>
 
 /* Ambiguous fields cannot authorize a direction, even when the first value is valid. */
 static inline xiaotai_json_view_t peer_field(xiaotai_json_view_t object, const char *name)
@@ -20,19 +21,23 @@ static inline xiaotai_json_view_t peer_field(xiaotai_json_view_t object, const c
 #define PEER_CODEC(name) XIAOTAI_CLOUD_SERVICE_CODEC_##name
 static inline uint8_t peer_encoding(xiaotai_json_view_t value)
 {
-    if (xiaotai_json_view_equals(&value, "h265")) return PEER_CODEC(H265);
-    if (xiaotai_json_view_equals(&value, "h264")) return PEER_CODEC(H264);
-    if (xiaotai_json_view_equals(&value, "mjpeg")) return PEER_CODEC(MJPEG);
-    return PEER_CODEC(UNKNOWN);
+    if (value.type != XIAOTAI_JSON_STRING || value.length == 2) return PEER_CODEC(UNKNOWN);
+    char name[sizeof "mjpeg"];
+    /* Longer names cannot match. Decode JSON escapes before folding ASCII. */
+    if (xiaotai_json_view_string(&value, name, sizeof name, NULL)) return PEER_CODEC(NONE);
+    for (char *p = name; *p; ++p)
+        if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
+    if (!strcmp(name, "h265")) return PEER_CODEC(H265);
+    if (!strcmp(name, "h264")) return PEER_CODEC(H264);
+    if (!strcmp(name, "mjpeg") || !strcmp(name, "jpeg")) return PEER_CODEC(MJPEG);
+    return PEER_CODEC(NONE);
 }
 
-/* Mirror scene() on the profile writer. A partially understood list is not a valid offer. */
 static inline uint8_t peer_codecs(xiaotai_json_view_t field, bool wechat)
 {
     if (wechat) {
-        if (xiaotai_json_view_equals(&field, "none")) return PEER_CODEC(NONE);
         const uint8_t codec = peer_encoding(field);
-        return codec == PEER_CODEC(H265) ? PEER_CODEC(UNKNOWN) : codec;
+        return codec == PEER_CODEC(H265) ? PEER_CODEC(NONE) : codec;
     }
     if (field.type != XIAOTAI_JSON_ARRAY) return PEER_CODEC(UNKNOWN);
     xiaotai_json_view_iter_t iter;
@@ -41,10 +46,10 @@ static inline uint8_t peer_codecs(xiaotai_json_view_t field, bool wechat)
     uint8_t first = PEER_CODEC(NONE), bits = 0;
     while (xiaotai_json_view_next(&iter, NULL, &value)) {
         const uint8_t codec = peer_encoding(value);
-        const uint8_t bit = xiaotai_cloud_service_video_bits(codec);
-        if (!bit || (bits & bit)) return PEER_CODEC(UNKNOWN);
+        if (codec == PEER_CODEC(UNKNOWN)) return PEER_CODEC(UNKNOWN);
+        if (codec == PEER_CODEC(NONE)) continue;
         if (!bits) first = codec;
-        bits |= bit;
+        bits |= xiaotai_cloud_service_video_bits(codec);
     }
     if (!(bits & (bits - 1U))) return first;
     if (bits & XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H265) return XIAOTAI_CLOUD_SERVICE_VIDEO_SET(bits);

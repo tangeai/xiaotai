@@ -317,7 +317,7 @@ static CS(room_signal) room_event;
 static CS(contacts_updated) update;
 static atomic_uint updates;
 static atomic_uint wx_count, wx_emitted, room_count;
-static CS(call_signal) calls[24];
+static CS(call_signal) calls[64];
 static atomic_uint signals, commands, keys, sent, received;
 static bool final_command_seen;
 static _Atomic(const char *) room_update;
@@ -1462,8 +1462,27 @@ static const struct {
     {"[\"mjpeg\",\"h264\",\"h265\"]", XIAOTAI_CLOUD_SERVICE_VIDEO_SET(XIAOTAI_CLOUD_SERVICE_VIDEO_BITS_ALL)},
     {"[\"h265\"]", CODEC(H265)},
     {"[]", CODEC(NONE)},
-    {"[\"h265\",\"h264\",\"h265\"]", CODEC(UNKNOWN)},
-    {"[\"h265\",\"future\"]", CODEC(UNKNOWN)},
+    {"[\"av1\",\"h265\",\"h264\"]", XIAOTAI_CLOUD_SERVICE_VIDEO_SET(
+        XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H265 | XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H264)},
+    {"[\"H265\",\"JPEG\"]", XIAOTAI_CLOUD_SERVICE_VIDEO_SET(
+        XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_H265 | XIAOTAI_CLOUD_SERVICE_VIDEO_BIT_MJPEG)},
+    {"[\"h265\",\"H265\"]", CODEC(H265)},
+    {"[\"h265\",\"future\"]", CODEC(H265)},
+    {"[\"H264\",\"JPEG\"]", CODEC(H264_THEN_MJPEG)},
+    {"[\"Mjpeg\",\"jpeg\"]", CODEC(MJPEG)},
+    {"[\"av1\",\"h264\",\"vp8\"]", CODEC(H264)},
+    {"[\"av1\"]", CODEC(NONE)},
+    {"[\"none\"]", CODEC(NONE)},
+    {"[\"future\",\"JpEg\",\"mjpeg\",\"H264\",\"jpeg\"]", CODEC(MJPEG_THEN_H264)},
+    {"[\"h265\",\"H264\",\"jpeg\",\"av1\",\"H265\"]", XIAOTAI_CLOUD_SERVICE_VIDEO_SET(
+        XIAOTAI_CLOUD_SERVICE_VIDEO_BITS_ALL)},
+    {"\"h264\"", CODEC(UNKNOWN)},
+    {"[\"h264\",3]", CODEC(UNKNOWN)},
+    {"[\"h264\",true]", CODEC(UNKNOWN)},
+    {"[\"h264\",{}]", CODEC(UNKNOWN)},
+    {"[\"h264\",[]]", CODEC(UNKNOWN)},
+    {"[\"h264\",null]", CODEC(UNKNOWN)},
+    {"[\"h265\",\"h264\",\"jpeg\",\"\"]", CODEC(UNKNOWN)},
 };
 
 static void peer_profiles(Session *s, xiaotai_mqtt_t *client)
@@ -1494,8 +1513,8 @@ static void peer_profiles(Session *s, xiaotai_mqtt_t *client)
     assert(items[1].peer_video.up_video == CODEC(H264) && !items[1].peer_video.down_video);
     assert(items[2].peer_video.up_video == CODEC(MJPEG_THEN_H264));
     assert(items[2].peer_video.down_video == CODEC(H264_THEN_MJPEG));
-    for (unsigned i = 3; i <= 4; ++i)
-        assert(!items[i].peer_video.up_video && !items[i].peer_video.down_video);
+    ASSERT_HOST(items[3].peer_video.up_video == CODEC(H264) && items[3].peer_video.down_video == CODEC(UNKNOWN));
+    ASSERT_HOST(!items[4].peer_video.up_video && !items[4].peer_video.down_video);
     CS(wechat_entry) entry;
     assert(!CS(wechat_contact_get)(s, 0, &entry));
     assert(entry.peer_video.up_video == CODEC(MJPEG) && entry.peer_video.down_video == CODEC(NONE));
@@ -2331,8 +2350,14 @@ static void incoming_bridge_cases(Session *s, unsigned *arrivals)
         {"\"profiles\":{\"voip\":{\"down_video_mt\":\"h264\",\"up_video_mt\":\"mjpeg\"}},",
          VOIP(SENDRECV), 0, 0, CODEC(MJPEG), CODEC(H264)},
         {"\"down_video_mt\":\"none\",", VOIP(AUDIO), 0, 0, 0, CODEC(NONE)},
-        {"\"down_video_mt\":\"h265\",", VOIP(AUDIO), 0, 0, 0, 0},
-        {"\"down_video_mt\":\"future\",", VOIP(AUDIO), 0, 0, 0, 0},
+        {"\"down_video_mt\":\"h265\",", VOIP(AUDIO), 0, 0, 0, CODEC(NONE)},
+        {"\"down_video_mt\":\"av1\",", VOIP(AUDIO), 0, 0, 0, CODEC(NONE)},
+        {"\"profiles\":{\"voip\":{\"down_video_mt\":\"H265\",\"up_video_mt\":\"JPEG\"}},",
+         VOIP(RECVONLY), 0, 0, CODEC(MJPEG), CODEC(NONE)},
+        {"\"down_video_mt\":\"H264\",", VOIP(SENDONLY), 0, 0, 0, CODEC(H264)},
+        {"\"down_video_mt\":\"\",", VOIP(AUDIO), 0, 0, 0, CODEC(UNKNOWN)},
+        {"\"down_video_mt\":42,", VOIP(AUDIO), 0, 0, 0, CODEC(UNKNOWN)},
+        {"\"down_video_mt\":[\"h264\",\"jpeg\"],", VOIP(AUDIO), 0, 0, 0, CODEC(UNKNOWN)},
         {"\"down_video_mt\":\"h264\",\"down_video_mt\":\"none\",", VOIP(AUDIO), 0, 0, 0, 0},
         {"\"profiles\":{\"voip\":{}},", VOIP(AUDIO), 0, 0, 0, 0},
         {"\"profiles\":null,", VOIP(AUDIO), 0, 0, 0, 0},
@@ -2361,7 +2386,7 @@ static void incoming_bridge_cases(Session *s, unsigned *arrivals)
         wait_count(&wx_count, ++*arrivals);
         assert(wx.kind == VOIP(INCOMING) && wx.video && wx.video_dir == cases[i].dir);
         assert(wx.bridge_up == cases[i].bridge_up && wx.bridge_down == cases[i].bridge_down);
-        assert(wx.peer_video.up_video == cases[i].peer_up && wx.peer_video.down_video == cases[i].peer_down);
+        ASSERT_HOST(wx.peer_video.up_video == cases[i].peer_up && wx.peer_video.down_video == cases[i].peer_down);
         if (!i) {
             Access access;
             assert(!CS(voip_access)(s, wx.ref, &access));
