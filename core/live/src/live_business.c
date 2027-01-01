@@ -780,6 +780,7 @@ void xiaotai_live_set_cloud(xiaotai_cloud_service_session *session, const xiaota
 {
     live_lock_acquire();
     if (g_live_variant.account == ACCOUNT_REVOKED) live_ota_session_locked(session);
+    if (g_live.cloud_session != session) g_live_variant.account_epoch = live_alloc_gen_locked();
     g_live.cloud_session = session;
     if (ops) {
         g_live.cloud_ops = *ops;
@@ -879,6 +880,8 @@ void xiaotai_live_set_ai_handshake_timeout_ms(uint32_t timeout_ms)
 xiaotai_err_t xiaotai_live_set_device_id(const char *device_id)
 {
     live_lock_acquire();
+    if (strcmp(g_live.device_id, device_id ? device_id : ""))
+        g_live_variant.account_epoch = live_alloc_gen_locked();
     if (device_id && device_id[0] != '\0') {
         live_copy_utf8(g_live.device_id, sizeof g_live.device_id, device_id);
     } else {
@@ -967,6 +970,7 @@ xiaotai_err_t xiaotai_live_set_online(bool online, uint64_t online_generation)
         g_live.view.passive_backoff_online_gen = 0U;
         cancel_ai_handoff_on_offline_locked();
     }
+    /* Presence changes invalidate signal routes, not device room ownership. */
     if (cloud_ok) g_live_variant.login = online_generation;
     g_live.cloud_online = cloud_ok;
     g_live.online_gen = cloud_ok ? online_generation : 0U;

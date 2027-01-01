@@ -129,34 +129,23 @@ static void select_ring_locked(unsigned slot)
 /* Detach before calling any cloud operation. A nested callback must never
  * see a second offer to answer or reject an offer from a later session. */
 typedef struct {
-    xiaotai_cloud_service_session *session;
-    xiaotai_err_t (*reject)(xiaotai_cloud_service_session *, const char *);
     unsigned count;
-    struct {
-        live_sess_voip_rejection_t voip;
-        char room[64];
-    } item[LIVE_WAITING_CALLS];
+    live_sess_voip_rejection_t voip[LIVE_WAITING_CALLS];
 } waiting_rejections_t;
 
 static void decline_locked(waiting_rejections_t *out, unsigned slot)
 {
     const live_waiting_call_t item = live_call_take_waiting_locked(slot);
     xiaotai_timer_cancel(item.timer);
-    out->session = g_live.cloud_session;
-    out->reject = g_live.cloud_ops.call_reject;
-    out->item[out->count].voip = item.voip;
-    memcpy(out->item[out->count].room, item.room, sizeof item.room);
-    ++out->count;
+    out->voip[out->count++] = item.voip;
+    if (!item.wechat && item.call.generation > g_live_variant.account_epoch)
+        live_sess_add_call_notice(LIVE_NOTICE_REJECT, g_live.cloud_session, g_live.cloud_ops.call_reject, item.room);
 }
 
 static void send_declines_owner(const waiting_rejections_t *list)
 {
-    for (unsigned i = 0; i < list->count; ++i) {
-        if (list->item[i].room[0])
-            live_sess_add_call_notice(LIVE_NOTICE_REJECT, list->session, list->reject, list->item[i].room);
-        else
-            live_call_reject_voip_owner(list->item[i].voip);
-    }
+    for (unsigned i = 0; i < list->count; ++i)
+        if (list->voip[i].session) live_call_reject_voip_owner(list->voip[i]);
     if (list->count) live_sess_start_call_notices();
 }
 

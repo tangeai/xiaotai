@@ -1,0 +1,25 @@
+{
+  "isolated": false,
+  "allow": [],
+  "s3": {
+    "port": "", "usb": "", "attach_boot": false, "elf": "", "commit": "", "slot": "", "id": ""
+  },
+  "p4": {
+    "port": "", "usb": "", "attach_boot": false, "elf": "", "commit": "", "slot": "", "id": ""
+  },
+  "web": {
+    "origin": "https://example.invalid",
+    "endpoint": "http://127.0.0.1:9222"
+  },
+  "app": {
+    "endpoint": "http://127.0.0.1:4723",
+    "bundle": "", "udid": "",
+    "open": "//*[@name='TEST_DEVICE_ID']//XCUIElementTypeButton[@label='实时查看']",
+    "player": "//*[@name='player']",
+    "connected": "//*[@label='已连接']",
+    "surface": "//*[@name='remoteVideo']",
+    "on": "//*[@label='关闭声音']",
+    "off": "//*[@label='开启声音']",
+    "back": "//XCUIElementTypeButton[@label='返回']"
+  }
+}

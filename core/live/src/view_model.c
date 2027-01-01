@@ -386,6 +386,12 @@ xiaotai_err_t xiaotai_live_set_binding(const xiaotai_ui_binding_t *binding)
     const bool revoke = binding->state == XIAOTAI_UI_UNBOUND &&
                         s_view.snap.bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND &&
                         g_live_variant.account != ACCOUNT_REVOKED;
+    const xiaotai_ui_binding_t *old = &s_view.snap.binding;
+    /* Fence before dropping the lock for live_sess_revoke_owner(), including
+     * a repeated UNBOUND snapshot carrying the first revocation reason. */
+    if (revoke || old->state != binding->state ||
+        (binding->state == XIAOTAI_UI_BOUND && old->generation != binding->generation))
+        g_live_variant.account_epoch = live_alloc_gen_locked();
     if (revoke) {
         live_sess_hold_final_audio_locked(g_live.pump_gen ? g_live.pump_gen : g_live.media_gen);
         g_live_variant.account = ACCOUNT_REVOKED;

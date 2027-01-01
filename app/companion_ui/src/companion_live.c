@@ -15,6 +15,9 @@ static struct {
     xiaotai_live_display_t display;
 #if COMPANION_VIDEO
     companion_video_t video;
+    uint64_t requested_session, attempt_revision;
+    int64_t retry_at_us;
+    unsigned attempts;
 #endif
     bool foreground, touch, ignore_contact, missed_poll;
     uint8_t display_index;
@@ -165,8 +168,17 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
 }
 
 #if COMPANION_VIDEO
+enum { VIDEO_ATTEMPTS = 4 };
+
+static bool retry_due(void)
+{
+    return live.attempts && live.attempts < VIDEO_ATTEMPTS && xiaotai_time_us() >= live.retry_at_us;
+}
+
 static void clear_video(void)
 {
+    live.requested_session = 0;
+    live.attempts = 0;
     if (!live.session) return;
     xiaotai_ui_video_clear(live.display_index, live.epoch);
     live.session = 0;
@@ -201,21 +213,34 @@ void companion_live_sync(const xiaotai_ui_snapshot_t *s)
         return;
     }
     const uint8_t rotation = call ? s->call_video_rotation & 3U : 0U;
-    if (session == live.session && call == live.video.call && rotation == live.video.rotation_steps) return;
-    /* Reacquire even a stationary frame on rotation. Update renderer state
-     * only after clear has joined any in-flight pending/paint callbacks. */
-    clear_video();
-    live.video.call = call;
-    live.video.rotation_steps = rotation;
-    if (!++live.epoch) ++live.epoch;
+    if (session == live.requested_session && call == live.video.call && rotation == live.video.rotation_steps) {
+        /* Exhaustion only suppresses retries for the snapshot that failed. */
+        if (!live.session && live.attempts >= VIDEO_ATTEMPTS && s->revision != live.attempt_revision) {
+            live.attempts = 0;
+        } else if (!retry_due()) return;
+    } else {
+        /* A new request cancels retries and fences the old canvas before reuse. */
+        clear_video();
+        live.requested_session = session;
+        live.video.call = call;
+        live.video.rotation_steps = rotation;
+        if (!++live.epoch) ++live.epoch;
+    }
     const xiaotai_ui_video_source_t source = {
         .pending = companion_video_pending,
         .paint = companion_video_paint,
         .ctx = &live.video,
         .placement = companion_video_placement,
     };
+    live.attempt_revision = s->revision;
     if (xiaotai_ui_video_set(live.display_index, &source, live.epoch) == XIAOTAI_OK) {
         live.session = session;
+        live.attempts = 0;
+    } else {
+        /* The theme may not have registered its region yet. Retry at
+         * 100, 200 and 400 ms intervals, even with an unchanged snapshot. */
+        live.retry_at_us = xiaotai_time_us() + (100000LL << live.attempts);
+        ++live.attempts;
     }
 #endif
 }
@@ -356,7 +381,10 @@ static void tick(void *ctx)
     const bool ota_changed = ui->active_page == XIAOTAI_COMPANION_PAGE_MENU && ui->menu == MENU_ABOUT &&
                              companion_ota_read(&ota) && ota.revision != ui->ota_revision;
     const bool valid = xiaotai_ui_snapshot(&s) == XIAOTAI_OK;
-    const bool changed = ota_changed || (valid && s.revision != live.revision);
+    bool changed = ota_changed || (valid && s.revision != live.revision);
+#if COMPANION_VIDEO
+    if (valid && retry_due()) changed = true;
+#endif
     const bool synced = changed && xiaotai_companion_ui_sync() == XIAOTAI_OK;
 #if XIAOTAI_FEATURE_AI_TALK
     /* OTA progress and the notice deadline are independent of the hot revision. */

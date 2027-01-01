@@ -7,6 +7,14 @@
 
 typedef struct ppa_client_s *ppa_client_handle_t;
 
+typedef struct { int reserved; } ppa_event_data_t;
+typedef struct {
+    bool (*on_trans_done)(ppa_client_handle_t, ppa_event_data_t *, void *);
+} ppa_event_callbacks_t;
+
+esp_err_t ppa_client_register_event_callbacks(ppa_client_handle_t client, const ppa_event_callbacks_t *cbs);
+esp_err_t ppa_unregister_client(ppa_client_handle_t client);
+
 typedef enum {
     PPA_OPERATION_SRM = 0,
     PPA_OPERATION_BLEND = 1,
@@ -83,6 +91,7 @@ typedef struct {
     bool byte_swap;
     ppa_alpha_update_mode_t alpha_update_mode;
     ppa_trans_mode_t mode;
+    void *user_data;
 } ppa_srm_oper_config_t;
 
 typedef struct {
@@ -104,6 +113,7 @@ typedef struct {
         uint8_t b;
     } fill_argb_color;
     ppa_trans_mode_t mode;
+    void *user_data;
 } ppa_fill_oper_config_t;
 
 esp_err_t ppa_register_client(const ppa_client_config_t *config, ppa_client_handle_t *ret_client);

@@ -7,6 +7,8 @@
 #include "xiaotai/port/atomic.h"
 #include <string.h>
 #include "internal.h"
+#include "xiaotai/port/atomic.h"
+#include "xiaotai/port/log.h"
 
 typedef struct {
     const char *name;
@@ -27,6 +29,8 @@ typedef struct {
     const command_t *command;
     xiaotai_reply_t reply;
     xiaotai_err_t result;
+    unsigned posted;
+    atomic_uint entered, returned;
 } job_t;
 
 typedef struct {
@@ -138,11 +142,31 @@ void xiaotai_command_at(size_t index, const char **name, const char **help)
     if (help) *help = registry->commands[index].help;
 }
 
+/* Milliseconds modulo 2^32. Reserve zero for stages not reached yet. */
+static unsigned stamp(void)
+{
+    const unsigned ms = (unsigned)(xiaotai_time_us() / 1000);
+    return ms ? ms : 1U;
+}
+
+static void report_wait(const job_t *job, const char *reason)
+{
+    /* Read in reverse publication order. Never inspect the handler's reply
+     * or log caller-provided arguments while the job is still running. */
+    const unsigned returned = atomic_load(&job->returned);
+    const unsigned entered = atomic_load(&job->entered);
+    const char *stage = returned ? "completion" : entered ? "handler" : "queued";
+    XIAOTAI_LOGW("framework", "command %s name=%s stage=%s posted=%u entered=%u returned=%u now=%u ms",
+                 reason, job->command->name, stage, job->posted, entered, returned, stamp());
+}
+
 static void run_job(void *ctx)
 {
     job_t *job = ctx;
+    atomic_store(&job->entered, stamp());
     job->result = xiaotai_command_invoke(job->command->scope, job->command->handler,
                                          job->argc, job->argv, &job->reply);
+    atomic_store(&job->returned, stamp());
     xiaotai_signal_give(&s_job_done);
 }
 
@@ -172,14 +196,19 @@ xiaotai_err_t xiaotai_command_run(const char *line, const xiaotai_reply_t *reply
     registry_t *registry = atomic_load_explicit(&s_registry, memory_order_acquire);
     if (!registry) return XIAOTAI_ERR_INVALID_STATE;
     if (strlen(line) >= XIAOTAI_COMMAND_LINE_MAX) return XIAOTAI_ERR_INVALID_SIZE;
-    if (!xiaotai_mutex_lock(&s_job_lock, timeout_ms)) return XIAOTAI_ERR_TIMEOUT;
+    if (!xiaotai_mutex_lock(&s_job_lock, timeout_ms)) {
+        XIAOTAI_LOGW("framework", "command TIMEOUT stage=admission posted=0 entered=0 returned=0 now=%u ms", stamp());
+        return XIAOTAI_ERR_TIMEOUT;
+    }
     job_t *job = &registry->job;
     xiaotai_err_t result = XIAOTAI_OK;
     /* A timed-out caller leaves the slot occupied until completion is
      * consumed. Otherwise a delayed old signal may certify a new request. */
     if (s_job_running) {
-        if (!xiaotai_signal_take(&s_job_done, timeout_ms)) result = XIAOTAI_ERR_BUSY;
-        else s_job_running = false;
+        if (!xiaotai_signal_take(&s_job_done, timeout_ms)) {
+            report_wait(job, "BUSY");
+            result = XIAOTAI_ERR_BUSY;
+        } else s_job_running = false;
     }
     if (result == XIAOTAI_OK) {
         memset(job, 0, sizeof(*job));
@@ -194,6 +223,9 @@ xiaotai_err_t xiaotai_command_run(const char *line, const xiaotai_reply_t *reply
     }
     if (result == XIAOTAI_OK) {
         job->reply = *reply;
+        atomic_init(&job->entered, 0);
+        atomic_init(&job->returned, 0);
+        job->posted = stamp();
         result = xiaotai_run(run_job, job);
         if (result == XIAOTAI_OK) {
             s_job_running = true;
@@ -201,6 +233,7 @@ xiaotai_err_t xiaotai_command_run(const char *line, const xiaotai_reply_t *reply
                 s_job_running = false;
                 result = job->result;
             } else {
+                report_wait(job, "TIMEOUT");
                 result = XIAOTAI_ERR_TIMEOUT;
             }
         }
