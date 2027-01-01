@@ -80,13 +80,13 @@ void companion_project_provisioning(companion_ui_state_t *st)
             .detail = snap->setup_name,
         };
         items[1] = (xiaotai_view_item_t){
-            .label = "2. 选择家庭 Wi-Fi 并输入密码\n配网页没自动弹出？用浏览器访问",
+            .label = "2. 选择要连接的 Wi-Fi 并输入密码\n配网页没自动弹出？用浏览器访问",
             .detail = snap->setup_address,
         };
         view.kind = XIAOTAI_VIEW_CODE;
         view.id = "setup.ap";
         view.title = "配置网络";
-        view.subtitle = "让设备连接家庭 Wi-Fi";
+        view.subtitle = "连接 2.4 GHz Wi-Fi，让设备上线";
         view.items = items;
         view.item_count = 2U;
         companion_show_view(st, &view, XIAOTAI_COMPANION_GROUP_STARTUP_BIND);

@@ -45,6 +45,7 @@ typedef struct {
     xiaotai_cloud_service_delivery delivery;
     xiaotai_cloud_service_bind_reason reason;
     xiaotai_cloud_service_expiry expiry;
+    int64_t code_deadline_us;
     enum { FIRST_IDLE, FIRST_WAITING, FIRST_PENDING, FIRST_SAVED, FIRST_SENT, FIRST_STOPPED } phase;
     bool storage_failed;
     uint32_t (*rebind_generation)(void);

@@ -22,6 +22,7 @@ static lv_obj_t *bare(lv_obj_t *parent, lv_obj_t *(*create)(lv_obj_t *))
 lv_obj_t *lcd_panel(lv_obj_t *parent, lcd_box_t box, uint32_t color, lv_opa_t opacity, int32_t radius)
 {
     lv_obj_t *obj = bare(parent, lv_obj_create);
+    if (!obj) return NULL;
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_OVERFLOW_VISIBLE);
     if (box.x || box.y) lv_obj_set_pos(obj, box.x, box.y);
     lv_obj_set_size(obj, box.width, box.height);
@@ -36,6 +37,7 @@ lv_obj_t *lcd_panel(lv_obj_t *parent, lcd_box_t box, uint32_t color, lv_opa_t op
 lv_obj_t *lcd_label(lv_obj_t *parent, const lv_font_t *font, uint32_t color)
 {
     lv_obj_t *obj = bare(parent, lv_label_create);
+    if (!obj) return NULL;
     lv_label_set_text_static(obj, "");   /* LVGL starts a label as "Text"; one never filled must stay blank */
     if (lv_obj_get_style_text_font(obj, 0) != font) lv_obj_set_style_text_font(obj, font, 0);
     lv_obj_set_style_text_color(obj, lv_color_hex(color), 0);
@@ -234,7 +236,13 @@ void lcd_bind(lcd_control_t *control, lcd_state_t *state, lv_obj_t *parent,
     if (control->obj) return;
     *control = (lcd_control_t){.state = state, .layer = layer, .element = element, .index = index};
     control->obj = lcd_panel(parent, (lcd_box_t){0}, 0, LV_OPA_TRANSP, lcd_dp(state, LCD_RADIUS));
+    if (!control->obj) return;
     control->label = lcd_label(control->obj, state->m.text, LCD_TEXT);
+    if (!control->label) {
+        lv_obj_delete(control->obj);
+        control->obj = NULL;
+        return;
+    }
     lv_label_set_long_mode(control->label, LV_LABEL_LONG_DOT);
     lv_obj_add_event_cb(control->obj, control_event, LV_EVENT_ALL, control);
 }
@@ -302,8 +310,8 @@ void lcd_control_update(lcd_control_t *control, lcd_box_t box, const char *label
     if (symbol) lv_text_get_size(&icon_size, symbol, s->m.icons, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     const int32_t gap = lcd_dp(s, 6);
     /* An icon keeps its place beside a label only when both fit with a margin. */
-    const bool icon = symbol && (!text || text_size.x + icon_size.x + gap + 2 * gap <= box.width);
-    lcd_visible(icon ? icon_of(control) : control->icon, icon);
+    const bool icon = symbol && (!text || text_size.x + icon_size.x + gap + 2 * gap <= box.width) && icon_of(control);
+    lcd_visible(control->icon, icon);
     if (icon) {
         lv_obj_set_style_text_color(control->icon, lv_color_hex(ink), 0);
         lcd_text(control->icon, symbol);
