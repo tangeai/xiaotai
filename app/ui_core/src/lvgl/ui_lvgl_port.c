@@ -2,6 +2,7 @@
 /* Portable LVGL 9.5.0 surface adapter consuming ONLY xiaotai/ui_surface.h.
  * No HAL, video, MIPI-DSI, PPA, or chip SDK dependencies. */
 #include "lvgl/ui_lvgl_private.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/sys.h"
 
@@ -32,6 +33,8 @@ typedef struct {
     uint32_t job_pixels;
     bool job_swap;
     xiaotai_err_t job_err;
+    unsigned kick_ms, last_warning_ms;
+    atomic_uint worker_start_ms, present_done_ms, stats_done_ms;
 #endif
 } port_display_state_t;
 
@@ -294,12 +297,30 @@ static bool skip_strip(ui_display_t *display, const port_display_state_t *st, co
 }
 
 #if XIAOTAI_UI_PRESENT_TASK
+/* Zero means the worker has not reached this point in the current strip. */
+static unsigned flush_ms(void)
+{
+    const unsigned ms = (unsigned)(xiaotai_time_us() / 1000);
+    return ms ? ms : 1U;
+}
+
+static void report_flush(const port_display_state_t *st, unsigned done)
+{
+    const unsigned stats = atomic_load(&st->stats_done_ms);
+    const unsigned presented = atomic_load(&st->present_done_ms);
+    const unsigned started = atomic_load(&st->worker_start_ms);
+    const char *stage = done ? "done" : stats ? "signal" : presented ? "stats" : started ? "present" : "worker";
+    XIAOTAI_LOGW("ui", "flush display=%u stage=%s kick=%u worker_start=%u present_done=%u stats_done=%u done=%u ms",
+                 (unsigned)st->job_display->host.index, stage, st->kick_ms, started, presented, stats, done);
+}
+
 static void present_worker(void *arg)
 {
     port_display_state_t *st = arg;
     for (;;) {
         (void)xiaotai_signal_take(&st->kick, XIAOTAI_WAIT_FOREVER);
         if (atomic_load_explicit(&st->stop, memory_order_acquire)) break;
+        atomic_store(&st->worker_start_ms, flush_ms());
         ui_display_t *display = st->job_display;
         const xiaotai_ui_surface_t *desc = &display->surface;
         uint8_t *out = st->job_src.pixels;
@@ -307,9 +328,11 @@ static void present_worker(void *arg)
         const int64_t start_us = xiaotai_time_us();
         const xiaotai_err_t err = present_buffer(desc, st->job_area, st->job_src);
         const int64_t elapsed_us = xiaotai_time_us() - start_us;
+        atomic_store(&st->present_done_ms, flush_ms());
         if (st->job_swap) lv_draw_sw_rgb565_swap(out, st->job_pixels);
         ui_count_flush(display, st->job_pixels, (size_t)st->job_pixels * 2U,
                        elapsed_us > 0 ? (uint64_t)elapsed_us : 0U);
+        atomic_store(&st->stats_done_ms, flush_ms());
         st->job_err = err;
         xiaotai_signal_give(&st->done);
     }
@@ -320,7 +343,17 @@ static void present_worker(void *arg)
 static void wait_inflight(lv_display_t *root, port_display_state_t *st)
 {
     if (!st || !st->async_active || !st->in_flight) return;
-    (void)xiaotai_signal_take(&st->done, XIAOTAI_WAIT_FOREVER);
+    /* Only the real completion transfers ownership of the strip back.
+     * Limit warnings across successive slow strips on this display. */
+    bool reported = false;
+    while (!xiaotai_signal_take(&st->done, 250)) {
+        const unsigned now = flush_ms();
+        if (st->last_warning_ms && now - st->last_warning_ms < 2000U) continue;
+        st->last_warning_ms = now;
+        report_flush(st, 0);
+        reported = true;
+    }
+    if (reported) report_flush(st, flush_ms());
     st->in_flight = false;
     /* Async is unrotated RGB565. The worker has restored byte order. */
     preview_store(st->job_display, &st->job_lv_area, st->job_src.pixels, 2U, false, st->job_err);
@@ -400,6 +433,10 @@ static void flush_cb(lv_display_t *root, const lv_area_t *lv_area, uint8_t *data
             st->job_pixels = pixels;
             st->job_swap = swap;
             st->job_err = XIAOTAI_OK;
+            atomic_store(&st->worker_start_ms, 0);
+            atomic_store(&st->present_done_ms, 0);
+            atomic_store(&st->stats_done_ms, 0);
+            st->kick_ms = flush_ms();
             st->in_flight = true;
             xiaotai_signal_give(&st->kick);
             return;
