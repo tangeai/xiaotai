@@ -10,9 +10,12 @@
 #include "hal/drivers/tests/display_co5300_idf_test.c"
 #elif defined(ST7701)
 #include "hal/tests/display_st7701_test.c"
+#include "xiaotai/port/log.h"
 static int64_t now;
 int64_t xiaotai_time_us(void) { return now; }
+void xiaotai_os_host_advance_us(int64_t delta) { if (delta > 0) now += delta; }
 void xiaotai_delay_ms(uint32_t ms) { now += ms * 1000; }
+bool xiaotai_log_enabled(uint8_t level, const char *tag) { (void)level; (void)tag; return false; }
 #endif
 #undef main
 

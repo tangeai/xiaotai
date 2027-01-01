@@ -27,10 +27,14 @@
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/port/mem.h"
 
 #define PPA_TAG "ppa_idf"
 
 enum {
+    PPA_LOCK_MS = 80,
+    PPA_WAIT_MS = 100,
+    PPA_SLOW_MS = 40,
     PPA_LOCK_UNINIT = 0U,
     PPA_LOCK_INITING = 1U,
     PPA_LOCK_READY = 2U,
@@ -43,6 +47,30 @@ static ppa_client_handle_t s_fill_client;
 static size_t s_int_align;
 static size_t s_ext_align;
 static bool s_align_ready;
+
+/* A single loan for both clients. Only the mutex owner consumes done or
+ * touches storage. The ISR never sees caller memory, even on a late IRQ. */
+static xiaotai_signal_t s_done;
+static bool s_pending;
+static uint8_t *s_storage;
+static size_t s_capacity;
+static unsigned s_lock_ms;
+static atomic_uint s_lock_timeouts, s_wait_timeouts, s_slow, s_failures;
+
+static unsigned elapsed_ms(int64_t start)
+{
+    return (unsigned)((xiaotai_time_us() - start) / 1000);
+}
+
+static void report(const char *stage, unsigned lock_ms, unsigned hw_ms, xiaotai_err_t err,
+                   atomic_uint *counter)
+{
+    const unsigned count = atomic_fetch_add(counter, 1U) + 1U;
+    if (count != 1U && count % 64U != 0U) return;
+    XIAOTAI_LOGW(PPA_TAG, "stage=%s lock_ms=%u ppa_ms=%u err=%d lock_timeouts=%u timeouts=%u slow=%u failures=%u",
+                 stage, lock_ms, hw_ms, (int)err, atomic_load(&s_lock_timeouts),
+                 atomic_load(&s_wait_timeouts), atomic_load(&s_slow), atomic_load(&s_failures));
+}
 
 static xiaotai_err_t map_esp_err(esp_err_t err)
 {
@@ -68,7 +96,7 @@ static uintptr_t align_down_up(uintptr_t v, size_t a)
     return (a > 1U) ? (v & ~(uintptr_t)(a - 1U)) : v;
 }
 
-static xiaotai_err_t ensure_lock(void)
+static xiaotai_err_t ensure_lock(int64_t start)
 {
     for (;;) {
         const unsigned char state = atomic_load_explicit(&s_lock_state, memory_order_acquire);
@@ -77,7 +105,11 @@ static xiaotai_err_t ensure_lock(void)
             unsigned char expected = PPA_LOCK_UNINIT;
             if (atomic_compare_exchange_strong_explicit(&s_lock_state, &expected, PPA_LOCK_INITING,
                                                         memory_order_acq_rel, memory_order_acquire)) {
-                const xiaotai_err_t err = xiaotai_mutex_init(&s_ppa_lock);
+                xiaotai_err_t err = xiaotai_mutex_init(&s_ppa_lock);
+                if (err == XIAOTAI_OK) {
+                    err = xiaotai_signal_init(&s_done);
+                    if (err != XIAOTAI_OK) xiaotai_mutex_deinit(&s_ppa_lock);
+                }
                 if (err != XIAOTAI_OK) {
                     atomic_store_explicit(&s_lock_state, PPA_LOCK_UNINIT, memory_order_release);
                     return err;
@@ -86,8 +118,31 @@ static xiaotai_err_t ensure_lock(void)
                 return XIAOTAI_OK;
             }
         }
+        if (elapsed_ms(start) >= PPA_LOCK_MS) return XIAOTAI_ERR_TIMEOUT;
         xiaotai_delay_ms(1U);
     }
+}
+
+static bool on_done(ppa_client_handle_t client, ppa_event_data_t *event, void *data)
+{
+    (void)client;
+    (void)event;
+    (void)data;
+    xiaotai_signal_give_from_isr(&s_done); /* port handles ISR yield */
+    return false;
+}
+
+static esp_err_t register_client(const ppa_client_config_t *cfg, ppa_client_handle_t *client)
+{
+    const ppa_event_callbacks_t callbacks = {.on_trans_done = on_done};
+    esp_err_t err = ppa_register_client(cfg, client);
+    if (err != ESP_OK || !*client) return err;
+    err = ppa_client_register_event_callbacks(*client, &callbacks);
+    if (err != ESP_OK) {
+        (void)ppa_unregister_client(*client);
+        *client = NULL;
+    }
+    return err;
 }
 
 static xiaotai_err_t ensure_clients_locked(void)
@@ -104,7 +159,7 @@ static xiaotai_err_t ensure_clients_locked(void)
             .data_burst_length = PPA_DATA_BURST_LENGTH_128,
             .flags = {.allow_pd = 0U},
         };
-        const esp_err_t err = ppa_register_client(&srm_cfg, &s_srm_client);
+        const esp_err_t err = register_client(&srm_cfg, &s_srm_client);
         if (err != ESP_OK || !s_srm_client) {
             XIAOTAI_LOGE(PPA_TAG, "ppa_register_client(SRM) failed: err=%d", (int)err);
             s_srm_client = NULL;
@@ -120,7 +175,7 @@ static xiaotai_err_t ensure_clients_locked(void)
             .data_burst_length = PPA_DATA_BURST_LENGTH_128,
             .flags = {.allow_pd = 0U},
         };
-        const esp_err_t err = ppa_register_client(&fill_cfg, &s_fill_client);
+        const esp_err_t err = register_client(&fill_cfg, &s_fill_client);
         if (err != ESP_OK || !s_fill_client) {
             XIAOTAI_LOGW(PPA_TAG, "ppa_register_client(FILL) failed: err=%d (using CPU fill)", (int)err);
             s_fill_client = NULL;
@@ -129,12 +184,54 @@ static xiaotai_err_t ensure_clients_locked(void)
     return XIAOTAI_OK;
 }
 
+static xiaotai_err_t acquire(void)
+{
+    const int64_t start = xiaotai_time_us();
+    xiaotai_err_t err = ensure_lock(start);
+    const unsigned spent = elapsed_ms(start);
+    if (err == XIAOTAI_OK && (spent >= PPA_LOCK_MS ||
+        !xiaotai_mutex_lock(&s_ppa_lock, PPA_LOCK_MS - spent))) err = XIAOTAI_ERR_TIMEOUT;
+    if (err != XIAOTAI_OK) {
+        if (err == XIAOTAI_ERR_TIMEOUT) report("lock", elapsed_ms(start), 0, err, &s_lock_timeouts);
+        return err;
+    }
+
+    /* IDF recycles a nonblocking descriptor BEFORE on_trans_done. Only
+     * consuming that one signal, never descriptor availability or elapsed
+     * time, permits another submit, resize or write to either DMA window. */
+    if (s_pending && !xiaotai_signal_take(&s_done, 0)) {
+        xiaotai_mutex_unlock(&s_ppa_lock);
+        return XIAOTAI_ERR_BUSY;
+    }
+    s_pending = false;
+    s_lock_ms = elapsed_ms(start);
+    err = ensure_clients_locked();
+    if (err != XIAOTAI_OK) xiaotai_mutex_unlock(&s_ppa_lock);
+    return err;
+}
+
+static xiaotai_err_t finish_dma(esp_err_t submit, int64_t start, const char *stage)
+{
+    if (submit != ESP_OK) {
+        report(stage, s_lock_ms, elapsed_ms(start), map_esp_err(submit), &s_failures);
+        return map_esp_err(submit);
+    }
+    s_pending = !xiaotai_signal_take(&s_done, PPA_WAIT_MS);
+    const unsigned ms = elapsed_ms(start);
+    if (s_pending) {
+        report("wait", s_lock_ms, ms, XIAOTAI_ERR_TIMEOUT, &s_wait_timeouts);
+        return XIAOTAI_ERR_TIMEOUT;
+    }
+    if (ms + s_lock_ms >= PPA_SLOW_MS) report("done", s_lock_ms, ms, XIAOTAI_OK, &s_slow);
+    return XIAOTAI_OK;
+}
+
 static size_t dst_cache_alignment(const void *ptr)
 {
     return esp_ptr_external_ram(ptr) ? s_ext_align : s_int_align;
 }
 
-static bool valid_dst_buffer(const void *dst, uint32_t capacity, size_t *align_out)
+static bool valid_dst_buffer(const void *dst, uint32_t capacity)
 {
     if (!dst || capacity == 0U) return false;
     if (!esp_ptr_internal(dst) && !esp_ptr_external_ram(dst)) return false;
@@ -142,8 +239,37 @@ static bool valid_dst_buffer(const void *dst, uint32_t capacity, size_t *align_o
     if (align > 0U && ((((uintptr_t)dst & (align - 1U)) != 0U) || ((capacity & (align - 1U)) != 0U))) {
         return false;
     }
-    if (align_out) *align_out = align;
     return true;
+}
+
+/* Keep input and output on separate cache lines. Only active source
+ * pixels are copied, so a cropped, padded source needs no trailing bytes. */
+static bool reserve_dma(size_t input, size_t output, uint8_t **dst, uint32_t *capacity)
+{
+    size_t align = s_ext_align > s_int_align ? s_ext_align : s_int_align;
+    if (align < 128U) align = 128U;
+    input = align_up_sz(input, align);
+    output = align_up_sz(output, align);
+    if (input + output > s_capacity) {
+        xiaotai_mem_free(s_storage);
+        s_storage = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, align, input + output);
+        s_capacity = s_storage ? input + output : 0;
+        if (!s_storage) return false;
+    }
+    *dst = s_storage + input;
+    *capacity = (uint32_t)output;
+    return true;
+}
+
+static void copy_rows(uint8_t *dst, size_t dst_stride, const uint8_t *src, size_t src_stride,
+                      size_t bytes, uint16_t rows)
+{
+    if (bytes == dst_stride && bytes == src_stride) {
+        memcpy(dst, src, bytes * rows);
+        return;
+    }
+    for (size_t row = 0; row < rows; ++row)
+        memcpy(dst + row * dst_stride, src + row * src_stride, bytes);
 }
 
 static void sync_window_cache(uint8_t *dst, uint32_t dst_capacity, uint32_t pic_w,
@@ -204,10 +330,13 @@ static xiaotai_err_t fill_rgb565_locked(uint8_t *dst, uint32_t dst_capacity,
                 .g = (uint8_t)((g6 << 2U) | (g6 >> 4U)),
                 .b = (uint8_t)((b5 << 3U) | (b5 >> 2U)),
             },
-            .mode = PPA_TRANS_MODE_BLOCKING,
+            .mode = PPA_TRANS_MODE_NON_BLOCKING,
         };
+        const int64_t start = xiaotai_time_us();
         const esp_err_t hw_err = ppa_do_fill(s_fill_client, &cfg);
+        const xiaotai_err_t err = finish_dma(hw_err, start, "fill_submit");
         if (hw_err == ESP_OK) {
+            if (err != XIAOTAI_OK) return err; /* no CPU fallback into a live DMA */
             invalidate_window_m2c(dst, dst_capacity, pic_w, y, h, dst_align);
             return XIAOTAI_OK;
         }
@@ -276,13 +405,29 @@ static bool compute_srm_scale(uint32_t in_dim, uint32_t target_dim, float *scale
     return false;
 }
 
+static bool stage_srm(const xt_ppa_srm_rgb565_t *op, size_t dst_pic_bytes, xt_ppa_srm_rgb565_t *staged)
+{
+    /* Never lend the caller's buffers to IDF. On any error the caller
+     * can immediately free/reuse them, including for software rotation. */
+    *staged = *op;
+    const size_t row_bytes = op->src_w * 2U;
+    if (!reserve_dma(row_bytes * op->src_h, (size_t)dst_pic_bytes, &staged->dst, &staged->dst_capacity)) {
+        return false;
+    }
+    copy_rows(s_storage, row_bytes, op->src + op->src_y * op->src_stride_bytes + op->src_x * 2U,
+              op->src_stride_bytes, row_bytes, op->src_h);
+    staged->src = s_storage;
+    staged->src_pic_w = op->src_w;
+    staged->src_pic_h = op->src_h;
+    staged->src_x = staged->src_y = 0;
+    staged->src_stride_bytes = (uint32_t)row_bytes;
+    return true;
+}
+
 xiaotai_err_t xt_ppa_prewarm(void)
 {
-    xiaotai_err_t err = ensure_lock();
-    if (err != XIAOTAI_OK) return err;
-    if (!xiaotai_mutex_lock(&s_ppa_lock, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_ERR_TIMEOUT;
-    err = ensure_clients_locked();
-    xiaotai_mutex_unlock(&s_ppa_lock);
+    xiaotai_err_t err = acquire();
+    if (err == XIAOTAI_OK) xiaotai_mutex_unlock(&s_ppa_lock);
     return err;
 }
 
@@ -331,21 +476,22 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
 
-    xiaotai_err_t err = ensure_lock();
+    xiaotai_err_t err = acquire();
     if (err != XIAOTAI_OK) return err;
-    if (!xiaotai_mutex_lock(&s_ppa_lock, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_ERR_TIMEOUT;
 
-    err = ensure_clients_locked();
-    if (err != XIAOTAI_OK) {
-        xiaotai_mutex_unlock(&s_ppa_lock);
-        return err;
-    }
-
-    size_t dst_align = 0U;
-    if (!valid_dst_buffer(op->dst, op->dst_capacity, &dst_align)) {
+    if (!valid_dst_buffer(op->dst, op->dst_capacity)) {
         xiaotai_mutex_unlock(&s_ppa_lock);
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
+
+    xt_ppa_srm_rgb565_t staged;
+    if (!stage_srm(op, (size_t)dst_pic_bytes, &staged)) {
+        xiaotai_mutex_unlock(&s_ppa_lock);
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    uint8_t *caller_dst = op->dst;
+    op = &staged;
+    const size_t dst_align = dst_cache_alignment(op->dst);
 
     /* ESP-IDF ppa_srm.c executes DIR_M2C invalidation (without C2M writeback) on
      * the full cache-line-aligned row span covering [dst_y, dst_y + actual_out_h).
@@ -392,11 +538,11 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
         .rgb_swap = false,
         .byte_swap = op->src_swap_bytes,
         .alpha_update_mode = PPA_ALPHA_NO_CHANGE,
-        .mode = PPA_TRANS_MODE_BLOCKING,
+        .mode = PPA_TRANS_MODE_NON_BLOCKING,
     };
 
-    const esp_err_t hw_err = ppa_do_scale_rotate_mirror(s_srm_client, &cfg);
-    err = map_esp_err(hw_err);
+    const int64_t start = xiaotai_time_us();
+    err = finish_dma(ppa_do_scale_rotate_mirror(s_srm_client, &cfg), start, "srm_submit");
     if (err == XIAOTAI_OK) {
         invalidate_window_m2c(op->dst, op->dst_capacity, op->dst_pic_w, op->dst_y, actual_out_h, dst_align);
         if (op->clear_uncovered_dst) {
@@ -414,6 +560,11 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
             }
         }
         if (err == XIAOTAI_OK) {
+            const size_t stride = op->dst_pic_w * 2U;
+            const size_t offset = op->dst_y * stride + op->dst_x * 2U;
+            copy_rows(caller_dst + offset, stride, op->dst + offset, stride,
+                      (op->clear_uncovered_dst ? op->dst_w : actual_out_w) * 2U,
+                      op->clear_uncovered_dst ? op->dst_h : (uint16_t)actual_out_h);
             if (op->actual_out_w) *op->actual_out_w = (uint16_t)actual_out_w;
             if (op->actual_out_h) *op->actual_out_h = (uint16_t)actual_out_h;
         }
@@ -433,40 +584,54 @@ xiaotai_err_t xt_ppa_fill_rgb565(uint8_t *dst, uint32_t dst_capacity,
     const uint64_t pic_bytes = (uint64_t)pic_w * (uint64_t)pic_h * 2ULL;
     if (pic_bytes == 0ULL || pic_bytes > (uint64_t)dst_capacity) return XIAOTAI_ERR_INVALID_SIZE;
 
-    xiaotai_err_t err = ensure_lock();
+    xiaotai_err_t err = acquire();
     if (err != XIAOTAI_OK) return err;
-    if (!xiaotai_mutex_lock(&s_ppa_lock, XIAOTAI_WAIT_FOREVER)) return XIAOTAI_ERR_TIMEOUT;
 
-    err = ensure_clients_locked();
-    if (err != XIAOTAI_OK) {
-        xiaotai_mutex_unlock(&s_ppa_lock);
-        return err;
-    }
-
-    size_t dst_align = 0U;
-    if (!valid_dst_buffer(dst, dst_capacity, &dst_align)) {
+    if (!valid_dst_buffer(dst, dst_capacity)) {
         xiaotai_mutex_unlock(&s_ppa_lock);
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
 
-    err = fill_rgb565_locked(dst, dst_capacity, pic_w, pic_h, x, y, w, h, color_rgb565, dst_align);
+    uint8_t *dma;
+    uint32_t capacity;
+    if (!reserve_dma(0, (size_t)pic_bytes, &dma, &capacity)) {
+        xiaotai_mutex_unlock(&s_ppa_lock);
+        return XIAOTAI_ERR_NO_MEM;
+    }
+    err = fill_rgb565_locked(dma, capacity, pic_w, pic_h, x, y, w, h, color_rgb565, dst_cache_alignment(dma));
+    if (err == XIAOTAI_OK) {
+        const size_t stride = pic_w * 2U;
+        const size_t offset = y * stride + x * 2U;
+        copy_rows(dst + offset, stride, dma + offset, stride, w * 2U, h);
+    }
     xiaotai_mutex_unlock(&s_ppa_lock);
     return err;
 }
 
 #ifdef XIAOTAI_PPA_TEST
+unsigned xt_ppa_test_lock_timeouts(void);
+unsigned xt_ppa_test_lock_timeouts(void) { return atomic_load(&s_lock_timeouts); }
+
 void xt_ppa_test_reset(void);
 void xt_ppa_test_reset(void)
 {
     if (atomic_load_explicit(&s_lock_state, memory_order_acquire) == PPA_LOCK_READY) {
-        if (xiaotai_mutex_lock(&s_ppa_lock, XIAOTAI_WAIT_FOREVER)) {
-            s_srm_client = NULL;
-            s_fill_client = NULL;
-            s_int_align = 0U;
-            s_ext_align = 0U;
-            s_align_ready = false;
+        if (!xiaotai_mutex_lock(&s_ppa_lock, PPA_LOCK_MS)) return;
+        if (s_pending && !xiaotai_signal_take(&s_done, 0)) {
             xiaotai_mutex_unlock(&s_ppa_lock);
+            return;
         }
+        s_pending = false;
+        xiaotai_mem_free(s_storage);
+        s_storage = NULL;
+        s_capacity = 0;
+        xiaotai_signal_deinit(&s_done);
+        s_srm_client = NULL;
+        s_fill_client = NULL;
+        s_int_align = 0U;
+        s_ext_align = 0U;
+        s_align_ready = false;
+        xiaotai_mutex_unlock(&s_ppa_lock);
         xiaotai_mutex_deinit(&s_ppa_lock);
         atomic_store_explicit(&s_lock_state, PPA_LOCK_UNINIT, memory_order_release);
     }

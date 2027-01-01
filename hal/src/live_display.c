@@ -474,6 +474,35 @@ static void legacy_touch_sampler_task(void *arg)
     xiaotai_task_exit();
 }
 
+/* Serialized by s_present_active, including failed lock attempts. */
+typedef struct {
+    int64_t start;
+    unsigned lock_ms, probe_ms, ppa_ms, present_ms;
+} refresh_time_t;
+
+static unsigned duration_ms(int64_t start)
+{
+    return (unsigned)((xiaotai_time_us() - start) / 1000);
+}
+
+static xiaotai_err_t finish_present(const refresh_time_t *t, const char *stage, xiaotai_err_t err,
+                                    bool locked)
+{
+    static unsigned timeouts, slow;
+    const bool timeout = !locked || err == XIAOTAI_ERR_TIMEOUT;
+    const unsigned total = duration_ms(t->start);
+    if (locked) xiaotai_mutex_unlock(&s_display_lock);
+    if (timeout || total >= 40U) {
+        const unsigned n = timeout ? ++timeouts : ++slow;
+        if (n == 1U || n % 64U == 0U) {
+            XIAOTAI_LOGW("live_display", "stage=%s lock_ms=%u probe_ms=%u ppa_ms=%u present_ms=%u total_ms=%u err=%d timeouts=%u slow=%u",
+                         stage, t->lock_ms, t->probe_ms, t->ppa_ms, t->present_ms, total, (int)err, timeouts, slow);
+        }
+    }
+    atomic_store_explicit(&s_present_active, false, memory_order_release);
+    return err;
+}
+
 static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                                           const uint16_t *rgb565)
 {
@@ -500,22 +529,20 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
     }
     /* Wait briefly with priority inheritance if the legacy touch sampler is
      * mid-I2C read, instead of immediately failing BUSY and aborting the frame. */
-    if (!xiaotai_mutex_lock(&s_display_lock, LIVE_DISPLAY_LOCK_WAIT_MS)) {
-        atomic_store_explicit(&s_present_active, false, memory_order_release);
-        return XIAOTAI_ERR_BUSY;
-    }
+    refresh_time_t timing = {.start = xiaotai_time_us()};
+    const bool locked = xiaotai_mutex_lock(&s_display_lock, LIVE_DISPLAY_LOCK_WAIT_MS);
+    timing.lock_ms = duration_ms(timing.start);
+    if (!locked) return finish_present(&timing, "lock", XIAOTAI_ERR_BUSY, false);
 
     /* Strip occupancy fence: if a prior present() timed out or failed while DMA
      * may still be reading s_strip, never overwrite s_strip (via PPA DMA2D or
      * CPU rotation) until the display adapter confirms the old job drained by
      * succeeding on the unmodified s_strip. */
     if (s_strip_in_flight) {
+        const int64_t probe_start = xiaotai_time_us();
         const xiaotai_err_t probe = s_display->present(s_display->self, &s_strip_rect, s_strip);
-        if (probe != XIAOTAI_OK) {
-            xiaotai_mutex_unlock(&s_display_lock);
-            atomic_store_explicit(&s_present_active, false, memory_order_release);
-            return probe;
-        }
+        timing.probe_ms = duration_ms(probe_start);
+        if (probe != XIAOTAI_OK) return finish_present(&timing, "probe", probe, true);
         s_strip_in_flight = false;
     }
 
@@ -545,22 +572,26 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
             .require_exact_dst = true,
             .clear_uncovered_dst = false,
         };
+        const int64_t ppa_start = xiaotai_time_us();
+        /* The backend stages both DMA windows, so even a timeout allows
+         * immediate CPU fallback without racing the old transaction. */
         rotated_hw = (xt_ppa_srm_rgb565(&op) == XIAOTAI_OK);
+        timing.ppa_ms = duration_ms(ppa_start);
     }
 #endif
     if (!rotated_hw) {
         rotate_rgb565(desc->rotation, w, h, rgb565, s_strip);
     }
+    const int64_t present_start = xiaotai_time_us();
     const xiaotai_err_t err = s_display->present(s_display->self, &rect, s_strip);
+    timing.present_ms = duration_ms(present_start);
     if (err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY &&
         err != XIAOTAI_ERR_INVALID_ARG && err != XIAOTAI_ERR_INVALID_STATE) {
         s_strip_in_flight = true;
         s_strip_rect = rect;
     }
 
-    xiaotai_mutex_unlock(&s_display_lock);
-    atomic_store_explicit(&s_present_active, false, memory_order_release);
-    return err;
+    return finish_present(&timing, "present", err, true);
 }
 
 static bool has_any_key(const xiaotai_input_t *const keys[LIVE_KEY_SLOT_COUNT])

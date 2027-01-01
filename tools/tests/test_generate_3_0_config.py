@@ -3385,7 +3385,8 @@ void xiaotai_coprocessor_hosted_report(const xiaotai_network_t *n, xiaotai_hal_w
 void *xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size) {{ (void)kind; return calloc(1, size ? size : 1); }}
 void xiaotai_mem_free(void *ptr) {{ free(ptr); }}
 bool xiaotai_mem_has_external(void) {{ return false; }}
-bool xiaotai_log_enabled(int level, const char *tag) {{ (void)level; (void)tag; return false; }}
+bool xiaotai_log_enabled(uint8_t level, const char *tag) {{ (void)level; (void)tag; return false; }}
+int64_t xiaotai_time_us(void) {{ return 0; }}
 void xiaotai_delay_ms(uint32_t ms) {{ (void)ms; }}
 xiaotai_err_t xiaotai_task_create(const xiaotai_task_config_t *cfg, xiaotai_task_t *out) {{
     (void)cfg; (void)out; return XIAOTAI_ERR_NOT_SUPPORTED;
