@@ -109,7 +109,7 @@ DCO 检查失败。每个非合并提交都需要与作者姓名、邮箱一致�
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="检查 PR 提交的 DCO Signed-off-by")
     parser.add_argument("--repo", default=".", help="仓库路径")
-    parser.add_argument("--base", required=True, help="比较基线，例如 origin/3.0")
+    parser.add_argument("--base", required=True, help="比较基线，例如 origin/3.1")
     parser.add_argument("--head", default="HEAD", help="PR 顶端提交")
     args = parser.parse_args(argv)
     repo = Path(args.repo).resolve()

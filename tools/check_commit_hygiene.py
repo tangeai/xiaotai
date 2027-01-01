@@ -77,7 +77,7 @@ def scan_history(root: Path, base: str) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=str(gates.ROOT))
-    parser.add_argument("--base", help="逐提交检查 BASE..HEAD，例如 origin/3.0")
+    parser.add_argument("--base", help="逐提交检查 BASE..HEAD，例如 origin/3.1")
     args = parser.parse_args(argv)
     root = Path(args.root)
     findings = gates.scan_repository(root)

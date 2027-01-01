@@ -135,7 +135,7 @@ def inventory_hits(repo: Path) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="检查第三方来源登记和禁止许可")
     parser.add_argument("--repo", default=".", help="仓库路径")
-    parser.add_argument("--base", help="比较基线，例如 origin/3.0")
+    parser.add_argument("--base", help="比较基线，例如 origin/3.1")
     parser.add_argument("--head", default="HEAD", help="PR 顶端提交")
     parser.add_argument(
         "--inventory",

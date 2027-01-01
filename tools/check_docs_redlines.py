@@ -21,13 +21,15 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
 import posixpath
 import re
 import subprocess
 import sys
 from urllib.parse import unquote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from github_guardrails import trusted_remote_ref  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -166,33 +168,21 @@ def _rev_commit(root: Path, ref: str) -> str | None:
 def resolve_auto_base(root: Path) -> str | None:
     """自动解析基线引用，避免 CI 浅克隆退化为空扫，并兼容 0 提交空仓库。
 
-    优先级：
-      1. origin/3.0（若存在且与 HEAD 有共同祖先或本身就是目标分支）
-      2. origin/$GITHUB_BASE_REF 或 $GITHUB_BASE_REF（CI 环境变量指定）
-      3. 若 HEAD 为双亲合并提交（如 GitHub Actions pull_request 默认浅克隆），取 HEAD^1
-      4. 本地 3.0 或 FETCH_HEAD（仅当指向不同于 HEAD 的提交，防止浅克隆空扫）
-      5. HEAD~1（若存在）
-      6. None（仅检查相对 HEAD 或空树的未提交/暂存改动）
+    优先使用受保护远端基线。以下本地回退仅用于文档差异扫描。
     """
     head_sha = _rev_commit(root, "HEAD")
     if head_sha is None:
         return None
 
-    if _rev_commit(root, "origin/3.0") is not None:
-        return "origin/3.0"
-
-    env_base = os.environ.get("GITHUB_BASE_REF", "").strip()
-    if env_base:
-        for ref in (f"origin/{env_base}", env_base):
-            sha = _rev_commit(root, ref)
-            if sha is not None and sha != head_sha:
-                return ref
+    remote = trusted_remote_ref(root)
+    if remote:
+        return remote
 
     # GitHub Actions pull_request 浅克隆签出的是双亲合并提交（HEAD^1 为基线，HEAD^2 为 PR 顶端）
     if _rev_commit(root, "HEAD^2") is not None and _rev_commit(root, "HEAD^1") is not None:
         return "HEAD^1"
 
-    for ref in ("3.0", "FETCH_HEAD"):
+    for ref in ("3.1", "FETCH_HEAD"):
         sha = _rev_commit(root, ref)
         if sha is not None and sha != head_sha:
             return ref
@@ -417,7 +407,7 @@ def check_docs_redlines(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="公开文档红线静态扫描（仅检查相对基线的新增行）")
     parser.add_argument("--root", default=str(ROOT), help="仓库根目录")
-    parser.add_argument("--base", default=None, help="比较基线，例如 origin/3.0；省略时自动解析")
+    parser.add_argument("--base", default=None, help="比较基线，例如 origin/3.1；省略时自动解析")
     parser.add_argument("--head", default=None, help="可选目标提交；省略时同时检查已提交改动与工作树改动")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = parser.parse_args(argv)
@@ -426,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
     base = args.base
     if base is not None:
         if _rev_commit(root, base) is None:
-            msg = f"无法解析基线引用 {base}，请先执行 git fetch origin 3.0"
+            msg = f"无法解析基线引用 {base}，请先执行 git fetch origin"
             if args.json:
                 print(json.dumps({"ok": False, "error": msg, "findings": []}, ensure_ascii=False))
             else:

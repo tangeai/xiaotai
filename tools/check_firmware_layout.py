@@ -141,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=str(ROOT))
     parser.add_argument("--allowlist", default="")
-    parser.add_argument("--base", default="", help="比较白名单是否新增条目，例如 origin/3.0")
+    parser.add_argument("--base", default="", help="比较白名单是否新增条目，例如 origin/3.1")
     args = parser.parse_args(argv)
     root = Path(args.root)
     allowlist_path = Path(args.allowlist) if args.allowlist else (root / "tools" / "firmware_layout_allowlist.txt")

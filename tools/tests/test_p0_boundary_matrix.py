@@ -628,8 +628,8 @@ class ExceptionPolicy(Fixture):
         return self.git("rev-parse", "HEAD")
 
     def baseline(self, entries):
-        self.git("update-ref", "refs/remotes/origin/3.0", self.version(entries))
-        self.assertEqual(entries, json.loads(self.git("show", "origin/3.0:" + self.manifest)))
+        self.git("update-ref", "refs/remotes/origin/3.1", self.version(entries))
+        self.assertEqual(entries, json.loads(self.git("show", "origin/3.1:" + self.manifest)))
 
     def scan(self, entries, *paths):
         write(self.root, self.manifest, json.dumps(entries))
@@ -644,7 +644,7 @@ class ExceptionPolicy(Fixture):
         write(self.root, self.cloud["path"], "\n" * 22 + self.include)
         # 候选 HEAD、索引、工作树和伪造的同级基线均同意新增，只有目标分支拒绝。
         candidate = self.version([self.cloud])
-        self.assertNotEqual(candidate, self.git("rev-parse", "origin/3.0"))
+        self.assertNotEqual(candidate, self.git("rev-parse", "origin/3.1"))
         write(self.root, "tools/3_0_boundary_exceptions.base.json", json.dumps([self.cloud]))
         with self.subTest(state="candidate-only"):
             self.rejected([self.cloud])

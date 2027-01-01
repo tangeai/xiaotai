@@ -57,6 +57,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_3_0_static_gates as static_gates  # noqa: E402
 from check_3_0_static_gates import classify_repo_path, is_module_test_file  # noqa: E402
+from github_guardrails import DEFAULT_BASELINE, trusted_remote_ref  # noqa: E402
 from firmware import board_registry, board_smoke  # noqa: E402
 from firmware.product_registry import CHIP_VALUE_RE, load_interaction_registry, validate_product  # noqa: E402
 
@@ -153,8 +154,8 @@ BOOT_ENTRY_HEADERS = ("xiaotai/esp_app.h", "xiaotai/app_start.h")
 
 HEADER_TABLE = "tools/3_0_header_layers.json"
 EXCEPTION_LEDGER = "tools/3_0_boundary_exceptions.json"
-LEDGER_BASELINE_REF = "origin/3.0"
-# 首次引入台账 PR 的一次性受控基线指纹：仅当 origin/3.0 历史上从未存在过台账文件时，
+LEDGER_BASELINE_REF = DEFAULT_BASELINE
+# 首次引入台账 PR 的一次性受控基线指纹：仅当目标分支历史上从未存在过台账文件时，
 # 才允许与本指纹完全一致的初始台账建立基线；合入 3.0 后本指纹不再启用，即使未来台账退役删除也不可复用。
 BOOTSTRAP_LEDGER_SHA256 = "12b878f278029d652b07ca08abbc7185b5e130e0e924d87747bb944516fea6ed"
 
@@ -187,6 +188,8 @@ def load_policy(root, baseline_ref, found):
     """Only existing grants can survive, possibly with a new owner issue."""
     try:
         current = json.loads(read_text(root / POLICY_FILE))
+        if baseline_ref is None:
+            raise ValueError("无法解析受信远端基线")
         old = _git_run(root, "show", f"{baseline_ref}:{POLICY_FILE}")
         if old.returncode:
             raise ValueError(f"无法读取受信基线 {baseline_ref}")
@@ -1521,10 +1524,10 @@ def source_search_paths(root, baseline_ref, index, found):
     return linked_roots, shadows, private_headers
 
 
-def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str = LEDGER_BASELINE_REF) -> list[Finding]:
+def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str | None = None) -> list[Finding]:
     found: list[Finding] = []
-    if index is None:
-        index = header_index(root)
+    baseline_ref = _resolve_trusted_baseline_ref(root) if baseline_ref is None else baseline_ref
+    index = header_index(root) if index is None else index
     if policy is None:
         policy = load_policy(root, baseline_ref, found) if (root / POLICY_FILE).exists() else {}
     # 用仓库已登记的头位置还原 -I 搜索根，避免把不存在的同层路径当成已解析。
@@ -2296,33 +2299,24 @@ def _git_run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _resolve_trusted_baseline_ref(root: Path, baseline_ref: str) -> str | None:
-    """解析目标分支的受信基线 ref；在 CI 浅克隆缺失 origin/3.0 时尝试只读拉取到 FETCH_HEAD。"""
-    check = _git_run(root, "rev-parse", "--verify", "--quiet", baseline_ref)
-    if check.returncode == 0:
-        return baseline_ref
-    if baseline_ref == LEDGER_BASELINE_REF:
-        remote = _git_run(root, "remote", "get-url", "origin")
-        if remote.returncode == 0 and remote.stdout.strip():
-            fetched = _git_run(root, "fetch", "--no-tags", "--depth=1", "origin", "3.0")
-            if fetched.returncode == 0:
-                return "FETCH_HEAD"
-        if os.environ.get("GITHUB_REF") == "refs/heads/3.0":
-            head = _git_run(root, "rev-parse", "--verify", "--quiet", "HEAD")
-            if head.returncode == 0:
-                return "HEAD"
-    return None
+def _resolve_trusted_baseline_ref(root: Path, baseline_ref: str | None = None) -> str | None:
+    """显式基线解析失败时不回退。固定提交，确保政策和两份台账读到同一版本。"""
+    ref = trusted_remote_ref(root) if baseline_ref is None else baseline_ref
+    if not ref:
+        return None
+    check = _git_run(root, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
+    return check.stdout.strip() if check.returncode == 0 else None
 
 
 def _load_trusted_baseline(
     root: Path,
     ledger_bytes: bytes,
-    baseline_ref: str = LEDGER_BASELINE_REF,
+    baseline_ref: str | None = None,
     *,
     ledger: str = EXCEPTION_LEDGER,
     bootstrap: str = BOOTSTRAP_LEDGER_SHA256,
 ) -> tuple[list[dict] | None, bool, str | None]:
-    """读取目标分支（origin/3.0）上的受信台账基线。
+    """读取目标分支上的受信台账基线。
 
     返回 (baseline_entries, is_bootstrap, error_message)：
     - 若目标分支已有台账，返回其解析结果（is_bootstrap=False）；
@@ -2332,7 +2326,7 @@ def _load_trusted_baseline(
     """
     ref = _resolve_trusted_baseline_ref(root, baseline_ref)
     if ref is None:
-        return None, False, f"无法解析受信基线 {baseline_ref}，拒绝信任工作区台账"
+        return None, False, f"无法解析受信基线 {baseline_ref or '（请先执行 git fetch origin）'}，拒绝信任工作区台账"
 
     shown = _git_run(root, "show", f"{ref}:{ledger}")
     if shown.returncode == 0:
@@ -2372,7 +2366,7 @@ def apply_exception_ledger(
     root: Path,
     raw_findings: list[Finding],
     policy,
-    baseline_ref: str = LEDGER_BASELINE_REF,
+    baseline_ref: str | None = None,
 ) -> list[Finding]:
     """R7：按受信基线校验台账并过滤已登记存量，未同步删除或超量使用均判失败。"""
     ledger_path = root / EXCEPTION_LEDGER
@@ -2391,7 +2385,7 @@ def apply_exception_ledger(
         ledger_findings.append(Finding("LEDGER", "规则", EXCEPTION_LEDGER, 0, "台账根节点必须是 JSON 数组"))
         return ledger_findings + list(raw_findings)
 
-    # 1) 读取并校验受信基线（origin/3.0）
+    # 1) 读取并校验受信基线
     baseline_entries, is_bootstrap, base_err = _load_trusted_baseline(root, ledger_bytes, baseline_ref=baseline_ref)
 
     # 2) 校验当前台账元数据与重复键（非引导台账禁止“待建”）
@@ -2504,10 +2498,13 @@ def apply_exception_ledger(
     return ledger_findings + remaining
 
 
-def run_checks(root: Path, *, use_exceptions: bool = True, baseline_ref: str = LEDGER_BASELINE_REF) -> list[Finding]:
+def run_checks(root: Path, *, use_exceptions: bool = True, baseline_ref: str | None = None) -> list[Finding]:
     found = check_layout(root)
-    if (root / ".git").exists():
-        baseline_ref = _resolve_trusted_baseline_ref(root, baseline_ref) or baseline_ref
+    resolved = _resolve_trusted_baseline_ref(root, baseline_ref)
+    if resolved is None and baseline_ref is not None:
+        return found + [Finding("POLICY", "规则", POLICY_FILE, 0,
+                                f"无法解析受信基线 {baseline_ref}，拒绝信任工作区台账")]
+    baseline_ref = resolved
     policy = load_policy(root, baseline_ref, found)
     index = header_index(root, found)
     found += check_sources(root, baseline_ref=baseline_ref, policy=policy, index=index)
@@ -2584,8 +2581,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="另外统计 2.x 存量目录的迁移待办，只报告、不影响结果")
     parser.add_argument("--no-exceptions", action="store_true",
                         help="忽略例外台账，报告全部原始存量越界")
-    parser.add_argument("--baseline-ref", default=LEDGER_BASELINE_REF,
-                        help=f"例外台账受信基线 Git 引用（默认 {LEDGER_BASELINE_REF}）")
+    parser.add_argument("--baseline-ref",
+                        help=f"例外台账受信基线 Git 引用（默认使用受保护目标分支，再尝试 {LEDGER_BASELINE_REF}、origin/main）")
     args = parser.parse_args(argv)
     root = args.root.resolve()
     findings = run_checks(root, use_exceptions=not args.no_exceptions, baseline_ref=args.baseline_ref)

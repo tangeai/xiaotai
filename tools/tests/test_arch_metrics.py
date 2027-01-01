@@ -545,14 +545,14 @@ class MetricsTest(MetricsRepo):
         self.write("core/b.c", "int a;\n" * 1500)
         self.write("app/f.c", "void f(void) {\n" + "x++;\n" * 148 + "}\n")
         self.commit("fix: baseline")
-        self.git("update-ref", "refs/remotes/origin/3.0", "HEAD")
-        self.assertEqual(self.cli("--diff", "origin/3.0"), "0 regression(s)\n")
+        self.git("update-ref", "refs/remotes/origin/3.1", "HEAD")
+        self.assertEqual(self.cli("--diff", "origin/3.1"), "0 regression(s)\n")
         self.write("core/b.c", "int a;\n" * 1531)
         self.write("core/a.c", "/* existing */ int wx_user;\n")
         self.write(STATE, "typedef struct { bool renamed; } live_state_t;")
-        self.assertEqual(self.cli("--diff", "origin/3.0"), "0 regression(s)\n")
+        self.assertEqual(self.cli("--diff", "origin/3.1"), "0 regression(s)\n")
         self.write("app/f.c", "void f(void) {\n" + "x++;\n" * 149 + "}\n")
-        self.assertIn("WARNING function", self.cli("--diff", "origin/3.0"))
+        self.assertIn("WARNING function", self.cli("--diff", "origin/3.1"))
 
     def test_metrics_counts(self):
         self.write("net/a.c", "#ifdef ESP_PLATFORM\n#endif\n")

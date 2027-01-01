@@ -92,7 +92,7 @@ def register(root, **entries):
 def policy_fixture(root):
     write(root, "tools/3_0_policy.json", (REPO / "tools/3_0_policy.json").read_text())
     for args in (("init", "-q", "-b", "candidate"), ("add", "tools/3_0_policy.json"),
-                 ("commit", "-qm", "trusted policy"), ("update-ref", "refs/remotes/origin/3.0", "HEAD")):
+                 ("commit", "-qm", "trusted policy"), ("update-ref", "refs/remotes/origin/3.1", "HEAD")):
         subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                         "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", *args],
                        cwd=root, check=True)
@@ -302,7 +302,7 @@ class ViolationTest(unittest.TestCase):
         write(self.root, path, json.dumps([row]))
         write(self.root, "core/a.c", row["match"])
         self.assertIn("[M-PROD-1]", run(self.root)[1])
-        for args in (("add", path), ("commit", "-qm", "trusted"), ("update-ref", "refs/remotes/origin/3.0", "HEAD")):
+        for args in (("add", path), ("commit", "-qm", "trusted"), ("update-ref", "refs/remotes/origin/3.1", "HEAD")):
             subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                             "-c", "commit.gpgSign=false", *args], cwd=self.root, check=True)
         self.assertEqual(run(self.root)[0], 0)
@@ -351,7 +351,7 @@ class ViolationTest(unittest.TestCase):
         path = "port/byle/pcm.c"
         line = "#define LOAD(x) __atomic_load_n(&(x), __ATOMIC_SEQ_CST)\n"
         write(self.root, path, line)
-        for args in (("add", path), ("commit", "-qm", "baseline"), ("update-ref", "refs/remotes/origin/3.0", "HEAD")):
+        for args in (("add", path), ("commit", "-qm", "baseline"), ("update-ref", "refs/remotes/origin/3.1", "HEAD")):
             subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.org",
                             "-c", "commit.gpgSign=false", *args], cwd=self.root, check=True)
         write(self.root, path, line * 2)
@@ -1195,7 +1195,7 @@ class LedgerBootstrapGuardTest(unittest.TestCase):
         write(self.root, "net/api/include/xiaotai/api.h")
         self.git("add", ".")
         self.git("commit", "-q", "-m", "base")
-        self.git("update-ref", "refs/remotes/origin/3.0", self.git("rev-parse", "HEAD"))
+        self.git("update-ref", "refs/remotes/origin/3.1", self.git("rev-parse", "HEAD"))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -1283,7 +1283,7 @@ add_library(xiaotai_hal STATIC src/live_display.c)
             write(self.root, name, content)
         self.git("add", ".")
         self.git("commit", "-qm", "existing private edges")
-        self.git("update-ref", "refs/remotes/origin/3.0", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/3.1", "HEAD")
         display = "hal/src/live_display.c"
         self.assertEqual([(f.rule, f.path) for f in boundaries.check_sources(self.root)], [("PRIVATE", display)])
         write(self.root, display, '#include "../../port/esp-idf/ppa_internal.h"\n')
@@ -1303,7 +1303,7 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         write(self.root, path, base)
         self.git("add", ".")
         self.git("commit", "-qm", "legacy HAL search roots")
-        self.git("update-ref", "refs/remotes/origin/3.0", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/3.1", "HEAD")
         self.assertFalse(boundaries.check_sources(self.root))
         write(self.root, path, base + entry + entry.replace("${aec_dir}", "../port/beken"))
         self.assertCountEqual([f.message.split()[-1] for f in boundaries.check_sources(self.root)],
@@ -1316,7 +1316,7 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         write(self.root, path, code)
         self.git("add", ".")
         self.git("commit", "-qm", "legacy camera contract")
-        self.git("update-ref", "refs/remotes/origin/3.0", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/3.1", "HEAD")
         self.assertFalse(boundaries.check_sources(self.root))
         write(self.root, path, code * 2)
         write(self.root, "boards/demo/board/other.c", code)
@@ -1330,12 +1330,63 @@ add_library(xiaotai_hal STATIC src/live_display.c)
             write(self.root, name, '#include "freertos/FreeRTOS.h"\n')
         self.assertEqual({f.path for f in boundaries.check_sources(self.root) if f.rule == "CR-05"},
                          {"net/unknown/x.c", "firmware/demo/generated/xiaotai_board_gen.c"})
-        self.git("update-ref", "-d", "refs/remotes/origin/3.0")
+        self.git("update-ref", "-d", "refs/remotes/origin/3.1")
         self.assertIn("[POLICY]", run(self.root, "--no-exceptions")[1])
 
-    def test_push_to_3_0_uses_head_policy_without_origin(self):
-        self.git("update-ref", "-d", "refs/remotes/origin/3.0")
-        env = {"GITHUB_REF": "refs/heads/3.0", "GITHUB_EVENT_NAME": "push"}
+    def test_missing_trusted_remotes_rejects_even_push_head_and_local_alias(self):
+        write(self.root, boundaries.EXCEPTION_LEDGER, "[]")
+        self.git("add", boundaries.EXCEPTION_LEDGER)
+        self.git("commit", "-qm", "candidate ledger")
+        self.git("update-ref", "-d", "refs/remotes/origin/3.1")
+        self.git("branch", "origin/3.1")
+        self.git("update-ref", "refs/remotes/origin/evil-branch", "HEAD")
+        for env in ({"GITHUB_BASE_REF": "evil-branch"},
+                    {"GITHUB_REF": "refs/heads/3.0", "GITHUB_EVENT_NAME": "push"}):
+            with self.subTest(env=env):
+                code, out = run(self.root, env=env)
+                self.assertEqual(code, 1, out)
+                self.assertIn("拒绝信任工作区台账", out)
+                self.assertIn("[POLICY]", out)
+
+    def test_trusted_remote_precedence_and_worktree_tampering(self):
+        path = boundaries.EXCEPTION_LEDGER
+        write(self.root, path, "[]")
+        self.git("add", path)
+        self.git("commit", "-qm", "trusted empty ledger")
+        self.git("update-ref", "refs/remotes/origin/3.1", "HEAD")
+        code, out = run(self.root)
+        self.assertEqual(code, 0, out)
+
+        entry = dict(rule="CR-01", path="core/cloud/include/xiaotai/cloud.h",
+                     target="xiaotai/api.h", count=1, issue=170, reason="legacy", remove_when="migration")
+        write(self.root, entry["path"], '#include "xiaotai/api.h"\n')
+        write(self.root, path, json.dumps([entry]))
+        code, out = run(self.root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("禁止新增、替换或重新引入", out)
+
+        self.git("add", path)
+        self.git("commit", "-qm", "other branch permits this exception")
+        for branch in ("main", "evil-branch"):
+            self.git("update-ref", "refs/remotes/origin/" + branch, "HEAD")
+        for target, expected in (("main", 0), ("3.1", 1), ("evil-branch", 1), ("", 1)):
+            with self.subTest(target=target):
+                code, out = run(self.root, env={"GITHUB_BASE_REF": target})
+                self.assertEqual(code, expected, out)
+                if expected:
+                    self.assertIn("禁止新增、替换或重新引入", out)
+
+        code, out = run(self.root, "--baseline-ref", "origin/main", env={"GITHUB_BASE_REF": "3.1"})
+        self.assertEqual(code, 0, out)
+        self.git("update-ref", "-d", "refs/remotes/origin/3.1")
+        code, out = run(self.root)
+        self.assertEqual(code, 0, out)
+        code, out = run(self.root, "--baseline-ref", "origin/3.1")
+        self.assertEqual(code, 1, out)
+        self.assertIn("拒绝信任工作区台账", out)
+
+    def test_push_to_3_1_uses_remote_policy(self):
+        env = {"GITHUB_REF": "refs/heads/3.1", "GITHUB_EVENT_NAME": "push"}
         code, out = run(self.root, "--no-exceptions", env=env)
         self.assertEqual(code, 0, out)
 
@@ -1353,7 +1404,7 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         write(self.root, name, old)
         self.git("add", name)
         self.git("commit", "-qm", "legacy declaration")
-        self.git("update-ref", "refs/remotes/origin/3.0", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/3.1", "HEAD")
         write(self.root, name, old + old + "void xiaotai_hal_new(void);")
         self.assertEqual([f.line for f in boundaries.check_sources(self.root) if f.rule == "PREFIX"], [2, 3])
 
@@ -1387,14 +1438,14 @@ add_library(xiaotai_hal STATIC src/live_display.c)
             "reason": "历史存量",
             "remove_when": "迁出后删除",
         }]
-        # 模拟历史上曾有台账，后因清零在 origin/3.0 上被删除
+        # 模拟历史上曾有台账，后因清零在 origin/3.1 上被删除
         write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(entry))
         self.git("add", boundaries.EXCEPTION_LEDGER)
         self.git("commit", "-q", "-m", "add ledger")
         (self.root / boundaries.EXCEPTION_LEDGER).unlink()
         self.git("rm", "-q", boundaries.EXCEPTION_LEDGER)
         self.git("commit", "-q", "-m", "retire ledger")
-        self.git("update-ref", "refs/remotes/origin/3.0", self.git("rev-parse", "HEAD"))
+        self.git("update-ref", "refs/remotes/origin/3.1", self.git("rev-parse", "HEAD"))
 
         # 候选分支试图重新引入该条目：必须拒绝
         write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(entry))
@@ -1417,7 +1468,7 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(cr01_only))
         self.git("add", boundaries.EXCEPTION_LEDGER)
         self.git("commit", "-q", "-m", "baseline dir cr01")
-        self.git("update-ref", "refs/remotes/origin/3.0", self.git("rev-parse", "HEAD"))
+        self.git("update-ref", "refs/remotes/origin/3.1", self.git("rev-parse", "HEAD"))
 
         # CR-01 目录条目不得跨规则屏蔽 CR-04
         code, out = run(self.root)
@@ -1439,7 +1490,7 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(dormant))
         self.git("add", boundaries.EXCEPTION_LEDGER)
         self.git("commit", "-q", "-m", "baseline dormant")
-        self.git("update-ref", "refs/remotes/origin/3.0", self.git("rev-parse", "HEAD"))
+        self.git("update-ref", "refs/remotes/origin/3.1", self.git("rev-parse", "HEAD"))
         code, out = run(self.root)
         self.assertEqual(code, 1, out)
         self.assertIn("未匹配到任何同规则存量越界，视为过期", out)
@@ -1460,7 +1511,7 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(pending))
         self.git("add", boundaries.EXCEPTION_LEDGER)
         self.git("commit", "-q", "-m", "pending baseline")
-        self.git("update-ref", "refs/remotes/origin/3.0", self.git("rev-parse", "HEAD"))
+        self.git("update-ref", "refs/remotes/origin/3.1", self.git("rev-parse", "HEAD"))
         code, out = run(self.root)
         self.assertEqual(code, 1, out)
         self.assertIn("非引导台账禁止使用“待建”", out)
@@ -1478,7 +1529,7 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         write(self.root, boundaries.EXCEPTION_LEDGER, json.dumps(base_entry))
         self.git("add", boundaries.EXCEPTION_LEDGER)
         self.git("commit", "-q", "-m", "valid baseline")
-        self.git("update-ref", "refs/remotes/origin/3.0", self.git("rev-parse", "HEAD"))
+        self.git("update-ref", "refs/remotes/origin/3.1", self.git("rev-parse", "HEAD"))
         code, out = run(self.root)
         self.assertEqual(code, 0, out)
 

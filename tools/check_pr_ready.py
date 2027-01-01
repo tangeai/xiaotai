@@ -496,7 +496,7 @@ def check_baseline_and_conflict(root: Path, base: str, wt_files: list[str]) -> C
             status=STATUS_FAIL,
             summary=f"与 {base} 存在合并冲突（落后 {behind} 笔提交）",
             details=details,
-            fix=f"git fetch origin 3.0 && git rebase {base}",
+            fix=f"git fetch origin && git rebase {base}",
         )
     if mt.returncode not in (0, 1):
         err_note = (mt.stderr or mt.stdout).strip().splitlines()[:1]
@@ -510,7 +510,7 @@ def check_baseline_and_conflict(root: Path, base: str, wt_files: list[str]) -> C
             status=STATUS_WARN,
             summary=f"落后 {base} 共 {behind} 笔提交（无直接合并冲突）",
             details=details,
-            fix=f"git fetch origin 3.0 && git rebase {base}",
+            fix=f"git fetch origin && git rebase {base}",
         )
 
     return CheckResult(
@@ -1550,7 +1550,7 @@ def run_pr_ready(
             "base": base,
             "mode": "full" if full else ("quick" if quick else "default"),
             "overall": STATUS_FAIL,
-            "error": f"无法解析基线引用 {base}，请先运行 git fetch origin 3.0",
+            "error": f"无法解析基线引用 {base}，请先运行 git fetch origin",
             "summary": {STATUS_PASS: 0, STATUS_WARN: 0, STATUS_FAIL: 1, STATUS_SKIP: 0},
             "changed_files": [],
             "protected_files": [],
@@ -1621,7 +1621,7 @@ def run_pr_ready(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="小钛统一一键本地 PR 自查入口")
     parser.add_argument("--root", default=str(ROOT), help="仓库根目录")
-    parser.add_argument("--base", default="origin/3.0", help="比较基线（默认 origin/3.0）")
+    parser.add_argument("--base", help="比较基线（默认使用受保护目标分支，再尝试 origin/3.1、origin/main）")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--quick", action="store_true", help="快速模式：跳过清单全检与耗时主机回归")
     mode.add_argument("--full", action="store_true", help="全量模式：追加板卡矩阵、端口契约、主机测试与 tools/check.sh")
@@ -1629,10 +1629,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-color", action="store_true", help="禁用彩色输出")
     args = parser.parse_args(argv)
 
+    root = Path(args.root).resolve()
+    if args.base is None:
+        args.base = gates.trusted_remote_ref(root) or f"refs/remotes/{gates.DEFAULT_BASELINE}"
     if not args.base or args.base.startswith("-"):
         parser.error("无效的 --base 参数")
 
-    root = Path(args.root).resolve()
     code, report = run_pr_ready(root, args.base, quick=args.quick, full=args.full)
 
     if args.json:
