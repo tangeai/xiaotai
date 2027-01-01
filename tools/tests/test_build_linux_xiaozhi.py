@@ -114,9 +114,21 @@ class XiaozhiBuild(unittest.TestCase):
     def test_generate_only_and_default(self):
         self.assertEqual(self.build("--generate-only", "--kws-xiaozhi", "tiny"), 0)
         self.run.assert_called_once()
-        self.run.reset_mock()
-        self.assertEqual(self.build("--kws-xiaozhi", "tiny"), 0)
-        self.assertIn("-DXT_WAKE_PHRASE=ni hao xiao tai", self.run.call_args_list[-2].args[0])
+        data = json.loads(Path(BASE[3]).read_bytes())
+        local = data["interaction"]["voice"].get("local", {})
+        fallback = "ni hao xiao tai"
+        expected = "" if "wake_words" in local else fallback
+        local.pop("wake_words", None)
+        product = self.out / "companion" / "product.json"
+        product.parent.mkdir()
+        product.write_text(json.dumps(data), encoding="utf-8")
+        for path, phrase in ((BASE[3], expected), (str(product), fallback)):
+            with self.subTest(product=path):
+                self.run.reset_mock()
+                self.assertEqual(self.build("--product", path, "--kws-xiaozhi", "tiny"), 0)
+                configure = self.run.call_args_list[-2].args[0]
+                self.assertEqual([arg for arg in configure if arg.startswith("-DXT_WAKE_PHRASE=")],
+                                 ["-DXT_WAKE_PHRASE=" + phrase])
         self.run.reset_mock()
         self.assertEqual(self.build(), 0)
         commands = [c.args[0] for c in self.run.call_args_list]
