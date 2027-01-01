@@ -414,6 +414,7 @@ endif()")
         src/api.c src/api_loopback.c src/api_http.c
         src/cloud_ai_wire.c src/cloud_protocol.c src/cloud_contacts.c
         src/cloud_service.c src/cloud_requests.c src/cloud_binding.c
+        src/cloud_notices.c src/cloud_voip.c
         src/cloud_hw_ctrl.c src/cloud_rtc.c src/live_pump.c)
     _xt_prefix(_incs "${repo_root}/net/api" include)
     _xt_prefix(_priv "${repo_root}/net/api" "${repo_root}/net/rtc/include" "${repo_root}/core/media/include")

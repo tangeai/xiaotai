@@ -1,17 +1,10 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 /* The production requests and the standalone replay use identical codecs. */
-#include "cloud_internal.h"
+#include "cloud_request_internal.h"
 #include "cloud_contact_entry.h"
 #include "xiaotai/json.h"
 #include <stdio.h>
-
-/* Profile, outgoing request and late-ring guard share one interval. */
-#if defined(XIAOTAI_PRODUCT_RING_TIMEOUT_S) && XIAOTAI_PRODUCT_RING_TIMEOUT_S > 0
-#define CLOUD_RING_TIMEOUT_S XIAOTAI_PRODUCT_RING_TIMEOUT_S
-#else
-#define CLOUD_RING_TIMEOUT_S 30
-#endif
 
 #if XIAOTAI_FEATURE_AI_TALK
 xiaotai_err_t cloud_decode_ai(const char *body, size_t size, xiaotai_api_ai_t *out);
@@ -25,13 +18,6 @@ static size_t decimal_length(const char *text)
     return n;
 }
 
-typedef struct {
-    xiaotai_api_result_t result;
-    const char *failed_field;
-    char json[2304], body[8192];
-    xiaotai_json_token_t tokens[128];
-    xiaotai_json_doc_t doc;
-} Request;
 static bool version(char *v, unsigned *build)
 {
     char *p = v;
