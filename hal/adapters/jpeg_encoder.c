@@ -2,6 +2,7 @@
 /* Packed camera frames use the chip codec. Keep the legacy packet lifetime
  * here, above the driver layer, by owning the output until the next encode. */
 #include "xiaotai/drivers/jpeg_encoder.h"
+#include "xiaotai/hal.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/codec.h"
 #include "xiaotai/port/mem.h"

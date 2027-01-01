@@ -174,10 +174,10 @@ int main(void) {
         base = ROOT / "hal/drivers"
         with tempfile.TemporaryDirectory() as tmp:
             binary = tmp + "/audio"
-            subprocess.run(["cc", "-std=gnu11", "-Iinclude", "-Iesp-idf",
+            subprocess.run(["cc", "-std=gnu11", "-Iinclude", "-I../adapters",
                             "-I../include", "-I../../port/include", "-I../../port/host/include",
-                            "-Iassembly", "-pthread", "tests/audio_es8311_idf_test.c",
-                            "esp-idf/audio_es8311.c", "es8311/es8311.c", "es7210/es7210.c",
+                            "-I../assembly", "-pthread", "tests/audio_es8311_idf_test.c",
+                            "../adapters/audio_es8311.c", "es8311/es8311.c", "es7210/es7210.c",
                             "es8389/es8389.c",
                             "-o", binary],
                            cwd=base, check=True)

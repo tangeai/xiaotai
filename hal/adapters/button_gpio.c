@@ -7,6 +7,7 @@
  * for debounce_ms, measured by elapsed time between polls (a late poll counts
  * the real elapsed interval up to 1000 ms). */
 #include "xiaotai/drivers/button_gpio.h"
+#include "xiaotai/hal.h"
 
 #include <stdio.h>
 #include <string.h>

@@ -2,6 +2,7 @@
 /* xiaotai/drivers/display_ssd1306.h: SSD1306 over the shared I2C bus. Only the
  * bus API (xiaotai_i2c_bus_write) and the port's memory; no ESP-IDF type. */
 #include "xiaotai/drivers/display_ssd1306.h"
+#include "xiaotai/hal.h"
 
 #include <stdio.h>
 #include <string.h>

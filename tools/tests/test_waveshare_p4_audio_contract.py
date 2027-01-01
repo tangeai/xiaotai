@@ -41,7 +41,7 @@ class WaveshareP4AudioContractTest(unittest.TestCase):
         self.assertEqual((adc["tdm_slots"], adc["mic_slot"], adc["reference_slot"]), (4, 2, 1))
 
     def test_hal_audio_driver_implements_es7210_probe_and_reference_channel(self) -> None:
-        driver = (ROOT / "hal/drivers/esp-idf/audio_es8311.c").read_text(encoding="utf-8")
+        driver = (ROOT / "hal/adapters/audio_es8311.c").read_text(encoding="utf-8")
         self.assertIn("inputs(mic_slots(a) | reference_slot(a))", driver)
         self.assertIn("1U << a->config.reference_slot : 2U", driver)
         self.assertIn("adc_address_count", driver)

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* End-to-end host regression test for the board table generated from
  * boards/lckfb/szpi-esp32s3/board.json, with the real PCA9557 adapter and
- * hal/drivers/esp-idf/display_st7789.c + display_spi_lcd.c: verifies
+ * hal/adapters/display_st7789.c + spi_lcd.c: verifies
  * 2.x-matched PCA9557 IO0 (LCD_CS) power-on/SPI Mode 2 timing, that audio,
  * camera and rollback leave each other's outputs alone, and active-low GPIO42
  * fixed-level backlight drive. */

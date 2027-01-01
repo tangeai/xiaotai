@@ -140,7 +140,7 @@ wifi-set "<Wi-Fi 名称>" "<密码>"
 | 项 | 参数 |
 |---|---|
 | 采集 | ES8311，16 kHz 16 位，I2S1（MCLK 13、BCLK 12、WS 10、DIN 11、DOUT 9，MCLK 为采样率 256 倍，DMA 6×240 帧），共享 I2C1（地址 `0x18`，100 kHz）；采集双声道：第 0 路麦克风（默认增益 30 dB，6 dB 步进 0–30 dB），第 1 路回采播放参考给 AEC |
-| 放音 | ES8311 DAC，扬声器功放使能 GPIO53（高电平开，开后等 120 ms，开机默认关）；音量 1–100 映射到 **−46.0～+3.5 dB**（按 0.5 dB 步进，含 +3.5 dB 功放电平补偿），0 为静音（**−95.5 dB**），以 `hal/drivers/esp-idf/audio_es8311.c` 与 `hal/drivers/es8311/es8311.c` 源码为准 |
+| 放音 | ES8311 DAC，扬声器功放使能 GPIO53（高电平开，开后等 120 ms，开机默认关）；音量 1–100 映射到 **−46.0～+3.5 dB**（按 0.5 dB 步进，含 +3.5 dB 功放电平补偿），0 为静音（**−95.5 dB**），以 `hal/adapters/audio_es8311.c` 与 `hal/drivers/es8311/es8311.c` 源码为准 |
 | 回声消除（AEC） | `esp-sr` 2.6.1（`port/esp-idf/audio_aec_sr.c`），ESP32-P4 启用 **`AEC_MODE_FD_HIGH_PERF`**、`AEC_NLP_LEVEL_AGGR`、`filter_length=4`（16 kHz / 512 样本 32 ms 块），前置 100 Hz 二阶巴特沃斯双通道匹配高通滤波（HPF）；AEC 实例与滤波工作区分配在**外部 32 MiB 十六线 PSRAM（`mem=external`）**（内部 SRAM 路径仅面向 ESP32-S3 Quad PSRAM 板卡启用） |
 | 网络音频 | 3.0 默认网络音频为 G.711 A 律（`alaw` / `g711a`），8 kHz 单声道 |
 | 内存水位策略 | 32 MiB 十六线 PSRAM（200 MHz）承载通用 `malloc >= 64 B`、lwIP/Wi-Fi 缓冲、NVS 缓存、mbedTLS、AEC 与摄像头帧缓冲；L2 Cache 256 KiB，内部 DMA 池预留 128 KiB（`CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072`），SDIO 收发队列各限制为 10 |

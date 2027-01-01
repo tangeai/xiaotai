@@ -6,6 +6,7 @@
 #include <string.h>
 #include "camera_query.h"
 #include "xiaotai/drivers/camera_dvp.h"
+#include "xiaotai/hal.h"
 #include "xiaotai/port/camera.h"
 #include "xiaotai/port/os.h"
 

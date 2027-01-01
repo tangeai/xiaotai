@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Sensor control and HAL frame adaptation. The port owns capture and DMA. */
 #include "xiaotai/drivers/camera_csi.h"
+#include "xiaotai/hal.h"
 #include "camera_query.h"
 #include "xiaotai/port/camera.h"
 #include "xiaotai/port/i2c.h"

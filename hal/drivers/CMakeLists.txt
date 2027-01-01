@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT
-# L4 device drivers reused across boards: plain C headers in include/ (no
-# platform types), one directory per platform. Registered as the IDF component
-# xiaotai_hal_drivers by firmware/esp-idf/xiaotai_components.cmake.
+# The IDF component links the selected HAL adapters and portable controls.
+# Only the optional chip-select fallback remains in esp-idf/.
 # Panel protocols are selected through the optional SPI 1.1 table.
 if(ESP_PLATFORM)
     set(dir "${CMAKE_CURRENT_LIST_DIR}")
     idf_component_register(
-        SRCS "${dir}/esp-idf/i2c_bus.c" "${dir}/esp-idf/audio_es8311.c" "${dir}/../adapters/button_gpio.c"
+        SRCS "${dir}/../adapters/i2c_bus.c" "${dir}/../adapters/audio_es8311.c" "${dir}/../adapters/button_gpio.c"
+             "${dir}/esp-idf/display_spi_lcd.c"
              "${dir}/gt911/gt911.c"
              "${dir}/xl9555/xl9555.c"
              "${dir}/ch422g/ch422g.c"
@@ -31,12 +31,12 @@ if(ESP_PLATFORM)
              "${dir}/ssd1306/ssd1306.c"
              "${dir}/pcf85063/pcf85063.c"
              "${dir}/gc9a01/gc9a01.c"
-             "${dir}/esp-idf/power_gpio.c" "${dir}/../adapters/network_wifi.c" "${dir}/esp-idf/display_spi_lcd.c"
-             "${dir}/esp-idf/display_st7789.c" "${dir}/esp-idf/display_ssd1306.c"
-             "${dir}/esp-idf/display_ili9342c.c"
-             "${dir}/esp-idf/display_st7796.c" "${dir}/esp-idf/display_co5300.c"
+             "${dir}/../adapters/power_gpio.c" "${dir}/../adapters/network_wifi.c" "${dir}/../adapters/spi_lcd.c"
+             "${dir}/../adapters/display_st7789.c" "${dir}/../adapters/display_ssd1306.c"
+             "${dir}/../adapters/display_ili9342c.c"
+             "${dir}/../adapters/display_st7796.c" "${dir}/../adapters/display_co5300.c"
              "${dir}/../adapters/touch_gt911.c" "${dir}/../adapters/gpio_expander_pca9557.c"
-        INCLUDE_DIRS "${dir}/include" "${dir}/assembly"
+        INCLUDE_DIRS "${dir}/include"
         REQUIRES xiaotai_hal xiaotai_port
         PRIV_REQUIRES freertos)
     target_sources(${COMPONENT_LIB} PRIVATE "${dir}/../adapters/echo_canceller.c")
@@ -97,31 +97,31 @@ if(XIAOTAI_HOST_TESTS)
                       INCLUDE_ONLY xiaotai_port)
     xiaotai_host_test(hal_gt911 SOURCES gt911/tests/contract.c gt911/gt911.c LINK xiaotai_port)
     xiaotai_host_test(hal_gc0308 SOURCES gc0308/tests/contract.c gc0308/gc0308.c LINK xiaotai_port)
-    set(audio_sources esp-idf/audio_es8311.c es8311/es8311.c es7210/es7210.c es8389/es8389.c)
+    set(audio_sources ../adapters/audio_es8311.c es8311/es8311.c es7210/es7210.c es8389/es8389.c)
     xiaotai_host_test(hal_audio_es8311_idf SOURCES tests/audio_es8311_idf_test.c ${audio_sources}
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly LINK pthread)
-    xiaotai_host_test(hal_display_spi_lcd_idf SOURCES tests/display_spi_lcd_idf_test.c esp-idf/display_spi_lcd.c
-                      esp-idf/display_st7789.c esp-idf/display_st7796.c esp-idf/display_ili9342c.c
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly)
-    xiaotai_host_test(hal_display_co5300_idf SOURCES tests/display_co5300_idf_test.c esp-idf/display_co5300.c
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include esp-idf assembly)
-    xiaotai_host_test(hal_display_ssd1306_idf SOURCES tests/display_ssd1306_idf_test.c esp-idf/display_ssd1306.c
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include ../adapters ../assembly LINK pthread)
+    xiaotai_host_test(hal_display_spi_lcd_idf SOURCES tests/display_spi_lcd_idf_test.c ../adapters/spi_lcd.c
+                      ../adapters/display_st7789.c ../adapters/display_st7796.c ../adapters/display_ili9342c.c
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include ../adapters ../assembly)
+    xiaotai_host_test(hal_display_co5300_idf SOURCES tests/display_co5300_idf_test.c ../adapters/display_co5300.c
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include ../adapters ../assembly)
+    xiaotai_host_test(hal_display_ssd1306_idf SOURCES tests/display_ssd1306_idf_test.c ../adapters/display_ssd1306.c
                       LINK xiaotai_port INCLUDE_ONLY xiaotai_hal INCLUDE include)
     if(TEST hal_display_ssd1306_idf)
         add_test(NAME hal_display_ssd1306_retained COMMAND hal_display_ssd1306_idf retain)
         set_tests_properties(hal_display_ssd1306_retained PROPERTIES TIMEOUT 10 LABELS drivers)
     endif()
     xiaotai_host_test(hal_gc2145 SOURCES gc2145/tests/contract.c gc2145/gc2145.c INCLUDE_ONLY xiaotai_port)
-    xiaotai_host_test(hal_camera_dvp SOURCES tests/camera_dvp_test.c camera/esp-idf/camera_dvp.c
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include camera/include assembly)
+    xiaotai_host_test(hal_camera_dvp SOURCES tests/camera_dvp_test.c ../adapters/camera_dvp.c
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include camera/include ../assembly)
     xiaotai_host_test(hal_camera_unavailable SOURCES tests/camera_unavailable_test.c
-                      camera/esp-idf/camera_dvp.c camera/src/h264_scan.c
+                      ../adapters/camera_dvp.c camera/src/h264_scan.c
                       ../adapters/h264_encoder.c ../adapters/jpeg_encoder.c
-                      LINK xiaotai_port INCLUDE_ONLY xiaotai_hal INCLUDE include camera/include camera/src assembly)
-    xiaotai_host_test(hal_camera_csi SOURCES tests/camera_csi_test.c camera/esp-idf/camera_csi.c
-                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include camera/include assembly)
-    xiaotai_host_test(hal_i2c_adapter SOURCES tests/i2c_adapter_test.c esp-idf/i2c_bus.c
-                      LINK xiaotai_port INCLUDE include esp-idf assembly)
+                      LINK xiaotai_port INCLUDE_ONLY xiaotai_hal INCLUDE include camera/include camera/src ../assembly)
+    xiaotai_host_test(hal_camera_csi SOURCES tests/camera_csi_test.c ../adapters/camera_csi.c
+                      INCLUDE_ONLY xiaotai_hal xiaotai_port INCLUDE include camera/include ../assembly)
+    xiaotai_host_test(hal_i2c_adapter SOURCES tests/i2c_adapter_test.c ../adapters/i2c_bus.c
+                      LINK xiaotai_port INCLUDE include ../adapters ../assembly)
 
     # Pin-specific regressions belong to the board that supplies their wiring.
     # A new board using the same drivers needs no test registration.

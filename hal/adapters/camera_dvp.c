@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* Board power and frame delivery. The chip owns the sensor, SCCB and DMA. */
 #include "xiaotai/drivers/camera_dvp.h"
+#include "xiaotai/hal.h"
 #include "camera_query.h"
 #include "xiaotai/port/camera.h"
 #include "xiaotai/port/os.h"

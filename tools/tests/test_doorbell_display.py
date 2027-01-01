@@ -40,8 +40,8 @@ class DoorbellDisplay(unittest.TestCase):
                         "-DXIAOTAI_STATUS_PANEL_CJK=0", "app/status_panel/src/status_panel_cjk.c",
                         "app/status_panel/src/status_panel_font.c"]
                 if driver == "co5300":
-                    args += ["-DCO5300", "-Ihal/drivers/esp-idf", "-Ihal/drivers/assembly",
-                             "hal/drivers/esp-idf/display_co5300.c", f'-DGAP={spec.get("gap_x", 0)}',
+                    args += ["-DCO5300", "-Ihal/adapters", "-Ihal/assembly",
+                             "hal/adapters/display_co5300.c", f'-DGAP={spec.get("gap_x", 0)}',
                              f'-DTRANSFER={spec["transfer_pixels"]}']
                 elif driver == "st7701":
                     args += ["-DST7701", "-D_POSIX_C_SOURCE=200809L", "-pthread", "port/host/mem.c",

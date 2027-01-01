@@ -10,7 +10,7 @@ class VideoInitRetry(unittest.TestCase):
         self.assertFalse((ROOT / "firmware/esp-idf/esp32p4/waveshare-touch-lcd-43c").exists())
         self.assertTrue((ROOT / "hal/drivers/st7701/st7701.c").is_file())
         self.assertTrue((ROOT / "hal/drivers/gt911/gt911.c").is_file())
-        self.assertTrue((ROOT / "hal/drivers/camera/esp-idf/camera_csi.c").is_file())
+        self.assertTrue((ROOT / "hal/adapters/camera_csi.c").is_file())
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "encoder_internal.h"
+#include "xiaotai/hal.h"
 #include "bus_host.h"
 #include "xiaotai/port/codec.h"
 #include "xiaotai_mem_host.h"

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 /* Board-level switches and portable codecs share the serialized control
  * bus. The discovered PCM endpoint owns clocks, DMA and delegated devices. */
-#include "../es8311/es8311.h"
-#include "../es8389/es8389.h"
+#include "../drivers/es8311/es8311.h"
+#include "../drivers/es8389/es8389.h"
 #include "xiaotai/drivers/audio_es8389.h"
-#include "../es7210/es7210.h"
+#include "../drivers/es7210/es7210.h"
 #include "i2c_bus_esp.h"
 #include "audio_pcm.h"
 #include "xiaotai/port/gpio.h"
@@ -13,6 +13,7 @@
 #include "xiaotai/port/os.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/drivers/audio_es8311.h"
+#include "xiaotai/hal.h"
 #include "xiaotai/drivers/audio_aw88298.h"
 
 #include <stdio.h>

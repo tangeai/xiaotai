@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/drivers/h264_encoder.h"
+#include "xiaotai/hal.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/codec.h"
 #include "xiaotai/port/mem.h"

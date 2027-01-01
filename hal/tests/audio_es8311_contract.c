@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/drivers/audio_es8311.h"
+#include "xiaotai/hal.h"
 #include <assert.h>
 #include <stddef.h>
 

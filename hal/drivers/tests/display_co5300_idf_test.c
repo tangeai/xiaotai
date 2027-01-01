@@ -11,6 +11,7 @@
 
 #include "i2c_bus_esp.h"
 #include "xiaotai/drivers/display_co5300.h"
+#include "xiaotai/hal.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include "display_dma_idf.h"

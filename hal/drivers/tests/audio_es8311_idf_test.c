@@ -13,6 +13,7 @@
 
 #include "i2c_bus_esp.h"
 #include "xiaotai/drivers/audio_es8311.h"
+#include "xiaotai/hal.h"
 #include "audio_pcm.h"
 #include "xiaotai/drivers/audio_aw88298.h"
 #include "xiaotai/port/log.h"

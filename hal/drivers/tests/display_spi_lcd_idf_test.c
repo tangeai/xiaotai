@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/* Host regression tests for hal/drivers/esp-idf/display_spi_lcd.c:
+/* Host regression tests for hal/adapters/spi_lcd.c:
  * - active-low and active-high PWM polarity and logical duty in ppm;
  * - close/rollback close_at idle level without double inversion;
  * - direct fixed-level GPIO backlight mode (backlight_hz == 0);
@@ -14,6 +14,7 @@
 #include "xiaotai/port/pwm.h"
 #include "output_query.h"
 #include "xiaotai/drivers/display_st7796.h"
+#include "xiaotai/hal.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>

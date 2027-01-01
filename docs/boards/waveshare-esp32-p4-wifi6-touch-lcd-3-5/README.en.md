@@ -151,7 +151,7 @@ See the [XiaoTai interaction spec (Chinese)](../../../products/companion/INTERAC
 | Item | Parameters |
 |---|---|
 | Capture | ES8311, 16 kHz 16-bit, I2S1 (MCLK 13, BCLK 12, WS 10, DIN 11, DOUT 9, 256× MCLK, DMA 6×240 frames), shared I2C1 (`0x18`, 100 kHz); 2-ch duplex: ch0 mic (30 dB default gain, 6 dB steps 0–30 dB), ch1 playback reference for AEC |
-| Playback | ES8311 DAC, speaker PA enable on GPIO53 (active-high, 120 ms settle, default off); volume 1–100 maps to **−46.0 to +3.5 dB** (0.5 dB steps with +3.5 dB PA compensation), 0 = mute (**−95.5 dB**), per `hal/drivers/esp-idf/audio_es8311.c` and `hal/drivers/es8311/es8311.c` |
+| Playback | ES8311 DAC, speaker PA enable on GPIO53 (active-high, 120 ms settle, default off); volume 1–100 maps to **−46.0 to +3.5 dB** (0.5 dB steps with +3.5 dB PA compensation), 0 = mute (**−95.5 dB**), per `hal/adapters/audio_es8311.c` and `hal/drivers/es8311/es8311.c` |
 | Acoustic Echo Cancellation (AEC) | `esp-sr` 2.6.1 (`port/esp-idf/audio_aec_sr.c`): on ESP32-P4 uses **`AEC_MODE_FD_HIGH_PERF`**, `AEC_NLP_LEVEL_AGGR`, `filter_length=4` (16 kHz / 512-sample 32 ms blocks) with a matched 2nd-order Butterworth 100 Hz HPF on mic and ref; allocated in **external 32 MiB Hex PSRAM (`mem=external`)** (the internal SRAM path is enabled only for ESP32-S3 Quad PSRAM boards) |
 | Network audio | 3.0 default is G.711 A-law (`alaw` / `g711a`), 8 kHz mono |
 | Memory strategy | 32 MiB Hex PSRAM (200 MHz) holds general `malloc >= 64 B`, Wi-Fi/lwIP buffers, NVS cache, mbedTLS, AEC, and camera buffers; 256 KiB L2 cache, 128 KiB reserved internal DMA pool (`CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=131072`), SDIO TX/RX queues capped at 10 each |

@@ -141,7 +141,7 @@ The panel has no independent backlight dimming (power on/off only). The onboard 
 | Item | Parameters |
 |---|---|
 | Capture | ES8311, 16 kHz 16-bit, I2S0 (MCLK 19, BCLK 20, WS 22, DIN 21, DOUT 23, MCLK 256x, DMA 4x160 frames) 2-slot bus format; single onboard mic (default gain 24 dB, 6 dB steps 0–30 dB) |
-| Playback | ES8311 DAC with NS4150B PA enabled active-high via TCA9554 (`0x20`) P7; volume 1–100 maps to **-46.0 to +3.5 dB** (0.5 dB steps with +3.5 dB PA level compensation), 0 = mute (**-95.5 dB**) per `hal/drivers/esp-idf/audio_es8311.c` and `hal/drivers/es8311/es8311.c` |
+| Playback | ES8311 DAC with NS4150B PA enabled active-high via TCA9554 (`0x20`) P7; volume 1–100 maps to **-46.0 to +3.5 dB** (0.5 dB steps with +3.5 dB PA level compensation), 0 = mute (**-95.5 dB**) per `hal/adapters/audio_es8311.c` and `hal/drivers/es8311/es8311.c` |
 | AEC | None (`esp-sr` is not included in `esp32c6` `idf_component.yml`; `BUS_CODEC_AEC` disabled) |
 | Network Audio | 3.0 default G.711 A-law (`alaw` / `g711a`), 8 kHz mono |
 | Video | None (no camera) |

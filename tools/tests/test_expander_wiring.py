@@ -201,7 +201,7 @@ class ExpanderContract(unittest.TestCase):
             cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
             program = work / "recorder.exe"
             includes = ["hal/include", "hal/drivers/include", "hal/drivers/camera/include", "port/include",
-                        "hal/drivers/assembly", "port/esp-idf/include"]
+                        "hal/assembly", "port/esp-idf/include"]
             subprocess.run([*([cc] if cc else [sys.executable, "-m", "ziglang", "cc"]), "-std=c11", "-Wall", "-Wextra",
                             "-Werror", *["-I" + str(ROOT / path) for path in includes], "-I" + str(work),
                             *["-DHAS_" + role.upper() for role, _, _ in SWITCHED if role in board["wiring"]["devices"]],

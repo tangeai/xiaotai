@@ -435,7 +435,7 @@ int main(void) {
         board = json.loads((ROOT / "boards/m5stack/cores3-lite/board.json").read_text())
         self.assertEqual(board["wiring"]["devices"]["display"]["driver"], "ili9342c")
         self.assertNotIn("miso_pin", board["wiring"]["buses"]["spi"])
-        source = (ROOT / "hal/drivers/esp-idf/display_ili9342c.c").read_text()
+        source = (ROOT / "hal/adapters/display_ili9342c.c").read_text()
         self.assertRegex(source,
                          r'xiaotai_display_spi_lcd_create\(\s*config,\s*"ili9342c",\s*XIAOTAI_SPI_PANEL_DCS\s*,')
         self.assertNotIn("esp_lcd_panel_io_rx_param", source)
