@@ -28,12 +28,25 @@ AI 识别结果的独立 PCM 下载与播放见[识别结果音频契约](RECOGN
 | 微信通话 | 音频 0、视频 1 | 音频 0、视频 1 | 8 kHz、单声道、A-law | 双向 A-law 8 kHz 单声道 | 支持 |
 | 多人对讲房间 | 音频 1 | 音频 1 | 8 kHz、单声道、A-law（`g711a`） | 上行 A-law 8 kHz（`g711a`）；下行 Opus 16 kHz（`opus`） | 当前不使用 |
 
-设备通过 `POST /v1/device/profile` 上报 `profiles.stream`、`profiles.call` 和
-`profiles.voip`，每个场景填写实际可用的编码。音频发送和播放分别使用 `up_audio_mt`
-和 `down_audio_mt`，视频发送和解码显示分别使用 `up_video_mt` 和 `down_video_mt`。
+设备通过 `POST /v1/device/profile` 上报 `profiles.stream`、`profiles.voip` 和
+`profiles.call` 三个场景，音视频编码能力均由媒体层调用 `xiaotai_media_get_video_capabilities()`
+动态探测本机 HAL 摄像头、编码器、解码器与彩屏能力后生成，不按芯片或板卡名硬编码。
 
-`stream` 和 `call` 的编码字段使用数组，`voip` 使用字符串；PCMA（G.711 A-law）编码名
-统一上报 `"alaw"`、`audio_rate=8000`、`audio_channels=1`（见 `net/api/src/cloud_codec.h`）。
+音频发送和播放分别使用 `up_audio_mt` 和 `down_audio_mt`（PCMA 统一上报 `"alaw"`、
+`audio_rate=8000`、`audio_channels=1`），视频发送和解码显示分别使用 `up_video_mt` 和
+`down_video_mt`（见 `core/live/production.c` 与 `net/api/src/cloud_codec.h`）。
+
+### 三场景能力上报契约
+
+| 场景 | 编码字段类型 | 上行上报规则 | 下行上报规则 | 协同与选型职责 |
+| --- | --- | --- | --- | --- |
+| `profiles.stream`（实时查看） | 数组 | 音频默认 `["alaw"]`（8 kHz 单声道）；有摄像头时报 `up_video_mt` 与 `up_video_streamid=11`，无摄像头时省略 `up_video_mt` | 当前仅启用音频 `["alaw"]`（`down_audio_streamid=14`），不上报下行视频（`down_video_mt` 省略） | H5 实时查看与对讲仅消费设备上行画面及双向音频 |
+| `profiles.voip`（微信通话） | 单字符串 | 音频 `"alaw"`；视频按设备自身能力上报 `"h264"`、`"mjpeg"` 或 `"none"` | 音频 `"alaw"`；具备彩屏与匹配下行解码能力时上报 `"h264"` 或 `"mjpeg"`，否则上报 `"none"` | 无论微信呼设备还是设备呼微信，均由设备上报的上下行决定画面方向 |
+| `profiles.call`（设备互呼） | 归一化数组 | 音频 `["alaw"]`；视频按本机 HAL 真实能力上报小写数组（`"h265"`、`"h264"`、`"mjpeg"`），无能力为 `[]` | 音频 `["alaw"]`；有彩屏且具备硬件下行解码能力时上报归一化小写数组，无能力显式上报 `[]` | 双方向独立求交集（`A.up ∩ B.down`、`B.up ∩ A.down`），按 `H.265 > H.264 > MJPEG` 选型 |
+
+- **`profiles.stream`（实时查看）**：上行上报真实音视频能力（音频默认 `alaw` 8 kHz 单声道，有摄像头时上报 `up_video_mt` 及分辨率、旋转等布局字段，无摄像头时省略）；下行当前仅启用音频（`alaw`），不上报下行视频（`down_video_mt` 省略）。
+- **`profiles.voip`（微信通话）**：上下行音视频格式均按设备自身 HAL 能力上报单字符串（无视频为 `"none"`）；仅当启用下行视频时上报实际屏幕尺寸（上限 `640×480`），否则上报 `1×1` 占位。无论微信呼设备还是设备呼微信，均由设备上报的上下行决定——设备上报有效上行则微信端可见设备画面，设备未上报下行（`"none"`）则微信端不向设备发送视频流（例如仅具摄像头上行而无硬件下行解码的板卡仅上行不下行，同时具备上下行编解码与彩屏的板卡支持双向视频）。
+- **`profiles.call`（设备互呼）**：上下行按本机 HAL 真实能力与并发约束上报归一化小写字符串数组（无视频方向显式上报 `[]` 撤回旧能力）。互呼双方按方向独立求交集（`A.up ∩ B.down`、`B.up ∩ A.down`），按 `H.265 > H.264 > MJPEG` 选型，无交集方向不发流、不订阅流 11。
 
 H5 上报 `up_audio_streamid=10`、`up_video_streamid=11` 和 `down_audio_streamid=14`。
 H5 建连后，设备须在本地播放就绪后显式订阅 14 号下行音频流。
@@ -54,9 +67,7 @@ H5 是浏览器页面。A-law 是 G.711 A-law（电话语音常用的 8 位压�
 （`net/api/src/cloud_rtc_run.h`）。接听一对一来电中断多人对讲时，断开房间媒体但保留平台房间分配
 （`core/intercom/src/live_session_room.c`）。
 
-S3（2.x 固件）启动只登记本变体声明且本地能承接订阅的摄像头，首次获准的视频订阅才启动传感器并验证首帧；
-失败时撤回视频并重新上报，保留音频。纯音频的 H5 与设备通话场景用空数组撤回视频方向，微信用字符串 `"none"`。
-微信画面尺寸取已启动的彩屏逻辑分辨率，无彩屏时省略尺寸。
+> **仅 2.x 旧固件行为**：2.x S3 固件启动只登记本变体声明且本地能承接订阅的摄像头，首次获准的视频订阅才启动传感器并验证首帧；失败时撤回视频并重新上报，保留音频。2.x 微信画面尺寸取已启动的彩屏逻辑分辨率，无彩屏时省略尺寸。3.x 共享工程统一按上文「三场景能力上报契约」由 HAL 能力动态探测并上报。
 
 ### 三类实时音视频对讲与能力协同判定
 
@@ -70,6 +81,7 @@ S3（2.x 固件）启动只登记本变体声明且本地能承接订阅的摄�
 | **双向视频** | 本端→对端与对端→本端双方均具备有效视频能力（双方均同时具备有效 `up_video_mt` 与 `down_video_mt`） | 双向开启音视频收发与渲染；详情页、来电振铃页与通话页明确标注「双向视频」/「视频通话」，通话中提供真实停流/关摄隐私开关 |
 
 - **能力协同原则**：单向与双向视频严格依据双方通过 `POST /v1/device/profile` 上报的硬件与媒体能力属性协同判定。任一方向具备匹配的视频编解码能力即属于视频对讲；仅当双方均无匹配视频方向时才归为纯语音对讲。
+- **单向视频设备主动互呼规则**：在设备互呼中，只支持单向上行视频的设备（如具备摄像头上行但无硬件下行视频解码的 S3 或双圆眼设备）作为主动呼叫方发起视频呼叫时，只要被叫方具备匹配的下行解码能力，默认建立单向视频（主叫 `SENDONLY` / 被叫 `RECVONLY`），让被呼叫端观看呼叫端画面。主叫端标注「单向视频（对方可见画面）」仅推流 11，被叫端标注「单向视频（仅看对方画面）」订阅并渲染流 11。该规则完全依据双方 HAL 动态探测与上报能力交集生效，不按芯片或板卡名硬编码。
 - **关闭摄像头真实停流契约**：单向上行视频或双向视频通话期间，用户关闭本机摄像头必须真实停止本地视频采集与上行推流（或按协议发送黑帧），在媒体层确认停流生效后再由界面切换为「摄像头已关」，音频与远端下行画面（若有）继续保持；不支持真实停流时不得暴露摄像头开关。
 
 ### 3.1 设备互呼的编码协商
@@ -100,9 +112,12 @@ S3（2.x 固件）启动只登记本变体声明且本地能承接订阅的摄�
    主叫收到应答后可在已有摄像头、屏幕租约允许的方向内更新编码。两个方向都不可用时，
    按产品策略拒接或回退到语音。
 
-例如，P4 的并发掩码为 `0x0A` 时，上行发布 `["h264","mjpeg"]`，下行发布 `["mjpeg"]`。
-两台这样的 P4 互呼时双向均选 MJPEG。仅能发送视频的 BK7258 上行发布相同数组，下行发布 `[]`，
-呼叫上述 P4 时仅 BK7258 → P4 方向发送 MJPEG。下文 P4 设备互呼固定使用 MJPEG 的参数属于 2.x 遗留工程。
+例如，并发掩码为 `0x0A` 且具备下行解码的设备（如 ESP32-P4 参考板），上行发布
+`["h264","mjpeg"]`，下行发布 `["mjpeg"]`，两台同类设备互呼时双向均选 MJPEG。仅支持单向上行
+视频、下行发布 `[]` 的设备（如具备摄像头但无硬件下行解码的 S3、双圆眼设备或 BK7258）主动视频
+呼叫上述设备时，双方向独立求交集得到主叫 `SENDONLY` / 被叫 `RECVONLY`，仅主叫 → 被叫方向推送
+流 11。上述行为均来自 HAL 动态能力探测与上报，不以芯片型号作为跨层硬编码规则；下文 P4 设备互呼
+固定使用 MJPEG 的参数仅属于 2.x 遗留工程。
 
 ## 音频格式与构建宏矩阵
 
@@ -274,7 +289,7 @@ ESP 三板（2.x 架构）通过固定 12 槽 PCM 池隔离采集/AEC 与编码/
 | BK H5 / 微信视频上行 | 硬件 H.264，4 帧有界发送队列；微信给音频预留发送空间，丢帧等待关键帧恢复 | 微信弱网表现和音频连续性待实板验证 |
 | P4 H5 | 独立摄像头/硬件编码流水线与 SDK 发送预算 | 保留板级实现；不把通话质量控制默认视为 H5 已具备 |
 | P4 设备互呼 / 微信 | 本地积压/失败驱动视频质量控制；严重拥塞停发本端上行视频，保留音频和下行 | 保留已有回归；实测视频拥塞时音频端到端延迟 |
-| S3/M5/BK 设备互呼 | 当前媒体合同为纯音频 | 音频流独立运行 |
+| S3/M5/BK 设备互呼（仅 2.x 旧固件行为） | 2.x 旧固件媒体合同为纯音频；3.x 改按 HAL 能力动态上报，支持单向上行视频互呼 | 2.x 音频流独立运行；3.x 按双方能力交集建立单向（`SENDONLY`/`RECVONLY`）或双向视频 |
 | 多人对讲 | 语音 PTT | 不引入视频或 AI 缓冲 |
 
 ## 视频上行参数
@@ -294,13 +309,20 @@ MJPEG（逐帧 JPEG 图像）中的每一帧都能单独解码。H.264 会使用
 | 微雪 P4 4.3，2.x 设备呼叫 | MJPEG | 640×480 | 8 fps | JPEG 质量 75，4 Mbit/s 发送预算；1280×960 等比缩小为 UYVY |
 | 微雪 P4 4.3，微信通话 | H.264 | 320×240 | 15 fps | 200 kbit/s；展示旋转按当前能力合同 |
 
-立创 S3 和 M5Stack CoreS3-Lite 的设备互呼为纯音频；微信 VoIP 上报 `up_video_mt=mjpeg`、
-`down_video_mt=none`，上行 320×240（`aspect_ratio=1.3333333333`、`object_fit=contain`），
-手机端按上报 `camera_rotation` 旋转（立创 S3 为 270°，CoreS3-Lite 为 90°）。微信音频保持双向 A-law / 8 kHz（流 0）。
+仅 2.x 旧固件中，立创 S3 和 M5Stack CoreS3-Lite 的设备互呼固定为纯音频。3.x 共享工程不再按
+芯片或板卡硬编码互呼纯音频，而是通过 HAL 动态探测并上报 `profiles.call` 能力：只支持单向上行
+视频的设备主动发起视频呼叫时，只要被叫方具备匹配的下行解码能力，默认建立单向视频（主叫
+`SENDONLY` / 被叫 `RECVONLY`）。
 
-两款 BK7258 上报微信视频上行 `h264`，下行显式上报 `none`，音频保持双向 8 kHz A-law（流 0）。
-微雪 P4 的微信视频为 H.264 上行、MJPEG 下行；AI 音频编码遵循上文「业务、方向、平台与构建宏音频矩阵」
-（3.0 MCU 共享工程默认 8 kHz A-law，2.x 固件启用 16 kHz A-law 上行与 16 kHz Opus 下行）。
+微信 VoIP 场景下，各板能力同样来源于 HAL 动态探测与 `profiles.voip` 上报：立创 S3 和
+M5Stack CoreS3-Lite 上报 `up_video_mt=mjpeg`、`down_video_mt=none`，上行 320×240
+（`aspect_ratio=1.3333333333`、`object_fit=contain`），手机端按上报 `camera_rotation`
+旋转（立创 S3 为 270°，CoreS3-Lite 为 90°）。微信音频保持双向 A-law / 8 kHz（流 0）。
+
+按当前 HAL 能力探测结果，两款 BK7258 在微信 VoIP 上报视频上行 `h264`、下行显式上报 `none`，
+音频保持双向 8 kHz A-law（流 0）；微雪 P4 的微信视频为 H.264 上行、MJPEG 下行。AI 音频编码
+遵循上文「业务、方向、平台与构建宏音频矩阵」（3.0 MCU 共享工程默认 8 kHz A-law，2.x 固件启用
+16 kHz A-law 上行与 16 kHz Opus 下行）。
 
 小程序与设备端依据双方 `profiles.voip` 上报的 `up_video_mt` / `down_video_mt` 有效编码协同判定视频对讲方向。
 设备处理来电和外呼回推时，以本次 `wx_room_type` 选择媒体：`video` 按该板支持的方向启用视频，
@@ -370,6 +392,7 @@ AEC 还要分别测试远端单讲、近端单讲和双方同时说话。验收�
 
 ## 代码依据
 
+- **3.x 能力探测、三场景上报与互呼视频协商**：[`core/media/src/video.c`](../../core/media/src/video.c)、[`core/live/production.c`](../../core/live/production.c)、[`core/cloud/assembly/live_services.c`](../../core/cloud/assembly/live_services.c)、[`core/live/src/call_video.h`](../../core/live/src/call_video.h)、[`core/live/src/live_internal.h`](../../core/live/src/live_internal.h)
 - **3.0 音频格式枚举与配对规则**：[`core/media/include/xiaotai/media_audio_format.h`](../../core/media/include/xiaotai/media_audio_format.h)、[`core/media/src/pipeline.c`](../../core/media/src/pipeline.c)
 - **3.0 业务会话宏控与流号**：[`core/live/src/live_session_internal.h`](../../core/live/src/live_session_internal.h)、[`core/ai_chat/src/ai_session.c`](../../core/ai_chat/src/ai_session.c)、[`core/live/src/live_session_call.c`](../../core/live/src/live_session_call.c)、[`core/live/src/live_session_view.c`](../../core/live/src/live_session_view.c)、[`core/intercom/src/live_session_room.c`](../../core/intercom/src/live_session_room.c)
 - **3.0 能力上报、AI 线协议与信令**：[`net/api/src/cloud_codec.h`](../../net/api/src/cloud_codec.h)、[`net/api/src/cloud_ai_wire.c`](../../net/api/src/cloud_ai_wire.c)、[`net/api/src/cloud_signal.h`](../../net/api/src/cloud_signal.h)、[`net/api/src/cloud_voip_rtc.h`](../../net/api/src/cloud_voip_rtc.h)、[`net/api/src/cloud_rtc_run.h`](../../net/api/src/cloud_rtc_run.h)
