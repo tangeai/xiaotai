@@ -33,6 +33,23 @@ typedef enum xiaotai_cloud_ai_audio {
     XIAOTAI_CLOUD_AI_OPUS_16KHZ
 } xiaotai_cloud_ai_audio_t;
 
+/* Mono start_session wire formats only. Keep the legacy symmetric enum
+ * closed so existing callers and exhaustive switches need no changes.
+ * These values do not encode transport capabilities or packet lengths. */
+typedef enum {
+    XIAOTAI_CLOUD_AI_FORMAT_ALAW_8KHZ = 0,
+    XIAOTAI_CLOUD_AI_FORMAT_OPUS_16KHZ = 1,
+    XIAOTAI_CLOUD_AI_FORMAT_ALAW_16KHZ = 2
+} xiaotai_cloud_ai_audio_format_t;
+
+/* Device directions. Valid pairs are A-law 8/8 (zero), Opus 16/16 and
+ * A-law 16 up with Opus 16 down (kHz). Zero explicitly selects PCMA,
+ * never automatic fallback. Select one locally supported pair per session. */
+typedef struct xiaotai_cloud_ai_audio_pair {
+    xiaotai_cloud_ai_audio_format_t uplink;   /* input_audio */
+    xiaotai_cloud_ai_audio_format_t downlink; /* output_audio */
+} xiaotai_cloud_ai_audio_pair_t;
+
 typedef enum {
     XIAOTAI_CLOUD_AI_INVALID = 0,   /* not one JSON object, or too many values */
     XIAOTAI_CLOUD_AI_ACCEPTED,      /* the reply to request_id with a session and matching audio both ways */
@@ -159,6 +176,32 @@ xiaotai_err_t xiaotai_cloud_ai_start(const char *request_id, const char *device_
                                      xiaotai_cloud_ai_audio_t audio, xiaotai_cloud_ai_packet *out);
 xiaotai_err_t xiaotai_cloud_ai_submit(xiaotai_cloud_ai_packet *out);
 xiaotai_err_t xiaotai_cloud_ai_end(xiaotai_cloud_ai_packet *out);
+
+/* [any] Directional variants inherit start/read lifetimes, size limits,
+ * output clearing and errors. Borrow pair until return. NULL pair, unknown
+ * formats or an invalid combination return INVALID_ARG. The caller checks
+ * local capabilities first and reports NOT_SUPPORTED if no pair is usable.
+ *
+ * start_pair writes "alaw" or "opus", sample_rate in Hz and channels=1
+ * independently for each direction. NULL or empty role_id still writes "".
+ * Legacy start/read retain their symmetric modes and original wire behavior. */
+xiaotai_err_t xiaotai_cloud_ai_start_pair(const char *request_id, const char *device_id, const char *role_id,
+                                          const xiaotai_cloud_ai_audio_pair_t *pair, xiaotai_cloud_ai_packet *out);
+
+/* [any] Pass the exact pair selected at start. Only a matching success
+ * reply with a nonempty result.session_id string and both result.input_audio
+ * and result.output_audio matching codec, sample_rate and channels yields
+ * ACCEPTED. Accept "alaw" and "g711a" as aliases at the selected rate.
+ * Never fill missing fields from the request. No frame_duration_ms is
+ * required or implied. As in read, unrelated replies yield OTHER_REPLY
+ * and a matching error yields REFUSED. Otherwise a matching reply with
+ * a missing session or audio field or a mismatch in either direction yields
+ * OK with kind UNSUPPORTED and no interrupt packet. Non-replies follow read.
+ * The owner must withhold uplink until ACCEPTED and end the session on
+ * refusal, incompatibility or timeout. */
+xiaotai_err_t xiaotai_cloud_ai_read_pair(const char *text, size_t size, const char *request_id,
+                                         const xiaotai_cloud_ai_audio_pair_t *pair, xiaotai_cloud_ai_scratch_t *scratch,
+                                         xiaotai_cloud_ai_message *out, xiaotai_cloud_ai_packet *interrupt);
 
 /* Zero initialization means no state. A present zero or false is significant. */
 typedef struct xiaotai_cloud_ai_sound {
