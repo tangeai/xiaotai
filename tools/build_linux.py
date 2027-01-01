@@ -73,6 +73,24 @@ def configure_dependencies(env: dict, cache: Path) -> None:
     env["DEPS"] = str(Path(env.get("DEPS") or Path(env["DEPS_ROOT"]) / "install").resolve())
 
 
+def stage_xiaozhi(build: Path, tier: str, cache: Path) -> None:
+    name = f"xzwk-v1-{tier}.xzwk"
+    wake = build / "generated/wake"
+    subprocess.run([sys.executable, str(gen.ROOT / "tools/firmware/fetch_xiaozhi_wake_models.py"),
+                    "--cache-dir", str(cache), "--model", name,
+                    "--embed-out", str(wake / f"xiaozhi_{tier}.c")], check=True)
+    # The Linux receipt needs a model profile and runtime identity even
+    # when the decoder is built from source instead of an external archive.
+    manifest = json.loads((gen.ROOT / "core/media/sense/third_party/xiaozhi-wake/models_manifest.json").read_bytes())
+    digest = manifest["models"][name]["sha256"]
+    profile = {"name": f"xiaozhi-{tier}", "model_sha256": digest}
+    wake.mkdir(parents=True, exist_ok=True)
+    (wake / "profile.json").write_text(json.dumps(profile) + "\n", encoding="ascii")
+    (wake / "xiaozhi-manifest.txt").write_text(
+        f"target=arm\nfloat_abi=hard\nmodel_sha256={digest}\nupstream_commit={manifest['upstream_commit']}\n",
+        encoding="ascii")
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--board", required=True, type=Path)
@@ -83,10 +101,18 @@ def main(argv=None):
     wake = cli.add_mutually_exclusive_group()
     wake.add_argument("--kws", action="store_true", help="embed the external v9.3 assets (KWS_INPUT)")
     wake.add_argument("--kws-voice-r2", action="store_true", help="embed the repository v9.3 Voice R2 pair")
+    wake.add_argument("--kws-xiaozhi", choices=("tiny", "small"), help="embed one verified XZWK model")
+    cli.add_argument("--kws-phrase", help="--kws-xiaozhi pronunciation: toneless pinyin or ARPAbet "
+                                         "(default: ni hao xiao tai)")
     cli.add_argument("--rga", action="store_true", help="enable the optional CMA image scaler")
     cli.add_argument("--package", metavar="LABEL")
     cli.add_argument("--package-dir", type=Path, help="write local packages to this directory")
     args = cli.parse_args(argv)
+    if args.kws_phrase is not None and (not args.kws_xiaozhi or not re.fullmatch(
+            r"[a-zA-Z]+[012]?(?: [a-zA-Z]+[012]?){1,15}", args.kws_phrase)):
+        cli.error("--kws-phrase requires --kws-xiaozhi and 2-16 space-separated pronunciation tokens")
+    if args.kws_xiaozhi and args.package:
+        cli.error("--kws-xiaozhi is not supported by the Voicute package verifier")
     if args.package_dir and not args.package:
         cli.error("--package-dir requires --package")
     try:
@@ -96,6 +122,8 @@ def main(argv=None):
         variant = "-rknn" if args.rknn_include else ""
         if wake_kind:
             variant += "-kws-voice-r2" if args.kws_voice_r2 else "-kws"
+        if args.kws_xiaozhi:
+            variant += "-kws-xiaozhi-" + args.kws_xiaozhi
         if args.rga:
             variant += "-rga"
         if args.package and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", args.package):
@@ -112,6 +140,9 @@ def main(argv=None):
         if wake_kind:
             subprocess.run([sys.executable, str(gen.ROOT / "tools/firmware/embed-kws-model.py"), wake_kind,
                             str(wake_source), str(build / "generated/wake")], check=True)
+        model_cache = dependency_cache(facts["target"]) / "xiaozhi-wake"
+        if args.kws_xiaozhi:
+            stage_xiaozhi(build, args.kws_xiaozhi, model_cache)
         if args.generate_only:
             return 0
         if not sys.platform.startswith("linux"):
@@ -143,9 +174,13 @@ def main(argv=None):
                      "-DKWS_RUNTIME=" + env["KWS_RUNTIME"], "-DKWS_INPUT=" + env["KWS_INPUT"],
                      "-DXT_RGA=" + ("ON" if args.rga else "OFF"),
                      "-DXT_KWS=" + ("ON" if wake_kind else "OFF"),
+                     "-DXT_KWS_XIAOZHI=" + (args.kws_xiaozhi or "OFF"),
                      "-DXT_WAKE_PROFILE=" + wake_kind,
                      "-DXT_RKNN=" + (str(args.rknn_include.resolve()) if args.rknn_include else ""),
                      "-DXT_LABEL=" + (args.package or "xiaotai-local")]
+        if args.kws_xiaozhi:
+            configure += ["-DXT_WAKE_PHRASE=" + (args.kws_phrase or "ni hao xiao tai"),
+                          "-DXT_XIAOZHI_CACHE=" + str(model_cache)]
         subprocess.run(configure, check=True, env=env)
         subprocess.run(["cmake", "--build", str(build), "--parallel", env.get("JOBS", "4")],
                        check=True, env=env)

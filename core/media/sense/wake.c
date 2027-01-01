@@ -3,7 +3,13 @@
 #include <errno.h>
 #include <string.h>
 
-#if defined(XT_WAKE_MODEL)
+#if defined(XT_WAKE_XIAOZHI)
+void xt_wake_configure(unsigned threshold_ppm, xiaotai_media_wake_status_t *view)
+{
+    xt_xiaozhi_configure(xiaozhi_wake_model, xiaozhi_wake_model_size, XT_WAKE_PHRASE,
+                         threshold_ppm, view);
+}
+#elif defined(XT_WAKE_MODEL)
 #include "kws_features.h"
 #include "classifier.h"
 #include "xiaotai/port/os.h"
