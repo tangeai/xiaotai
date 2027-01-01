@@ -2067,7 +2067,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         message(one, true, invalid[i]);
     const char *ignored[] = {
         "{\"type\":\"call_incoming\",\"payload\":{\"room_id\":\"abc\",\"caller_id\":\"me\"}}",
-        "{\"type\":\"callee_answered\",\"payload\":{\"room_id\":\"abc\"}}",
+        "{\"channel\":\"device\",\"type\":\"call_incoming\",\"payload\":{\"room_id\":\"abc\",\"caller_id\":\"me\"}}",
         "{\"type\":\"call_reject_extra\",\"payload\":{\"room_id\":\"abc\"}}",
         "{\"type\":\"call_reject\",\"type\":\"call_cancel\",\"payload\":{\"room_id\":\"abc\"}}",
         "{\"type\":\"room_cancel\",\"payload\":[]}",
@@ -2079,6 +2079,43 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     assert(signals == 5);
 
     /* Both envelopes expose the same signal; only the call owner can deduplicate it. */
+    signals = 0;
+    const struct {
+        const char *profile;
+        uint8_t up, down, dir;
+    } answers[] = {
+        {"\"up_video_mt\":[\"h264\"],\"down_video_mt\":[]", CODEC(H264), CODEC(NONE), VOIP(RECVONLY)},
+        {"\"up_video_mt\":[],\"down_video_mt\":[\"mjpeg\"]", CODEC(NONE), CODEC(MJPEG), VOIP(SENDONLY)},
+    };
+    unsigned expected = 0;
+    for (unsigned i = 0; i < sizeof answers / sizeof *answers; ++i) {
+        char json[256];
+        snprintf(json, sizeof json,
+                 "{\"channel\":\"device\",\"type\":\"callee_answered\",\"request_id\":\"uuid\","
+                 "\"payload\":{\"room_id\":\"out\",\"call_type\":\"video\",\"profiles\":{\"call\":{%s}}}}",
+                 answers[i].profile);
+        for (unsigned copy = 0; copy < 2; ++copy) {
+            message(one, copy == 0, json);
+            wait_count(&signals, ++expected);
+            const CS(call_signal) *sig = &calls[expected - 1];
+            assert(sig->online_generation == first && sig->kind == XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED);
+            assert(!strcmp(sig->room_id, "out") && sig->video && sig->video_dir == answers[i].dir);
+            assert(sig->peer_video.up_video == answers[i].up && sig->peer_video.down_video == answers[i].down);
+            assert(room_acks == 2);
+        }
+    }
+
+    /* A retained command must neither wake the callee nor answer a later call. */
+    const char *retained[] = {
+        "{\"channel\":\"device\",\"type\":\"call_incoming\",\"payload\":{\"room_id\":\"old\",\"caller_id\":\"me\"}}",
+        "{\"channel\":\"device\",\"type\":\"callee_answered\",\"payload\":{\"room_id\":\"old\"}}",
+    };
+    for (unsigned i = 0; i < sizeof retained / sizeof *retained; ++i)
+        assert(!xiaotai_mqtt_host_message(one, "device/sn_fixture/cmd", retained[i], strlen(retained[i]),
+                                          1, 5, true, false, NULL, 0));
+    assert(!xiaotai_mqtt_host_flush(one, 3000));
+    assert(signals == expected);
+
     const struct {
         bool notify;
         CS(signal_kind) kind;
@@ -2094,8 +2131,8 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         char json[96];
         snprintf(json, sizeof json, "{\"type\":\"%s\",\"payload\":{\"room_id\":\"out\"}}", types[frames[i].kind]);
         message(one, frames[i].notify, json);
-        wait_count(&signals, 6 + i);
-        const CS(call_signal) *sig = &calls[5 + i];
+        wait_count(&signals, ++expected);
+        const CS(call_signal) *sig = &calls[expected - 1];
         assert(sig->online_generation == first && sig->kind == frames[i].kind);
         assert(!strcmp(sig->room_id, "out") && !sig->caller_id[0]);
     }
