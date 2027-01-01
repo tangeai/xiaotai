@@ -15,7 +15,8 @@
 
 /* Control opens/closes the codec outside worker lifetime. The camera worker
  * serializes encode and release. One loan per successful
- * encode. Its input remains borrowed until release. Failed open/encode leaves
+ * encode. Its input remains borrowed until release unless the encoder
+ * reports that it has substituted its own scaled input. Failed open/encode leaves
  * no new resource with the caller. */
 typedef struct media_encoder media_encoder_t;
 typedef struct {
@@ -28,3 +29,8 @@ typedef struct {
     xiaotai_err_t (*close)(media_encoder_t *);
 } media_encoder_ops_t;
 const media_encoder_ops_t *media_encoder_for(xiaotai_video_mode_t mode);
+
+/* Camera worker only. The optional packet staging area is owned by the
+ * encoder until close and never aliases the scaled input or HAL packet. */
+enum { MEDIA_VIDEO_STAGE_BYTES = 16 * 1024 };
+void media_video_scaled(uint32_t us, uint8_t *staging);

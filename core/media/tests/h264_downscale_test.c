@@ -3,6 +3,9 @@
  * NO_MEM fallback (1280x960 -> 640x480 -> 320x240, 640x480 -> 320x240),
  * 16-byte BULK alignment, rollback on allocation/open failure, and 2.1 live
  * rate-control parameters while preserving SELF_TEST behavior. */
+#define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
+#include <unistd.h>
 #include "encoder_internal.h"
 #include "../src/encoder.h"
 #include "host_check.h"
@@ -28,12 +31,14 @@ void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
 void __real_xiaotai_mem_free(void *ptr);
 static atomic_int g_fail_bulk_alloc_once;
 static atomic_uint g_bulk_alloc_calls;
+static bool g_no_staging, g_oversize;
 static void *g_tracked_scale_ptr;
 static unsigned g_tracked_scale_frees;
 
 void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
 {
     if (kind == XIAOTAI_MEM_BULK) {
+        if (g_no_staging && size == MEDIA_VIDEO_STAGE_BYTES) return NULL;
         atomic_fetch_add(&g_bulk_alloc_calls, 1U);
         int left = atomic_load(&g_fail_bulk_alloc_once);
         while (left > 0) {
@@ -89,6 +94,22 @@ static const int64_t *g_custom_stamps_us;
 static size_t g_custom_stamps_count;
 static size_t g_custom_stamps_idx;
 static uint32_t g_last_taken_ts_ms;
+static bool g_external, g_last_key, g_timed;
+static atomic_uint g_released, g_polls;
+static atomic_bool g_extra_skip;
+static atomic_int_fast64_t g_now;
+static _Thread_local bool g_clock, g_scaling;
+
+bool __wrap_xiaotai_mem_has_external(void) { return g_external; }
+int64_t __real_xiaotai_time_us(void);
+int64_t __wrap_xiaotai_time_us(void)
+{
+    /* Only the worker sees synthetic time. A clock read costs 10 us from
+     * camera return to codec entry. The fixture adds 100/300/400 us for
+     * borrow, encode and delivery, independent of host scheduling. */
+    if (!g_clock) return __real_xiaotai_time_us();
+    return atomic_fetch_add(&g_now, g_scaling ? 10 : 0);
+}
 
 static void fill_ouyy_evyy_pattern(uint8_t *buf, uint16_t w, uint16_t h, uint16_t rows)
 {
@@ -127,7 +148,7 @@ static uint8_t ref_src_chroma(const uint8_t *src, uint16_t src_w, uint16_t pair_
 static xiaotai_err_t cam_power(void *p, bool on)
 {
     (void)p;
-    (void)on;
+    g_clock = on && g_timed;
     return XIAOTAI_OK;
 }
 static xiaotai_err_t cam_open(void *p, const xiaotai_camera_mode_t *m)
@@ -149,10 +170,18 @@ static xiaotai_err_t cam_borrow(void *p, xiaotai_camera_frame_t *frame)
     (void)p;
     assert(g_borrowed == g_returned);
     if (g_custom_stamps_us && g_custom_stamps_idx >= g_custom_stamps_count) {
-        return XIAOTAI_ERR_NOT_FOUND;
+        if (!atomic_exchange(&g_extra_skip, false)) {
+            atomic_fetch_add(&g_polls, 1);
+            return XIAOTAI_ERR_NOT_FOUND;
+        }
+        --g_custom_stamps_idx; /* replay the last throttled timestamp */
     }
     const int64_t ts = g_custom_stamps_us ? g_custom_stamps_us[g_custom_stamps_idx++]
                                           : (100000LL + (int64_t)(g_borrowed + 1U) * 66667LL);
+    if (g_clock) {
+        atomic_fetch_add(&g_now, 100);
+        g_scaling = true;
+    }
     ++g_borrowed;
     *frame = (xiaotai_camera_frame_t){
         .data = g_src_frame,
@@ -169,7 +198,9 @@ static xiaotai_err_t cam_release(void *p, xiaotai_camera_frame_t *frame)
 {
     (void)p;
     assert(frame->data == g_src_frame && g_borrowed == g_returned + 1U);
+    g_scaling = false;
     ++g_returned;
+    atomic_fetch_add(&g_released, 1);
     return XIAOTAI_OK;
 }
 
@@ -242,9 +273,19 @@ xiaotai_err_t xiaotai_h264_encode(xiaotai_h264_encoder_t *e, const xiaotai_camer
     if (f->size <= sizeof g_captured_frame) {
         memcpy(g_captured_frame, f->data, f->size);
     }
+    if (g_clock) {
+        g_scaling = false;
+        atomic_fetch_add(&g_now, 300);
+    }
     ++g_encode_count;
     p->data = force ? k_key_au : k_delta_au;
     p->size = force ? sizeof k_key_au : sizeof k_delta_au;
+    if (g_oversize) {
+        static uint8_t large[MEDIA_VIDEO_STAGE_BYTES + 1];
+        memcpy(large, k_key_au, sizeof k_key_au);
+        p->data = large;
+        p->size = sizeof large;
+    }
     p->encode_us = 100;
     return XIAOTAI_OK;
 }
@@ -284,6 +325,10 @@ static xiaotai_frame_result_t accept_sink(uint64_t g, const xiaotai_media_frame_
     assert(f && f->format == XIAOTAI_FRAME_H264);
     if (g < 13U) assert(f->key);
     g_last_taken_ts_ms = f->timestamp_ms;
+    g_last_key = f->key;
+    if (g_oversize) ASSERT_HOST(f->size == MEDIA_VIDEO_STAGE_BYTES + 1 && f->data[f->size - 1] == 0);
+    if (g_no_staging) ASSERT_HOST(f->data == k_key_au);
+    if (g_timed) atomic_fetch_add(&g_now, 400);
     return XIAOTAI_FRAME_OK;
 }
 
@@ -292,11 +337,11 @@ static void poll_one(uint64_t g)
     const int64_t end = xiaotai_time_us() + 3000000LL;
     xiaotai_frame_result_t r;
     do {
-        assert(xiaotai_time_us() < end);
+        ASSERT_HOST(xiaotai_time_us() < end);
         r = xiaotai_media_take(g, XIAOTAI_FRAME_VIDEO, accept_sink);
         if (r == XIAOTAI_FRAME_AGAIN) xiaotai_delay_ms(1);
     } while (r == XIAOTAI_FRAME_AGAIN);
-    assert(r == XIAOTAI_FRAME_OK);
+    ASSERT_HOST(r == XIAOTAI_FRAME_OK);
 }
 
 static void reset_counters(void)
@@ -410,7 +455,8 @@ static void check_box_filter(uint16_t w, uint16_t h, unsigned scale)
         .width = w, .height = h, .fps = 15, .format = XIAOTAI_CAMERA_YUV420_PAIRED};
     const xiaotai_camera_desc_t desc = {.row_align = 16};
     media_encoder_t *encoder = NULL;
-    ASSERT_HOST(ops && !ops->open(&mode, &desc, XIAOTAI_H264_VOIP, &encoder));
+    const xiaotai_h264_profile_t profile = scale == 2 && w > 640 ? XIAOTAI_H264_LIVE : XIAOTAI_H264_VOIP;
+    ASSERT_HOST(ops && !ops->open(&mode, &desc, profile, &encoder));
     xiaotai_camera_frame_t raw = {.data = g_src_frame, .size = (size_t)w * h * 3U / 2U,
         .width = w, .height = h, .rows = h, .format = mode.format, .captured_us = 100000};
     xiaotai_media_frame_t frame;
@@ -424,6 +470,10 @@ static void check_box_filter(uint16_t w, uint16_t h, unsigned scale)
     --raw.size;
     ASSERT_HOST(ops->encode(encoder, &raw, true, &frame) == XIAOTAI_ERR_INVALID_ARG);
     ++raw.size;
+    --raw.rows;
+    ASSERT_HOST(ops->encode(encoder, &raw, true, &frame) == XIAOTAI_ERR_INVALID_ARG);
+    ++raw.rows;
+    ASSERT_HOST(!g_encode_count);
     uint32_t seed = 41;
     for (unsigned pattern = 0; pattern < 4; ++pattern) {
         if (pattern < 2) memset(g_src_frame, pattern ? 255 : 0, raw.size);
@@ -444,13 +494,218 @@ static void check_box_filter(uint16_t w, uint16_t h, unsigned scale)
     ASSERT_HOST(!ops->close(encoder));
 }
 
+static void wait_count(atomic_uint *count, unsigned target)
+{
+    const int64_t deadline = xiaotai_time_us() + 3000000;
+    while (atomic_load(count) < target) {
+        ASSERT_HOST(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(1);
+    }
+}
+
+static xiaotai_frame_result_t slow_sink(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    (void)g;
+    ASSERT_HOST(f->key && f->size == sizeof k_key_au && f->data != k_key_au);
+    /* The next encode may finish, but must not overwrite this pinned copy. */
+    wait_count(&g_released, 2);
+    ASSERT_HOST(!memcmp(f->data, k_key_au, f->size) && f->timestamp_ms == 100U);
+    return XIAOTAI_FRAME_FAILED;
+}
+
+static void start_script(uint64_t g, const int64_t *stamps, size_t count)
+{
+    reset_counters();
+    atomic_store(&g_released, 0);
+    g_custom_stamps_us = stamps;
+    g_custom_stamps_count = count;
+    g_custom_stamps_idx = 0;
+    const xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
+    ASSERT_HOST(!xiaotai_media_prepare_profile(g, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP));
+    ASSERT_HOST(!xiaotai_media_start(g));
+}
+
+static xiaotai_signal_t g_entered, g_resume;
+
+static xiaotai_frame_result_t pinned_sink(uint64_t g, const xiaotai_media_frame_t *f)
+{
+    (void)g;
+    ASSERT_HOST(f->data != k_key_au && f->size == sizeof k_key_au);
+    xiaotai_signal_give(&g_entered);
+    ASSERT_HOST(xiaotai_signal_take(&g_resume, 3000));
+    ASSERT_HOST(!memcmp(f->data, k_key_au, sizeof k_key_au));
+    return XIAOTAI_FRAME_OK;
+}
+
+static void *take_pinned(void *arg)
+{
+    uint64_t g = *(uint64_t *)arg;
+    ASSERT_HOST(xiaotai_media_take(g, XIAOTAI_FRAME_VIDEO, pinned_sink) == XIAOTAI_FRAME_OK);
+    return NULL;
+}
+
+static void *stop_pinned(void *arg)
+{
+    ASSERT_HOST(!xiaotai_media_stop(*(uint64_t *)arg, 0));
+    return NULL;
+}
+
+static void test_stop_pinned(void)
+{
+    uint64_t g = 36;
+    const int64_t stamps[] = {100000, 166667};
+    pthread_t consumer, stopper;
+    ASSERT_HOST(!xiaotai_signal_init(&g_entered) && !xiaotai_signal_init(&g_resume));
+    g_external = true;
+    start_script(g, stamps, 2);
+    wait_count(&g_released, 2);
+    ASSERT_HOST(!pthread_create(&consumer, NULL, take_pinned, &g));
+    ASSERT_HOST(xiaotai_signal_take(&g_entered, 3000));
+    ASSERT_HOST(!pthread_create(&stopper, NULL, stop_pinned, &g));
+    const int64_t deadline = xiaotai_time_us() + 3000000;
+    xiaotai_media_diagnostics_t diag;
+    while (xiaotai_media_get_diagnostics(g, &diag) != XIAOTAI_MEDIA_STATE)
+        ASSERT_HOST(xiaotai_time_us() < deadline);
+    xiaotai_signal_give(&g_resume);
+    ASSERT_HOST(!pthread_join(consumer, NULL) && !pthread_join(stopper, NULL));
+    ASSERT_HOST(g_finishes == 1 && g_borrowed == g_returned);
+    xiaotai_signal_deinit(&g_resume);
+    xiaotai_signal_deinit(&g_entered);
+    g_external = false;
+    g_custom_stamps_us = NULL;
+}
+
+static void test_slow_consumer(void)
+{
+    const int64_t stamps[] = {100000, 166667, 233334};
+    g_external = true;
+    start_script(27, stamps, 3);
+    wait_count(&g_released, 1);
+    const int64_t deadline = xiaotai_time_us() + 3000000;
+    xiaotai_frame_result_t result;
+    do {
+        ASSERT_HOST(xiaotai_time_us() < deadline);
+        result = xiaotai_media_take(27, XIAOTAI_FRAME_VIDEO, slow_sink);
+    } while (result == XIAOTAI_FRAME_AGAIN);
+    ASSERT_HOST(result == XIAOTAI_FRAME_FAILED);
+    poll_one(27);
+    ASSERT_HOST(g_last_taken_ts_ms == 233 && g_last_key);
+    ASSERT_HOST(!xiaotai_media_stop(27, 0) && g_borrowed == g_returned);
+
+    /* Both the unpublished next frame and the waiting copy drain on OFF. */
+    start_script(28, stamps, 3);
+    wait_count(&g_released, 2);
+    ASSERT_HOST(!xiaotai_media_set_inputs(28, false, XIAOTAI_MEDIA_CAMERA_OFF));
+    ASSERT_HOST(g_encode_count == 2 && g_borrowed == g_returned);
+    ASSERT_HOST(!xiaotai_media_stop(28, 0));
+    g_external = false;
+    start_script(29, stamps, 3);
+    wait_count(&g_released, 1);
+    ASSERT_HOST(!xiaotai_media_stop(29, 0));
+    ASSERT_HOST(g_encode_count == 1 && g_borrowed == g_returned);
+    g_external = true;
+    g_no_staging = true;
+    start_script(30, stamps, 1);
+    poll_one(30);
+    ASSERT_HOST(!xiaotai_media_stop(30, 0));
+    g_no_staging = false;
+    g_oversize = true;
+    start_script(31, stamps, 1);
+    poll_one(31);
+    ASSERT_HOST(!xiaotai_media_stop(31, 0) && g_borrowed == g_returned);
+    g_oversize = g_external = false;
+    g_custom_stamps_us = NULL;
+}
+
+/* After two empty polls the worker has completed a stats update at 'now'. */
+static void advance_clock(int64_t now)
+{
+    atomic_store(&g_now, now);
+    wait_count(&g_polls, atomic_load(&g_polls) + 2);
+}
+
+static void test_uplink_stats(void)
+{
+    ASSERT_HOST(!unsetenv("XIAOTAI_HOST_LOG_QUIET"));
+    FILE *log = tmpfile();
+    int saved = dup(STDERR_FILENO);
+    ASSERT_HOST(log && saved >= 0 && dup2(fileno(log), STDERR_FILENO) >= 0);
+    const int64_t stamps[] = {100000, 110000};
+    g_timed = true;
+    atomic_store(&g_now, 0);
+    start_script(32, stamps, 2);
+    poll_one(32);
+    wait_count(&g_released, 2);
+    advance_clock(1999999);
+    ASSERT_HOST(!fflush(stderr));
+    long before = ftell(log);
+    advance_clock(2000000);
+    ASSERT_HOST(!fflush(stderr));
+    long boundary = ftell(log);
+    advance_clock(4000000);
+    ASSERT_HOST(!fflush(stderr));
+    long idle = ftell(log);
+    atomic_store(&g_extra_skip, true);
+    wait_count(&g_released, 3);
+    advance_clock(6000000);
+    ASSERT_HOST(!xiaotai_media_stop(32, 0));
+    atomic_store(&g_now, 4000000);
+
+    start_script(33, stamps, 2);
+    poll_one(33);
+    wait_count(&g_released, 2);
+    advance_clock(4900000);
+    advance_clock(4500000); /* rollback within the same window */
+    advance_clock(6500000);
+    ASSERT_HOST(!xiaotai_media_stop(33, 0));
+    start_script(34, stamps, 2);
+    poll_one(34);
+    wait_count(&g_released, 2);
+    ASSERT_HOST(!xiaotai_media_stop(34, 0));
+    start_script(35, stamps, 0);
+    advance_clock(9000000);
+    ASSERT_HOST(!xiaotai_media_stop(35, 0));
+    g_timed = false;
+    g_custom_stamps_us = NULL;
+    ASSERT_HOST(!fflush(stderr) && dup2(saved, STDERR_FILENO) >= 0);
+    close(saved);
+    rewind(log);
+    char line[512];
+    unsigned lines = 0;
+    while (fgets(line, sizeof line, log)) {
+        if (!strstr(line, "uplink_enc:")) continue;
+        ++lines;
+        if (lines == 2) {
+            ASSERT_HOST(strstr(line, "(media_video) uplink_enc: enc_fps=0.0 pacing_skip=1 "
+                                     "acq_avg_us=0 scale_avg_us=0 enc_avg_us=0 pub_wait_avg_us=0 frames=0"));
+            continue;
+        }
+        ASSERT_HOST(strstr(line, "(media_video) uplink_enc: enc_fps=0.5 pacing_skip=1 "
+                                 "acq_avg_us=100 scale_avg_us=10 enc_avg_us=320 pub_wait_avg_us=400 frames=1"));
+    }
+    fclose(log);
+    ASSERT_HOST(lines == 2 && before == 0 && boundary > before && idle == boundary);
+}
+
 int main(void)
 {
     assert(xiaotai_hal_init() == XIAOTAI_OK);
     check_box_filter(1280, 960, 4);
     check_box_filter(1280, 720, 4);
     check_box_filter(960, 720, 4);
+    check_box_filter(1024, 712, 4);
+    check_box_filter(1280, 960, 2);
+    check_box_filter(1280, 720, 2);
+    check_box_filter(672, 484, 2);
     check_box_filter(640, 480, 2);
+    /* Width/height outside the 2x grid must not round into a valid scaled mode. */
+    const media_encoder_ops_t *ops = media_encoder_for(XIAOTAI_VIDEO_H264);
+    const xiaotai_camera_desc_t desc = {.row_align = 16};
+    xiaotai_camera_mode_t edge = {1278, 720, XIAOTAI_CAMERA_YUV420_PAIRED, 15};
+    ASSERT_HOST(ops->query(&edge, &desc) == XIAOTAI_ERR_NOT_SUPPORTED);
+    edge.width = 1280;
+    edge.height = 719;
+    ASSERT_HOST(ops->query(&edge, &desc) == XIAOTAI_ERR_NOT_SUPPORTED);
     const xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
 
     /* 1. 1280x960 O_UYY_E_VYY LIVE -> automatic 2x downscale to 640x480 with 2.1 RC params. */
@@ -763,6 +1018,23 @@ int main(void)
     assert(xiaotai_media_stop(25, 0) == XIAOTAI_MEDIA_OK);
     assert(g_finishes == 2U && g_tracked_scale_frees == 1U && g_tracked_scale_ptr == NULL);
 
+    /* Three capture ticks with jitter. Two ticks or repeated early frames
+     * must not buy a sustained rate above the negotiated ceiling. */
+    g_cam_desc.max_fps = 45;
+    static const int64_t jitter[] = {100000, 144444, 161500, 188889, 222999, 233333, 255555, 300000};
+    start_script(26, jitter, sizeof jitter / sizeof *jitter);
+    const uint32_t expected[] = {100, 161, 233, 300};
+    for (unsigned i = 0; i < sizeof expected / sizeof *expected; ++i) {
+        poll_one(26);
+        ASSERT_HOST(g_last_taken_ts_ms == expected[i]);
+    }
+    ASSERT_HOST(!xiaotai_media_stop(26, 0));
+    ASSERT_HOST(g_encode_count == 4 && g_borrowed == g_returned);
+    g_custom_stamps_us = NULL;
+
+    test_slow_consumer();
+    test_uplink_stats();
+    test_stop_pinned();
     printf("core_media_h264_downscale: PASS\n");
     return 0;
 }
