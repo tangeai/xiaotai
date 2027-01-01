@@ -8,15 +8,21 @@
 
 ## 烧录
 
+| 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| [v3.0.0_xmini-c3-v3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_xmini-c3-v3_merged.bin) | 2,168,592 | `cda76c9332c93f1c75dc179c23851259a45b1558b02df3100f508f4ff71a520c` |
+
+烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
+
 ### 确认开发板与备份
 
 - 仅支持 V3 接线（I2C0 SDA GPIO0 / SCL GPIO1、功放使能 GPIO10）。早期接线（I2C 在 GPIO3/4、功放在 Flash 供电脚 GPIO11）不支持，请勿混刷。
 - USB Serial/JTAG 接口标识不是唯一板号；多板同连时先插拔确认端口并用 `esptool` 核对芯片 MAC。
 - 本板使用单槽 [`partitions.csv`](../../../firmware/esp-idf/common/chips/esp32c3/partitions.csv)（`nvs` 在 `0x9000` 大小 `0x4000`、`phy_init` 在 `0xf000` 大小 `0x1000`、`factory` 在 `0x10000` 大小 `0xff0000`，**无 `otadata` 与 OTA 备用槽**）。整片写入前务必按 [USB 备份与命令说明](AT.md#usb) 在仓外私有目录备份分区表、`nvs` 和 `phy_init`。
 
-### 候选版整片安装
+### 正式版整片安装
 
-从 [v3.0.0-rc.6 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6) 下载 `v3.0.0-rc.6_xmini-c3-v3_merged.bin`，对照同页 `v3.0.0-rc.6_SHA256SUMS.txt` 核验 SHA-256（Windows：`Get-FileHash -Algorithm SHA256 "BIN路径"`；Linux：`sha256sum "BIN路径"`；macOS：`shasum -a 256 "BIN路径"`）。板型或校验值不符就停止。
+从 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 下载 `v3.0.0_xmini-c3-v3_merged.bin`，对照同页 `v3.0.0_SHA256SUMS.txt` 核验 SHA-256（Windows：`Get-FileHash -Algorithm SHA256 "BIN路径"`；Linux：`sha256sum "BIN路径"`；macOS：`shasum -a 256 "BIN路径"`）。板型或校验值不符就停止。
 
 **整片包会覆盖 NVS（非易失存储）中的 Wi-Fi 和绑定，且单槽布局无 OTA 自动回退。** 先备份，关闭串口监视器，用 USB 数据线连接板上 USB Serial/JTAG 口。macOS 请使用 `/dev/cu.*` 并关闭终端自动 DTR/RTS 复位。
 
@@ -25,16 +31,16 @@
 以下示例使用 **esptool 5.x** 连字符子命令（**esptool 4.x** 请将 `write-flash` 改为 `write_flash`，先用 `python3 -m esptool --help` 核对）：
 
 ```sh
-python3 -m esptool --chip esp32c3 -p <串口> write-flash --verify 0x0 v3.0.0-rc.6_xmini-c3-v3_merged.bin
+python3 -m esptool --chip esp32c3 -p <串口> write-flash --verify 0x0 v3.0.0_xmini-c3-v3_merged.bin
 ```
 
 **方式二：网页烧录工具（本地 BIN）**
 
 1. 用桌面 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)，在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备** 并选中本板串口，确认识别为 ESP32-C3。
-2. 选择 **本地 BIN**，打开校验通过的 `v3.0.0-rc.6_xmini-c3-v3_merged.bin`，确认写入起始地址为 `0x0`（不能用应用槽 `0x10000`），点击 **开始烧录**。
-3. 写入校验成功后重启，打开 115200 8N1 串口日志，核对 `xiaotai_app`、发送 `AT+HELP` 与 `AT+VERSION` 核对板卡 ID `xmini-c3-v3` 和版本 `3.0.0-rc.6`（build 6）。
+2. 选择 **本地 BIN**，打开校验通过的 `v3.0.0_xmini-c3-v3_merged.bin`，确认写入起始地址为 `0x0`（不能用应用槽 `0x10000`），点击 **开始烧录**。
+3. 写入校验成功后重启，打开 115200 8N1 串口日志，核对 `xiaotai_app`、发送 `AT+HELP` 与 `AT+VERSION` 核对板卡 ID `xmini-c3-v3` 和版本 `3.0.0`（build 1000）。
 
-本板当前 3.0 候选版 **跳过语音测试**（详见[内存与 Flash 账本](#内存与-flash-账本)与[验证状态与已知限制](#验证状态与已知限制)）。首次使用先检查显示、配网、按键与绑定。
+本板 rc.6 **跳过语音测试**（详见[内存与 Flash 账本](#内存与-flash-账本)与[验证状态与已知限制](#验证状态与已知限制)）。首次使用先检查显示、配网、按键与绑定。
 
 ### 保留旧配置的应用升级
 
@@ -138,7 +144,7 @@ python3 tools/tirtc_sources.py fetch esp32c3-idf6.1
 python3 tools/build.py --board xmini-c3-v3 --out <构建输出目录> --tirtc-dir tirtc-sdk/esp32c3-idf6.1
 ```
 
-生成工程在 `<构建输出目录>/project`，应用在 `<构建输出目录>/build/xiaotai_app.bin`。链接 TiRTC 不代表当前 3.0 候选版可正常建立语音会话，原因见[内存与 Flash 账本](#内存与-flash-账本)。
+生成工程在 `<构建输出目录>/project`，应用在 `<构建输出目录>/build/xiaotai_app.bin`。链接 TiRTC 不代表3.0 正式版可正常建立语音会话，原因见[内存与 Flash 账本](#内存与-flash-账本)。
 
 ## 测试
 
@@ -162,6 +168,8 @@ python3 tools/run_3_0_host_tests.py
 | 整个镜像 | 1 237 074（`.bin` 0x12e1c0） | 应用槽 `0xff0000`，用了 7% |
 | 其中 3.0 各层（`xiaotai_*`、板包、`main`） | DRAM 22 732，Flash 代码 153 548，Flash 数据 5 283 | 最大的是网络引擎（Flash 36 422）、端口层、共用 L6 应用（DRAM 4 341） |
 
+### 历史记录
+
 配网开关对照（2026-12-26，ESP-IDF 6.1.1，不带 TiRTC）：启用热点网页和串口配网后，镜像 1 585 920 字节，DRAM 段占用由 154 236 增至 154 426 字节，链接区剩余 166 870 字节。该数值不含运行时热点、网页服务与连接开销，不能当作在线空闲堆。`v3.0.0-rc.6` 带 TiRTC 整片包大小为 2 120 096 字节。
 
 当前 3.0 内存裁剪与真实语音限制（#422）：
@@ -169,7 +177,7 @@ python3 tools/run_3_0_host_tests.py
 - 通讯录默认留 16 个设备和 16 个微信联系人，上限可通过构建选项 `XIAOTAI_DESK_CONTACTS_MAX` 调整（16～64，两类各算）。
 - 单色屏仅占 1 KB 页缓冲（驱动内）加状态屏 8 行 RGB565 条带（2 KB，运行时申请），没有整帧彩色缓冲；无触摸 T1 同时关闭中文字库。
 - `core/media/src/pipeline.h` 已按无外部内存将 AI 突发放音队列缩减为 400 ms（`BURST_BYTES_INTERNAL = 3,200` 个 `uint16_t` 槽位，即 `6,400 B` / `6.25 KiB`）。
-- **硬性瓶颈**：`net/rtc/sources.json` 当前锁定的官方 `esp32c3-idf6.1` TiRTC 2.6.3 Mini 库固定为 3 条各 `32,768 B` 的 `rtc_thread` 线程栈（仅三线程栈即需 `98,304 B`，另含 `tg_taskq` 与运行堆）。在无 PSRAM 的 ESP32-C3（384 KiB 主 D/IRAM）上，即便收紧应用层内存，创建第 3 条固定 32 KiB 线程栈时仍因内部连续内存不足而 OOM，导致当前 3.0 候选版无法正常建立 AI 语音或通话会话。
+- **硬性瓶颈**：`net/rtc/sources.json` 当前锁定的官方 `esp32c3-idf6.1` TiRTC 2.6.3 Mini 库固定为 3 条各 `32,768 B` 的 `rtc_thread` 线程栈（仅三线程栈即需 `98,304 B`，另含 `tg_taskq` 与运行堆）。在无 PSRAM 的 ESP32-C3（384 KiB 主 D/IRAM）上，即便收紧应用层内存，创建第 3 条固定 32 KiB 线程栈时仍因内部连续内存不足而 OOM，导致 rc.6 无法正常建立 AI 语音或通话会话。
 
 ## 排查
 
@@ -178,9 +186,13 @@ python3 tools/run_3_0_host_tests.py
 - **串口能看日志、发命令没反应**：等日志出现 `interactive console started (active=1)` 后再发 `AT+HELP`（列出当前固件实际注册的命令）。出现 `interactive console init failed` 时屏和网络照常，只是没有串口控制台。本板不注册 AT+UI、AT+UI PERF、AT+COMPANION 或桌面样例的 AT+HAL。
 - **没联网**：发 `AT+NET`，`connected=1` 表示已连上，`state=unconfigured` 表示没有保存 Wi-Fi，`provisioning=1` 表示正在配网。
 - **屏上下或左右颠倒**：板表默认 `mirror_x: true`、`mirror_y: true`，若不同批次模组方向相反再按实板核对。
-- **运行中内存不足或语音立即退回待机**：无 PSRAM 机型发 `AT+MEM` 查看 `kind=internal` 的当前剩余与 `min_free`；当前 3.0 候选版受上述 TiRTC 2.6.3 固定 32 KiB 线程栈限制，AI 语音会触发内存不足并退回待机。
+- **运行中内存不足或语音立即退回待机**：无 PSRAM 机型发 `AT+MEM` 查看 `kind=internal` 的当前剩余与 `min_free`；rc.6 受上述 TiRTC 2.6.3 固定 32 KiB 线程栈限制，AI 语音会触发内存不足并退回待机。
 
 ## 验证状态与已知限制
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)（build 1000）已编译，主机或 CI 已验证。重新编译的正式版镜像待实板验证。
+
+### 历史记录
 
 - **`v3.0.0-rc.6`（build 6）**：已编译并完成主机验包（ESP-IDF v6.1.1、TiRTC 2.6.3），整片安装、显示、物理按键与全新配网/绑定**待实板验证**；语音测试**跳过**。`boards/xmini/c3-v3/board.json` 保持 `status: bring-up`。
 - **历史实板观察（`3.1` 分支 PR #1156 仅写 `factory` 应用槽实板记录，非 `3.0` / `v3.0.0-rc.6` 基线）**：该次 `3.1` 实板观察到 OLED 首帧日志、沿用已有 Wi-Fi 与绑定联网、登录、联系人同步与 MQTT 心跳正常，未做物理按键与全新配网验收；`AT+AI START` 仍因官方 TiRTC 2.6.3 固定 32 KiB `rtc_thread` 线程栈内存不足失败并回到待机。PR #1156 的 C3 I2C/GPIO 静态表收缩仅合入 `3.1` 分支、不在 `3.0` / `v3.0.0-rc.6` 中，该记录不替代 `v3.0.0-rc.6` 整片包的实板验收。

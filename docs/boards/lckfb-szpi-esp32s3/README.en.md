@@ -2,15 +2,21 @@
 
 [3.0 AT commands and USB backup](AT.md) · [ESP32 and BK7258 serial commands](../../development/SERIAL_COMMANDS.en.md)
 
-[Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#lckfb-esp32s3)
+[Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#sha-256)
 
 [中文](README.md) · [English](README.en.md)
 
 Board ID: `lckfb-szpi-esp32s3` (`xiaotai_app`), for PCB V1.0.1. See
-[v3.0.0-rc.6](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6) for the current 3.0 release candidate.
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) for the stable release.
 The [2.x stable build `lckfb-esp32s3`](../lckfb-esp32s3/README.en.md) uses a separate project; do not mix artifacts.
 
 ## Flashing
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| [v3.0.0_lckfb-szpi-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-szpi-esp32s3_merged.bin) | 6,037,088 | `7016dfa7a27c87a04963b83dd5074c4edf5eb5f351e0a3436d1739fc35a25c01` |
+
+Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
 
 ### Confirm the board (USB anti-cross-flash & MAC check)
 
@@ -24,11 +30,11 @@ images, or external RAM initialization and peripherals will fail.
 On macOS, select the matching `/dev/cu.*` device and disable automatic DTR/RTS toggling in your serial monitor
 so opening the port does not reset the board or enter download mode unexpectedly.
 
-### Full-chip candidate installation (esptool & Web Flasher)
+### Full-chip installation (esptool & Web Flasher)
 
-Download `v3.0.0-rc.6_lckfb-szpi-esp32s3_merged.bin` from the
-[v3.0.0-rc.6 release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6) and verify its SHA-256 against
-`v3.0.0-rc.6_SHA256SUMS.txt`.
+Download `v3.0.0_lckfb-szpi-esp32s3_merged.bin` from the
+[v3.0.0 release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) and verify its SHA-256 against
+`v3.0.0_SHA256SUMS.txt`.
 
 Use `Get-FileHash -Algorithm SHA256` on Windows, `sha256sum` on Linux, or `shasum -a 256` on macOS. Stop on any mismatch.
 
@@ -44,15 +50,15 @@ python3 -m esptool --chip esp32s3 -p <PORT> --after no-reset read-flash 0x9000 0
 python3 -m esptool --chip esp32s3 -p <PORT> --after no-reset read-flash 0x10000 0x2000 szpi-otadata.bin
 
 # 2. Flash the verified merged image at 0x0
-python3 -m esptool --chip esp32s3 -p <PORT> write-flash --verify 0x0 v3.0.0-rc.6_lckfb-szpi-esp32s3_merged.bin
+python3 -m esptool --chip esp32s3 -p <PORT> write-flash --verify 0x0 v3.0.0_lckfb-szpi-esp32s3_merged.bin
 ```
 
 You can also flash with desktop Chrome or Edge using the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/):
 
 1. Under **芯片平台** (chip platform), select **乐鑫 Espressif（ESP32 系列）**, click **连接设备** (connect), and choose the verified serial port. Confirm ESP32-S3 is detected.
-2. Switch to **本地 BIN** (local BIN) and open the verified `v3.0.0-rc.6_lckfb-szpi-esp32s3_merged.bin` (do not choose a 2.x `lckfb-esp32s3` image).
+2. Switch to **本地 BIN** (local BIN) and open the verified `v3.0.0_lckfb-szpi-esp32s3_merged.bin` (do not choose a 2.x `lckfb-esp32s3` image).
 3. Confirm the start address is `0x0`, click **开始烧录** (start flashing), and keep USB connected until complete.
-4. Reboot, open a 115200 8N1 serial console, check project name `xiaotai_app`, and run `AT+HELP` and `AT+VERSION` to confirm board ID `lckfb-szpi-esp32s3` and version `3.0.0-rc.6` (build 6).
+4. Reboot, open a 115200 8N1 serial console, check project name `xiaotai_app`, and run `AT+HELP` and `AT+VERSION` to confirm board ID `lckfb-szpi-esp32s3` and version `3.0.0` (build 1000).
 
 > **Confirmation log difference between `0x0` full flash and dual-slot trial OTA**: A full-chip `0x0` flash writes
 > an initial `otadata` setting `ota_seq=1` directly as valid, so boot logs **do not print**
@@ -222,16 +228,20 @@ For legacy 2.x regression mapping, see [legacy tools vs 3.0 tests (Chinese)](leg
 
 ## Validation status and limitations
 
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (build 1000) passed build and host checks. Hardware validation of the rebuilt release image is pending.
+
+### Historical records
+
 Hardware validation is tracked per exact image; untested or open scenarios remain explicitly pending.
 
-### Hardware validated (`v3.0.0-rc.5` baseline, PCB V1.0.1)
+#### Hardware validated (`v3.0.0-rc.5` baseline, PCB V1.0.1)
 
 - **Offline baseline checks**: Boot, ST7789 display/backlight (including [#969](https://github.com/tangeai/xiaotai/pull/969) Mode 2 pre-CS warmup), FT5x06 touch, GPIO0 BOOT button, and serial AT diagnostics passed.
 - **Online stability checks**: 24/24 AI conversations passed, 20/20 active NVS volume persistence rounds passed, and 0 B memory drift PASS.
 - **Targeted fix closures**: [#969](https://github.com/tangeai/xiaotai/pull/969) (ST7789 warmup), [#1158](https://github.com/tangeai/xiaotai/pull/1158) (live view disconnect, concurrent status queries, boot stability), [#1183](https://github.com/tangeai/xiaotai/pull/1183) (QR binding `/bind/qr/open?code=` and 6-digit code), [#1221](https://github.com/tangeai/xiaotai/pull/1221) (keep room allocation when call preempts room), and [#1222](https://github.com/tangeai/xiaotai/pull/1222) (preserve shared audio output on room PTT) passed hardware validation.
 
-### Pending hardware validation (`v3.0.0-rc.6` & remaining items)
+#### Pending hardware validation (`v3.0.0-rc.6` & remaining items)
 
-- `v3.0.0-rc.6` (build 6) is built and host-verified; core flows still require re-validation on the new rc.6 image.
+- `v3.0.0-rc.6` (build 6) is built and host-verified; core flows still require re-validation on that rc.6 image.
 - Remaining manual and fault scenarios require hardware re-testing: 2.x-to-3.0 inactive-slot upgrade with power-loss rollback, true cold power-cycle, heavy double-talk / weak-network soak tests, and full manual UI regression.
 - Cloud OTA defaults to off in the 3.0 shared build, and `boards/lckfb/szpi-esp32s3/board.json` remains `status: bring-up` until full manual sign-off is completed.

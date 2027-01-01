@@ -1,5 +1,7 @@
 # Luckfox Pico Ultra W · RV1106
 
+[v3.0.0 正式版下载与 SHA-256](../../../docs/downloads.md#sha-256) · [安装指南](../../../docs/boards/luckfox-pico-ultra-w/README.md)。按 `luckfox-pico-ultra-w` 选包，重启后核对 `3.0.0`（build 1000）。USB ZIP 仅供 Windows 首装，先运行 `.\install.cmd check`。
+
 [中文详页](../../../docs/boards/luckfox-pico-ultra-w/README.md) · [English guide](../../../docs/boards/luckfox-pico-ultra-w/README.en.md) · 固件版本与验证范围以详页为准。
 
 <img src="../../../docs/images/boards/luckfox-pico-ultra-w.webp" alt="幸狐 Pico Ultra W 与触摸屏、摄像头和天线" width="240">

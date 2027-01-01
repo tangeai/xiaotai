@@ -1,5 +1,7 @@
 # M5Stack CoreS3-Lite
 
+[v3.0.0 正式版下载与 SHA-256](../../../docs/downloads.md#sha-256) · [安装指南](../../../docs/boards/m5stack-cores3-lite/README.md)。按 `m5stack-cores3-lite` 选包，重启后核对 `3.0.0`（build 1000）。
+
 [中文详页](../../../docs/boards/m5stack-cores3-lite/README.md) · [English guide](../../../docs/boards/m5stack-cores3-lite/README.en.md) · 固件版本与验证范围以详页为准。
 
 当前工程使用 **ESP-IDF v6.1.1**，目标为 K128-Lite、16 MB Flash / 8 MB **Quad PSRAM**。

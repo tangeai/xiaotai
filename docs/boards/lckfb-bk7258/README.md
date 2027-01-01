@@ -1,20 +1,26 @@
 # 立创·实战派 BK7258
 
-[返回开发板目录](../README.md) · [固件下载与发布说明](../../downloads.md#lckfb-bk7258)
+[返回开发板目录](../README.md) · [固件下载与发布说明](../../downloads.md#sha-256)
 
 [中文](README.md) · [English](README.en.md)
 
-`lckfb-bk7258` 使用单块触摸屏和按键。3.0 共享工程与觅感双屏板的接线不同。本文的首次使用与诊断以小钛默认产品为例，rc.4 待实板验证。
+`lckfb-bk7258` 使用单块触摸屏和按键。3.0 共享工程与觅感双屏板的接线不同。本文的首次使用与诊断以小钛默认产品为例。
 
 ## 烧录
 
-测试 3.0 时，从 [rc.4 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 下载 `v3.0.0-rc.4_lckfb-bk7258_all-app.bin`。对照同页 `v3.0.0-rc.4_SHA256SUMS.txt` 校验 SHA-256。只选本板文件，校验不符就停止。
+| 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| [v3.0.0_lckfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-bk7258_all-app.bin) | 2,992,000 | `f59e3870a3421a0f43c18ba4e603c856522335684acd0a2c83c98a0c876dc94f` |
+
+烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
+
+安装 3.0 时，从 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 下载 `v3.0.0_lckfb-bk7258_all-app.bin`。对照同页 `v3.0.0_SHA256SUMS.txt` 校验 SHA-256。只选本板文件，校验不符就停止。
 
 **先备份原厂固件及射频（RF）校准数据。** 按下文 BKFIL 步骤从 `0x0` 写入整包，保留校准和工厂数据。不要全片擦除或使用 esptool。通信核（CP）`0x11000` 与应用核（AP）`0x165000` 是包内偏移，不能作为整包起点。
 
-重启后从串口核对板卡 ID 和 `3.0.0-rc.4`（build 4）。若握手失败，检查 UART0、数据线和占用端口的程序，再按提示复位。下方网页选项用于 [2.x 正式版](../../downloads.md#lckfb-bk7258)。
+重启后从串口核对板卡 ID 和 `3.0.0`（build 1000）。若握手失败，检查 UART0、数据线和占用端口的程序，再按提示复位。下方网页选项用于 [2.x 正式版](../../downloads.md#lckfb-bk7258)。
 
-### 网页烧录
+### 网页烧录（2.x 归档）
 
 按[立创接线说明](https://wiki.lckfb.com/zh-hans/szpi-bk7258/szpi-bk7258/basic/burn.html)用 USB 数据线连接开发板。关闭占用该串口的日志终端。
 
@@ -22,13 +28,13 @@
 
 1. 用电脑上的 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。在 **芯片平台** 选择 **博通集成 Beken（BK7258）**，点击 **连接设备**，在浏览器弹窗中选择本板的 UART0 下载串口。若自动复位后仍连不上，保持串口连接，按一下复位键或给开发板重新上电。
 2. 在 **小钛固件** 下选择 **立创实战派开发板 · BK7258**。在 **固件版本** 中选择标有 `xiaotai`、版本号与下载页一致的条目。
-   已下载[发布镜像](../../downloads.md#lckfb-bk7258)时，切换到 **本地 BIN**，打开 `v<发行版本>_lckfb-bk7258_all-app.bin`。
+   已下载[发布镜像](../../downloads.md#lckfb-bk7258)时，切换到 **本地 BIN**，打开 `v2.1.3_lckfb-bk7258_all-app.bin`。
 3. 确认完整镜像起始地址为 `0x0`，点击 **开始烧录**。写入期间保持供电和 USB 连接，等待 **烧录过程** 显示完成。
 4. 设备重启后，打开 **串口日志**，波特率设为 115200。确认板卡 ID 为 `lckfb-bk7258`，再将日志中的固件版本与发布说明里的内嵌版本对照。
 
 ![小钛网页烧录工具中已选中立创实战派开发板 · BK7258](../../images/flashing/xiaotai-lckfb-bk7258.png)
 
-### 备选桌面工具 BKFIL
+### v3.0.0 桌面工具 BKFIL
 
 下载并安装 Beken 官方烧录工具 **BKFIL v4**，按电脑系统选择：
 
@@ -45,9 +51,9 @@
 
 ### BKFIL 烧录步骤
 
-1. 选择上面的候选整包或正式版整包，核对板卡 ID 和 SHA-256。
+1. 选择上面的v3.0.0 整包或对应的 2.x 归档整包，核对板卡 ID 和 SHA-256。
 2. 按立创官方烧录教程连接电脑，关闭占用串口的日志终端。打开 BKFIL，点击 **Select Port**，选择本板串口。
-3. 点击 **Select BIN**，选择 **`v<发行版本>_lckfb-bk7258_all-app.bin`**，确认 **Start Address** 为 **`0x00000000`**，勾选该文件。
+3. 点击 **Select BIN**，选择 **`v3.0.0_lckfb-bk7258_all-app.bin`**，确认 **Start Address** 为 **`0x00000000`**，勾选该文件。
 4. 点击 **Download**，按工具提示复位或重新上电。等待写入和工具校验完成，再重新上电。
 5. 打开 115200 波特率串口日志，核对板卡 `lckfb-bk7258` 和发布说明列出的内嵌版本，再进行配网与绑定。
 
@@ -59,7 +65,7 @@
 
 ![BKFIL 选择串口和波特率，红框标出设置位置](../../images/flashing/bkfil-select-port.png)
 
-**选择固件。** 点击 **Select BIN**，选择 `v<发行版本>_lckfb-bk7258_all-app.bin`。
+**选择固件。** 点击 **Select BIN**，选择 `v3.0.0_lckfb-bk7258_all-app.bin`。
 
 ![BKFIL 选择固件，红框标出 Select BIN 按钮](../../images/flashing/bkfil-select-bin.png)
 
@@ -69,7 +75,7 @@
 
 | 文件 | 用途 |
 |---|---|
-| `v<发行版本>_lckfb-bk7258_all-app.bin` | **直接用于串口烧录**，起始地址 **`0x0`** |
+| `v3.0.0_lckfb-bk7258_all-app.bin` | **直接用于串口烧录**，起始地址 **`0x0`** |
 
 如需核验文件，使用发布说明中的 BIN SHA-256 校验值。
 首次烧录前请备份原厂固件和射频校准资料；日常更新保留校准、工厂数据和凭证分区，
@@ -269,6 +275,8 @@ ap_cmd xt AT+CALL
 
 ## 验证状态与已知限制
 
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)（build 1000）已编译，主机或 CI 已验证。重新编译的正式版镜像待实板验证。
+
 H5 实时查看/双向对讲、AI 对讲和微信 VoIP 已有历史实板使用记录，结论仅适用于对应固件及已测项目。
 历史镜像身份与实测边界见[验证记录](VALIDATION.md)。
 
@@ -296,3 +304,7 @@ NTP IPv4 地址使用不带前导零的十进制格式，例如 `10.0.0.1`；`01
 ### 2.0.0 在线升级
 
 首次通过 USB 烧录 2.0.0 整包以启用暂存分区。此后在线升级使用本板专用 OTA 文件。安装失败且无法启动时，通过 USB 重刷整包恢复。
+
+### 历史记录
+
+rc.4 当时待实板验证。

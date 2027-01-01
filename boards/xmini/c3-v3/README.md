@@ -1,5 +1,7 @@
 # Xmini-C3 V3（128×64 单色屏）· 3.0 板卡清单
 
+[v3.0.0 正式版下载与 SHA-256](../../../docs/downloads.md#sha-256) · [安装指南](../../../docs/boards/xmini-c3-v3/README.md)。按 `xmini-c3-v3` 选包，重启后核对 `3.0.0`（build 1000）。
+
 [中文详页](../../../docs/boards/xmini-c3-v3/README.md) · [English guide](../../../docs/boards/xmini-c3-v3/README.en.md) · 固件版本与验证范围以详页为准。
 
 3.0 的 schema 2 板卡清单只写硬件事实。使用 [companion 产品清单](../../../products/companion/product.json)、[ESP-IDF 共享工程](../../../firmware/esp-idf/app/CMakeLists.txt) 和 [ESP32-C3 芯片配置](../../../firmware/esp-idf/common/chips/esp32c3/sdkconfig.defaults)。
@@ -15,7 +17,11 @@
 | 没有 | 摄像头、触摸 |
 | 级别 | T1，无外部运行内存 |
 
-详页所列的整片包从 `0x0` 写入，会覆盖 NVS（非易失存储）。先备份，写完重新配网、绑定。历史候选版 rc.4 跳过了语音测试。
+详页所列的整片包从 `0x0` 写入，会覆盖 NVS（非易失存储）。先备份，写完重新配网、绑定。
+
+### 历史记录
+
+历史候选版 rc.4 跳过了语音测试。
 
 仅开发升级可按下述方法保留存储区。先确认分区与旧布局一致（`nvs` 在 `0x9000`、`phy_init` 在 `0xf000`），再用本地构建的应用单独写 `factory`（`0x10000`）。
 

@@ -9,7 +9,7 @@ Welcome to the Tange XiaoTai documentation map. Whether you are flashing a board
 For a first run, follow the path [Root README](../README.en.md) → [Board catalog](boards/README.en.md) → [Firmware downloads](downloads.en.md) → your board guide. Boards using the same chip do not automatically share images; always verify the exact model and PCB revision first.
 
 - [Root README](../README.en.md): 60-second overview, release channel routing, and quick flashing steps.
-- [Firmware downloads](downloads.en.md): stable `v2.1` releases (5 boards), 3.0 pre-release candidates (all 10 boards), and flashing safety notes.
+- [Firmware downloads](downloads.en.md) lists [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (Latest) for ten boards, SHA-256 digests, flashing precautions and the five-board 2.x archive.
 - [Board catalog](boards/README.en.md): compare chips, memory, peripherals, capabilities, and validation scope across all registered boards.
 - [2.x to 3.0 migration guide](migration/2.x-to-3.0.en.md): board ID mappings, NVS backup, partition changes, and rollback steps.
 - [Glossary](glossary.en.md): audio/video codecs, AEC (acoustic echo cancellation), firmware identities, and hardware terms.
@@ -39,7 +39,7 @@ Start from the symptom below and then check the Troubleshooting section of your 
 | No serial port / cannot enter download mode | Use a data cable, close other serial monitors, and follow the board's BOOT/RESET sequence | Your board guide's Flashing & Troubleshooting |
 | No hotspot / captive portal fails to load | Check whether the firmware enables the AP portal. [Mosaico S31](boards/espressif-esp-mosaico-v3/README.en.md) disables it by default. Check saved networks or Vibe Mode. On [Luckfox RV1106](boards/luckfox-pico-ultra-w/README.en.md), select Wi-Fi on screen. With the portal enabled, listen for the local voice prompt when the hotspot is ready. Join `XiaoTai-XXXX`, disable cellular fallback and open `http://192.168.6.1` if no page appears. | [Root README first use](../README.en.md#first-use) |
 | Binding code invalid or rejected | Verify 2.4 GHz internet connectivity and NTP sync; enter all 6 digits including leading zeros | [Root README first use](../README.en.md#first-use) |
-| No audio / one-way video / rotated screen | Check 2.x vs. 3.0 codec and display/camera notes; C6 and Xmini C3 candidates currently skip voice tests | Your board guide's Audio/Video & Troubleshooting |
+| No audio / one-way video / rotated screen | Check 2.x vs. 3.0 codec and display/camera notes; C6 and Xmini C3 skipped voice tests in rc.4 | Your board guide's Audio/Video & Troubleshooting |
 | Upgrade failure / boot loop | Verify full-image vs. app-slot offsets; never flash S31 at `0x0`, and keep P4 4.3" powered during C6 update | [2.x to 3.0 migration guide](migration/2.x-to-3.0.en.md#nvs-backup-partition-changes-and-flashing-safety) |
 
 Keep **3.0 and 2.x serial commands** separate:

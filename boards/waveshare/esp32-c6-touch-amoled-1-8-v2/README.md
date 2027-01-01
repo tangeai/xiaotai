@@ -1,5 +1,7 @@
 # 微雪 ESP32-C6-Touch-AMOLED-1.8 V2
 
+[v3.0.0 正式版下载与 SHA-256](../../../docs/downloads.md#sha-256) · [安装指南](../../../docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/README.md)。按 `waveshare-esp32-c6-touch-amoled-1-8-v2` 选包，重启后核对 `3.0.0`（build 1000）。
+
 [中文详页](../../../docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/README.md) · [English guide](../../../docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/README.en.md) · 固件版本与验证范围以详页为准。
 
 板级接线清单，配 3.0 共享工程 `firmware/esp-idf/app`。使用、编译和验证状态见[板卡使用说明](../../../docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/README.md)，硬件事实和证据等级见 [Hardware IR](../../../docs/boards/waveshare-esp32-c6-touch-amoled-1-8-v2/hardware-ir.json)。

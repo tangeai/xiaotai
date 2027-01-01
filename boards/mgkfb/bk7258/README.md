@@ -1,5 +1,7 @@
 # 觅感 BK7258
 
+[v3.0.0 正式版下载与 SHA-256](../../../docs/downloads.md#sha-256) · [安装指南](../../../docs/boards/mgkfb-bk7258/README.md)。按 `mgkfb-bk7258` 选包，重启后核对 `3.0.0`（build 1000）。先备份 RF 校准和工厂数据，用 BKFIL 从 `0x0` 写入本板整包，禁止整片擦除。
+
 [中文详页](../../../docs/boards/mgkfb-bk7258/README.md) · [English guide](../../../docs/boards/mgkfb-bk7258/README.en.md) · 固件版本与验证范围以详页为准。
 
 本板已迁入 3.0 共享工程 [`firmware/beken/app/`](../../../firmware/beken/app/)，

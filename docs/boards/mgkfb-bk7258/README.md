@@ -1,6 +1,6 @@
 # 觅感 AI 玩具开发板 BK7258
 
-[返回开发板目录](../README.md) · [固件下载与发布说明](../../downloads.md#mgkfb-bk7258)
+[返回开发板目录](../README.md) · [固件下载与发布说明](../../downloads.md#sha-256)
 
 [中文](README.md) · [English](README.en.md)
 
@@ -10,11 +10,17 @@
 
 ## 烧录
 
-测试 3.0 时，从 [rc.4 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) 下载 `v3.0.0-rc.4_mgkfb-bk7258_all-app.bin`。对照同页 `v3.0.0-rc.4_SHA256SUMS.txt` 校验 SHA-256。只选本板文件，校验不符就停止。
+| 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| [v3.0.0_mgkfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_mgkfb-bk7258_all-app.bin) | 3,383,520 | `7a5c239db9c1b27931241e89bc13facb1bccc3b6edc79913fa61c4760a27f7f3` |
+
+烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
+
+安装 3.0 时，从 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 下载 `v3.0.0_mgkfb-bk7258_all-app.bin`。对照同页 `v3.0.0_SHA256SUMS.txt` 校验 SHA-256。只选本板文件，校验不符就停止。
 
 **先备份原厂固件及射频（RF）校准数据。** 按下文 BKFIL 步骤从 `0x0` 写入整包，保留校准和工厂数据。不要全片擦除或使用 esptool。通信核（CP）`0x11000` 与应用核（AP）`0x165000` 是包内偏移，不能作为整包起点。
 
-重启后从串口核对板卡 ID 和 `3.0.0-rc.4`（build 4）。若握手失败，检查 UART0、数据线和占用端口的程序，再按提示复位。下方网页选项用于 [2.x 正式版](../../downloads.md#mgkfb-bk7258)。
+重启后从串口核对板卡 ID 和 `3.0.0`（build 1000）。若握手失败，检查 UART0、数据线和占用端口的程序，再按提示复位。下方网页选项用于 [2.x 正式版](../../downloads.md#mgkfb-bk7258)。
 
 ### 烧录前认准板卡
 
@@ -39,7 +45,7 @@ bk_loader read -p 7 -f 7fe000-1000,7ff000-1000
 
 `0x7fe000` 是射频校准区（`sys_rf`），`0x7ff000` 是系统网络数据区（`sys_net`）。按设备单独保管备份，勿公开或跨板使用。
 
-### 网页烧录
+### 网页烧录（2.x 归档）
 
 用 USB 数据线连接开发板的通讯 Type-C 接口。关闭占用该串口的日志终端。
 
@@ -47,13 +53,13 @@ bk_loader read -p 7 -f 7fe000-1000,7ff000-1000
 
 1. 用电脑上的 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)。在 **芯片平台** 选择 **博通集成 Beken（BK7258）**，点击 **连接设备**，在浏览器弹窗中选择本板的 UART0 下载串口。若自动复位后仍连不上，保持串口连接，按一下复位键或给开发板重新上电。
 2. 在 **小钛固件** 下选择 **觅感 AI 玩具开发板 · BK7258（双屏眼睛）**。在 **固件版本** 中选择标有 `xiaotai`、版本号与下载页一致的条目。
-   已下载[发布镜像](../../downloads.md#mgkfb-bk7258)时，切换到 **本地 BIN**，打开 `v<发行版本>_mgkfb-bk7258_all-app.bin`。
+   已下载[发布镜像](../../downloads.md#mgkfb-bk7258)时，切换到 **本地 BIN**，打开 `v2.1.3_mgkfb-bk7258_all-app.bin`。
 3. 确认完整镜像起始地址为 `0x0`，点击 **开始烧录**。写入期间保持供电和 USB 连接，等待 **烧录过程** 显示完成。
 4. 设备重启后，打开 **串口日志**，波特率设为 115200。确认板卡 ID 为 `mgkfb-bk7258`，再将日志中的固件版本与发布说明里的内嵌版本对照。
 
 ![小钛网页烧录工具中已选中觅感 AI 玩具开发板 · BK7258（双屏眼睛）](../../images/flashing/xiaotai-mgkfb-bk7258.png)
 
-### 备选桌面工具 BKFIL
+### v3.0.0 桌面工具 BKFIL
 
 下载并安装 Beken 官方烧录工具 **BKFIL v4**，按电脑系统选择：
 
@@ -68,9 +74,9 @@ bk_loader read -p 7 -f 7fe000-1000,7ff000-1000
 
 ### BKFIL 烧录步骤
 
-1. 选择上面的候选整包或正式版整包，核对板卡 ID 和 SHA-256。
+1. 选择上面的v3.0.0 整包或对应的 2.x 归档整包，核对板卡 ID 和 SHA-256。
 2. 用本板通讯 Type-C 连接电脑，关闭占用串口的日志终端，打开 BKFIL，点击 **Select Port** 选择对应 COM 口。
-3. 选择下载的 **`_all-app.bin`**，起始地址为 **`0x00000000`**。
+3. 选择下载的 **`v3.0.0_mgkfb-bk7258_all-app.bin`**，起始地址为 **`0x00000000`**。
 4. 启动下载，按工具提示复位或重新上电完成下载握手；等待写入及工具校验完成，再重新上电。
 5. 打开 115200 波特率日志，核对板卡 `mgkfb-bk7258` 和发布说明列出的内嵌版本，再进行配网与绑定。
 
@@ -83,7 +89,7 @@ bk_loader read -p 7 -f 7fe000-1000,7ff000-1000
 ![BKFIL 选择串口和波特率，红框标出设置位置](../../images/flashing/bkfil-select-port.png)
 
 **选择固件。** 点击 **Select BIN**，选择下载的
-`v<发行版本>_mgkfb-bk7258_all-app.bin`。
+`v3.0.0_mgkfb-bk7258_all-app.bin`。
 
 ![BKFIL 选择固件，红框标出 Select BIN 按钮](../../images/flashing/bkfil-select-bin.png)
 
@@ -95,7 +101,7 @@ bk_loader read -p 7 -f 7fe000-1000,7ff000-1000
 
 | 文件 | 用途 |
 |---|---|
-| `v<发行版本>_mgkfb-bk7258_all-app.bin` | **直接用于串口烧录**，起始地址 **`0x0`** |
+| `v3.0.0_mgkfb-bk7258_all-app.bin` | **直接用于串口烧录**，起始地址 **`0x0`** |
 
 如需核验文件，使用发布说明中的 BIN SHA-256 校验值。
 
@@ -263,6 +269,8 @@ ap_cmd xt AT+CALL
 若只看到 CP 帮助，检查两层前缀。缺少命令时核对镜像和构建选项。详见[串口手册](../../development/SERIAL_COMMANDS.md)。
 
 ## 验证状态与已知限制
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)（build 1000）已编译，主机或 CI 已验证。重新编译的正式版镜像待实板验证。
 
 小钛 3.0 的设备互呼和 AI 语音呼叫联系人已实板验证。多人对讲与恢复出厂手势待实板验证。
 

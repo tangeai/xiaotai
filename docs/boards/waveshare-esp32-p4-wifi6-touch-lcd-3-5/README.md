@@ -8,9 +8,15 @@
 
 [中文](README.md) · [English](README.en.md)
 
-板卡 ID：`waveshare-esp32-p4-wifi6-touch-lcd-3-5`（`xiaotai_app`），适用 P4 rev3.1～3.99、16 MB Flash、32 MB PSRAM、480×320 屏。板载 ESP32-C6 提供 Wi-Fi，需要 ESP-Hosted 3.0.7。当前 3.0 候选版见 [v3.0.0-rc.6](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6)。严禁混用 4.3C 的整片包或升级器。
+板卡 ID：`waveshare-esp32-p4-wifi6-touch-lcd-3-5`（`xiaotai_app`），适用 P4 rev3.1～3.99、16 MB Flash、32 MB PSRAM、480×320 屏。板载 ESP32-C6 提供 Wi-Fi，需要 ESP-Hosted 3.0.7。3.0 正式版见 [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)。严禁混用 4.3C 的整片包或升级器。
 
 ## 烧录
+
+| 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| [v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin) | 6,816,528 | `ca707c13364599042b789e5dd42b514a7e539e00508cb18294d2f15e7acb323d` |
+
+烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
 
 ### 确认开发板与防跨板混刷
 
@@ -18,9 +24,9 @@
 
 严禁将 **微雪 P4 4.3C（`waveshare-esp32p4-touch-lcd-43c-v10`，rev1.0～1.99、32 MB Flash、`factory-dual-ota` 与 `c6-factory-updater`）** 的整片包或升级器刷入本板。在 macOS 上请选用对应的 `/dev/cu.*` 设备并关闭终端自动切换 DTR/RTS。
 
-### 候选版整片安装（命令行与网页烧录）
+### 正式版整片安装（命令行与网页烧录）
 
-从 [v3.0.0-rc.6 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6) 下载 `v3.0.0-rc.6_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin`，对照同页 `v3.0.0-rc.6_SHA256SUMS.txt` 核验 SHA-256（Windows 用 `Get-FileHash -Algorithm SHA256`，Linux 用 `sha256sum`，macOS 用 `shasum -a 256`）。板型或校验值不符就停止。
+从 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 下载 `v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin`，对照同页 `v3.0.0_SHA256SUMS.txt` 核验 SHA-256（Windows 用 `Get-FileHash -Algorithm SHA256`，Linux 用 `sha256sum`，macOS 用 `shasum -a 256`）。板型或校验值不符就停止。
 
 **整片包从 `0x0` 写入会覆盖 NVS（非易失存储）中的 Wi-Fi 和绑定。** 本板为默认单槽布局（无 `otadata` 与 `ota_0`/`ota_1`，无自动回滚）。写入前先在仓外私有目录备份分区表（`0x8000`，4 KiB）、`nvs`（`0x9000`，16 KiB）与 `phy_init`（`0xF000`，4 KiB）；详见 [USB 备份说明](AT.md#usb)。
 
@@ -35,15 +41,15 @@ python3 -m esptool --chip esp32p4 -p <串口> --after no-reset read-flash 0x9000
 python3 -m esptool --chip esp32p4 -p <串口> --after no-reset read-flash 0xf000 0x1000 p4-35-phy.bin
 
 # 2. 校验 SHA-256 后从 0x0 写入整片镜像（不能用应用槽地址 0x10000）
-python3 -m esptool --chip esp32p4 -p <串口> write-flash --verify 0x0 v3.0.0-rc.6_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin
+python3 -m esptool --chip esp32p4 -p <串口> write-flash --verify 0x0 v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin
 ```
 
 也可用桌面 Chrome 或 Edge 打开[小钛网页烧录工具](https://xiaotai.chat/web-flasher/)完成整片烧录：
 
 1. 在 **芯片平台** 选择 **乐鑫 Espressif（ESP32 系列）**，点击 **连接设备** 并选择本板 CH343 串口，确认识别到 ESP32-P4。
-2. 切换至 **本地 BIN**，打开已核验 SHA-256 的 `v3.0.0-rc.6_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin`。
+2. 切换至 **本地 BIN**，打开已核验 SHA-256 的 `v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin`。
 3. 确认起始地址为 `0x0`，点击 **开始烧录** 并保持 USB 连接直到完成。
-4. 重启后打开 115200 8N1 串口日志，核对工程名 `xiaotai_app`，发 `AT+HELP` 与 `AT+VERSION` 核对板卡 ID `waveshare-esp32-p4-wifi6-touch-lcd-3-5` 与版本 `3.0.0-rc.6`（build 6）。
+4. 重启后打开 115200 8N1 串口日志，核对工程名 `xiaotai_app`，发 `AT+HELP` 与 `AT+VERSION` 核对板卡 ID `waveshare-esp32-p4-wifi6-touch-lcd-3-5` 与版本 `3.0.0`（build 1000）。
 
 本板的 P4 镜像不会更新板载 C6。若全新板一直没有配网热点，先查[协处理器固件](#协处理器固件)。
 
@@ -226,18 +232,22 @@ python3 tools/run_3_0_host_tests.py
 
 - 过渡包：[v0.5.5_waveshare-esp32p4-3.5_merged.bin](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.5/v0.5.5_waveshare-esp32p4-3.5_merged.bin)（[校验清单](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.5/SHA256SUMS.txt)）
   - SHA-256：`3a8cf0e6ccc7e80b0fbb0b2dc5749ae3b7827d7ee2a4c8de31d41e1365415378`
-- 回刷包用[本板 v3.0.0-rc.6 整片包](#候选版整片安装命令行与网页烧录)，SHA-256 为 `9032fbcaf8563d073107066c1f16565e591db62fb9e5c0963a0f8968789bf85c`（请以同页 `v3.0.0-rc.6_SHA256SUMS.txt` 为准）。
+- 回刷包用[本板 v3.0.0 整片包](#正式版整片安装命令行与网页烧录)，SHA-256 为 `ca707c13364599042b789e5dd42b514a7e539e00508cb18294d2f15e7acb323d`（请以同页 `v3.0.0_SHA256SUMS.txt` 为准）。
 
 1. **刷入过渡包。** 接标有 UART / USB TO UART 的 Type-C 口，不接 USB OTG 口。关闭串口监视器，用 esptool 的 `flash-id`（4.x 为 `flash_id`）确认目标为 ESP32-P4 rev3.1～3.99、Flash 为 16 MB。确认无误后，从 `0x0` 写入 `v0.5.5` 整片包，不是从应用槽地址 `0x10000` 写入。无需单独下载或烧录 C6 固件。
 2. **等自动升级并核对版本。** 保持供电，通过串口（115200）观察启动日志。过渡包识别出支持的旧协议后，会通过 SDIO 更新板载 C6 并自动重启。期间不要按键、断电或再次烧录，也不用配网或绑定。重启后查找 `firmware 3.0.7-xiaotai.5 verified after activation; no update`，或发 `AT+COMPANION`，确认返回 `project=eh_cp_wifi_sta`、`version=3.0.7-xiaotai.5`、`protocol=3.0.7` 和 `OK`。只看到升级进度或热点不算成功。
 
    **无法确认版本就停在这一步。** 如果提示 `no update path`、`write result uncertain`、`an earlier update is unconfirmed` 或反复重启，保留脱敏后的完整启动日志，请维护者排查。不要反复刷整片包清除升级记录。
 
-3. **确认 C6 版本后再刷回 3.0。** 关闭串口监视器，从同一个 P4 口、同一地址 `0x0` 写入 `v3.0.0-rc.6` 整片包。重启后确认 P4 运行的是该版本，ESP-Hosted 两端协议均为 `3.0.7`。按[首次使用](#首次使用)用手机连接热点、打开配网页并提交 Wi-Fi 信息。设备重启后发 `AT+NET`，确认 `connected=1`，再断电重启复查。若 C6 版本正确但仍无热点，单独排查配网，不要重刷 C6。
+3. **确认 C6 版本后再刷回 3.0。** 关闭串口监视器，从同一个 P4 口、同一地址 `0x0` 写入 `v3.0.0` 整片包。重启后确认 P4 运行的是该版本，ESP-Hosted 两端协议均为 `3.0.7`。按[首次使用](#首次使用)用手机连接热点、打开配网页并提交 Wi-Fi 信息。设备重启后发 `AT+NET`，确认 `connected=1`，再断电重启复查。若 C6 版本正确但仍无热点，单独排查配网，不要重刷 C6。
 
 **待实板验证**。上述过渡步骤适用于出厂协议不兼容的情况。出现升级结果不明、界面停在启动页等现象时，先保存脱敏日志。
 
 ## 验证状态与已知限制
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)（build 1000）已编译，主机或 CI 已验证。重新编译的正式版镜像待实板验证。
+
+### 历史记录
 
 - `v3.0.0-rc.6`（build 6）已完成编译与主机验包，**待实板验证**。快速接挂仍有复位风险（详见 [#804](https://github.com/tangeai/xiaotai/issues/804)）。前置提交 `49eda131` 的两项专项测试通过，仅覆盖该提交。
 - 3.0 共享工程默认关闭云端在线升级（OTA），本板为单槽 `factory` 布局不支持双槽回滚，`boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json` 当前保持 `status: bring-up`，待全量实板验收闭环后再切换状态。

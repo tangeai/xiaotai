@@ -7,10 +7,17 @@
 [中文](README.md) · [English](README.en.md)
 
 板卡 ID：`espressif-esp-mosaico-v3`（`xiaotai_app`），适用核心板 V1.0 和 V1.2。
-启动时先探测 I2C0 接线识别硬件版次再上电。当前 3.0 候选版见
-[v3.0.0-rc.6](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6)。
+启动时先探测 I2C0 接线识别硬件版次再上电。3.0 正式版见
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)。
 
 ## 烧录
+
+| 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+| [v3.0.0_espressif-esp-mosaico-v3.irisfw](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3.irisfw) | 3,756,729 | `f632e5f6bbacb51d2f8a853deb9365199e5ff2899c56585ea001df7046ec6eb0` |
+| [v3.0.0_espressif-esp-mosaico-v3_app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3_app.bin) | 5,990,608 | `0f223a78c7cd37c2e76a27f4cf21ab0daa9f6c69092eac6ba88010da8605f834` |
+
+烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
 
 ### 安全红线：出厂分区保护（`0x0`–`0x20FFFF`）
 
@@ -23,14 +30,14 @@
 容量足以容纳镜像且不与后续 `assets` 分区重叠。板上实测存在 `0x770000` 的 `main_app` 槽（其后为 `assets` @ `0x980000`），
 不能直接照搬工程表中的 `0xdf0000`。
 
-### 候选版安装（仅写 `main_app @ 0x210000`）
+### 正式版安装（应用 BIN 或 IrisFW 二选一）
 
-从 [v3.0.0-rc.6 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6) 下载对应文件，
-对照同页 `v3.0.0-rc.6_SHA256SUMS.txt` 核验 SHA-256（Windows 用 `Get-FileHash -Algorithm SHA256`，
+从 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 下载对应文件，
+对照同页 `v3.0.0_SHA256SUMS.txt` 核验 SHA-256（Windows 用 `Get-FileHash -Algorithm SHA256`，
 Linux 用 `sha256sum`，macOS 用 `shasum -a 256`）。布局、版本或校验值不符时立即停止：
 
-- **只写应用（推荐）**：`v3.0.0-rc.6_espressif-esp-mosaico-v3_app.bin`（6,246,192 B，SHA-256 `0bdb40910343728071816022ddc1a94fb1f1bf9cb41a6360a08e7204ed95ee98`）。进入 ROM 下载模式后仅写 `0x210000`，保留 `0x0`–`0x20FFFF` 出厂系统与共享 NVS。
-- **经 Vibe Mode 更新分区表**：`v3.0.0-rc.6_espressif-esp-mosaico-v3.irisfw`（3,798,324 B，SHA-256 `dcd416ac10d021fafc466821f937e2335f1d768e2614f8b965022806734f5c2e`）。仅限兼容的 Vibe Mode 恢复系统（≥ 0.2.0）安装，会同时更新 `0x8000` 分区表扇区；切勿作为原始 BIN 用 esptool 写入。
+- **只写应用（推荐）**：`v3.0.0_espressif-esp-mosaico-v3_app.bin`（5,990,608 B，SHA-256 `0f223a78c7cd37c2e76a27f4cf21ab0daa9f6c69092eac6ba88010da8605f834`）。进入 ROM 下载模式后仅写 `0x210000`，保留 `0x0`–`0x20FFFF` 出厂系统与共享 NVS。
+- **经 Vibe Mode 更新分区表**：`v3.0.0_espressif-esp-mosaico-v3.irisfw`（3,756,729 B，SHA-256 `f632e5f6bbacb51d2f8a853deb9365199e5ff2899c56585ea001df7046ec6eb0`）。仅限兼容的 Vibe Mode 恢复系统（≥ 0.2.0）安装，会同时更新 `0x8000` 分区表扇区；切勿作为原始 BIN 用 esptool 写入。
 
 以下命令行适用于 **esptool 5.x**（若使用 **esptool 4.x**，请将 `read-mac`、`read-flash`、`write-flash` 改为下划线子命令 `read_mac`、`read_flash`、`write_flash`）。
 备份文件请保存在仓外私有目录，详见 [USB 备份说明](AT.md#usb)。macOS 请选用 `/dev/cu.*` 并关闭终端自动切换 DTR/RTS。
@@ -41,11 +48,11 @@ python3 -m esptool --chip esp32s31 -p <串口> --before no-reset --after no-rese
 python3 -m esptool --chip esp32s31 -p <串口> --before no-reset --after no-reset --no-stub read-flash 0x200000 0x10000 mosaico-nvs.bin
 
 # 2. 核对分区表容量与文件 SHA-256 后，仅写入 main_app（0x210000）
-python3 -m esptool --chip esp32s31 -p <串口> --before no-reset --after watchdog-reset --no-stub write-flash --verify 0x210000 v3.0.0-rc.6_espressif-esp-mosaico-v3_app.bin
+python3 -m esptool --chip esp32s31 -p <串口> --before no-reset --after watchdog-reset --no-stub write-flash --verify 0x210000 v3.0.0_espressif-esp-mosaico-v3_app.bin
 ```
 
 重启后打开 115200 8N1 控制台（TinyUSB CDC `XiaoTai Mosaico`），发 `AT+HELP` 与 `AT+VERSION` 核对板卡 ID `espressif-esp-mosaico-v3`
-与版本 `3.0.0-rc.6`（build 6）。本板只有一个小钛应用槽，无法自动回退；启动失败时重新进入下载模式，刷回已备份的兼容应用。
+与版本 `3.0.0`（build 1000）。本板只有一个小钛应用槽，无法自动回退；启动失败时重新进入下载模式，刷回已备份的兼容应用。
 
 ### 源码构建后只写应用
 
@@ -187,20 +194,24 @@ python3 -m unittest tools/tests/test_s31_profile.py tools/tests/test_app_only_fl
 
 ## 验证状态与已知限制
 
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0)（build 1000）已编译，主机或 CI 已验证。重新编译的正式版镜像待实板验证。
+
+### 历史记录
+
 以下按实际版本与构建基线分别记录，未测项均如实标注待实板验证。
 
-### 已编译与主机验证基线
+#### 已编译与主机验证基线
 
 - **`v3.0.0-rc.6`（build 6）**：ESP-IDF v6.1.1 + 官方 TiRTC 2.6.3 编译通过，主机验包核对 `_app.bin`（6,246,192 B）与 `.irisfw`（3,798,324 B）及写入计划通过。
 - **`3.0` 分支 PR #1274（`f5137a34`）后离线构建**：补齐 PSRAM/DMA 分流与 TiRTC 2.6.3 `thread_join.c` 回收后，严格 `--release` 构建 `xiaotai_app.bin` 降至 5,937,328 B（−308,864 B），静态 DIRAM 降至 208,482 B（−51,946 B），ELF 核验 `--wrap` 路由与零 `ts_service.o` 重复 join 通过；相关主机回归测试全过。
 
-### 既有硬件观测记录（2026-12-16，核心板 V1.2）
+#### 既有硬件观测记录（2026-12-16，核心板 V1.2）
 
 - ROM 下载模式识别为 ESP32-S31（revision v0.0，USB-OTG），需 `--before no-reset --no-stub` 连接、`--after watchdog-reset` 复位启动。
 - 读回 `0x8000` 分区表证实出厂 `main_app`（`ota_0`）位于 `0x210000`、容量 `0x770000`，其后紧邻 `assets`（spiffs @ `0x980000`，`0x680000`）；使用 `app_only_flash.py --board-partition-table` 可拦截超槽与越界写入。
 - esptool 在该 V1.2 单板上曾将封装识别为 NRV32 / 32 MB PSRAM，与当前 16 MB PSRAM 构建配置存在差异，运行期容量与 Flash JEDEC ID、USB VID/PID 尚待专用探针核验。
 
-### 待实板验证与限制
+#### 待实板验证与限制
 
 - 当前 `3.0`（含 PR #1274）固件尚待在实板上完成全量验收：开机与 AI 通话期 DMA 水位、多轮快重入后最大连续块恢复、480×480 CO5300 显示与 CST9217/CST9220 触控、ES8311 放音/AEC 双讲、原生 Wi-Fi 与 `sysmeta` 只读回退及 Function 按键交互。
 - 单应用槽布局无双槽自动回退；开发验证包须同时指定 `--board` 与 `--build-dir` 并核验构建收据，不可当成整片镜像写入 `0x0`。

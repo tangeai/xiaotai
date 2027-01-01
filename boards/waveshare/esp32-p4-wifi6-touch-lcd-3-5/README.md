@@ -1,5 +1,7 @@
 # 微雪 ESP32-P4-WIFI6-Touch-LCD-3.5（芯片 rev3）· 3.0 板卡清单
 
+[v3.0.0 正式版下载与 SHA-256](../../../docs/downloads.md#sha-256) · [安装指南](../../../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md)。按 `waveshare-esp32-p4-wifi6-touch-lcd-3-5` 选包，重启后核对 `3.0.0`（build 1000）。
+
 [中文详页](../../../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.md) · [English guide](../../../docs/boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.en.md) · 固件版本与验证范围以详页为准。
 
 3.0 的 schema 2 板卡清单：只写硬件事实。共享产品清单（应用、交互偏好、可选功能）在 [`products/companion`](../../../products/companion/product.json)。

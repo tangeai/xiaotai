@@ -16,7 +16,11 @@ For an existing installation, use the complete `.tar` produced with `--package`.
 | `update.img` | Extract the [official image](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing). Select `Luckfox_Pico_Ultra_W_EMMC_250607.zip` | Flash the bootloader, kernel, drivers and Buildroot system with SocToolKit |
 | `xiaotai-ultra-w.zip` | On Linux, [prepare the build environment](download/README.md#build-from-source), then run `python3 tools/build_rv1106.py`. Copy the ZIP from `port/linux/rv1106/dist/` to Windows | Extract it to run `install.cmd` |
 
-On [GitHub Releases](https://github.com/tangeai/xiaotai/releases), open the stable release you want and download both the USB first-install kit (`*_luckfox-pico-ultra-w_usb.zip`) and its checksum file (`*_SHA256SUMS.txt`) from that page. Choose either the release kit or the locally built `xiaotai-ultra-w.zip`. Neither includes the system image.
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| [v3.0.0_luckfox-pico-ultra-w_usb.zip](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_luckfox-pico-ultra-w_usb.zip) | 3,737,032 | `05e0f239ce90e1bc5d0f4c8e090a716b5ffae50f65a4fadc5e152016c9971f44` |
+
+Choose either the release kit or the local `xiaotai-ultra-w.zip`. Neither includes a system image. Download [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt) to verify the release kit.
 
 Before extraction, run `Get-FileHash -Algorithm SHA256` on the ZIP. For a release kit, compare the result with the SHA-256 listed for that exact filename in the checksum file. For a local kit, use the digest from that build. Stop on any mismatch.
 
@@ -68,7 +72,7 @@ Check the board’s system trust store from the installation directory.
 
 Continue when `CA-ready` appears. The stock 250607 image may lack this file. If missing, ask the system maintainer to provision an approved PEM bundle of CA certificates at the path above, owned by root with mode `0644` and no private keys. The installer only reads the system file and stops if it is missing.
 
-1. Wait for ADB to report `device` again. Double-click `install.cmd`, press **Y** and wait for **Success**. Power-cycle the board.
+1. Wait for ADB to report `device` again. Double-click `install.cmd`, press **Y** and wait for **Success**. Power-cycle the board. For the release kit, verify version `3.0.0`.
 2. Swipe left from the face to the clock and right to return. Join 2.4 GHz Wi-Fi and follow the binding prompts. Tap the face to check the AI greeting, captions and volume.
 
 The installer accepts only a fresh official 250607 system and verifies the board's runtime files before reusing them. The next boot disables factory SSH, Telnet, SMB, RTSP preview, test sound and the extra time service. USB debugging remains available.

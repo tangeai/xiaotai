@@ -1,33 +1,39 @@
 # LCKFB BK7258
 
-[Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#lckfb-bk7258)
+[Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#sha-256)
 
 [中文](README.md) · [English](README.en.md)
 
-`lckfb-bk7258` has a single touchscreen and buttons. Its wiring differs from the MGKFB dual-display board. Setup and diagnostics assume the default XiaoTai product. Hardware validation of rc.4 is pending.
+`lckfb-bk7258` has a single touchscreen and buttons. Its wiring differs from the MGKFB dual-display board. Setup and diagnostics assume the default XiaoTai product.
 
 ## Flashing
 
-For 3.0, get `v3.0.0-rc.4_lckfb-bk7258_all-app.bin` from the [rc.4 release](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4). Match the board ID and compare SHA-256 against `v3.0.0-rc.4_SHA256SUMS.txt`. Stop on any mismatch.
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| [v3.0.0_lckfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-bk7258_all-app.bin) | 2,992,000 | `f59e3870a3421a0f43c18ba4e603c856522335684acd0a2c83c98a0c876dc94f` |
+
+Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
+
+For 3.0, get `v3.0.0_lckfb-bk7258_all-app.bin` from the [v3.0.0 release](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0). Match the board ID and compare SHA-256 against `v3.0.0_SHA256SUMS.txt`. Stop on any mismatch.
 
 **Back up factory firmware and radio frequency (RF) calibration first.** Use BKFIL at `0x0`, keeping calibration and factory data. Avoid chip erase and esptool. Communication processor (CP) `0x11000` and application processor (AP) `0x165000` are offsets inside the image.
 
-After reboot, check the board ID and `3.0.0-rc.4` (build 4) in the serial log. If the handshake fails, check UART0 and the data cable, close other serial terminals and reset as prompted. The browser selection below covers the [2.x release](../../downloads.en.md#lckfb-bk7258).
+After reboot, check the board ID and `3.0.0` (build 1000) in the serial log. If the handshake fails, check UART0 and the data cable, close other serial terminals and reset as prompted. The browser selection below covers the [2.x release](../../downloads.en.md#lckfb-bk7258).
 
-### Flash with the browser
+### Flash with the browser (2.x archive)
 
 Use a USB data cable and follow the [LCKFB wiring guide](https://wiki.lckfb.com/zh-hans/szpi-bk7258/szpi-bk7258/basic/burn.html). Close any serial monitor using this port.
 
 Before the first flash, back up the factory firmware and RF calibration data. Avoid a full-chip erase.
 
 1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Select **博通集成 Beken（BK7258）**. Click **连接设备** and select the UART0 download port. If reset fails, keep the port connected and press reset or cycle power.
-2. For 2.x, select **小钛固件**, **立创实战派开发板 · BK7258** and the matching `xiaotai` version. For a downloaded [release file](../../downloads.en.md#lckfb-bk7258), use **本地 BIN** and select `v<release-version>_lckfb-bk7258_all-app.bin`.
+2. For 2.x, select **小钛固件**, **立创实战派开发板 · BK7258** and the matching `xiaotai` version. For a downloaded [release file](../../downloads.en.md#lckfb-bk7258), use **本地 BIN** and select `v2.1.3_lckfb-bk7258_all-app.bin`.
 3. Confirm the complete image starts at `0x0` and click **开始烧录** (start flashing). Keep the board connected until **烧录过程** (flash log) reports completion.
 4. After reboot, open **串口日志** (serial log) at 115200 baud. Look for board ID `lckfb-bk7258` and compare the reported firmware version with the embedded version in the release notes.
 
 ![XiaoTai Web Flasher with lckfb-bk7258 selected](../../images/flashing/xiaotai-lckfb-bk7258.png)
 
-### Alternative desktop tool (BKFIL)
+### BKFIL for v3.0.0
 
 Install Beken's official **BKFIL v4** for your computer:
 
@@ -43,9 +49,9 @@ The [BKFIL v4 manual (Chinese)](https://docs.bekencorp.com/arminodoc/bk_app/bkfi
 
 ### BKFIL flashing steps
 
-1. Choose the candidate or stable full image above. Verify board ID and SHA-256.
+1. Choose the v3.0.0 full image above. Verify board ID and SHA-256.
 2. Connect as described in the LCKFB tutorial and close serial log terminals. Open BKFIL and use **Select Port** to select this board.
-3. Click **Select BIN**, choose **`v<release-version>_lckfb-bk7258_all-app.bin`**, set **Start Address** to **`0x00000000`**, and check the file row.
+3. Click **Select BIN**, choose **`v3.0.0_lckfb-bk7258_all-app.bin`**, set **Start Address** to **`0x00000000`**, and check the file row.
 4. Click **Download**, reset or power-cycle as prompted, and wait for writing and verification. Power-cycle afterward.
 5. Open 115200-baud logs and verify board `lckfb-bk7258` and the embedded version listed in the release notes before setup and binding.
 
@@ -55,7 +61,7 @@ The official BKFIL screenshots mark controls in red. Ports, paths, and baud rate
 
 ![BKFIL port and baud settings](../../images/flashing/bkfil-select-port.png)
 
-**Select firmware.** Click **Select BIN** and select `v<release-version>_lckfb-bk7258_all-app.bin`.
+**Select firmware.** Click **Select BIN** and select `v3.0.0_lckfb-bk7258_all-app.bin`.
 
 ![BKFIL Select BIN](../../images/flashing/bkfil-select-bin.png)
 
@@ -65,7 +71,7 @@ The official BKFIL screenshots mark controls in red. Ports, paths, and baud rate
 
 | File | Purpose |
 |---|---|
-| `v<release-version>_lckfb-bk7258_all-app.bin` | **Serial flashing** at **`0x0`** |
+| `v3.0.0_lckfb-bk7258_all-app.bin` | **Serial flashing** at **`0x0`** |
 
 Use the BIN SHA-256 in the release notes to verify the download. Back up factory firmware and RF calibration before initial flashing. Preserve calibration, factory-data, and credential partitions during ordinary updates; do not erase the whole chip.
 
@@ -247,6 +253,8 @@ If you only see CP help, check both prefixes. For missing commands, check the im
 
 ## Validation status and limitations
 
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (build 1000) passed build and host checks. Hardware validation of the rebuilt release image is pending.
+
 H5 live view/two-way audio, AI, and WeChat have historical hardware usage records limited to their firmware and tested scope. See [Validation (Chinese)](VALIDATION.md) for historical image identities and scope.
 
 TODO: complete per-image acceptance, long-run duration, Flash JEDEC identification, PCB revision, and board photos. OTA, weak-network recovery, double-talk AEC, and long-duration group intercom need dedicated validation.
@@ -276,3 +284,7 @@ Use decimal NTP IPv4 addresses without leading zeroes, such as `10.0.0.1`; `010.
 ### OTA for 2.0.0
 
 Install the full 2.0.0 image once over USB to initialize the staging partition. Subsequent updates use the board-specific OTA file. Keep the full image for USB recovery if installation fails.
+
+### Historical records
+
+Hardware validation was pending for rc.4.
