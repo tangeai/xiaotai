@@ -963,12 +963,26 @@ static void deliver(const event_t *e)
     }
 }
 
+/* Cap refills at one ring per poll. A later event (especially CLOSED)
+ * must not pass a subscription waiting at this event boundary. */
+static bool poll_subscriptions(unsigned *count)
+{
+    while (*count < TIRTC_SUBSCRIPTION_QUEUE && deliver_subscription()) {
+        ++s.delivered;
+        ++(*count);
+    }
+    if (*count < TIRTC_SUBSCRIPTION_QUEUE) return true;
+    xiaotai_critical_enter(&s.lock);
+    const bool empty = s.sub_tail == s.sub_head;
+    xiaotai_critical_exit(&s.lock);
+    return empty;
+}
+
 #if TIRTC_OPUS_RX
 /* One reservation order across both rings. Never call user code, copy
  * payloads or wait for a producer with the critical section held. */
-static unsigned poll_ordered(event_t *e, unsigned *subs_delivered)
+static unsigned poll_ordered(event_t *e, unsigned count, unsigned *subs_delivered)
 {
-    unsigned count = 0;
     while (count < XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE) {
         xiaotai_critical_enter(&s.lock);
         const cell_t *event = &s.cells[s.tail & (XIAOTAI_RTC_TIRTC_QUEUE - 1U)];
@@ -984,19 +998,12 @@ static unsigned poll_ordered(event_t *e, unsigned *subs_delivered)
             continue;
         }
         if (!ready) break;
-        while (deliver_subscription()) {
-            ++s.delivered;
-            ++(*subs_delivered);
-        }
-        if (!pop(e)) break;
+        if (!poll_subscriptions(subs_delivered) || !pop(e)) break;
         deliver(e);
         ++s.delivered;
         ++count;
     }
-    while (deliver_subscription()) {
-        ++s.delivered;
-        ++(*subs_delivered);
-    }
+    (void)poll_subscriptions(subs_delivered);
     return count;
 }
 
@@ -1008,36 +1015,27 @@ unsigned xiaotai_rtc_tirtc_poll(void)
     if (!s.inited || s.polling || s.quarantined) return 0;
     s.polling = true;
     finish_services(false);
-    unsigned n = 0;
+    /* Keep budgets across a final drain retry after STOPPED. The ordered
+     * path shares one budget for events and commands, as before. */
+    unsigned events = 0, commands = 0, subs = 0;
     event_t e;
     for (;;) {
+        bool exhausted;
 #if TIRTC_OPUS_RX
-        unsigned ordered = 0;
         if (opus_rx_enabled()) {
-            unsigned subs = 0;
-            ordered = poll_ordered(&e, &subs);
-            n += ordered + subs;
+            events = poll_ordered(&e, events, &subs);
+            exhausted = events == XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE;
         } else
 #endif
         {
-            while (deliver_subscription()) {
-                ++s.delivered;
-                ++n;
-            }
-            while (pop(&e)) {
+            while (poll_subscriptions(&subs) && events < XIAOTAI_RTC_TIRTC_QUEUE && pop(&e)) {
                 deliver(&e);
                 ++s.delivered;
-                ++n;
-                while (deliver_subscription()) {
-                    ++s.delivered;
-                    ++n;
-                }
+                ++events;
             }
-            while (deliver_command()) ++n;
-            while (deliver_subscription()) {
-                ++s.delivered;
-                ++n;
-            }
+            while (commands < XIAOTAI_RTC_TIRTC_COMMAND_QUEUE && deliver_command()) ++commands;
+            (void)poll_subscriptions(&subs);
+            exhausted = events == XIAOTAI_RTC_TIRTC_QUEUE || commands == XIAOTAI_RTC_TIRTC_COMMAND_QUEUE;
         }
 
         xiaotai_critical_enter(&s.lock);
@@ -1046,15 +1044,13 @@ unsigned xiaotai_rtc_tirtc_poll(void)
         const unsigned sub_head = s.sub_head;
         const unsigned cmd_head = s.command_head;
         xiaotai_critical_exit(&s.lock);
-        if (!(gate & GATE_STOPPED)) {
-#if TIRTC_OPUS_RX
-            /* A reserved but unpublished cell will wake us on publication.
-             * Re-arm here only when the consumer exhausted its budget. */
-            if (opus_rx_enabled() && ordered == XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE &&
-                (s.tail != head || s.sub_tail != sub_head || s.command_tail != cmd_head)) wake_owner();
-#endif
+        const bool pending = s.tail != head || s.sub_tail != sub_head || s.command_tail != cmd_head;
+        if (pending && (exhausted || subs == TIRTC_SUBSCRIPTION_QUEUE)) {
+            wake_owner();
             break;
         }
+        /* An unpublished reservation will wake us on publication. */
+        if (!(gate & GATE_STOPPED)) break;
         if (gate != GATE_STOPPED) {
             /* Poll may have consumed the last wake just before its producer
              * unpins. Re-arm the owner instead of touching wake_ctx after
@@ -1064,7 +1060,7 @@ unsigned xiaotai_rtc_tirtc_poll(void)
         }
         /* A reserved slot could have been published after the empty check.
          * All heads are now final and all rings must be drained. */
-        if (s.tail != head || s.sub_tail != sub_head || s.command_tail != cmd_head) continue;
+        if (pending) continue;
         xiaotai_critical_enter(&s.lock);
         s.admission = 0;
         xiaotai_critical_exit(&s.lock);
@@ -1074,10 +1070,10 @@ unsigned xiaotai_rtc_tirtc_poll(void)
         ++s.delivered;
         /* Last operation: the session may synchronously uninit here. */
         if (s.upcalls.on_system) s.upcalls.on_system(s.upcalls.ctx, XIAOTAI_RTC_SYSTEM_STOPPED, 0);
-        return n + 1U;
+        return events + commands + subs + 1U;
     }
     s.polling = false;
-    return n;
+    return events + commands + subs;
 }
 
 static const xiaotai_rtc_caps_t *op_caps(void *self)

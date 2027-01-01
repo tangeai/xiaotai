@@ -8,9 +8,17 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdatomic.h>
 #include <string.h>
 #include <unistd.h>
+
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #condition); \
+        exit(1); \
+    } \
+} while (0)
 
 /* Synthetic HAL filter. Verify alignment across reads and the encoded stream
  * independently. The device algorithm itself is not exercised here. */
@@ -52,6 +60,15 @@ static _Thread_local int64_t mic_time;
 static atomic_uint pauses;
 static xiaotai_signal_t paused, resumed;
 static atomic_bool probe_wait;
+static bool probe_overrun;
+static _Thread_local unsigned probe_reads;
+
+static void input_stats(void *p, xiaotai_audio_stats_t *out)
+{
+    (void)p;
+    out->overruns = probe_reads >= 5 ? 1U : 0U;
+}
+
 int64_t __real_xiaotai_time_us(void);
 int64_t __wrap_xiaotai_time_us(void)
 {
@@ -66,7 +83,7 @@ bool __wrap_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
         if (atomic_exchange(&probe_wait, false)) {
             /* Stretch the timeout so only a controller wake can succeed. */
             xiaotai_signal_give(&paused);
-            assert(__real_xiaotai_signal_take(signal, 2000));
+            CHECK(__real_xiaotai_signal_take(signal, 2000));
             xiaotai_signal_give(&resumed);
             return true;
         }
@@ -167,7 +184,12 @@ static xiaotai_err_t read_pcm(void *p, void *data, size_t bytes, size_t *got)
     xiaotai_signal_give(&waiting);
     if (!xiaotai_signal_take(&permit, 100)) return XIAOTAI_ERR_TIMEOUT;
     if (!onset && opens <= 2 && !loop_reference && !bypass && !query_error) {
-        if (!mic_time) mic_time = __real_xiaotai_time_us() + 20000;
+        if (probe_overrun) {
+            /* Repeat 20/11/1 ms. Only the second 11 ms read reports an overrun. */
+            if (!mic_time) mic_time = __real_xiaotai_time_us();
+            const unsigned phase = probe_reads++ % 3U;
+            mic_time += phase == 0 ? 20000 : phase == 1 ? 11000 : 1000;
+        } else if (!mic_time) mic_time = __real_xiaotai_time_us() + 20000;
         /* Copying a queued frame can cost milliseconds without blocking. */
         else mic_time += opens == 2 || offset == 8U * 320U ? 20000 : offset % 640U ? 2100 : 100;
     }
@@ -211,6 +233,7 @@ static const xiaotai_audio_input_t *input(void *p, size_t i)
         .desc = {.rate_hz = 16000, .channels = 3, .encoding = XIAOTAI_AUDIO_PCM16,
                  .roles = {XIAOTAI_CHANNEL_REFERENCE, XIAOTAI_CHANNEL_MONITOR, XIAOTAI_CHANNEL_MIC}},
         .info = {.read_timeout_ms = 100}, .open = start, .close = finish, .read = read_pcm};
+    m.stats = probe_overrun ? input_stats : NULL;
     if (onset) {
         m.info.settle_ms = independent ? 20 : mono ? 0 : 100;
         m.info.group = independent ? 0 : 1;
@@ -293,23 +316,29 @@ static void stream(uint64_t g, unsigned blocks)
 static void interrupt_backlog(xiaotai_media_config_t cfg, const char *mode)
 {
     const bool park = !strcmp(mode, "park"), stop = !strcmp(mode, "stop");
-    assert(!xiaotai_signal_init(&paused) && !xiaotai_signal_init(&resumed));
-    assert(!xiaotai_media_prepare(1, &cfg));
+    probe_overrun = !park;
+    CHECK(!xiaotai_signal_init(&paused) && !xiaotai_signal_init(&resumed));
+    CHECK(!xiaotai_media_prepare(1, &cfg));
     privacy = park;
-    if (park) assert(!xiaotai_media_set_inputs(1, true, XIAOTAI_MEDIA_CAMERA_OFF));
+    if (park) CHECK(!xiaotai_media_set_inputs(1, true, XIAOTAI_MEDIA_CAMERA_OFF));
     atomic_store(&probe_wait, true);
-    assert(!xiaotai_media_start(1));
-    for (unsigned i = 0; i < 3; ++i) {
-        assert(xiaotai_signal_take(&waiting, 1000));
+    CHECK(!xiaotai_media_start(1));
+    for (unsigned i = 0; i < (probe_overrun ? 6U : 3U); ++i) {
+        CHECK(xiaotai_signal_take(&waiting, 1000));
+        CHECK(atomic_load(&pauses) == 0);
         xiaotai_signal_give(&permit);
     }
-    assert(xiaotai_signal_take(&paused, 1000));
-    if (stop) assert(!xiaotai_media_stop(1, 0));
-    else if (park) assert(!xiaotai_media_set_inputs(1, false, XIAOTAI_MEDIA_CAMERA_OFF));
-    else assert(!xiaotai_media_set_capture(1, false));
-    assert(xiaotai_signal_take(&resumed, 1000));
-    if (!stop) assert(!xiaotai_media_stop(1, 0));
-    assert(!live && opens == closes && opens == (park ? 2 : 1));
+    CHECK(xiaotai_signal_take(&paused, 1000));
+    CHECK(atomic_load(&pauses) == 1);
+    xiaotai_media_diagnostics_t diag;
+    CHECK(!xiaotai_media_get_diagnostics(1, &diag));
+    CHECK(diag.capture_overruns == (probe_overrun ? 1U : 0U));
+    if (stop) CHECK(!xiaotai_media_stop(1, 0));
+    else if (park) CHECK(!xiaotai_media_set_inputs(1, false, XIAOTAI_MEDIA_CAMERA_OFF));
+    else CHECK(!xiaotai_media_set_capture(1, false));
+    CHECK(xiaotai_signal_take(&resumed, 1000));
+    if (!stop) CHECK(!xiaotai_media_stop(1, 0));
+    CHECK(!live && opens == closes && opens == (park ? 2 : 1));
     xiaotai_signal_deinit(&paused);
     xiaotai_signal_deinit(&resumed);
 }
@@ -738,8 +767,8 @@ int main(int argc, char **argv)
     onset = privacy = argc == 3;
     dual = onset && !strcmp(argv[2], "dual");
     bypass = (onset && !strcmp(argv[2], "raw")) || (argc > 1 && !strcmp(argv[1], "bypass"));
-    assert(!xiaotai_signal_init(&waiting) && !xiaotai_signal_init(&permit));
-    assert(!xiaotai_hal_init());
+    CHECK(!xiaotai_signal_init(&waiting) && !xiaotai_signal_init(&permit));
+    CHECK(!xiaotai_hal_init());
     xiaotai_media_config_t cfg = {.capture = true, .transmit = true};
     if (onset && !strcmp(argv[1], "sweep")) {
         ramp = true;
