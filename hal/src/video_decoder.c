@@ -82,7 +82,7 @@ static bool frame_unchanged(const frame_t *a, const frame_t *b)
 xiaotai_err_t xiaotai_hal_video_decoder_query(xiaotai_codec_t codec, caps_t *caps)
 {
     if (!caps) return XIAOTAI_ERR_INVALID_ARG;
-    *caps = (caps_t){0};
+    *caps = (caps_t){.output_pixels = 0U};
     if (!xiaotai_hal_board_ready()) return XIAOTAI_ERR_INVALID_STATE;
 #ifdef XIAOTAI_VIDEO_DECODER
     xt_video_decoder_caps_t raw = {0};

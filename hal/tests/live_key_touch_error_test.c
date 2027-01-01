@@ -102,7 +102,9 @@ static void edge(int key, uint32_t raw) { s_edges[key] = raw; }
 static const xiaotai_live_input_t s_mark = {.keys = 0x1357U, .x = 77, .y = 66, .down = true};
 static void reports(xiaotai_err_t want, const char *what)
 {
-    xiaotai_live_input_t in = s_mark;
+    xiaotai_live_input_t in;
+    /* The byte comparison below also covers padding, which assignment need not copy. */
+    memcpy(&in, &s_mark, sizeof in);
     const xiaotai_err_t err = s_live.poll(&in);
     printf("  read: err 0x%x%s\n", (unsigned)err, memcmp(&in, &s_mark, sizeof in) ? ", sample written" : "");
     check(err == want, what);
@@ -154,7 +156,8 @@ static void long_failure(void)
 {
     panel(FAILS, false, 0, 0);
     for (int i = 0; i < 300; ++i) {
-        xiaotai_live_input_t in = s_mark;
+        xiaotai_live_input_t in;
+        memcpy(&in, &s_mark, sizeof in);
         if (s_live.poll(&in) == FAILS && !memcmp(&in, &s_mark, sizeof in)) continue;
         check(false, "300 failing reads without a key all return the error");
         break;

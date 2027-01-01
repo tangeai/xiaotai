@@ -436,7 +436,7 @@ static void standalone_touch_sampler_task(void *arg)
 {
     const xiaotai_touch_t *touch = (const xiaotai_touch_t *)arg;
     while (!atomic_load_explicit(&s_touch_stop, memory_order_acquire)) {
-        xiaotai_touch_point_t point = {0};
+        xiaotai_touch_point_t point = {.x = 0U};
         size_t count = 0U;
         const xiaotai_err_t err = touch->read(touch->self, &point, 1U, &count);
         if (atomic_load_explicit(&s_touch_stop, memory_order_acquire)) break;
@@ -457,7 +457,7 @@ static void legacy_touch_sampler_task(void *arg)
          * without overwriting the snapshot or overlapping part calls. */
         uint32_t wait_ms = LIVE_COMBINED_TOUCH_RETRY_MS;
         if (xiaotai_mutex_lock(&s_display_lock, 0U)) {
-            xiaotai_touch_point_t point = {0};
+            xiaotai_touch_point_t point = {.x = 0U};
             size_t count = 0U;
             const xiaotai_err_t err = display->read_touch(display->self, &point, 1U, &count);
             xiaotai_mutex_unlock(&s_display_lock);
@@ -671,7 +671,7 @@ static xiaotai_err_t live_display_poll(xiaotai_live_input_t *out)
         return XIAOTAI_ERR_BUSY;
     }
 
-    xiaotai_live_input_t sample = {0};
+    xiaotai_live_input_t sample = {.down = false};
     xiaotai_err_t touch_err = XIAOTAI_OK;
     if (atomic_load_explicit(&s_touch_running, memory_order_acquire)) {
         touch_err = read_touch_snapshot(&sample.down, &sample.x, &sample.y);
@@ -802,7 +802,7 @@ xiaotai_err_t xiaotai_hal_live_accel_release(xiaotai_hal_live_accel_t *loan)
     if (!loan) return XIAOTAI_ERR_INVALID_ARG;
     if (accel_empty(loan)) return XIAOTAI_OK;
     if (xiaotai_framework_active() || loan != s_accel_owner) return XIAOTAI_ERR_INVALID_STATE;
-    *loan = (xiaotai_hal_live_accel_t){0};
+    *loan = (xiaotai_hal_live_accel_t){.ctx = NULL};
     s_accel_owner = NULL;
     return XIAOTAI_OK;
 }
@@ -1045,7 +1045,7 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
     s_strip_capacity = strip_capacity;
     s_strip_rows = strip_rows;
     s_strip_in_flight = false;
-    s_strip_rect = (xiaotai_rect_t){0};
+    s_strip_rect = (xiaotai_rect_t){.x = 0U};
 #ifdef XIAOTAI_VIDEO_PPA
     s_ppa_ready = ppa_ready;
 #endif
@@ -1073,7 +1073,7 @@ fail:
     s_strip_capacity = 0U;
     s_strip_rows = 0U;
     s_strip_in_flight = false;
-    s_strip_rect = (xiaotai_rect_t){0};
+    s_strip_rect = (xiaotai_rect_t){.x = 0U};
 #ifdef XIAOTAI_VIDEO_PPA
     s_ppa_ready = false;
 #endif
@@ -1111,7 +1111,7 @@ void xiaotai_hal_live_test_stop(void)
     s_strip_capacity = 0U;
     s_strip_rows = 0U;
     s_strip_in_flight = false;
-    s_strip_rect = (xiaotai_rect_t){0};
+    s_strip_rect = (xiaotai_rect_t){.x = 0U};
 #ifdef XIAOTAI_VIDEO_PPA
     s_ppa_ready = false;
 #endif
