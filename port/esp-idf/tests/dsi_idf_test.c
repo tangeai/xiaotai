@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MIT
 /* MIPI-DSI and LDO, with and without display capabilities. */
-#ifdef NDEBUG
 #undef NDEBUG
-#endif
 #include <assert.h>
+#include <stdarg.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -14,6 +13,7 @@
 #include "bus_idf.h"
 #include "bus_internal.h"
 #include "esp_attr.h"
+#include "xiaotai_os_host.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -91,6 +91,21 @@ static struct {
     atomic_int panel_del_calls;
 } s_dsi_mock;
 
+static atomic_bool stall_open;
+static _Thread_local bool in_isr;
+TickType_t xTaskGetTickCount(void)
+{
+    assert(!in_isr);
+    return (TickType_t)(xiaotai_time_us() / 1000);
+}
+
+TickType_t xTaskGetTickCountFromISR(void)
+{
+    assert(in_isr);
+    return (TickType_t)(xiaotai_time_us() / 1000);
+}
+BaseType_t xPortInIsrContext(void) { return in_isr; }
+
 BaseType_t xPortGetCoreID(void)
 {
     return s_dsi_mock.current_core;
@@ -101,6 +116,16 @@ void dsi_test_record_log_error(const char *tag, const char *fmt, ...)
     (void)tag;
     (void)fmt;
     ++s_dsi_mock.log_errors;
+}
+
+static char warning[256];
+void dsi_test_record_warning(const char *tag, const char *fmt, ...)
+{
+    assert(!strcmp(tag, "xiaotai_dsi"));
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(warning, sizeof(warning), fmt, args);
+    va_end(args);
 }
 
 static int s_ldo_token, s_bus_token, s_io_token, s_dpi_token;
@@ -181,6 +206,10 @@ esp_err_t esp_lcd_new_panel_dpi(esp_lcd_dsi_bus_handle_t bus, const esp_lcd_dpi_
                                 esp_lcd_panel_handle_t *ret_panel)
 {
     assert(bus == (esp_lcd_dsi_bus_handle_t)&s_bus_token && panel_config && ret_panel);
+    while (atomic_load(&stall_open)) {
+        xiaotai_os_host_advance_us(2100000);
+        xiaotai_delay_ms(1);
+    }
     s_dsi_mock.dpi_open_thread = pthread_self();
     s_dsi_mock.last_h = panel_config->video_timing.h_size;
     s_dsi_mock.last_v = panel_config->video_timing.v_size;
@@ -314,6 +343,7 @@ static void *delayed_dma_worker(void *arg)
     }
     ctx->verified = ok;
     esp_lcd_dpi_panel_event_data_t ev = {0};
+    in_isr = true;
     assert(s_dsi_mock.done_cb != NULL);
     s_dsi_mock.done_cb((esp_lcd_panel_handle_t)&s_dpi_token, &ev, s_dsi_mock.done_ctx);
     return NULL;
@@ -608,17 +638,26 @@ static void test_dsi_and_ldo3(void)
     assert(pthread_create(&dma_th, NULL, delayed_dma_worker, &dctx) == 0);
     /* Short wait/cancel timeout MUST NOT clear job->active or allow concurrent submit */
     assert(disp->wait(job, 5, &res, &produced) == XIAOTAI_ERR_TIMEOUT);
+    assert(strstr(warning, "stage=wait") && strstr(warning, "timeouts=1"));
     assert(disp->cancel(job, 5) == XIAOTAI_ERR_TIMEOUT);
     xiaotai_job_t *dup_job = NULL;
     assert(disp->submit(stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0, &dup_job) == XIAOTAI_ERR_BUSY);
     /* Release DMA callback only after all timeout/BUSY assertions complete. */
+    xiaotai_delay_ms(75); /* Exercise slow completion diagnostics with the loan held. */
     xiaotai_signal_give(&dctx.release_gate);
     /* Blocking wait completes only after DMA callback confirms buffer release */
     assert(disp->wait(job, 5000, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == 0);
+    assert(strstr(warning, "stage=done") && strstr(warning, "slow=1"));
     memset(heap_pixels, 0xCC, sizeof(pixels));
     free(heap_pixels);
     assert(pthread_join(dma_th, NULL) == 0 && dctx.verified);
     xiaotai_signal_deinit(&dctx.release_gate);
+
+    /* A late completion does not grant a second loan. */
+    assert(disp->submit(stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0, &job) == XIAOTAI_OK);
+    assert(disp->wait(job, 80, &res, &produced) == XIAOTAI_ERR_TIMEOUT);
+    s_dsi_mock.done_cb((esp_lcd_panel_handle_t)&s_dpi_token, NULL, s_dsi_mock.done_ctx);
+    assert(disp->cancel(job, 0) == XIAOTAI_OK);
 
     /* P0 regression 2: strided row-0 timeout in disp_submit() MUST keep
      * dma_pending = true so wait()/cancel() still drains DMA before release. */
@@ -675,6 +714,21 @@ static void test_dsi_and_ldo3(void)
     assert(!pthread_equal(s_dsi_mock.dpi_open_thread, pthread_self()));
     assert(disp->close(stream, 100) == XIAOTAI_OK);
     assert(!s_dsi_mock.dma2d_enabled && s_dsi_mock.dpi_live == 0);
+    /* Faulted cross-core creation cannot borrow a stack object, release
+     * the bus prematurely or leak a panel when the worker returns late. */
+    atomic_store(&stall_open, true);
+    stream = NULL;
+    assert(disp->open(&scfg, &stream, &align) == XIAOTAI_ERR_TIMEOUT && !stream);
+    assert(dsi->close(h) == XIAOTAI_ERR_BUSY);
+    assert(disp->open(&scfg, &stream, &align) == XIAOTAI_ERR_BUSY);
+    atomic_store(&stall_open, false);
+    for (unsigned i = 0; i < 500 && !stream; ++i) {
+        xiaotai_delay_ms(1);
+        xiaotai_err_t e = disp->open(&scfg, &stream, &align);
+        assert(e == XIAOTAI_ERR_BUSY || e == XIAOTAI_OK);
+    }
+    assert(stream && s_dsi_mock.dpi_live == 1);
+    assert(disp->close(stream, 100) == XIAOTAI_OK && !s_dsi_mock.dpi_live);
     s_dsi_mock.current_core = 0;
 
     assert(dsi->close(h) == XIAOTAI_OK);

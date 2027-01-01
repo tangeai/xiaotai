@@ -12,6 +12,7 @@
 
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/display.h"
+#include "xiaotai/port/log.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 
@@ -41,6 +42,7 @@ typedef struct {
     uint16_t first_frame_x;     /* contiguous full-height cols [0, first_frame_x) flushed */
     uint16_t first_frame_x_rev; /* contiguous full-height cols [nw - first_frame_x_rev, nw) flushed */
     uint8_t desired_backlight;
+    unsigned timeouts, slow, failures;
     bool frame_ready;
     bool dma_locked; /* latched when wait() and cancel() both fail */
     bool starting;
@@ -103,6 +105,8 @@ static xiaotai_err_t bring_up_panel(st7701_part_t *p)
     uint32_t alignment = 0u;
     err = p->disp_ops->open(&scfg, &p->stream, &alignment);
     if (err != XIAOTAI_OK) {
+        /* A timed-out cross-core open can still own the bus. Retry this
+         * rollback before trying to initialize the same controller again. */
         p->stream = NULL;
         p->rollback_pending = st7701_close(&p->ctrl, ST7701_OPEN_TIMEOUT_MS) != XIAOTAI_OK;
         return err;
@@ -245,7 +249,7 @@ static xiaotai_err_t drain_inflight(st7701_part_t *p, uint32_t timeout_ms, xiaot
         return XIAOTAI_OK;
     }
     if (p->disp_ops->cancel) {
-        xiaotai_err_t cerr = p->disp_ops->cancel(p->inflight_job, timeout_ms);
+        xiaotai_err_t cerr = p->disp_ops->cancel(p->inflight_job, 0u);
         if (cerr == XIAOTAI_OK) {
             p->inflight_job = NULL;
             p->dma_locked = false;
@@ -292,6 +296,23 @@ static bool advance_first_frame(st7701_part_t *p, const xiaotai_rect_t *area)
     }
     return p->first_frame_y >= nh || p->first_frame_y_rev >= nh ||
            p->first_frame_x >= nw || p->first_frame_x_rev >= nw;
+}
+
+static unsigned elapsed_ms(int64_t start)
+{
+    return (unsigned)((xiaotai_time_us() - start) / 1000);
+}
+
+static void report_transfer(st7701_part_t *p, unsigned submit, unsigned wait, unsigned total,
+                            xiaotai_err_t err)
+{
+    if (err == XIAOTAI_OK && total < 40U) return;
+    const unsigned n = err == XIAOTAI_ERR_TIMEOUT ? ++p->timeouts :
+                       err == XIAOTAI_OK ? ++p->slow : ++p->failures;
+    if (n != 1U && n % 64U != 0U) return;
+    XIAOTAI_LOGW("st7701", "stage=transfer submit_ms=%u wait_ms=%u total_ms=%u pending=%u err=%d timeouts=%u slow=%u failures=%u",
+                 submit, wait, total, (unsigned)(p->inflight_job != NULL), (int)err,
+                 p->timeouts, p->slow, p->failures);
 }
 
 static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const void *pixels)
@@ -343,8 +364,16 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
         p->strip_cap = alloc_bytes;
     }
 
+    /* One budget across all strips. Cancel only polls after a failed
+     * wait and never renews the timeout for the same transfer. */
+    const int64_t start = xiaotai_time_us();
+    unsigned submit_ms = 0, wait_ms = 0;
     xiaotai_err_t err = XIAOTAI_OK;
     for (uint32_t y = 0u; y < area->height; ) {
+        if (elapsed_ms(start) >= ST7701_IO_TIMEOUT_MS) {
+            err = XIAOTAI_ERR_TIMEOUT;
+            break;
+        }
         const uint32_t remaining = area->height - y;
         const uint32_t height = remaining < max_chunk_rows ? remaining : max_chunk_rows;
         const xiaotai_buffer_t buf = {
@@ -359,12 +388,17 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
         };
         memcpy(p->strip, (const uint8_t *)pixels + (size_t)y * (size_t)stride, buf.bytes);
         xiaotai_job_t *job = NULL;
+        const int64_t submit_start = xiaotai_time_us();
         err = p->disp_ops->submit(p->stream, p->strip, &buf, NULL, NULL, 0u, &job);
+        submit_ms += elapsed_ms(submit_start);
         if (err != XIAOTAI_OK) break;
         p->inflight_job = job;
 
         xiaotai_err_t result = XIAOTAI_OK;
-        err = drain_inflight(p, ST7701_IO_TIMEOUT_MS, &result);
+        const unsigned spent = elapsed_ms(start);
+        const int64_t wait_start = xiaotai_time_us();
+        err = drain_inflight(p, spent < ST7701_IO_TIMEOUT_MS ? ST7701_IO_TIMEOUT_MS - spent : 0, &result);
+        wait_ms += elapsed_ms(wait_start);
         if (err != XIAOTAI_OK) break;
         if (result != XIAOTAI_OK) {
             err = result;
@@ -372,6 +406,7 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
         }
         y += height;
     }
+    report_transfer(p, submit_ms, wait_ms, elapsed_ms(start), err);
     /* There is no display close hook. A small UI patch can use the cached
      * band, then returns it rather than pinning video memory indefinitely. */
     if (!p->inflight_job && !p->dma_locked &&

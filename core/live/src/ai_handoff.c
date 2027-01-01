@@ -300,6 +300,26 @@ void live_sess_execute_ai_handoff_target_owner(const live_ai_handoff_t *handoff)
 #endif
 }
 
+static const live_dial_end_t *dial_terminal_locked(uint64_t login, uint64_t gen, const char *room)
+{
+    for (unsigned i = 0; i < LIVE_DIAL_END_CAP; ++i) {
+        const live_dial_end_t *end = &g_live.call.dial_ends[i];
+        if (end->generation == gen && end->online_gen == login && !strcmp(end->room, room)) return end;
+    }
+    return NULL;
+}
+
+/* Successful call_request raced local exit, reset or loss of presence. Never
+ * use a room from a failed request, or echo an early platform terminal. */
+void live_sess_cancel_late_dial_locked(uint64_t login, uint64_t gen, const char *room)
+{
+    if (!room || !room[0] || dial_terminal_locked(login, gen, room)) return;
+    live_sess_queue_notice_locked((live_call_notice_t){
+        .biz_gen = gen, .cs = g_live.cloud_session,
+        .lane = LIVE_NOTICE_END, .tell = g_live.cloud_ops.call_cancel,
+    }, room);
+}
+
 #if CORE_ANY_CALL
 static void finish_call_handoff_owner(live_ai_handoff_kind_t kind, uint64_t biz_gen, uint64_t online_gen,
                                       xiaotai_err_t err, const char *call_room)
@@ -326,7 +346,8 @@ static void finish_call_handoff_owner(live_ai_handoff_kind_t kind, uint64_t biz_
                                live_snap_locked()->call.state == XIAOTAI_UI_CALL_CONNECTING ||
                                live_snap_locked()->call.state == XIAOTAI_UI_CALL_TALKING);
     still_valid = wechat ? same_wx_live
-                         : (same_call_open && live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
+                         : (same_call_open && biz_gen > g_live_variant.account_epoch &&
+                            live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
                             g_live.cloud_online && g_live.online_gen == online_gen &&
                             g_live.has_cloud_ops && cs != NULL);
     const bool expired = same_call_open && live_snap_locked()->call.state == XIAOTAI_UI_CALL_DIALING &&
@@ -345,26 +366,27 @@ static void finish_call_handoff_owner(live_ai_handoff_kind_t kind, uint64_t biz_
         if (compensate && wechat && !peer_ended && cops.voip_cancel) {
             g_sess.cancel_pending = (live_sess_voip_attempt_t){cs, cops.voip_cancel, biz_gen};
             need_cancel_voip = true;
-        } else if (compensate && !wechat && call_room[0] && cops.call_cancel) {
+        } else if (!err && !wechat && call_room[0]) {
+            live_sess_cancel_late_dial_locked(online_gen, biz_gen, call_room);
             need_cancel_device = true;
         }
     } else if (err == XIAOTAI_OK) {
         if (wechat) {
             g_sess.outgoing = (live_sess_voip_attempt_t){cs, cops.voip_cancel, biz_gen};
-        } else if (call_room[0] && cops.rtc_start) {
+        } else if (call_room[0]) {
             /* Resolve early peer signals before allocating or starting a call RTC. */
-            for (unsigned i = 0; i < LIVE_DIAL_END_CAP; ++i) {
-                const live_dial_end_t *end = &g_live.call.dial_ends[i];
-                if (end->generation != biz_gen || end->online_gen != online_gen ||
-                    strcmp(end->room, call_room)) continue;
+            const live_dial_end_t *end = dial_terminal_locked(online_gen, biz_gen, call_room);
+            if (end) {
                 const xiaotai_ui_call_reason_t reason = end->reason;
                 live_lock_release();
-                live_sess_finish_call_owner(biz_gen, reason, false);
+                live_sess_finish_platform_call_owner(biz_gen, reason, false);
                 return;
             }
-            call_rtc = live_alloc_rtc_gen_locked(biz_gen);
-            g_live.call.rtc_gen = call_rtc;
             live_copy_utf8(g_live.call_room, sizeof g_live.call_room, call_room);
+            if (cops.rtc_start) {
+                call_rtc = live_alloc_rtc_gen_locked(biz_gen);
+                g_live.call.rtc_gen = call_rtc;
+            } else err = XIAOTAI_ERR_NOT_SUPPORTED;
             live_publish_locked();
         } else {
             err = XIAOTAI_ERR_INVALID_RESPONSE;
@@ -379,10 +401,7 @@ static void finish_call_handoff_owner(live_ai_handoff_kind_t kind, uint64_t biz_
         if (need_cancel_voip && live_sess_flush_voip_cancel() == XIAOTAI_ERR_BUSY) {
             live_sess_arm_drain_retry_owner();
         }
-        if (need_cancel_device) {
-            live_sess_add_call_notice(LIVE_NOTICE_END, cs, cops.call_cancel, call_room);
-            live_sess_start_call_notices();
-        }
+        if (need_cancel_device) live_sess_start_call_notices();
         return;
     }
     if (err != XIAOTAI_OK) {
@@ -519,8 +538,6 @@ void live_sess_start_target_rtc_owner(uint64_t rtc_gen)
     const uint64_t gen = live_snap_locked()->call.generation;
     xiaotai_cloud_service_session *cs = g_live.cloud_session;
     const xiaotai_live_cloud_ops_t ops = g_live.cloud_ops;
-    char call_room[sizeof g_live.call_room] = {0};
-    if (call) memcpy(call_room, g_live.call_room, sizeof call_room);
     const bool expired = call && live_sess_deadline_expired(g_live.call.answer_deadline_us);
     const bool valid = !g_live.ai.io_stopping && !live_sess_system_busy_locked() && g_live.cloud_online &&
                        g_live.has_cloud_ops && cs && ops.rtc_start && !expired &&
@@ -540,9 +557,7 @@ void live_sess_start_target_rtc_owner(uint64_t rtc_gen)
         live_sess_clear_older_draining_locked(rtc_gen);
         live_lock_release();
     } else if (call) {
-        live_sess_add_call_notice(LIVE_NOTICE_END, cs, ops.call_cancel, call_room);
         live_sess_finish_call_owner(gen, expired ? XIAOTAI_UI_ANSWER_TIMEOUT : XIAOTAI_UI_CLOUD_FAILED, true);
-        live_sess_start_call_notices();
     } else {
         live_sess_fail_room_owner(rtc_gen, "rtc", err);
     }

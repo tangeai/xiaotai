@@ -10,6 +10,9 @@
 #include "xiaotai/hal.h"
 #include "xiaotai/hal_live.h"
 #include "ppa_internal.h"
+#include "xiaotai/port/os.h"
+#include "xiaotai/port/log.h"
+#include "xiaotai_os_host.h"
 
 #undef NDEBUG
 #include <assert.h>
@@ -25,6 +28,25 @@ static xiaotai_err_t s_present_err = XIAOTAI_OK;
 static unsigned s_present_calls;
 static uint16_t s_present_first_px;
 
+static unsigned warnings;
+static bool lock_busy, slow_ppa;
+bool __real_xiaotai_mutex_lock(xiaotai_mutex_t *, uint32_t);
+bool __wrap_xiaotai_mutex_lock(xiaotai_mutex_t *lock, uint32_t ms)
+{
+    if (lock_busy) {
+        assert(ms == 80);
+        xiaotai_os_host_advance_us(80000);
+        return false;
+    }
+    return __real_xiaotai_mutex_lock(lock, ms);
+}
+
+bool __wrap_xiaotai_log_enabled(uint8_t level, const char *tag)
+{
+    if (level == XIAOTAI_LOG_LEVEL_WARN && !strcmp(tag, "live_display")) ++warnings;
+    return false;
+}
+
 static bool active;
 static xiaotai_err_t warmup;
 bool __wrap_xiaotai_framework_active(void) { return active; }
@@ -32,6 +54,7 @@ xiaotai_err_t xt_ppa_prewarm(void) { return warmup; }
 
 xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
 {
+    if (slow_ppa) xiaotai_os_host_advance_us(75000);
     ++s_ppa_srm_calls;
     s_last_op = *op;
     /* Mark dst with src[0] so we can detect if s_strip was modified. */
@@ -169,6 +192,19 @@ int main(void)
         strip_b[i] = 0xBBBBU;
     }
     s_ppa_srm_calls = 0U;
+    unsigned before = warnings;
+    lock_busy = true;
+    assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_ERR_BUSY);
+    assert(s_ppa_srm_calls == 0 && warnings == before + 1);
+    lock_busy = false;
+    xiaotai_os_host_advance_us(2000000);
+    slow_ppa = true;
+    assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_OK);
+    assert(warnings == before + 2);
+    assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_OK);
+    assert(warnings == before + 2); /* repeated slow frames are rate limited */
+    slow_ppa = false;
+    s_ppa_srm_calls = 0;
     s_present_err = XIAOTAI_ERR_TIMEOUT;
     assert(out.present(0U, 0U, 16U, 4U, strip_a) == XIAOTAI_ERR_TIMEOUT);
     assert(s_ppa_srm_calls == 1U && s_last_op.require_exact_dst && s_present_first_px == 0xAAAAU);

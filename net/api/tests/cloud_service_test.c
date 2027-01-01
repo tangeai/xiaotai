@@ -8,6 +8,7 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <stdatomic.h>
 
@@ -755,6 +756,37 @@ static Session *receive(Grant *ref)
     assert(!got.device_key[0]);
     return s;
 }
+static void check_call_lock_response(Session *s)
+{
+    char room[64] = "previous";
+    const unsigned before = http_calls;
+    FILE *log = tmpfile();
+    int saved = dup(STDERR_FILENO);
+    if (!log || saved < 0 || dup2(fileno(log), STDERR_FILENO) < 0) abort();
+    reply = "{\"code\":40202,\"message\":\"PRIVATE_MESSAGE\",\"data\":{\"room_id\":\"PRIVATE_ROOM\"}}";
+    const xiaotai_err_t err = xiaotai_cloud_service_call_request(s, "peer", false, room, sizeof room);
+    if (err != XIAOTAI_FAIL || room[0] || http_calls != before + 1) abort();
+    reply = "{\"code\":403,\"message\":\"PRIVATE_MESSAGE\"}";
+    if (!xiaotai_cloud_service_call_cancel(s, "PRIVATE_ROOM") ||
+        !xiaotai_cloud_service_call_reject(s, "PRIVATE_ROOM") ||
+        !xiaotai_cloud_service_call_hangup(s, "PRIVATE_ROOM")) abort();
+    reply = NULL;
+    fflush(stderr);
+    if (dup2(saved, STDERR_FILENO) < 0) abort();
+    close(saved);
+    rewind(log);
+    char text[2048] = {0};
+    (void)fread(text, 1, sizeof text - 1, log);
+    fclose(log);
+    if (!strstr(text, "call request conflict") || !strstr(text, "code=40202") ||
+        !strstr(text, "END /v1/call/cancel") ||
+        !strstr(text, "END /v1/call/reject") || !strstr(text, "END /v1/call/hangup") ||
+        strstr(text, "PRIVATE_")) {
+        fprintf(stderr, "unexpected call diagnostics: %s\n", text);
+        abort();
+    }
+}
+
 static void authenticated(Session *s)
 {
     xiaotai_cloud_service_profile_fields f = {.version = "3.0.0-rc.2", .chip = "model", .board = "board"};
@@ -1464,6 +1496,7 @@ static void review(const char *name)
     xiaotai_cloud_service_link l = {.session_id = "0123456789abcdef0123456789abcdef"};
     xiaotai_cloud_service_access access;
     if (!strcmp(name, "fields")) {
+        check_call_lock_response(s);
         reply = "{\"code\":200,\"data\":{\"desired_state\":\"left\",\"room_id\":\"\"}}";
         assert(!xiaotai_cloud_service_room_assignment(s, &l.room) && !l.room.assigned);
         FILE *log = tmpfile();

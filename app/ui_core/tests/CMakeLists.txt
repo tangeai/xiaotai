@@ -19,6 +19,13 @@ if(_xt_have_lvgl9)
                                CONFIG_XIAOTAI_UI_DRAW_GUARD=1 XIAOTAI_UI_HOST_PREVIEW=1)
     target_include_directories(ui_lvgl_step PRIVATE "../src")
     target_link_options(ui_lvgl_step PRIVATE LINKER:--wrap=lv_image_cache_drop)
+    xiaotai_host_test(ui_video_fence SOURCES video_fence_test.c ../src/lvgl/ui_lvgl_port.c
+                      INCLUDE ../src LINK xiaotai_ui_core pthread)
+    target_compile_definitions(ui_video_fence PRIVATE CONFIG_XIAOTAI_UI_PRESENT_TASK=1)
+    if(XIAOTAI_HOST_SANITIZE)
+        add_test(NAME ui_video_clear_fence COMMAND ui_video_fence clear)
+        set_tests_properties(ui_video_clear_fence PROPERTIES LABELS ui_core TIMEOUT 15)
+    endif()
     xiaotai_host_test(ui_lvgl_step_async_present
                       SOURCES ui_lvgl_step_test.c ../src/lvgl/ui_lvgl_port.c
                       LINK xiaotai_ui_core pthread)

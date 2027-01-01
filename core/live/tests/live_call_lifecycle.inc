@@ -556,6 +556,7 @@ static void test_ringing_across_link_drop(void)
     assert(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
     view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
 
+    if (g_cloud.call_hangup_calls != 1 || strcmp(g_cloud.last_hangup_room, "link-1")) abort();
     set_link(true);
     assert(xiaotai_live_set_online(true, 4U) == XIAOTAI_OK);
     ring_device(4U, "link-2");
@@ -1520,7 +1521,7 @@ static void test_device_terminals(void)
         assert(g_cloud.rtc_idle_calls == (state == XIAOTAI_UI_CALL_RINGING ? 0U : 1U));
         assert(g_media.stop_calls == g_media.start_calls && g_media.stop_calls <= 1U);
         assert(g_asm.pump_stops == g_asm.pump_starts && g_asm.pump_stops <= 1U);
-        assert(!g_cloud.call_cancel_calls && !g_cloud.call_hangup_calls && !g_cloud.call_reject_calls);
+        if (g_cloud.call_cancel_calls || g_cloud.call_hangup_calls || g_cloud.call_reject_calls) abort();
         finish_call_end();
     }
 }
@@ -1586,7 +1587,7 @@ static void test_early_device_terminal(void)
             assert(end.recent_calls_count == 1U && xiaotai_lease_idle());
             assert(!g_cloud.rtc_start_calls && !g_cloud.rtc_idle_calls && !g_media.prepare_calls);
             assert(!g_cloud.call_hangup_calls && !g_cloud.call_reject_calls);
-            assert(g_cloud.call_cancel_calls == (local ? 1U : 0U));
+            if (g_cloud.call_cancel_calls) abort(); /* Even a late room already ended on the platform. */
             assert(!xiaotai_live_feed_call_signal(&sig));
             assert(!xiaotai_run(on_settled, NULL) && xiaotai_signal_take(&s_settled, 1000U));
             assert(snap_now().recent_calls_revision == end.recent_calls_revision);

@@ -22,6 +22,13 @@ static inline BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t wait)
     uint32_t ms = (wait == portMAX_DELAY) ? XIAOTAI_WAIT_FOREVER : (uint32_t)wait;
     return xiaotai_signal_take(&s->sig, ms) ? pdTRUE : pdFALSE;
 }
+static inline BaseType_t xSemaphoreGive(SemaphoreHandle_t s)
+{
+    if (!s || !s->initialized) return pdFALSE;
+    xiaotai_signal_give(&s->sig);
+    return pdTRUE;
+}
+
 static inline BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t s, BaseType_t *woken)
 {
     if (woken) *woken = pdFALSE;
