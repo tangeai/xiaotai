@@ -13,11 +13,13 @@
  * Plain C, no platform types. */
 #include <stdbool.h>
 #include <stdint.h>
-#include "xiaotai/hal.h"
+#include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct xiaotai_network;
 
 typedef struct {
     uint32_t link_timeout_ms;    /* prepare() waits this long for the link; 0: 10000 */
@@ -27,10 +29,11 @@ typedef struct {
 
 /* Creates the part (once; no I/O). */
 xiaotai_err_t xiaotai_coprocessor_hosted_create(const xiaotai_coprocessor_hosted_config_t *config,
-                                                const xiaotai_network_t **network);
+                                                const struct xiaotai_network **network);
 
 /* One line: link state, coprocessor chip, identity and counters. */
-void xiaotai_coprocessor_hosted_report(const xiaotai_network_t *network, xiaotai_hal_write_fn_t write, void *ctx);
+void xiaotai_coprocessor_hosted_report(const struct xiaotai_network *network,
+                                       void (*write)(void *ctx, const char *line), void *ctx);
 
 #ifdef __cplusplus
 }

@@ -8,11 +8,13 @@
  * it there, read only, and never writes the partition. Plain C, no platform
  * types. */
 #include <stdint.h>
-#include "xiaotai/hal.h"
+#include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct xiaotai_network;
 
 typedef struct {
     uint32_t provisioning;             /* XIAOTAI_PROVISION_* the board supports */
@@ -24,10 +26,11 @@ typedef struct {
 /* [board] Creates the part; touches no hardware. The configuration is copied
  * (the strings are not). *out lives for the whole run. */
 xiaotai_err_t xiaotai_network_wifi_create(const xiaotai_network_wifi_config_t *config,
-                                          const xiaotai_network_t **out);
+                                          const struct xiaotai_network **out);
 
 /* [any] One line: provisioning, launcher store and how its last read went. */
-void xiaotai_network_wifi_report(const xiaotai_network_t *network, xiaotai_hal_write_fn_t write, void *ctx);
+void xiaotai_network_wifi_report(const struct xiaotai_network *network,
+                                 void (*write)(void *ctx, const char *line), void *ctx);
 
 #ifdef __cplusplus
 }

@@ -10,7 +10,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "xiaotai/drivers/i2c_bus.h"
-#include "xiaotai/hal.h"
 
 #ifdef __cplusplus
 extern "C" {

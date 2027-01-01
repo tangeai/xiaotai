@@ -9,11 +9,12 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "xiaotai/drivers/i2c_bus.h"
-#include "xiaotai/hal.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct xiaotai_camera;
 
 /* A register change applied after each open(): reg = (reg & ~mask) | (value & mask). */
 typedef struct {
@@ -37,10 +38,12 @@ typedef struct {
 } xiaotai_camera_csi_config_t;
 
 /* Creates the part (once; no I/O). */
-xiaotai_err_t xiaotai_camera_csi_create(const xiaotai_camera_csi_config_t *config, const xiaotai_camera_t **camera);
+xiaotai_err_t xiaotai_camera_csi_create(const xiaotai_camera_csi_config_t *config,
+                                        const struct xiaotai_camera **camera);
 
 /* One line: sensor, state, frame size and counters. */
-void xiaotai_camera_csi_report(const xiaotai_camera_t *camera, xiaotai_hal_write_fn_t write, void *ctx);
+void xiaotai_camera_csi_report(const struct xiaotai_camera *camera,
+                               void (*write)(void *ctx, const char *line), void *ctx);
 
 #ifdef __cplusplus
 }

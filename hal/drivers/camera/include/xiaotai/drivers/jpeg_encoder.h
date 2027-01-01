@@ -9,11 +9,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "xiaotai/hal.h"
+#include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct xiaotai_camera_frame;
 
 typedef struct xiaotai_jpeg_encoder xiaotai_jpeg_encoder_t;
 
@@ -31,7 +33,7 @@ typedef struct {
 bool xiaotai_jpeg_available(void);
 xiaotai_err_t xiaotai_jpeg_open(const xiaotai_jpeg_config_t *config, xiaotai_jpeg_encoder_t **out);
 /* The frame must have the configured size and the YUV422 format. */
-xiaotai_err_t xiaotai_jpeg_encode(xiaotai_jpeg_encoder_t *encoder, const xiaotai_camera_frame_t *frame,
+xiaotai_err_t xiaotai_jpeg_encode(xiaotai_jpeg_encoder_t *encoder, const struct xiaotai_camera_frame *frame,
                                   xiaotai_jpeg_packet_t *packet);
 void xiaotai_jpeg_close(xiaotai_jpeg_encoder_t *encoder);
 

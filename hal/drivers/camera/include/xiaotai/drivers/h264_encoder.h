@@ -11,11 +11,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include "xiaotai/hal.h"
+#include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct xiaotai_camera_frame;
 
 #define XIAOTAI_H264_QP_MAX 51U
 
@@ -72,7 +74,7 @@ xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *config, xiaotai_h26
  * XIAOTAI_ERR_INVALID_SIZE: the frame does not match the configuration or the
  * output did not fit. XIAOTAI_FAIL: the output is not a well-formed access
  * unit. Every failure counts in stats.errors. */
-xiaotai_err_t xiaotai_h264_encode(xiaotai_h264_encoder_t *encoder, const xiaotai_camera_frame_t *frame,
+xiaotai_err_t xiaotai_h264_encode(xiaotai_h264_encoder_t *encoder, const struct xiaotai_camera_frame *frame,
                                   bool force_key, xiaotai_h264_packet_t *packet);
 
 void xiaotai_h264_stats(const xiaotai_h264_encoder_t *encoder, xiaotai_h264_stats_t *stats);

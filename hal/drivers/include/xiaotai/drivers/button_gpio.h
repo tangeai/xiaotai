@@ -6,11 +6,13 @@
  * has been released once. Plain C, no platform types. */
 #include <stdbool.h>
 #include <stdint.h>
-#include "xiaotai/hal.h"
+#include "xiaotai/port/err.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct xiaotai_input;
 
 #define XIAOTAI_BUTTON_GPIO_DEBOUNCE_MS 50U
 
@@ -23,13 +25,15 @@ typedef struct {
 } xiaotai_button_gpio_config_t;
 
 /* Configures the pin as an input (no other I/O). */
-xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *config, const xiaotai_input_t **input);
+xiaotai_err_t xiaotai_button_gpio_create(const xiaotai_button_gpio_config_t *config,
+                                         const struct xiaotai_input **input);
 
 /* Level of the key now: true when pressed. */
-xiaotai_err_t xiaotai_button_gpio_pressed(const xiaotai_input_t *input, bool *pressed);
+xiaotai_err_t xiaotai_button_gpio_pressed(const struct xiaotai_input *input, bool *pressed);
 
 /* One line: pin, level now, open state and edge counts. */
-void xiaotai_button_gpio_report(const xiaotai_input_t *input, xiaotai_hal_write_fn_t write, void *ctx);
+void xiaotai_button_gpio_report(const struct xiaotai_input *input,
+                                void (*write)(void *ctx, const char *line), void *ctx);
 
 #ifdef __cplusplus
 }
