@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../../internal/ai_domain.h"
 #include "ai_sm.h"
 #include "system_sm.h"
 #include "view_sm.h"
@@ -45,15 +46,6 @@ typedef struct {
     bool returning;
     bool reclaimed;
 } live_lease_t;
-
-/* The platform session takes one business request at a time and answers BUSY to
- * the others. A step that meets BUSY is asked again under this limit. */
-typedef struct {
-    uint64_t gen;
-    uint64_t online_gen;
-    int64_t deadline_us;
-    bool pending;
-} live_busy_wait_t;
 
 /* Owner steps asked again from the drain retry timer, by RTC generation. */
 typedef enum {
@@ -117,29 +109,6 @@ typedef enum {
     LIVE_AI_IO_HANDOFF_ROOM,
 } live_ai_io_kind_t;
 
-typedef enum {
-    LIVE_AI_HANDOFF_NONE = 0,
-    LIVE_AI_HANDOFF_DEVICE_CALL,
-    LIVE_AI_HANDOFF_WECHAT_CALL,
-    LIVE_AI_HANDOFF_ROOM_JOIN,
-} live_ai_handoff_kind_t;
-
-typedef struct {
-    live_ai_handoff_kind_t kind;
-    uint64_t biz_gen;
-    uint64_t rtc_gen;
-    uint64_t book_gen;
-    uint64_t online_gen;
-    uint16_t device_index;
-    bool video;
-    bool has_opaque_ref;
-    xiaotai_cloud_service_wechat_ref opaque_ref;
-    char wechat_name[65];
-    xiaotai_cloud_service_voip_contact wechat_contact;
-    char room_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
-    char room_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
-} live_ai_handoff_t;
-
 /* Contacts beyond the capacity are not kept, only hashes of their names: a call
  * by voice asks instead of dialling a kept contact of the same name. */
 #define LIVE_LEFT_OUT_MAX 48U
@@ -158,7 +127,7 @@ typedef struct {
     bool video_capable;
 } live_wechat_entry_t;
 
-typedef struct {
+struct live_ai_io_op {
     live_ai_io_kind_t kind;
     uint64_t biz_gen;
     uint64_t rtc_gen;
@@ -168,20 +137,11 @@ typedef struct {
     union {
         xiaotai_cloud_service_rtc_request request;
         xiaotai_cloud_ai_packet packet;
-        struct {
-            char peer_id[65];
-            char call_room[64];
-            bool has_opaque_ref;
-            xiaotai_cloud_service_wechat_ref opaque_ref;
-            xiaotai_cloud_service_voip_contact wechat_contact;
-            char room_code[XIAOTAI_UI_ROOM_CODE_DIGITS + 1U];
-            char room_password[XIAOTAI_UI_ROOM_PASSWORD_DIGITS + 1U];
-            char room_session_id[33];
-        } handoff;
+        ai_target_args_t handoff;
     };
     xiaotai_cloud_service_session *cs;
     xiaotai_live_cloud_ops_t cops;
-} live_ai_io_op_t;
+};
 
 typedef struct {
     char id[65];

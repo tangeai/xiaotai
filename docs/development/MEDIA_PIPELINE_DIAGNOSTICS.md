@@ -2,7 +2,7 @@
 
 本文记录原生工程的抓取方法。先核对目标工程是否编入对应的 `STARTER` 配置和串口命令。原 S3 工程导出音频包需要 `CONFIG_STARTER_AUDIO_PACKET_TRACE=y`，链路统计与 socket 包装另需 `CONFIG_STARTER_PIPELINE_DIAGNOSTICS=y`。
 
-排查 3.0 共享工程时，从 [AI 会话](../../core/live/src/ai_session.c)核对协商格式，再沿 [RTC 传输](../../net/rtc/tirtc/)和[媒体管线](../../core/media/src/pipeline.c)定位收发与编解码。
+排查 3.0 共享工程时，从 [AI 会话](../../core/ai_chat/src/ai_session.c)核对协商格式，再沿 [RTC 传输](../../net/rtc/tirtc/)和[媒体管线](../../core/media/src/pipeline.c)定位收发与编解码。
 
 默认 AI 路径使用 8 kHz G.711 A-law。双向 16 kHz Opus 要求[同时启用](../../core/live/include/xiaotai/live_provider.h) `XIAOTAI_LIVE_PACKET_AUDIO=1` 和 `XIAOTAI_LIVE_LOCAL_UI=1`。当前仅 [Linux 共享固件工程](../../firmware/linux/app/CMakeLists.txt)启用这两个选项。先确认构建选项，再选择抓取点。
 

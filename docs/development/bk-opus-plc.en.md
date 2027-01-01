@@ -4,7 +4,7 @@
 
 This case covers the legacy BK7258 playback worker built with libopus on the AP core. Confirm that the sender delivers 16 kHz mono Opus in 20 ms packets before testing PLC.
 
-In 3.0, [AI sessions](../../core/live/src/ai_session.c) default to 8 kHz G.711 A-law. Bidirectional 16 kHz Opus [requires both](../../core/live/include/xiaotai/live_provider.h) `XIAOTAI_LIVE_PACKET_AUDIO=1` and `XIAOTAI_LIVE_LOCAL_UI=1`.
+In 3.0, [AI sessions](../../core/ai_chat/src/ai_session.c) default to 8 kHz G.711 A-law. Bidirectional 16 kHz Opus [requires both](../../core/live/include/xiaotai/live_provider.h) `XIAOTAI_LIVE_PACKET_AUDIO=1` and `XIAOTAI_LIVE_LOCAL_UI=1`.
 
 Only the [shared Linux firmware project](../../firmware/linux/app/CMakeLists.txt) currently enables both options. Check the target's decoder and recovery support separately.
 

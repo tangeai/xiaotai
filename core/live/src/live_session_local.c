@@ -58,61 +58,6 @@ static void opening_wake(void *ctx)
     live_sess_leave_operation();
 }
 
-/* An accepted packet can invalidate even a fully drained burst. Query
- * before re-sealing: an unconditional end here would hide a late packet
- * that has already played between owner ticks. No second wire END is due. */
-static void opening_progress(live_opening_t *o, const xiaotai_live_media_ops_t *media, uint32_t tail_ms)
-{
-    bool drained = false;
-    uint64_t prompt;
-    if (o->phase == OPEN_TAIL) {
-        xiaotai_media_status_t rc = media->progress(o->rtc, false, &drained, &prompt);
-        if (!rc && drained) return;
-        o->phase = OPEN_DRAIN;
-        if (rc) return;
-    }
-    if (!media->progress(o->rtc, true, &drained, &prompt) && drained) {
-        o->phase = OPEN_TAIL;
-        o->tail_us = xiaotai_time_us() + 1000LL * tail_ms;
-    }
-}
-
-static xiaotai_media_status_t opening_step(live_opening_t *o, const xiaotai_live_media_ops_t *media,
-                                           live_open_event_t event, uint32_t limit_ms, uint32_t tail_ms,
-                                           xiaotai_err_t *timer_error)
-{
-    if (event == OPEN_ACCEPT) {
-        /* Fence before starting the pump, through the installed transport-aware control. */
-        if (!media->set_inputs || !media->progress) return XIAOTAI_MEDIA_UNSUPPORTED;
-        const xiaotai_media_status_t status = media->set_inputs(o->rtc, true, XIAOTAI_MEDIA_CAMERA_OFF);
-        if (status) return status;
-        o->limit_us = xiaotai_time_us() + 1000LL * limit_ms;
-    }
-    if (event == OPEN_BEGIN) o->phase = OPEN_WAIT_END;
-    if (event == OPEN_END && o->phase == OPEN_WAIT_END) o->phase = OPEN_DRAIN;
-    if (event != OPEN_CUT && o->phase != OPEN_WAIT_END && xiaotai_time_us() < o->limit_us)
-        opening_progress(o, media, tail_ms);
-
-    const int64_t now = xiaotai_time_us();
-    if (event == OPEN_CUT || now >= o->limit_us || (o->phase == OPEN_TAIL && now >= o->tail_us)) {
-        /* BUSY/IO can retain silence. Retire this session instead of
-         * acknowledging a gate transition that never completed. */
-        const xiaotai_media_status_t status = media->set_inputs(o->rtc, false, XIAOTAI_MEDIA_CAMERA_OFF);
-        if (status) return status;
-        o->phase = OPEN_RELEASED;
-        return XIAOTAI_MEDIA_OK;
-    }
-    int64_t next = o->limit_us;
-    /* Observe late admission at each 20 ms audio period and always
-     * recheck the seal on the final tick, even for a shorter tail. */
-    if (o->phase != OPEN_WAIT_END && next - now > 20000) next = now + 20000;
-    if (o->phase == OPEN_TAIL && o->tail_us < next) next = o->tail_us;
-    o->token = xiaotai_generation_next();
-    *timer_error = xiaotai_timer_start((uint32_t)((next - now + 999) / 1000), opening_wake,
-                                       (void *)(uintptr_t)o->token, &o->timer);
-    return XIAOTAI_MEDIA_OK;
-}
-
 bool live_opening_owner(uint64_t rtc, live_open_event_t event)
 {
     live_lock_acquire();
@@ -138,7 +83,12 @@ bool live_opening_owner(uint64_t rtc, live_open_event_t event)
     live_lock_release();
 
     xiaotai_err_t timer_error = XIAOTAI_OK;
-    const xiaotai_media_status_t status = opening_step(&o, &media, event, limit, tail, &timer_error);
+    uint32_t next_ms = 0;
+    const xiaotai_media_status_t status = ai_opening_step(&o, &media, event, limit, tail, &next_ms);
+    if (!status && o.phase != OPEN_RELEASED) {
+        o.token = xiaotai_generation_next();
+        timer_error = xiaotai_timer_start(next_ms, opening_wake, (void *)(uintptr_t)o.token, &o.timer);
+    }
     const bool ok = !status && !timer_error;
     live_lock_acquire();
     const bool current = opening_current_locked(&o);

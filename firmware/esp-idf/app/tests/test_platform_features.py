@@ -90,6 +90,8 @@ class PlatformFeatures(unittest.TestCase):
                 if not path.is_relative_to(ROOT):
                     continue
                 src = path.relative_to(ROOT).as_posix()
+                if src.startswith("core/ai_chat/src/"):
+                    self.assertNotIn(src, sources, f"duplicate AI source: {src}")
                 sources.add(src)
                 args = shlex.split(item["command"])
                 stack_defs = {arg for arg in args if arg.startswith("-DCONFIG_XIAOTAI_UI_TASK_STACK_BYTES=")}
@@ -127,7 +129,9 @@ class PlatformFeatures(unittest.TestCase):
             self.assertIn("net/rtc/src/rtc_session.c", sources)
             self.assertIn("hal/src/hal.c", sources)
             self.assertTrue({"net/api/src/cloud_ai_wire.c", "net/api/src/cloud_rtc.c",
-                             "core/cloud/assembly/live_start.c", "core/live/src/ai_worker.c",
+                             "core/cloud/assembly/live_start.c", "core/ai_chat/src/ai_worker.c",
+                             "core/ai_chat/src/ai_session.c", "core/ai_chat/src/ai_actions.c",
+                             "core/ai_chat/src/ai_handoff.c",
                              "core/call/src/call.c", "core/intercom/src/intercom.c",
                              "app/status_panel/src/live_screen.c"} <= sources)
             call, wechat, ai, room, view, video = bits or "111111"
