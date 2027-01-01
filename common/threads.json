@@ -506,11 +506,11 @@
       "source": "port/esp-idf/camera_csi.c",
       "layer": "7",
       "api": "xiaotai_task_create",
-      "name": "name",
+      "name": "csi_core0",
       "entry": "csi_core0_worker",
       "stack_bytes": 6144,
       "priority": 5,
-      "condition": "csi_guard、csi_streamon、csi_close 需切换到核零时"
+      "condition": "首次需在核零异步执行 CSI 时钟保护、开流或关闭时启动，此后常驻"
     },
     {
       "source": "port/esp-idf/dsi_idf.c",

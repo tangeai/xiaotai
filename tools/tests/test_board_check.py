@@ -9,7 +9,8 @@ import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
-sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "diagnostics")]
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "diagnostics")]
 import board_check as B
 import board_cases as C
 import fake_board as F
@@ -117,6 +118,178 @@ class Broken(unittest.TestCase):
 
     def test_not_closing_is_a_failure_of_its_own(self):
         self.assertIn("收尾没做成", run(only("S02"), view_wont_end=1)[3]["S02"]["detail"])
+
+
+class Observation(unittest.TestCase):
+    def scripted(self, *answers):
+        clock = F.VirtualClock()
+        board = F.FakeBoard(clock, booted=True)
+        self.sent = board.sent
+        self.times = []
+
+        def respond(command):
+            self.times.append(clock.now())
+            for line in answers[min(len(self.times), len(answers)) - 1]:
+                board.say(line)
+
+        board.run = respond
+        return B.Link(board, clock, grants=ALL)
+
+    def test_busy_then_ending_then_idle(self):
+        link = self.scripted(["ERROR: BUSY"], ["+ROOM: state=ending", "OK"], ["+ROOM: state=idle", "OK"])
+        row = link.poll("AT+ROOM", "ROOM", lambda r: r["state"] == "idle", 15, "退出")
+        self.assertEqual(row, {"state": "idle"})
+        self.assertEqual(self.sent, ["AT+ROOM"] * 3)
+        self.assertEqual([round(t, 3) for t in self.times], [0, .12, .24])
+        audit = link.polls[0]
+        self.assertEqual(audit["first_reply"], "ERROR: BUSY")
+        self.assertAlmostEqual(audit["first_seconds"], .02)
+        self.assertEqual(audit["busy_count"], 1)
+
+    def test_busy_until_deadline(self):
+        for deadline in (None, 2.4):
+            with self.subTest(deadline=deadline):
+                link = self.scripted(["ERROR: BUSY"])
+                link.deadline = deadline
+                with self.assertRaisesRegex(B.Failed, "结束.*BUSY"):
+                    link.poll("AT+AI", "AI", lambda r: False, 15 if deadline else 2.4, "结束")
+                self.assertAlmostEqual(link.clock.now(), 2.4)
+                self.assertEqual([round(t, 3) for t in self.times[-3:]], [1.92, 2.04, 2.31])
+                self.assertEqual(self.sent, ["AT+AI"] * 19)
+                self.assertEqual(link.polls[0]["first_reply"], "ERROR: BUSY")
+                self.assertEqual(link.polls[0]["busy_count"], 19)
+
+    def test_silent_serial_is_bounded_and_timeouts_are_restored(self):
+        clock = F.VirtualClock()
+        board = F.FakeBoard(clock, booted=True, faults={"mute": True})
+        board.timeout, board.write_timeout = .05, 5
+        writes = []
+        board.write = lambda data: writes.append(board.write_timeout)
+        board.read = lambda n: clock.sleep(board.timeout) or b""
+        link = B.Link(B.Port(lambda: board, clock), clock)
+        with self.assertRaisesRegex(B.Failed, "没有应答"):
+            link.poll("AT+ROOM", "ROOM", lambda r: True, .03, "退出")
+        self.assertAlmostEqual(clock.now(), .03)
+        self.assertEqual(writes, [.03])
+        self.assertEqual((board.timeout, board.write_timeout), (.05, 5))
+
+    def test_first_reply_stays_raw_only_in_memory(self):
+        def observe(b):
+            b.poll("AT+ROOM", "ROOM", lambda r: True, 1, "读取")
+
+        case = B.Case("Q", "读取", observe, "-")
+        clock = F.VirtualClock()
+        board = F.FakeBoard(clock, booted=True)
+        board.room = "active"
+        link = B.Link(board, clock)
+        report = B.Runner(B.Bench(link, "szpi"), [case], log=lambda s: None).run()
+        self.assertIn("code=123456", link.polls[0]["first_reply"])
+        self.assertNotIn("123456", str(report))
+        self.assertIn("code=<hidden>", report["results"][0]["data"]["polls"][0]["first_reply"])
+
+    def test_errors_are_final(self):
+        for reason in ("BUSY PREVIOUS_COMMAND", "TIMEOUT HANDLER", "BUSY RUNNING", "FAIL REQUEST"):
+            with self.subTest(reason):
+                link = self.scripted(["ERROR: " + reason])
+                with self.assertRaisesRegex(B.Failed, reason):
+                    link.poll("AT+AI", "AI", lambda r: False, 15, "结束")
+                self.assertEqual(self.sent, ["AT+AI"])
+
+    def test_actions_are_never_retried(self):
+        for command in ("AT+ROOM LEAVE", "AT+AI STOP"):
+            with self.subTest(command):
+                link = self.scripted(["ERROR: BUSY"])
+                with self.assertRaisesRegex(B.Failed, "ERROR: BUSY"):
+                    link.ask(command)
+                self.assertEqual(self.sent, [command])
+
+    def test_sent_stop_failure_stops_run_without_resending(self):
+        for cleanup in (False, True):
+            for response in ("ERROR: BUSY", None):
+                with self.subTest(cleanup=cleanup, response=response):
+                    clock = F.VirtualClock()
+                    board = F.FakeBoard(clock, booted=True, faults={"ai_stuck": cleanup})
+                    respond = board.run
+
+                    def intercept(command):
+                        if command != "AT+AI STOP":
+                            respond(command)
+                        elif response:
+                            board.say(response)
+
+                    board.run = intercept
+                    bench = B.Bench(B.Link(board, clock), "szpi")
+                    report = B.Runner(bench, only("S01", "S02"), ALL, log=lambda s: None).run()
+                    self.assertEqual(board.sent.count("AT+AI STOP"), 1)
+                    first, second = report["results"][:2]
+                    self.assertEqual((first["status"], second["status"]), ("fail", "not_run"))
+                    self.assertIn(response or "没有应答", report["stopped"])
+                    self.assertIn(report["stopped"], first["detail"])
+                    self.assertEqual("接通：25 秒没到" in first["detail"], cleanup)
+                    self.assertNotIn("AT+VIEW OPEN", board.sent)
+
+    def test_expired_before_stop_leaves_cleanup_and_next_case_enabled(self):
+        def expire(b):
+            b.ask("AT+AI START")
+            b.link.clock.sleep(b.link.deadline - b.link.clock.now())
+            b.ask("AT+AI STOP")
+
+        case = B.Case("X", "关闭前到期", expire, "-", seconds=3)
+        board, _, report, results = run([case, *only("S02")])
+        self.assertEqual(results["X"]["status"], "fail")
+        self.assertIn("已到截止时间", results["X"]["detail"])
+        self.assertEqual(board.sent.count("AT+AI STOP"), 1)
+        self.assertEqual(board.busy(), "none")
+        self.assertIsNone(report["stopped"])
+        self.assertEqual(results["S02"]["status"], "pass")
+
+    def test_explicit_network_interval(self):
+        link = self.scripted(["+NET: connected=0", "OK"], ["ERROR: BUSY"], ["+NET: connected=1", "OK"])
+        link.poll("AT+NET", "NET", lambda r: r["connected"] == "1", 60, "联网", every=1.0)
+        self.assertEqual([round(t, 3) for t in self.times], [0, 1.02, 2.04])
+
+    def test_write_respects_shorter_command_timeout(self):
+        clock = F.VirtualClock()
+        board = F.FakeBoard(clock, booted=True)
+        board.write_timeout = 5
+        writes = []
+        board.write = lambda data: writes.append(board.write_timeout)
+        link = B.Link(B.Port(lambda: board, clock), clock)
+        with self.assertRaisesRegex(B.Failed, "没有应答"):
+            link.ask("AT+AI", seconds=.1, until=15)
+        self.assertEqual(writes, [.1])
+        self.assertEqual(board.write_timeout, 5)
+
+    def test_timeout_detail_redacts_json_fields(self):
+        link = self.scripted(["+ROOM: state=active code=123456", "OK"])
+        with self.assertRaises(B.Failed) as caught:
+            link.poll("AT+ROOM", "ROOM", lambda r: False, .05, "退出")
+        self.assertNotIn("123456", str(caught.exception))
+        self.assertIn('"code": "<hidden>"', str(caught.exception))
+        self.assertNotIn("two words", B.redact('{"token": "two words, more"}'))
+
+    def test_poll_refuses_actions_and_arguments(self):
+        for command in ("AT+AI STOP", "AT+RESTART", "AT+MEM RTC"):
+            with self.subTest(command):
+                link = self.scripted(["+AI: state=ending", "OK"])
+                with self.assertRaises(B.Refused):
+                    link.poll(command, "AI", lambda r: False, .2, "结束")
+                self.assertEqual(self.sent, [])
+
+    def test_invalid_state_is_final(self):
+        link = self.scripted(["+AI: state=failed", "OK"])
+        with self.assertRaisesRegex(B.Failed, "failed"):
+            link.poll("AT+AI", "AI", lambda r: False, .2, "结束")
+        self.assertEqual(self.sent, ["AT+AI"])
+
+    def test_case_report_keeps_first_reply_even_on_failure(self):
+        for stuck in (False, True):
+            with self.subTest(stuck=stuck):
+                _, _, _, results = run(only("S01"), ai_stuck=stuck)
+                first = results["S01"]["data"]["polls"][0]
+                self.assertIn("+AI: state=connecting", first["first_reply"])
+                self.assertTrue(first["first_reply"].endswith("OK"))
+                self.assertEqual(first["busy_count"], 0)
 
 
 class Permission(unittest.TestCase):

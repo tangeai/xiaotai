@@ -8,6 +8,8 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 
 static xiaotai_signal_t synced;
@@ -133,6 +135,63 @@ static void event(uint64_t generation, xiaotai_cloud_service_rtc_state state)
 {
     const xiaotai_cloud_service_rtc_event ev = {.generation = generation, .state = state};
     assert(!xiaotai_live_feed_rtc_event(&ev));
+}
+
+static bool link_up;
+
+static xiaotai_err_t network_snapshot(xiaotai_live_network_t *net)
+{
+    net->up = net->ipv4 = link_up;
+    return XIAOTAI_OK;
+}
+
+static void check_ended(bool net_connected, bool cloud_online)
+{
+    link_up = true;
+    if (xiaotai_live_refresh_net_snapshot() || xiaotai_live_set_online(true, 2) || xiaotai_ui_post(&start))
+        abort();
+    const xiaotai_ui_snapshot_t before = snapshot();
+    if (before.ai.state != XIAOTAI_UI_SESSION_CONNECTING) abort();
+    xiaotai_cloud_service_rtc_event ended = {
+        .generation = rtc_generation, .state = XIAOTAI_CLOUD_SERVICE_RTC_ENDED, .result = XIAOTAI_FAIL,
+    };
+    FILE *log = tmpfile();
+    int saved = dup(STDERR_FILENO);
+    if (!log || saved < 0 || dup2(fileno(log), STDERR_FILENO) < 0) abort();
+
+    if (net_connected && !cloud_online && xiaotai_live_set_online(false, 0)) abort();
+    link_up = net_connected;
+    if (xiaotai_live_refresh_net_snapshot() || xiaotai_live_feed_rtc_event(&ended)) abort();
+    const xiaotai_ui_snapshot_t first = snapshot();
+    /* A late disconnect and duplicate terminal event cannot replace the first failure. */
+    link_up = false;
+    ended.result = XIAOTAI_ERR_TIMEOUT;
+    if (xiaotai_live_refresh_net_snapshot() || xiaotai_live_feed_rtc_event(&ended)) abort();
+    const xiaotai_ui_snapshot_t after = snapshot();
+    if (fflush(stderr) || dup2(saved, STDERR_FILENO) < 0) abort();
+    close(saved);
+
+    const unsigned reason = net_connected ? XIAOTAI_UI_AI_START_ERROR_CONNECT : XIAOTAI_UI_AI_START_ERROR_OFFLINE;
+    if (first.ai.state != XIAOTAI_UI_SESSION_IDLE || first.ai_start_error != reason ||
+        first.ai_start_error_seq == before.ai_start_error_seq || after.ai_start_error != reason ||
+        after.ai_start_error_seq != first.ai_start_error_seq) abort();
+    char expected[192], line[512];
+    snprintf(expected, sizeof expected, "ai rtc_ended failed: gen=%llu rtc_gen=%llu err=-1 "
+             "ai_start_error=%u net_connected=%d cloud_online=%d",
+             (unsigned long long)before.ai.generation, (unsigned long long)ended.generation,
+             reason, net_connected, cloud_online);
+    rewind(log);
+    unsigned reports = 0;
+    while (fgets(line, sizeof line, log)) {
+        if (!strstr(line, "ai rtc_ended failed:")) continue;
+        if (!strstr(line, expected)) {
+            fprintf(stderr, "expected %s, got %s", expected, line);
+            abort();
+        }
+        ++reports;
+    }
+    fclose(log);
+    if (reports != 1) abort();
 }
 
 static xiaotai_ui_snapshot_t start_cloud(void)
@@ -294,6 +353,16 @@ int main(void)
     assert(!xiaotai_live_set_online(false, 0));
     event(rtc_generation, XIAOTAI_CLOUD_SERVICE_RTC_ENDED);
     check_failure(lost, XIAOTAI_UI_AI_START_ERROR_OFFLINE);
+
+    live_lock_acquire();
+    g_live.net_snapshot_fn = network_snapshot;
+    live_lock_release();
+    check_ended(true, true);
+    check_ended(true, false);
+    check_ended(false, false);
+    live_lock_acquire();
+    g_live.net_snapshot_fn = NULL;
+    live_lock_release();
     assert(!xiaotai_live_set_online(true, 2));
 
     xiaotai_live_set_ai_connect_timeout_ms(200);

@@ -831,6 +831,79 @@ static void live_view(void)
     (void)xiaotai_rtc_tirtc(NULL);
 }
 
+/* Refill from the upcall so the producer never outruns ring capacity.
+ * Number each item to catch duplicates and gaps across poll boundaries. */
+typedef struct {
+    unsigned seen, total;
+} refill_t;
+
+static void refill_key(void *ctx, xiaotai_rtc_conn_t conn, uint8_t stream)
+{
+    refill_t *r = ctx;
+    CHECK(stream == r->seen);
+    if (++r->seen < r->total) fake_tirtc.cbs->on_request_key_frame(CONN(conn), r->seen);
+}
+
+static void refill_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const uint8_t *data, size_t size)
+{
+    refill_t *r = ctx;
+    CHECK(word == r->seen && size == 1 && data[0] == 42);
+    if (++r->seen < r->total) fake_tirtc.cbs->on_command(CONN(conn), r->seen, data, size);
+}
+
+static void refill_subscription(void *ctx, xiaotai_rtc_conn_t conn, xiaotai_rtc_media_t media, uint8_t stream,
+                                bool remote, bool on)
+{
+    refill_t *r = ctx;
+    CHECK(stream == r->seen && media == XIAOTAI_RTC_MEDIA_AUDIO && remote && on);
+    if (++r->seen < r->total) CHECK(!fake_tirtc.cbs->on_subscribe_audio(CONN(conn), r->seen));
+}
+
+static void bounded_refill(bool opus)
+{
+    fake_tirtc_reset();
+    const xiaotai_rtc_tirtc_config_t cfg = {.wake = wake, .opus_16k = opus};
+    const xiaotai_rtc_backend_t b = xiaotai_rtc_tirtc(&cfg);
+    refill_t r = {0};
+    const xiaotai_rtc_upcalls_t up = {.ctx = &r, .on_key_request = refill_key,
+                                      .on_command = refill_command, .on_subscription = refill_subscription};
+    int detail;
+    CHECK(!b.ops->start(b.self, &options, &up, &detail));
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STARTED, NULL, 0);
+    CHECK(b.ops->poll(b.self) == 1U);
+
+    xiaotai_rtc_tirtc_stats_t before, after;
+    xiaotai_rtc_tirtc_stats(&before);
+    const unsigned ordered = XIAOTAI_RTC_TIRTC_QUEUE + XIAOTAI_RTC_TIRTC_COMMAND_QUEUE;
+    const unsigned limits[] = {opus || XIAOTAI_TIRTC_FIXED_AUDIO ? ordered : XIAOTAI_RTC_TIRTC_QUEUE,
+                               opus || XIAOTAI_TIRTC_FIXED_AUDIO ? ordered : XIAOTAI_RTC_TIRTC_COMMAND_QUEUE, 16U};
+    for (unsigned i = 0; i < 3; ++i) {
+        const unsigned batch = limits[i];
+        r = (refill_t){.total = 2U * batch + 1U};
+        const uint8_t byte = 42;
+        if (i == 0) fake_tirtc.cbs->on_request_key_frame(CONN(42), 0);
+        else if (i == 1) fake_tirtc.cbs->on_command(CONN(42), 0, &byte, 1);
+        else CHECK(!fake_tirtc.cbs->on_subscribe_audio(CONN(42), 0));
+        for (unsigned pass = 1; pass <= 2; ++pass) {
+            s_wakes = 0;
+            const unsigned count = b.ops->poll(b.self);
+            if (count != batch) fprintf(stderr, "ring=%u poll=%u expected=%u\n", i, count, batch);
+            CHECK(count == batch);
+            CHECK(r.seen == pass * batch);
+            CHECK(s_wakes == batch + 1U); /* Producer wakes plus immediate owner re-arm. */
+        }
+        s_wakes = 0;
+        CHECK(b.ops->poll(b.self) == 1U && r.seen == r.total);
+        CHECK(!b.ops->poll(b.self) && !s_wakes);
+    }
+    xiaotai_rtc_tirtc_stats(&after);
+    CHECK(after.dropped == before.dropped && after.commands_dropped == before.commands_dropped);
+    CHECK(!b.ops->stop(b.self, &detail));
+    fake_tirtc.cbs->on_event(TIRTC_EVENT_SYS_STOPPED, NULL, 0);
+    CHECK(b.ops->poll(b.self) == 1U);
+    b.ops->uninit(b.self);
+}
+
 static void stopped_when_full(void)
 {
     fresh(&(xiaotai_rtc_tirtc_config_t){.wake = wake});
@@ -2307,6 +2380,7 @@ int main(void)
     subscription_isolated_from_media_burst();
     subscription_order_and_refused_filter();
     concurrent_callbacks_and_stats();
+    bounded_refill(false);
     stopped_when_full();
     producers_during_stop();
     late_stop_at_release();
@@ -2321,6 +2395,7 @@ int main(void)
     stop_while_reserved();
 #endif
 #if XIAOTAI_RTC_EXTENDED_SDK
+    bounded_refill(true);
     full_duplex_media();
     opus_16k_subscription_order_and_wake_budget();
 #endif

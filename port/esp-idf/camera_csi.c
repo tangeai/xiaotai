@@ -6,6 +6,7 @@
 #include "sdkconfig.h"
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <sys/ioctl.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -41,19 +42,43 @@ static struct {
 
 typedef xiaotai_err_t (*csi_core0_fn_t)(void *arg);
 
-typedef struct {
-    csi_core0_fn_t fn;
-    void *arg;
-    xiaotai_err_t err;
+/* Use the task notification as the request semaphore. Only the dispatcher
+ * owns pending, including after a timeout. The worker consumes req once. */
+static struct {
+    xiaotai_task_t task;
     xiaotai_signal_t done;
-} csi_core0_ctx_t;
+    _Atomic(csi_core0_fn_t) req;
+    csi_core0_fn_t pending;
+    xiaotai_err_t err;
+    bool ready;
+} worker;
 
 static void csi_core0_worker(void *arg)
 {
-    csi_core0_ctx_t *ctx = (csi_core0_ctx_t *)arg;
-    ctx->err = ctx->fn(ctx->arg);
-    xiaotai_signal_give(&ctx->done);
-    xiaotai_task_exit();
+    (void)arg;
+    for (;;) {
+        if (!xiaotai_task_wait_notify(UINT32_MAX)) continue;
+        csi_core0_fn_t fn = atomic_exchange(&worker.req, NULL);
+        if (!fn) continue;
+        worker.err = fn(NULL);
+        xiaotai_signal_give(&worker.done);
+    }
+}
+
+static int start_worker(void)
+{
+    if (worker.ready) return XIAOTAI_OK;
+    int err = xiaotai_signal_init(&worker.done);
+    if (err) return err;
+    const xiaotai_task_config_t cfg = {
+        .name = "csi_core0", .entry = csi_core0_worker, .core = 0,
+        .stack_bytes = CORE0_HELPER_STACK_BYTES, .stack = XIAOTAI_MEM_INTERNAL,
+        .priority = CORE0_HELPER_PRIORITY,
+    };
+    err = xiaotai_task_create(&cfg, &worker.task);
+    if (err) xiaotai_signal_deinit(&worker.done);
+    else worker.ready = true;
+    return err;
 }
 
 static bool csi_pinned_to_core0(void)
@@ -65,46 +90,39 @@ static bool csi_pinned_to_core0(void)
 #endif
 }
 
-/* A timed-out close leaves its work and completion object intact. The next
- * close joins that same worker before touching device state again. */
-static csi_core0_ctx_t *pending;
+static int shutdown_device(void *arg);
 
-static int run_on_core0(const char *name, csi_core0_fn_t fn, uint32_t ms)
+static int dispatch(csi_core0_fn_t fn, uint32_t ms)
 {
     int64_t begin = xiaotai_time_us();
-    if (!pending && ms == UINT32_MAX && csi_pinned_to_core0()) return fn(NULL);
-    if (!pending) {
-        csi_core0_ctx_t *ctx = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*ctx));
-        if (!ctx) return XIAOTAI_ERR_NO_MEM;
-        ctx->fn = fn;
-        int err = xiaotai_signal_init(&ctx->done);
-        if (err) {
-            xiaotai_mem_free(ctx);
-            return err;
-        }
-        xiaotai_task_t worker = {0};
-        const xiaotai_task_config_t cfg = {
-            .name = name, .entry = csi_core0_worker, .arg = ctx, .core = 0,
-            .stack_bytes = CORE0_HELPER_STACK_BYTES, .stack = XIAOTAI_MEM_INTERNAL,
-            .priority = CORE0_HELPER_PRIORITY,
-        };
-        err = xiaotai_task_create(&cfg, &worker);
-        if (err) {
-            xiaotai_signal_deinit(&ctx->done);
-            xiaotai_mem_free(ctx);
-            return err;
-        }
-        pending = ctx;
+    if (worker.pending) {
+        /* Only a retry may collect this result. Even fd is worker-owned
+         * until done, so never inspect it while a close is outstanding. */
+        if (worker.pending != fn) return XIAOTAI_ERR_BUSY;
+    } else {
+        if (fn == shutdown_device && device.fd < 0) return XIAOTAI_OK;
+        if (ms == UINT32_MAX && csi_pinned_to_core0()) return fn(NULL);
+        int err = start_worker();
+        if (err) return err;
+        worker.pending = fn;
+        atomic_store(&worker.req, fn);
+        xiaotai_task_notify(&worker.task);
     }
     if (ms != UINT32_MAX) {
         uint64_t elapsed = (xiaotai_time_us() - begin) / 1000;
         ms = elapsed < ms ? ms - (uint32_t)elapsed : 0;
     }
-    if (!xiaotai_signal_take(&pending->done, ms)) return XIAOTAI_ERR_TIMEOUT;
-    int err = pending->err;
-    xiaotai_signal_deinit(&pending->done);
-    xiaotai_mem_free(pending);
-    pending = NULL;
+    if (!xiaotai_signal_take(&worker.done, ms)) return XIAOTAI_ERR_TIMEOUT;
+    worker.pending = NULL;
+    return worker.err;
+}
+
+static int run_on_core0(csi_core0_fn_t fn, uint32_t ms)
+{
+    static atomic_flag submitting = ATOMIC_FLAG_INIT;
+    if (atomic_flag_test_and_set(&submitting)) return XIAOTAI_ERR_BUSY;
+    int err = dispatch(fn, ms);
+    atomic_flag_clear(&submitting);
     return err;
 }
 
@@ -136,7 +154,7 @@ int csi_device_prepare(uint32_t port, uint32_t hz, bool bind)
         return err;
     }
     if (!device.dma_guard)
-        err = run_on_core0("csi_guard", hold_dma_clock_work, UINT32_MAX);
+        err = run_on_core0(hold_dma_clock_work, UINT32_MAX);
     if (!err) {
         const esp_video_init_csi_config_t csi = {
             .sccb_config = {.init_sccb = false, .i2c_handle = bus, .freq = hz},
@@ -249,7 +267,7 @@ static int streamon(void *arg)
     return err;
 }
 
-int csi_device_start(void) { return run_on_core0("csi_streamon", streamon, UINT32_MAX); }
+int csi_device_start(void) { return run_on_core0(streamon, UINT32_MAX); }
 
 int csi_device_poll(csi_completion_t *done)
 {
@@ -290,6 +308,5 @@ static int shutdown_device(void *arg)
 
 int csi_device_close(uint32_t ms)
 {
-    if (!pending && device.fd < 0) return XIAOTAI_OK;
-    return run_on_core0("csi_close", shutdown_device, ms);
+    return run_on_core0(shutdown_device, ms);
 }
