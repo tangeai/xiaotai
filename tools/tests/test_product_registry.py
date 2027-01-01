@@ -180,6 +180,61 @@ class ProductRegistryTest(unittest.TestCase):
             data = dict(base, branding={"portal": {"footer": text}})
             self.assertIn("P2", validate_product(data, "doorbell", REGISTRY)[0])
 
+    def test_wake_words(self):
+        voice = {"enabled": True}
+        data = dict(PRODUCT, schema_version=3, arbitration={}, interaction={"voice": voice})
+        for old in PRODUCT, data:
+            self.assertEqual(validate_product(old, "doorbell", REGISTRY), [])
+            policy = resolve_product(old, SCREEN_BOARD, REGISTRY)["interaction_policy"]
+            self.assertNotIn("wake_words", policy["voice"].get("local", {}))
+        local = voice["local"] = {}
+        limit = ["ni " + s for s in "hao tai xiao zhi an bei jing men".split()]
+        for supplied, expected in (([], []), (["  ni   hao "], ["ni hao"]),
+                                   (["ni hao", " HH  EY1 "], ["ni hao", "HH EY1"]),
+                                   (limit, limit), ([" ".join(["hao"] * 16)], [" ".join(["hao"] * 16)])):
+            local["wake_words"] = supplied
+            original = copy.deepcopy(data)
+            self.assertEqual(validate_product(data, "doorbell", REGISTRY), [])
+            result = resolve_product(data, SCREEN_BOARD, REGISTRY)
+            self.assertEqual(result["interaction_policy"]["voice"]["local"]["wake_words"], expected)
+            self.assertEqual(data, original)
+        self.assertTrue(validate_product(dict(PRODUCT, interaction=data["interaction"]), "doorbell", REGISTRY))
+
+    def test_invalid_wake_words(self):
+        local = {}
+        data = dict(PRODUCT, schema_version=3, arbitration={}, interaction={"voice": {"enabled": True, "local": local}})
+        for bad in (None, False, 1, {}, "ni hao", [None], [True], [1], [{}], [[]], [""], ["   "],
+                    ["ni"], ["xyz hao"], ["NI HAO"], ["Ni hao"], ["ni HH"], ["ni3 hao"], ["你好"],
+                    ["HH EY3"], ["HH E1Y"], ["HH EY12"], ["HH XX"], ["ni\thao"], ["ni hao\n"],
+                    ["ni\x00hao"], ["ni;hao"], ["ni,hao"], ["ni 'hao"], ['ni "hao'], ["ni \\hao"],
+                    ["ni hao);#"], ["ni hao", " ni   hao "], ["HH EY1", "HH EY2"],
+                    [" ".join(["zhuang"] * 10)], [" ".join(["ni"] * 17)],
+                    ["ni " + s for s in "hao tai xiao zhi an bei jing men ren".split()]):
+            with self.subTest(bad=bad):
+                local["wake_words"] = bad
+                self.assertIn("wake_words", " ".join(validate_product(data, "doorbell", REGISTRY)))
+        for key in ("board", "chip", "engine", "tier", "model", "commands", "tiny", "small", "voicute", "xiaozhi"):
+            data["interaction"]["voice"]["local"] = {key: "small", "wake_words": []}
+            self.assertTrue(validate_product(data, "doorbell", REGISTRY))
+
+    def test_wake_words_require_voice_and_audio(self):
+        for words in ([], ["ni hao"], [False]):
+            voice = {"enabled": True, "local": {"wake_words": words}}
+            data = dict(PRODUCT, schema_version=3, arbitration={}, interaction={"voice": voice})
+            remote = dict(data, required_features=["remote_control"], optional_features=[])
+            self.assertTrue(validate_product(remote, "doorbell", REGISTRY))
+            voice["enabled"] = False
+            self.assertTrue(validate_product(data, "doorbell", REGISTRY))
+            if words == [False]:
+                continue
+            del voice["enabled"]
+            with self.assertRaisesRegex(ValueError, "wake_words"):
+                resolve_product(data, SCREEN_BOARD, REGISTRY)
+            voice["enabled"] = True
+            with self.assertRaisesRegex(ValueError, "audio"):
+                resolve_product(dict(data, required_features=[]), dict(HEADLESS_BOARD, capabilities=["buttons"]),
+                                REGISTRY)
+
     def test_v3_capabilities_and_voice(self):
         with self.assertRaisesRegex(ValueError, "layout"):
             resolve_product(dict(PRODUCT, schema_version=3, arbitration={}, interaction={"layout": "none"}),

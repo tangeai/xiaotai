@@ -178,6 +178,10 @@ def validate_product(
     for feature in required + optional:
         if feature not in FEATURE_CAPABILITIES:
             errors.append(f"P4 未登记的功能 {feature!r}")
+    voice = interaction.get("voice", {})
+    if "wake_words" in voice.get("local", {}) and (
+            voice.get("enabled") is False or not _has_audio_feature(required + optional)):
+        errors.append("P5 interaction.voice.local.wake_words 需要启用语音并声明音频功能")
     if registry is None:
         errors.append("P4 读不到交互与布局登记表")
     else:
@@ -210,6 +214,10 @@ def _can_receive_video(board: dict[str, Any]) -> bool:
     st = path.stat()
     codecs = _video_decoders(path, st.st_mtime_ns, st.st_size, st.st_ino).get(key, [])
     return isinstance(codecs, list) and "mjpeg" in codecs
+
+
+def _has_audio_feature(features):
+    return any("audio" in FEATURE_CAPABILITIES.get(name, ()) for name in features)
 
 
 def feature_requirements(name: str, board: dict[str, Any], interaction: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -296,6 +304,8 @@ def resolve_product(data: dict[str, Any], board: dict[str, Any], registry: dict[
     needs_voice = not has_touch and not has_keys and voice["force_wake_headless"]
     ui.setdefault("voice_control", voice.get("enabled", (legacy and "display" not in caps) or needs_voice))
     voice["enabled"] = ui["voice_control"]
+    if "wake_words" in voice.get("local", {}) and (not voice["enabled"] or not _has_audio_feature(features)):
+        raise ValueError("P5 interaction.voice.local.wake_words 需要启用语音且具备 audio 功能")
     if needs_voice and not ui["voice_control"]:
         raise ValueError("P5 无触摸无按键时必须启用 voice_control")
     if ui["voice_control"] and "audio" not in caps:

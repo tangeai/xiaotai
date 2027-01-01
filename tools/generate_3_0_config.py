@@ -580,6 +580,16 @@ def feature_routing(board, product, isolated, legacy):
     return routing, aliases
 
 
+def _product_cmake_defaults(product, defaults, legacy):
+    if not legacy:
+        yield from product_build.compile_defaults(defaults)
+    local = product["interaction_policy"]["voice"].get("local", {})
+    if "wake_words" in local:
+        # A defined empty string is distinct from an absent product setting.
+        words = ";".join(local["wake_words"])
+        yield f'set(XIAOTAI_WAKE_WORDS "{words}")'
+
+
 def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
            variant: str | None = None, ota_identity: tuple[str, int] | None = None) -> dict[str, bytes]:
     physical_board, product, board, report, isolated, plugin = _validate_assembly(
@@ -728,7 +738,7 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         "set(XIAOTAI_COMPONENTS",
         *[f"    {name}" for name in components],
         ")",
-        *(product_build.compile_defaults(defaults) if not legacy else []),
+        *_product_cmake_defaults(product, defaults, legacy),
         "",
     ]
     if "profile_model" in board:

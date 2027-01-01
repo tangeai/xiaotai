@@ -13,6 +13,7 @@ import tarfile
 import sys
 
 import generate_3_0_config as gen
+from firmware import wake_words
 from linux_inputs import prepare_lvgl, prepare_tirtc
 
 
@@ -103,14 +104,18 @@ def main(argv=None):
     wake.add_argument("--kws-voice-r2", action="store_true", help="embed the repository v9.3 Voice R2 pair")
     wake.add_argument("--kws-xiaozhi", choices=("tiny", "small"), help="embed one verified XZWK model")
     cli.add_argument("--kws-phrase", help="--kws-xiaozhi pronunciation: toneless pinyin or ARPAbet "
-                                         "(default: ni hao xiao tai)")
+                                         "(overrides product wake words, default: ni hao xiao tai)")
     cli.add_argument("--rga", action="store_true", help="enable the optional CMA image scaler")
     cli.add_argument("--package", metavar="LABEL")
     cli.add_argument("--package-dir", type=Path, help="write local packages to this directory")
     args = cli.parse_args(argv)
-    if args.kws_phrase is not None and (not args.kws_xiaozhi or not re.fullmatch(
-            r"[a-zA-Z]+[012]?(?: [a-zA-Z]+[012]?){1,15}", args.kws_phrase)):
-        cli.error("--kws-phrase requires --kws-xiaozhi and 2-16 space-separated pronunciation tokens")
+    if args.kws_phrase is not None:
+        if not args.kws_xiaozhi:
+            cli.error("--kws-phrase requires --kws-xiaozhi")
+        try:
+            args.kws_phrase = wake_words.normalize([args.kws_phrase])[0]
+        except ValueError as exc:
+            cli.error(f"--kws-xiaozhi --kws-phrase: {exc}")
     if args.kws_xiaozhi and args.package:
         cli.error("--kws-xiaozhi is not supported by the Voicute package verifier")
     if args.package_dir and not args.package:
@@ -179,7 +184,11 @@ def main(argv=None):
                      "-DXT_RKNN=" + (str(args.rknn_include.resolve()) if args.rknn_include else ""),
                      "-DXT_LABEL=" + (args.package or "xiaotai-local")]
         if args.kws_xiaozhi:
-            configure += ["-DXT_WAKE_PHRASE=" + (args.kws_phrase or "ni hao xiao tai"),
+            # Clear any cached override on rebuild. The generated CMake file
+            # carries the product list, including the explicit disabled state.
+            local = selection["interaction_policy"]["voice"].get("local", {})
+            default = "" if "wake_words" in local else "ni hao xiao tai"
+            configure += ["-DXT_WAKE_PHRASE=" + (args.kws_phrase or default),
                           "-DXT_XIAOZHI_CACHE=" + str(model_cache)]
         subprocess.run(configure, check=True, env=env)
         subprocess.run(["cmake", "--build", str(build), "--parallel", env.get("JOBS", "4")],

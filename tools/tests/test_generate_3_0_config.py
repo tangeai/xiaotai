@@ -65,6 +65,18 @@ def legacy_product(*, voice, ring):
 
 
 class PolicyGenerationTest(unittest.TestCase):
+    def test_wake_words_cmake(self):
+        self.assertNotIn(b"XIAOTAI_WAKE_WORDS", gen.render(REPO, SZPI_BOARD, P4_PRODUCT)[gen.CMAKE_NAME])
+        data = gen.read_json(P4_PRODUCT)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "product.json"
+            for words, expected in (([], ""), ([" ni   hao "], "ni hao"),
+                                    (["ni hao", "HH EY1"], "ni hao;HH EY1")):
+                data["interaction"]["voice"]["local"] = {"wake_words": words}
+                path.write_text(json.dumps(data), encoding="utf-8")
+                files = gen.render(REPO, SZPI_BOARD, path)
+                self.assertIn(f'set(XIAOTAI_WAKE_WORDS "{expected}")', files[gen.CMAKE_NAME].decode())
+
     def test_ap_guide_opt_in(self):
         enabled = gen.render(REPO, SZPI_BOARD, P4_PRODUCT)
         self.assertRegex(enabled[gen.HEADER_NAME], rb'#define XIAOTAI_AP_GUIDE_PROMPT +"ap_provisioning_guide_8k.wav"')
