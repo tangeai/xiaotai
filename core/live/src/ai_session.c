@@ -131,12 +131,19 @@ void live_sess_fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const c
 {
     bool matched = false;
     bool rtc_started = false;
+    xiaotai_ui_ai_start_error_t start_error = XIAOTAI_UI_AI_START_ERROR_NONE;
+    bool net_connected = false;
+    bool cloud_online = false;
     live_lock_acquire();
     if (live_snap_locked()->ai.state != XIAOTAI_UI_SESSION_IDLE &&
         live_snap_locked()->ai.generation == biz_gen &&
         g_live.fg_rtc_gen == rtc_gen) {
-        if (live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_CONNECTING)
-            live_view_ai_start_error_locked(start_error_locked(err, fallback));
+        if (live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_CONNECTING) {
+            start_error = start_error_locked(err, fallback);
+            net_connected = g_live.net_connected;
+            cloud_online = g_live.cloud_online;
+            live_view_ai_start_error_locked(start_error);
+        }
         live_sess_hold_final_audio_locked(rtc_gen);
         matched = true;
         rtc_started = g_live.fg_rtc_started;
@@ -161,8 +168,15 @@ void live_sess_fail_ai_session_owner(uint64_t biz_gen, uint64_t rtc_gen, const c
         return;
     }
 
-    XIAOTAI_LOGW(LIVE_TAG, "ai %s failed: gen=%llu rtc_gen=%llu err=%d",
-                 stage ? stage : "unknown", (unsigned long long)biz_gen, (unsigned long long)rtc_gen, (int)err);
+    if (start_error != XIAOTAI_UI_AI_START_ERROR_NONE) {
+        XIAOTAI_LOGW(LIVE_TAG, "ai %s failed: gen=%llu rtc_gen=%llu err=%d "
+                     "ai_start_error=%u net_connected=%d cloud_online=%d",
+                     stage ? stage : "unknown", (unsigned long long)biz_gen, (unsigned long long)rtc_gen,
+                     (int)err, (unsigned)start_error, net_connected, cloud_online);
+    } else {
+        XIAOTAI_LOGW(LIVE_TAG, "ai %s failed: gen=%llu rtc_gen=%llu err=%d",
+                     stage ? stage : "unknown", (unsigned long long)biz_gen, (unsigned long long)rtc_gen, (int)err);
+    }
     bool hold_lease_for_drain = false;
     if (rtc_gen != 0U) {
         (void)live_sess_stop_pump_if_running(rtc_gen);
