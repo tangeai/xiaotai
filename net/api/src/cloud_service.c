@@ -234,8 +234,9 @@ static void parse_bind_expiry(const char *body, size_t body_bytes, const char *t
                     abs_exp = v;
                 else if (xiaotai_json_int(&doc, xiaotai_json_get(&doc, data, "exp"), &v) == XIAOTAI_OK && v > 0)
                     abs_exp = v;
-                else if (xiaotai_json_int(&doc, xiaotai_json_get(&doc, data, "expires_in"), &v) == XIAOTAI_OK &&
-                         v > 0 && v <= 86400)
+                /* A valid timestamp can still be unusable on an unsynchronized device. */
+                if (xiaotai_json_int(&doc, xiaotai_json_get(&doc, data, "expires_in"), &v) == XIAOTAI_OK &&
+                    v > 0 && v <= 86400)
                     rel_s = v;
                 else if (xiaotai_json_int(&doc, xiaotai_json_get(&doc, data, "ttl"), &v) == XIAOTAI_OK &&
                          v > 0 && v <= 86400)
@@ -256,7 +257,8 @@ static void parse_bind_expiry(const char *body, size_t body_bytes, const char *t
                 out->remaining_ms = (uint32_t)(exp_ms - now_ms);
             }
         }
-    } else if (rel_s > 0 && rel_s <= 86400) {
+    }
+    if (!out->known && rel_s > 0 && rel_s <= 86400) {
         out->known = true;
         out->expires_at_unix_s = 0;
         out->remaining_ms = (uint32_t)rel_s * 1000U;
