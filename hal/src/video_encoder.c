@@ -215,7 +215,7 @@ static bool unchanged(const packet_t *p, const packet_t *s)
 xiaotai_err_t xiaotai_hal_video_encoder_query(xiaotai_codec_t codec, caps_t *caps)
 {
     if (!caps) return XIAOTAI_ERR_INVALID_ARG;
-    *caps = (caps_t){0};
+    *caps = (caps_t){.input_formats = 0U};
     if (!xiaotai_hal_board_ready()) return XIAOTAI_ERR_INVALID_STATE;
 #ifdef XIAOTAI_VIDEO_ENCODER_JPEG_HW
     if (codec == XIAOTAI_CODEC_JPEG && xt_video_encoder_jpeg_available()) {
