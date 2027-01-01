@@ -5,7 +5,12 @@
 #include "xiaotai/app_start.h"
 #include "xiaotai/business_live.h"
 #include "xiaotai/cloud_live.h"
+#ifndef XIAOTAI_LIVE_HEADLESS_KEY
+#define XIAOTAI_LIVE_HEADLESS_KEY 0
+#endif
+#if !XIAOTAI_LIVE_HEADLESS_KEY
 #include "xiaotai/console_live.h"
+#endif
 #include "xiaotai/hal_live.h"
 #include "xiaotai/media_live.h"
 #include "xiaotai/net_live.h"
@@ -46,14 +51,19 @@ _Static_assert(XIAOTAI_FRAMEWORK_MAX_MODULES >= LIVE_BUILTIN_COUNT, "live module
 static const xiaotai_module_t *s_modules[XIAOTAI_FRAMEWORK_MAX_MODULES];
 static xiaotai_live_options_t s_options;
 static bool s_start_called;
-static bool s_panel_bound;
-#if defined(XIAOTAI_LIVE_COMPANION) && XIAOTAI_LIVE_COMPANION
+static bool s_ui_bound;
+#if !XIAOTAI_LIVE_HEADLESS_KEY && defined(XIAOTAI_LIVE_COMPANION) && XIAOTAI_LIVE_COMPANION
 static xiaotai_hal_live_accel_t s_accel;
 static void (*s_cleanup)(void);
 #endif
 static xiaotai_application_t s_ui_app;
+#if XIAOTAI_LIVE_HEADLESS_KEY
+enum { LIVE_APP_COUNT = 1 };
+#else
 static xiaotai_application_t s_console_app;
-static const xiaotai_application_t *s_applications[2];
+enum { LIVE_APP_COUNT = 2 };
+#endif
+static const xiaotai_application_t *s_applications[LIVE_APP_COUNT];
 
 static bool module_conflicts(const xiaotai_module_t *module,
                              const xiaotai_module_t *const *modules, size_t count)
@@ -91,7 +101,7 @@ xiaotai_err_t xiaotai_live_options_install(const xiaotai_live_options_t *options
     return select_options(options);
 }
 
-#if defined(XIAOTAI_LIVE_COMPANION) && XIAOTAI_LIVE_COMPANION
+#if !XIAOTAI_LIVE_HEADLESS_KEY && defined(XIAOTAI_LIVE_COMPANION) && XIAOTAI_LIVE_COMPANION
 static xiaotai_err_t release_accel(void)
 {
     if (!s_accel.ops.fill && !s_accel.ops.blit) return XIAOTAI_OK;
@@ -120,19 +130,21 @@ static xiaotai_err_t select_companion(void)
 static bool release_assembly(void)
 {
     if (xiaotai_framework_active()) return false;
-#if defined(XIAOTAI_LIVE_COMPANION) && XIAOTAI_LIVE_COMPANION
+#if !XIAOTAI_LIVE_HEADLESS_KEY && defined(XIAOTAI_LIVE_COMPANION) && XIAOTAI_LIVE_COMPANION
     if (s_cleanup) {
         s_cleanup();
         s_cleanup = NULL;
     }
     if (release_accel()) return false;
 #endif
-    if (s_panel_bound) {
+    if (s_ui_bound) {
         xiaotai_live_ui_reset();
-        s_panel_bound = false;
+        s_ui_bound = false;
     }
-    for (size_t i = 2; i > 0; --i) s_applications[i - 1] = NULL;
+    for (size_t i = LIVE_APP_COUNT; i > 0; --i) s_applications[i - 1] = NULL;
+#if !XIAOTAI_LIVE_HEADLESS_KEY
     s_console_app = (xiaotai_application_t){.name = NULL};
+#endif
     s_ui_app = (xiaotai_application_t){.name = NULL};
     for (size_t i = LIVE_BUILTIN_COUNT + s_options.module_count; i > 0; --i) {
         s_modules[i - 1] = NULL;
@@ -166,11 +178,12 @@ static xiaotai_err_t start_application(const char *url, void (*boot)(void))
     err = xiaotai_net_live_pump_get(&pump);
     if (err) return err;
 
-    /* Step 4: Install display/input value callbacks into L1 status_panel. */
+    /* Step 4: Install display/input value callbacks into the selected L1 provider. */
     err = xiaotai_live_ui_install(&display);
     if (err) return err;
-    s_panel_bound = true;
+    s_ui_bound = true;
 
+#if !XIAOTAI_LIVE_HEADLESS_KEY
     /* Step 4b: Wire borrowed live video frame source from L4b into L1 UI before framework start. */
     xiaotai_live_video_source_t video_source = {.ctx = NULL};
     err = xiaotai_media_live_video_source_get(&video_source);
@@ -178,9 +191,10 @@ static xiaotai_err_t start_application(const char *url, void (*boot)(void))
     if (err != XIAOTAI_ERR_NOT_SUPPORTED && err) return err;
     err = xiaotai_live_video_ui_install(has_video ? &video_source : NULL);
     if (err) return err;
+#endif
     /* Respect an explicit selection installed before startup. */
     if (!s_options.ui_app) {
-#if defined(XIAOTAI_LIVE_COMPANION) && XIAOTAI_LIVE_COMPANION
+#if !XIAOTAI_LIVE_HEADLESS_KEY && defined(XIAOTAI_LIVE_COMPANION) && XIAOTAI_LIVE_COMPANION
         err = select_companion();
 #else
         err = select_options(NULL);
@@ -218,6 +232,7 @@ static xiaotai_err_t start_application(const char *url, void (*boot)(void))
     if (err == XIAOTAI_OK && (!ui_app.name || !ui_app.name[0])) err = XIAOTAI_ERR_INVALID_ARG;
     if (err) return err;
 
+#if !XIAOTAI_LIVE_HEADLESS_KEY
     xiaotai_application_t console_app = {.name = NULL};
     err = xiaotai_live_console_app(&console_app);
     if (err == XIAOTAI_OK && (!console_app.name || !*console_app.name ||
@@ -225,6 +240,7 @@ static xiaotai_err_t start_application(const char *url, void (*boot)(void))
         err = XIAOTAI_ERR_INVALID_ARG;
     }
     if (err) return err;
+#endif
 
     xiaotai_cloud_live_input_t input = {.available_needs = available_needs};
     if (url) {
@@ -243,15 +259,17 @@ static xiaotai_err_t start_application(const char *url, void (*boot)(void))
     }
 
     s_ui_app = ui_app;
-    s_console_app = console_app;
     s_applications[0] = &s_ui_app;
+#if !XIAOTAI_LIVE_HEADLESS_KEY
+    s_console_app = console_app;
     s_applications[1] = &s_console_app;
+#endif
 
     const xiaotai_framework_config_t fw_cfg = {
         .modules = s_modules,
         .module_count = LIVE_BUILTIN_COUNT + s_options.module_count,
         .applications = s_applications,
-        .application_count = sizeof(s_applications) / sizeof(s_applications[0]),
+        .application_count = LIVE_APP_COUNT,
         .available_needs = available_needs,
         .reserve_owner_terminal = true,
     };
@@ -271,8 +289,8 @@ void xiaotai_app_start(const char *url, void (*boot)(void))
 #endif
     if (xiaotai_cloud_live_begin(defaults)) return;
     s_start_called = true;
-    /* A previous run may still own a panel until its final reset. */
-    if (s_panel_bound) {
+    /* A previous run may still own a UI binding until its final reset. */
+    if (s_ui_bound) {
         (void)xiaotai_cloud_live_finish(XIAOTAI_ERR_INVALID_STATE);
         return;
     }

@@ -44,3 +44,14 @@ add_subdirectory("${root}/core/cloud" cloud)
 target_compile_options(xiaotai_live_start PRIVATE -O2 -DNDEBUG)
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/target.txt" CONTENT
     "$<TARGET_FILE:xiaotai_live_start>\n$<TARGET_PROPERTY:xiaotai_live_start,COMPILE_DEFINITIONS>\n")
+
+# Pull the real composition root from its production archive. No UI stubs
+# or console library may satisfy unresolved symbols in this executable.
+add_executable(headless_entry EXCLUDE_FROM_ALL headless_entry_test.c)
+target_compile_options(headless_entry PRIVATE -Wall -Wextra -Werror -O2 -DNDEBUG)
+target_include_directories(headless_entry PRIVATE
+    "$<TARGET_PROPERTY:xiaotai_live_start,INCLUDE_DIRECTORIES>" "${root}/hal/include" "${root}/net/include")
+add_dependencies(headless_entry xiaotai_live_start)
+target_link_libraries(headless_entry PRIVATE "$<TARGET_FILE:xiaotai_live_start>")
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/headless.txt"
+    CONTENT "$<TARGET_FILE:headless_entry>\n${CMAKE_NM}\n")
