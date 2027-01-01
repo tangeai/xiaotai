@@ -2,7 +2,10 @@
 """Host tests: a good board passes, every deliberately broken one is caught, and
 nothing is sent that was not permitted. Time is virtual; no real port is opened."""
 import contextlib
+import errno
 import io
+import json
+from pathlib import Path
 import os
 import sys
 import tempfile
@@ -41,6 +44,212 @@ class Good(unittest.TestCase):
 
     def test_log_lines_between_reply_lines_do_not_matter(self):
         self.assertEqual(run(noise=1)[2]["counts"]["fail"], 0)
+
+
+class Opening(unittest.TestCase):
+    banners = ("rst:0x1 (POWERON),boot:0x8", "rst:0x15 (USB_UART_CHIP_RESET),boot:0x8")
+    ready = "+READY: at=1 source=console locked=0"
+    queries = ("VERSION", "BIND", "MEM", "CONSOLE", "HELP", "NET", "ROOM", "AI", "VIEW", "CALL")
+
+    def setUp(self):
+        self.clock = F.VirtualClock()
+        self.board = F.FakeBoard(self.clock, booted=True)
+        self.board.close = lambda: None
+
+    def inspect(self, board, cases=None, grants=()):
+        self.log = []
+        port = B.Port(lambda: board, self.clock)
+        port.link = B.Link(port, self.clock, self.log.append)
+        bench = B.Bench(port.link, "test")
+        if cases is None:
+            def check(name):
+                def query(b):
+                    b.ask("AT+" + name)
+                return B.Case(name, name, query, "OK")
+            cases = [check(name) for name in self.queries]
+        return B.Runner(bench, cases, grants, log=self.log.append).run()
+
+    def test_open_then_ten_read_only_checks(self):
+        for banner in self.banners:
+            with self.subTest(banner=banner):
+                board = F.FakeBoard(self.clock, booted=True)
+                board.say(banner)
+                board.say(self.ready, 1.3)
+                report = self.inspect(board)
+                self.assertIsNone(report["stopped"], report["counts"])
+                self.assertEqual(report["counts"]["pass"], 11)  # ten queries and END
+                self.assertEqual([x[3:] for x in board.sent if x != "AT+STATE"], list(self.queries))
+                boot = report["open_boot_banner"]
+                self.assertEqual(boot["line"], banner)
+                self.assertLess(boot["at"], boot["ready_at"])
+                self.assertLess(boot["ready_at"], boot["recovered_at"])
+                self.assertIn("open_boot_banner", "\n".join(self.log))
+
+    def test_default_cli_records_boot_without_granting_actions(self):
+        self.board.boot()
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()):
+            out = Path(root) / "run"
+            code = B.main(["--port", "X", "--out", str(out)], lambda _: self.board, self.clock)
+            report = json.loads((out / "report.json").read_text())
+            self.assertEqual(code, 0)
+            self.assertEqual(report["counts"], dict(skip=6, not_run=0, fail=0, manual=0, **{"pass": 5}))
+            self.assertIn("open_boot_banner", (out / "console.log").read_text())
+            self.assertIn("USB_UART_CHIP_RESET", (out / "report.md").read_text())
+            self.assertRegex((out / "report.md").read_text(),
+                             r"ready_at=\d+\.\d{3}，recovered_at=\d+\.\d{3}。")
+
+    def test_stale_ok_during_listen_does_not_close_opening(self):
+        self.board.say("OK")
+        self.board.say(self.banners[1], .1)
+        self.board.say(self.ready, .5)
+        report = self.inspect(self.board)
+        self.assertIsNone(report["stopped"])
+        self.assertEqual(report["open_boot_banner"]["line"], self.banners[1])
+        self.assertIsNotNone(report["open_boot_banner"]["recovered_at"])
+
+    def test_no_reset_fast_path(self):
+        report = self.inspect(self.board)
+        self.assertIsNone(report["open_boot_banner"])
+        self.assertTrue(self.log[0].endswith("> AT+STATE"))
+        self.assertLessEqual(float(self.log[0].split()[0]), .25)
+
+    def test_bad_open_stops_before_cases(self):
+        for suffix, reason in ((self.banners[1], "重启"), ("panic: fault", "崩了"),
+                               ("", "就绪"), (self.ready + "\n" + self.ready, "重启")):
+            with self.subTest(suffix=suffix):
+                board = F.ReplayPort(self.clock, self.banners[0] + "\n" + suffix + "\n")
+                report = self.inspect(board)
+                self.assertIn(reason, report["stopped"])
+                self.assertEqual(report["counts"]["not_run"], 10)
+                self.assertIsNone(report["open_boot_banner"]["recovered_at"])
+                self.assertLessEqual(report["seconds"], 40.1)
+                self.assertEqual(board.sent, [])
+
+    def test_software_or_watchdog_reset_is_not_an_open_reset(self):
+        for banner in ("rst:0x3 (SW_RESET)", "rst:0x8 (TG1WDT_SYS_RESET)"):
+            with self.subTest(banner=banner):
+                board = F.ReplayPort(self.clock, banner + "\n" + self.ready)
+                report = self.inspect(board)
+                self.assertIsNone(report["open_boot_banner"])
+                self.assertTrue(report["stopped"])
+                self.assertEqual(board.sent, [])
+
+    def test_ready_without_state_is_not_recovery(self):
+        board = F.ReplayPort(self.clock, self.banners[0] + "\n" + self.ready)
+        report = self.inspect(board)
+        self.assertTrue(report["stopped"])
+        self.assertIsNone(report["open_boot_banner"]["recovered_at"])
+        self.assertEqual(set(board.sent), {"AT+STATE"})
+
+    def test_runtime_banner_even_after_ok_stops_immediately(self):
+        for event in (*self.banners, self.ready, "panic: fault"):
+            with self.subTest(event=event):
+                board = F.ReplayPort(self.clock, "> AT+STATE\n+STATE: uptime_ms=5000\nOK\n"
+                                     "> AT+VERSION\nOK\n" + event)
+                report = self.inspect(board)
+                self.assertEqual(board.sent, ["AT+STATE", "AT+VERSION"])
+                self.assertEqual(report["results"][0]["status"], "fail")
+                self.assertEqual(report["counts"]["not_run"], 9)
+                self.assertIsNone(report["open_boot_banner"])
+
+    def test_reset_crossing_first_probe_requires_new_state(self):
+        board = F.ReplayPort(self.clock, "> AT+STATE\n" + self.banners[0] + "\n" + self.ready +
+                             "\nOK\n> AT+STATE\n+STATE: uptime_ms=5000\nOK\n> AT+BIND\n+BIND: state=bound\nOK\n"
+                             "> AT+STATE\n+STATE: uptime_ms=5300\nOK\n> AT+STATE\n+STATE: uptime_ms=8600\nOK")
+        report = self.inspect(board, only("C03"))
+        self.assertIsNone(report["stopped"])
+        self.assertEqual(board.sent[:3], ["AT+STATE", "AT+STATE", "AT+BIND"])
+
+    def test_reset_after_first_probe_in_same_read_is_fatal(self):
+        board = F.ReplayPort(self.clock, "> AT+STATE\n+STATE: uptime_ms=5000\nOK\n" + self.banners[1])
+        report = self.inspect(board)
+        self.assertIn("重启", report["stopped"])
+        self.assertIsNone(report["open_boot_banner"])
+
+    def test_error_final_also_closes_first_probe(self):
+        board = F.ReplayPort(self.clock, "> AT+STATE\nERROR: BUSY\n" + self.banners[1])
+        report = self.inspect(board)
+        self.assertIn("重启", report["stopped"])
+        self.assertIsNone(report["open_boot_banner"])
+
+    def test_transient_enxio_reopens_only_for_expected_reset(self):
+        for expected in (0, 1):
+            with self.subTest(expected=expected):
+                closed = []
+                old = F.FakeBoard(self.clock, booted=True)
+                old.close = lambda: closed.append(old)
+
+                def unplug(_):
+                    raise OSError(errno.ENXIO, "Device not configured")
+
+                old.read = unplug
+                devices = iter((old, self.board))
+                port = B.Port(lambda: next(devices), self.clock)
+                link = port.link = B.Link(port, self.clock)
+                link.resets_expected = expected
+                if expected:
+                    self.board.boot()
+                    link.wait(B.READY.pattern, 3)
+                    self.assertEqual(link.resets_expected, 0)
+                    self.assertIs(port.raw, self.board)
+                    self.assertIsNone(link.lost_evidence)
+                    self.assertTrue(link.ask("AT+STATE").ok)
+                else:
+                    start = self.clock.now()
+                    with self.assertRaisesRegex(B.Gone, "lost_evidence"):
+                        link.pump()
+                    self.assertEqual(self.clock.now(), start)
+                    self.assertEqual(link.lost_evidence["errno"], errno.ENXIO)
+                    self.assertIsNone(port.raw)
+                self.assertEqual(closed, [old])
+
+    def test_disconnect_during_case_stops_remaining_checks(self):
+        def unplug(command):
+            if command == "AT+BIND":
+                raise OSError(errno.ENXIO, "Device not configured")
+            F.FakeBoard.run(self.board, command)
+
+        self.board.run = unplug
+        report = self.inspect(self.board)
+        self.assertEqual(report["results"][1]["status"], "fail")
+        self.assertIn("lost_evidence", report["results"][1]["detail"])
+        self.assertEqual(report["counts"]["not_run"], 8)
+        self.assertEqual(self.board.sent[-1], "AT+BIND")
+
+    def test_disconnect_loses_evidence(self):
+        def drop(_):
+            raise OSError(errno.ENXIO, "Device not configured")
+
+        for operation in ("read", "write"):
+            with self.subTest(operation=operation):
+                board = F.FakeBoard(self.clock, booted=True)
+                board.close = lambda: None
+                setattr(board, operation, drop)
+                report = self.inspect(board)
+                self.assertIn("lost_evidence", report["stopped"])
+                self.assertEqual(report["lost_evidence"]["errno"], errno.ENXIO)
+                self.assertEqual(report["lost_evidence"]["operation"], operation)
+                self.assertEqual(report["counts"]["not_run"], 10)
+
+    def test_first_busy_after_action_survives_recovery(self):
+        self.board.boot()
+        respond = self.board.run
+
+        def intercept(command):
+            if self.board.sent[-2:] == ["AT+AI STOP", "AT+AI"]:
+                self.board.say("ERROR: BUSY")
+            else:
+                respond(command)
+
+        self.board.run = intercept
+        report = self.inspect(self.board, only("S01"), ALL)
+        self.assertIsNotNone(report["open_boot_banner"]["recovered_at"])
+        case = report["results"][0]
+        self.assertEqual(case["status"], "pass")
+        audit = case["data"]["polls"][1]
+        self.assertEqual((audit["first_reply"], audit["busy_count"]), ("ERROR: BUSY", 1))
+        self.assertLess(case["data"]["rows"][0]["down_s"], 15)
+        self.assertEqual(self.board.sent.count("AT+AI STOP"), 3)
 
 
 class Broken(unittest.TestCase):
