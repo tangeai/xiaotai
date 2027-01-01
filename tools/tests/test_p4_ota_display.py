@@ -70,7 +70,13 @@ class P4OtaDisplay(unittest.TestCase):
     def test_dsi_dpi_color_done_isr_callback_is_iram_safe(self):
         src = (ROOT / "port/esp-idf/dsi_idf.c").read_text(encoding="utf-8")
         self.assertIn('#include "esp_attr.h"', src)
-        self.assertIn("static bool IRAM_ATTR on_dpi_color_done(", src)
+        signature = "static bool IRAM_ATTR on_dpi_color_done("
+        self.assertIn(signature, src)
+        callback = src.split(signature, 1)[1].split("\n}", 1)[0]
+        self.assertNotIn("xiaotai_time_us", callback)
+        self.assertNotRegex(callback, r"\bxSemaphoreGive\s*\(")  # xQueueGenericSend lives in flash
+        self.assertIn("#if defined(CONFIG_ESP_TIMER_IN_IRAM) && CONFIG_ESP_TIMER_IN_IRAM", callback)
+        self.assertIn("esp_timer_get_time()", callback)
 
 
 if __name__ == "__main__":

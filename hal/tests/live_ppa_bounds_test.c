@@ -17,6 +17,7 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <string.h>
 
 extern void xiaotai_hal_live_test_stop(void);
@@ -29,7 +30,15 @@ static unsigned s_present_calls;
 static uint16_t s_present_first_px;
 
 static unsigned warnings;
-static bool lock_busy, slow_ppa;
+static bool lock_busy, slow_ppa, fallback;
+static int64_t clock_us;
+int64_t __real_xiaotai_time_us(void);
+int64_t __wrap_xiaotai_time_us(void)
+{
+    if (!clock_us) return __real_xiaotai_time_us();
+    if (fallback) clock_us += 3000;
+    return clock_us;
+}
 bool __real_xiaotai_mutex_lock(xiaotai_mutex_t *, uint32_t);
 bool __wrap_xiaotai_mutex_lock(xiaotai_mutex_t *lock, uint32_t ms)
 {
@@ -44,7 +53,7 @@ bool __wrap_xiaotai_mutex_lock(xiaotai_mutex_t *lock, uint32_t ms)
 bool __wrap_xiaotai_log_enabled(uint8_t level, const char *tag)
 {
     if (level == XIAOTAI_LOG_LEVEL_WARN && !strcmp(tag, "live_display")) ++warnings;
-    return false;
+    return level == XIAOTAI_LOG_LEVEL_WARN;
 }
 
 static bool active;
@@ -54,7 +63,8 @@ xiaotai_err_t xt_ppa_prewarm(void) { return warmup; }
 
 xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
 {
-    if (slow_ppa) xiaotai_os_host_advance_us(75000);
+    if (slow_ppa) clock_us += 75000;
+    if (fallback) return XIAOTAI_ERR_TIMEOUT;
     ++s_ppa_srm_calls;
     s_last_op = *op;
     /* Mark dst with src[0] so we can detect if s_strip was modified. */
@@ -198,12 +208,32 @@ int main(void)
     assert(s_ppa_srm_calls == 0 && warnings == before + 1);
     lock_busy = false;
     xiaotai_os_host_advance_us(2000000);
+    FILE *capture = tmpfile();
+    const int saved = dup(STDERR_FILENO);
+    assert(capture && saved >= 0 && dup2(fileno(capture), STDERR_FILENO) >= 0);
+    clock_us = 1000000;
     slow_ppa = true;
     assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_OK);
     assert(warnings == before + 2);
     assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_OK);
     assert(warnings == before + 2); /* repeated slow frames are rate limited */
-    slow_ppa = false;
+    for (unsigned i = 3; i < 64; ++i)
+        assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_OK);
+    assert(warnings == before + 2);
+    fallback = true;
+    assert(out.present(0, 0, 16, 4, strip_b) == XIAOTAI_OK && s_present_first_px == 0xbbbb);
+    assert(warnings == before + 3);
+    fallback = slow_ppa = false;
+    clock_us = 0;
+    fflush(stderr);
+    assert(dup2(saved, STDERR_FILENO) >= 0);
+    close(saved);
+    rewind(capture);
+    char line[256];
+    assert(fgets(line, sizeof(line), capture) && strstr(line, "ppa_ms=75 sw_ms=0 present_ms=0"));
+    assert(fgets(line, sizeof(line), capture) && strstr(line, "ppa_ms=78 sw_ms=3 present_ms=3"));
+    assert(!fgets(line, sizeof(line), capture));
+    fclose(capture);
     s_ppa_srm_calls = 0;
     s_present_err = XIAOTAI_ERR_TIMEOUT;
     assert(out.present(0U, 0U, 16U, 4U, strip_a) == XIAOTAI_ERR_TIMEOUT);

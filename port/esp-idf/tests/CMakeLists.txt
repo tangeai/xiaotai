@@ -33,13 +33,17 @@ foreach(target port_i2c_native port_i2c_native_dvp)
 endforeach()
 target_compile_definitions(port_i2c_native_dvp PRIVATE BUS_DVP_CAPTURE=1 BUS_I2C_PORTS=2)
 
-foreach(target port_dsi_idf port_dsi_idf_disabled)
+foreach(target port_dsi_idf port_dsi_idf_no_iram_timer port_dsi_idf_disabled)
     xiaotai_host_test(${target} SOURCES dsi_idf_test.c ../dsi_idf.c
                       ../../common/chip.c ../../host/os.c ../../host/mem.c
                       INCLUDE_ONLY xiaotai_port LINK pthread
                       INCLUDE dsi_idf ../include ../../common)
 endforeach()
-target_compile_definitions(port_dsi_idf PRIVATE BUS_MIPI_DSI=1)
+foreach(target port_dsi_idf port_dsi_idf_no_iram_timer)
+    target_compile_definitions(${target} PRIVATE BUS_MIPI_DSI=1 BUS_CACHE=1)
+    target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_time_us)
+endforeach()
+target_compile_definitions(port_dsi_idf PRIVATE CONFIG_ESP_TIMER_IN_IRAM=1)
 target_compile_definitions(port_dsi_idf_disabled PRIVATE XIAOTAI_TEST_NO_MIPI_DSI=1)
 
 xiaotai_host_test(port_gpio_kvro_idf
@@ -84,7 +88,7 @@ xiaotai_host_test(port_ppa_idf
                   SOURCES ppa_idf_test.c ../ppa_idf.c
                   LINK xiaotai_port pthread
                   INCLUDE ppa_idf ..)
-target_link_options(port_ppa_idf PRIVATE "LINKER:--wrap=xiaotai_mutex_lock")
+target_link_options(port_ppa_idf PRIVATE "LINKER:--wrap=xiaotai_mutex_lock" "LINKER:--wrap=xiaotai_time_us")
 target_compile_definitions(port_ppa_idf PRIVATE XIAOTAI_PPA_TEST=1)
 
 # Exercise the same dependency edge as IDF, including Hosted's forced header.

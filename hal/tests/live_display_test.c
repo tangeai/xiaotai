@@ -2502,6 +2502,7 @@ static void verify_st7701_e2e(uint16_t deg)
         }
     }
 
+    assert(st7701->set_backlight(st7701->self, 0) == XIAOTAI_OK);
     xiaotai_hal_live_test_stop();
     assert(xiaotai_mem_host_outstanding() == 0);
 }
@@ -2573,6 +2574,7 @@ static void verify_st7701_timeout_strip_fence(void)
     /* Verify rotated patch_b (0x2468) landed at logical (0,0) -> native (0, 799). */
     assert(g.mode8_fb[(size_t)799U * 480U + 0U] == 0x2468U);
 
+    assert(st7701->set_backlight(st7701->self, 0) == XIAOTAI_OK);
     xiaotai_hal_live_test_stop();
     assert(xiaotai_mem_host_outstanding() == 0);
 }

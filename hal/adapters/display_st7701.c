@@ -18,7 +18,6 @@
 
 enum {
     ST7701_STRIP_BYTES = 120 * 800 * 2, /* one rotated RGB565 band */
-    ST7701_PATCH_BYTES = 40 * 1024, /* previous single-transfer budget */
     ST7701_STRIP_ALIGN = 128,       /* DMA2D burst and L2 cache-line alignment */
     ST7701_PART_SLOTS = 4,
     ST7701_OPEN_TIMEOUT_MS = 2000,
@@ -218,6 +217,9 @@ static xiaotai_err_t part_set_backlight(void *self, uint8_t percent)
     if (!p->open) return XIAOTAI_ERR_INVALID_STATE;
     if (percent > 100u) return XIAOTAI_ERR_INVALID_ARG;
 
+    /* HAL displays have no close operation. Explicit blanking resets the
+     * idle region cache, but never retires a loan on behalf of the stream. */
+    if (!percent && !p->inflight_job && !p->dma_locked) release_strip(p);
     p->desired_backlight = percent;
     /* First-frame gate: defer lighting the panel until a valid frame has been
      * presented so uninitialized scanout RAM never flashes white. */
@@ -303,15 +305,15 @@ static unsigned elapsed_ms(int64_t start)
     return (unsigned)((xiaotai_time_us() - start) / 1000);
 }
 
-static void report_transfer(st7701_part_t *p, unsigned submit, unsigned wait, unsigned total,
+static void report_transfer(st7701_part_t *p, unsigned copy, unsigned submit, unsigned wait, unsigned total,
                             xiaotai_err_t err)
 {
     if (err == XIAOTAI_OK && total < 40U) return;
     const unsigned n = err == XIAOTAI_ERR_TIMEOUT ? ++p->timeouts :
                        err == XIAOTAI_OK ? ++p->slow : ++p->failures;
     if (n != 1U && n % 64U != 0U) return;
-    XIAOTAI_LOGW("st7701", "stage=transfer submit_ms=%u wait_ms=%u total_ms=%u pending=%u err=%d timeouts=%u slow=%u failures=%u",
-                 submit, wait, total, (unsigned)(p->inflight_job != NULL), (int)err,
+    XIAOTAI_LOGW("st7701", "stage=transfer sw_ms=%u submit_ms=%u wait_ms=%u total_ms=%u pending=%u err=%d timeouts=%u slow=%u failures=%u",
+                 copy, submit, wait, total, (unsigned)(p->inflight_job != NULL), (int)err,
                  p->timeouts, p->slow, p->failures);
 }
 
@@ -367,7 +369,7 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
     /* One budget across all strips. Cancel only polls after a failed
      * wait and never renews the timeout for the same transfer. */
     const int64_t start = xiaotai_time_us();
-    unsigned submit_ms = 0, wait_ms = 0;
+    int64_t copy_us = 0, submit_us = 0, wait_us = 0;
     xiaotai_err_t err = XIAOTAI_OK;
     for (uint32_t y = 0u; y < area->height; ) {
         if (elapsed_ms(start) >= ST7701_IO_TIMEOUT_MS) {
@@ -386,11 +388,13 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
             .width = area->width,
             .height = height,
         };
+        const int64_t copy_start = xiaotai_time_us();
         memcpy(p->strip, (const uint8_t *)pixels + (size_t)y * (size_t)stride, buf.bytes);
         xiaotai_job_t *job = NULL;
         const int64_t submit_start = xiaotai_time_us();
+        copy_us += submit_start - copy_start;
         err = p->disp_ops->submit(p->stream, p->strip, &buf, NULL, NULL, 0u, &job);
-        submit_ms += elapsed_ms(submit_start);
+        submit_us += xiaotai_time_us() - submit_start;
         if (err != XIAOTAI_OK) break;
         p->inflight_job = job;
 
@@ -398,7 +402,7 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
         const unsigned spent = elapsed_ms(start);
         const int64_t wait_start = xiaotai_time_us();
         err = drain_inflight(p, spent < ST7701_IO_TIMEOUT_MS ? ST7701_IO_TIMEOUT_MS - spent : 0, &result);
-        wait_ms += elapsed_ms(wait_start);
+        wait_us += xiaotai_time_us() - wait_start;
         if (err != XIAOTAI_OK) break;
         if (result != XIAOTAI_OK) {
             err = result;
@@ -406,11 +410,12 @@ static xiaotai_err_t part_present(void *self, const xiaotai_rect_t *area, const 
         }
         y += height;
     }
-    report_transfer(p, submit_ms, wait_ms, elapsed_ms(start), err);
-    /* There is no display close hook. A small UI patch can use the cached
-     * band, then returns it rather than pinning video memory indefinitely. */
+    report_transfer(p, (unsigned)(copy_us / 1000), (unsigned)(submit_us / 1000),
+                    (unsigned)(wait_us / 1000), elapsed_ms(start), err);
+    /* Keep the high-water REGION strip across short tails and UI patches.
+     * FULL-only streams still return their much larger frame allocation. */
     if (!p->inflight_job && !p->dma_locked &&
-        (err != XIAOTAI_OK || p->stream_mode != XIAOTAI_DISPLAY_REGION || total_bytes <= ST7701_PATCH_BYTES))
+        (err != XIAOTAI_OK || p->stream_mode != XIAOTAI_DISPLAY_REGION))
         release_strip(p);
     if (err != XIAOTAI_OK) return err;
 

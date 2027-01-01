@@ -43,7 +43,7 @@ target_include_directories(hal_live_display_prewarm PRIVATE "${aec_dir}")
 xiaotai_host_test(hal_live_ppa_bounds SOURCES live_ppa_bounds_test.c
                   ../src/live_display.c ../src/video_decoder.c ../src/hal.c
                   LINK xiaotai_framework xiaotai_port INCLUDE ../include "${aec_dir}")
-target_link_options(hal_live_ppa_bounds PRIVATE LINKER:--wrap=xiaotai_framework_active
+target_link_options(hal_live_ppa_bounds PRIVATE LINKER:--wrap=xiaotai_framework_active LINKER:--wrap=xiaotai_time_us
                     LINKER:--wrap=xiaotai_mutex_lock LINKER:--wrap=xiaotai_log_enabled)
 target_compile_definitions(hal_live_ppa_bounds PRIVATE
                            XIAOTAI_HAL_LIVE_TEST=1 XIAOTAI_VIDEO_PPA=1)

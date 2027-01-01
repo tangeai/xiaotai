@@ -477,7 +477,7 @@ static void legacy_touch_sampler_task(void *arg)
 /* Serialized by s_present_active, including failed lock attempts. */
 typedef struct {
     int64_t start;
-    unsigned lock_ms, probe_ms, ppa_ms, present_ms;
+    unsigned lock_ms, probe_ms, ppa_ms, sw_ms, present_ms;
 } refresh_time_t;
 
 static unsigned duration_ms(int64_t start)
@@ -495,8 +495,8 @@ static xiaotai_err_t finish_present(const refresh_time_t *t, const char *stage, 
     if (timeout || total >= 40U) {
         const unsigned n = timeout ? ++timeouts : ++slow;
         if (n == 1U || n % 64U == 0U) {
-            XIAOTAI_LOGW("live_display", "stage=%s lock_ms=%u probe_ms=%u ppa_ms=%u present_ms=%u total_ms=%u err=%d timeouts=%u slow=%u",
-                         stage, t->lock_ms, t->probe_ms, t->ppa_ms, t->present_ms, total, (int)err, timeouts, slow);
+            XIAOTAI_LOGW("live_display", "stage=%s lock_ms=%u probe_ms=%u ppa_ms=%u sw_ms=%u present_ms=%u total_ms=%u err=%d timeouts=%u slow=%u",
+                         stage, t->lock_ms, t->probe_ms, t->ppa_ms, t->sw_ms, t->present_ms, total, (int)err, timeouts, slow);
         }
     }
     atomic_store_explicit(&s_present_active, false, memory_order_release);
@@ -580,7 +580,9 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
     }
 #endif
     if (!rotated_hw) {
+        const int64_t sw_start = xiaotai_time_us();
         rotate_rgb565(desc->rotation, w, h, rgb565, s_strip);
+        timing.sw_ms = duration_ms(sw_start);
     }
     const int64_t present_start = xiaotai_time_us();
     const xiaotai_err_t err = s_display->present(s_display->self, &rect, s_strip);
