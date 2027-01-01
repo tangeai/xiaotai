@@ -5,6 +5,11 @@
 #include "xz_wake.h"
 #include <errno.h>
 #include <math.h>
+#include <string.h>
+
+// Keep in sync with tools/firmware/wake_words.py.
+enum { MAX_WORDS = 8, MAX_CHARS = 63 };
+_Static_assert(XZ_WAKE_MAX_KW_TOKENS == 16, "unexpected token limit");
 
 _Static_assert(REC_RATE == XZ_WAKE_FBANK_SAMPLE_RATE, "expected mono 16 kHz");
 _Static_assert(SENSE_PCM_SAMPLES == 2 * XZ_WAKE_FBANK_FRAME_SHIFT, "expected 20 ms PCM");
@@ -14,7 +19,7 @@ static struct {
     void *arena;
     size_t bytes;
     uint64_t expected, until;
-    float scale;
+    float scale[MAX_WORDS];
 } wake;
 
 static void *allocate(size_t size, void *context)
@@ -46,10 +51,63 @@ void xt_wake_suspend(void)
     wake.expected = 0;  // Preserve the monotonic cooldown across pauses.
 }
 
-static int open_model(const void *model, size_t size, const char *phrase, unsigned ppm)
+// The upstream parser also accepts punctuation, tone numbers and case
+// fallback. Only accept the canonical spelling emitted by the product tools.
+static int parse_word(const char *word, uint16_t *tokens)
+{
+    if (!word || !*word) return -EINVAL;
+    bool english = *word >= 'A' && *word <= 'Z';
+    for (size_t i = 0; word[i]; ++i) {
+        if (i >= MAX_CHARS) return -EINVAL;
+        char c = word[i];
+        if (c == ' ' && i && word[i - 1] != ' ' && word[i + 1]) continue;
+        if (english) {
+            if (c >= 'A' && c <= 'Z') continue;
+            if (c >= '0' && c <= '2' && i && word[i - 1] != ' ' &&
+                (!word[i + 1] || word[i + 1] == ' ')) continue;
+        } else if (c >= 'a' && c <= 'z') continue;
+        return -EINVAL;
+    }
+    int count = xz_wake_parse_pronunciation(word, tokens, XZ_WAKE_MAX_KW_TOKENS);
+    if (count < 2) return -EINVAL;
+    for (int i = 0; i < count; ++i) {
+        if ((tokens[i] >= XZ_WAKE_UNI448_EN_START) != english) return -EINVAL;
+    }
+    return count;
+}
+
+static int register_words(xt_wake_words_t words, unsigned ppm, bool compact)
+{
+    uint16_t tokens[MAX_WORDS][XZ_WAKE_MAX_KW_TOKENS];
+    int lengths[MAX_WORDS];
+    for (size_t i = 0; i < words.count; ++i) {
+        int count = parse_word(words.words[i], tokens[i]);
+        if (count < 0) return count;
+        lengths[i] = count;
+        for (size_t j = 0; j < i; ++j) {
+            if (lengths[j] == count && !memcmp(tokens[j], tokens[i], count * sizeof(uint16_t)))
+                return -EINVAL;
+        }
+        // Map each recommended log score to 850000 ppm and a perfect match to 1.
+        float recommended = xz_wake_recommend_threshold(tokens[i], count, compact);
+        wake.scale[i] = -0.15f / recommended;
+        float gate = ((float)ppm / 1000000.f - 1.f) / wake.scale[i];
+        if (xz_wake_add_keyword_u16(&wake.engine, (int)i + 1, NULL, tokens[i], count,
+                                    NULL, NULL, 0, gate) < 0) return -ENOMEM;
+    }
+    return 0;
+}
+
+static int open_model(const void *model, size_t size, xt_wake_words_t words, unsigned ppm)
 {
     if (!model || ((uintptr_t)model & 15u) || size < sizeof(xz_wake_model_header_t) ||
-        !phrase || ppm > 1000000) return -EINVAL;
+        ppm > 1000000) return -EINVAL;
+    if (words.override) {
+        words.words = &words.override;
+        words.count = 1;
+    }
+    if (!words.count) return -ENOTSUP;
+    if (!words.words || words.count > MAX_WORDS) return -EINVAL;
     const xz_wake_model_header_t *h = model;
     // The build verifies the pinned bytes. Reject incompatible v1 layouts
     // before the engine maps tensors or we allocate the streaming arena.
@@ -58,31 +116,21 @@ static int open_model(const void *model, size_t size, const char *phrase, unsign
     wake.bytes = xz_wake_net_required_arena(model, size);
     if (!wake.bytes || wake.bytes > size) return -EINVAL;
 
-    uint16_t tokens[XZ_WAKE_MAX_KW_TOKENS];
-    int count = xz_wake_parse_pronunciation(phrase, tokens, XZ_WAKE_MAX_KW_TOKENS);
-    if (count < 2) return -EINVAL;
     wake.arena = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, 16, wake.bytes);
     if (!wake.arena) return -ENOMEM;
     if (xz_wake_init(&wake.engine, model, size, wake.arena, wake.bytes, NULL)) return -EINVAL;
     xz_wake_set_allocator(&wake.engine, allocate, release, NULL);
 
-    // Map the recommended log score to the existing middle sensitivity
-    // (850000 ppm) and a perfect match to 1. Apply the inverse to the gate.
-    float recommended = xz_wake_recommend_threshold(tokens, count, h->ch < 96);
-    wake.scale = -0.15f / recommended;
-    float gate = ((float)ppm / 1000000.f - 1.f) / wake.scale;
-    if (xz_wake_add_keyword_u16(&wake.engine, 1, NULL, tokens, count, NULL, NULL, 0, gate) < 0)
-        return -ENOMEM;
-    return 0;
+    return register_words(words, ppm, h->ch < 96);
 }
 
-void xt_xiaozhi_configure(const void *model, size_t size, const char *phrase,
+void xt_xiaozhi_configure(const void *model, size_t size, xt_wake_words_t words,
                           unsigned ppm, xiaotai_media_wake_status_t *v)
 {
     close_model();
     *v = (xiaotai_media_wake_status_t){.threshold_ppm = ppm};
     if (!ppm) return;
-    v->error = open_model(model, size, phrase, ppm);
+    v->error = open_model(model, size, words, ppm);
     if (v->error) {
         close_model();
         return;
@@ -133,7 +181,9 @@ void xt_wake_feed(const SensePcmFrame *frame, xiaotai_media_wake_status_t *v)
     if (!result.steps_run) return;
     v->inferences = rec_add(v->inferences, result.steps_run);
     v->warmed = true;
-    float score = 1.f + wake.engine.decoder.last_best_score * wake.scale;
+    int id = wake.engine.decoder.last_best_id;
+    float score = id > 0 && id <= MAX_WORDS ?
+        1.f + wake.engine.decoder.last_best_score * wake.scale[id - 1] : 0.f;
     v->score = result.suppressed_quiet ? 0.f : fminf(1.f, fmaxf(0.f, score));
     if (v->max_score < v->score) v->max_score = v->score;
     if (hit) {

@@ -107,6 +107,101 @@ static void inference_clock(int64_t delta)
     close_twice();
 }
 
+static void single(const void *model, size_t size, const char *word, unsigned ppm,
+                   xiaotai_media_wake_status_t *status)
+{
+    xt_xiaozhi_configure(model, size, (xt_wake_words_t){&word, 1, NULL}, ppm, status);
+}
+
+static void product_words(void)
+{
+    const char *words[] = {"ni hao", "HH EY1"};
+    xt_wake_words_t product = {words, 2, NULL};
+    size_t size = xiaozhi_wake_model_size;
+    xt_xiaozhi_configure(xiaozhi_wake_model, size, product, 850000, &view);
+    CHECK(view.ready && !view.error);
+    feed(16, 500);
+    CHECK(view.triggered == 1 && view.score >= view.threshold);
+
+    // Remove every Mandarin pulse before routing the first two to HH EY.
+    _Alignas(16) unsigned char copy[16384];
+    CHECK(size <= sizeof(copy) && size >= 448 * 25);
+    memcpy(copy, xiaozhi_wake_model, size);
+    unsigned char *head = copy + size - 448 * 25;
+    memset(head, 0, 448 * 16);
+    head[421 * 16] = head[418 * 16 + 1] = 64;
+    xt_xiaozhi_configure(copy, size, product, 850000, &view);
+    CHECK(view.ready && !view.error);
+    feed(16, 500);
+    CHECK(view.triggered == 1 && view.score >= view.threshold);
+
+    product.override = "ni hao";
+    xt_xiaozhi_configure(copy, size, product, 850000, &view);
+    CHECK(view.ready && !view.error);
+    feed(16, 500);
+    CHECK(!view.triggered);
+    product = (xt_wake_words_t){0};
+    xt_xiaozhi_configure(xiaozhi_wake_model, size, product, 850000, &view);
+    CHECK(!view.ready && view.error == -ENOTSUP && !xiaotai_mem_host_outstanding());
+    product.override = "ni hao";
+    xt_xiaozhi_configure(xiaozhi_wake_model, size, product, 850000, &view);
+    CHECK(view.ready && !view.error);
+    feed(16, 500);
+    CHECK(view.triggered == 1);
+    close_twice();
+
+    // Isolate the second word in each order. Both peaks lie between the
+    // two gates, so a saturated score cannot hide use of the first scale.
+    const struct {
+        const char *pair[2];
+        unsigned first_token, second_token;
+        unsigned char weight;
+    } cases[] = {
+        {{"ni hao", "HH EY1"}, 421, 418, 8},
+        {{"HH EY1", "ni hao"}, 216, 115, 14},
+    };
+    const unsigned gates[] = {850000, 800000};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        memset(head, 0, 448 * 16);
+        head[cases[i].first_token * 16] = head[cases[i].second_token * 16 + 1] = cases[i].weight;
+        for (size_t j = 0; j < sizeof(gates) / sizeof(*gates); ++j) {
+            single(copy, size, cases[i].pair[1], gates[j], &view);
+            CHECK(view.ready && !view.error);
+            feed(16, 500);
+            const xiaotai_media_wake_status_t alone = view;
+            CHECK(alone.max_score > 0.80f && alone.max_score < 0.85f);
+            CHECK(alone.triggered == (gates[j] == 800000));
+
+            xt_wake_words_t pair = {cases[i].pair, 2, NULL};
+            xt_xiaozhi_configure(copy, size, pair, gates[j], &view);
+            CHECK(view.ready && !view.error);
+            feed(16, 500);
+            CHECK(view.triggered == alone.triggered);
+            CHECK(view.max_score == alone.max_score);
+        }
+    }
+    close_twice();
+
+    product = (xt_wake_words_t){words, 2, NULL};
+    xiaotai_mem_host_fail_nth(4);
+    xt_xiaozhi_configure(copy, size, product, 850000, &view);
+    CHECK(view.error == -ENOMEM && !view.ready && !xiaotai_mem_host_outstanding());
+    const char *bad[] = {NULL, "ni hao", "ni;hao", "ni3 hao", "ni xyz"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); ++i) {
+        words[1] = bad[i];
+        xt_xiaozhi_configure(copy, size, product, 850000, &view);
+        CHECK(view.error == -EINVAL && !view.ready && !xiaotai_mem_host_outstanding());
+    }
+    const char *limit[] = {"ni hao", "ni tai", "ni xiao", "ni zhi", "ni an", "ni bei", "ni jing",
+                           "ni men", "ni ren"};
+    product = (xt_wake_words_t){limit, 8, NULL};
+    xt_xiaozhi_configure(copy, size, product, 850000, &view);
+    CHECK(view.ready && !view.error);
+    product.count++;
+    xt_xiaozhi_configure(copy, size, product, 850000, &view);
+    CHECK(view.error == -EINVAL && !view.ready && !xiaotai_mem_host_outstanding());
+}
+
 static void configuration(void)
 {
     xt_wake_configure(1000001, &view);
@@ -115,7 +210,7 @@ static void configuration(void)
     _Alignas(16) unsigned char copy[16384];
     CHECK(size + 1 < sizeof(copy));
     memcpy(copy + 1, xiaozhi_wake_model, size);
-    xt_xiaozhi_configure(copy + 1, size, "ni hao", 850000, &view);
+    single(copy + 1, size, "ni hao", 850000, &view);
     CHECK(!view.ready && view.error == -EINVAL);
     for (unsigned i = 0; i < 9; ++i) {
         memcpy(copy, xiaozhi_wake_model, size);
@@ -134,20 +229,22 @@ static void configuration(void)
         case 8: h.flags |= XZ_WAKE_FLAG_CUSTOM_HEAD; break;
         }
         memcpy(copy, &h, sizeof(h));
-        xt_xiaozhi_configure(copy, n, "ni hao", 850000, &view);
+        single(copy, n, "ni hao", 850000, &view);
         CHECK(!view.ready && view.error && !xiaotai_mem_host_outstanding());
     }
-    const char *bad[] = {NULL, "", "   ", "ni", "hello ??", "ni xyz", "你好",
+    const char *bad[] = {NULL, "", "   ", "ni", "hello ??", "ni xyz", "你好", "ni3 hao", "NI HAO",
+                         "ni;hao", "ni\thao", "ni HH", "HH EY3", "HH E1Y", "ni  hao",
+                         "zhuang zhuang zhuang zhuang zhuang zhuang zhuang zhuang zhuang zhuang",
                          "ni ni ni ni ni ni ni ni ni ni ni ni ni ni ni ni ni"};
     for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); ++i) {
-        xt_xiaozhi_configure(xiaozhi_wake_model, size, bad[i], 850000, &view);
+        single(xiaozhi_wake_model, size, bad[i], 850000, &view);
         CHECK(!view.ready && view.error == -EINVAL);
     }
-    xt_xiaozhi_configure(xiaozhi_wake_model, size, "ni hao", 850000, &view);
+    single(xiaozhi_wake_model, size, "ni hao", 850000, &view);
     CHECK(view.ready && !view.error);
     feed(16, 500);
     CHECK(view.triggered == 1 && view.inferences < 7);
-    xt_xiaozhi_configure(xiaozhi_wake_model, size, "HH EY1", 850000, &view);
+    single(xiaozhi_wake_model, size, "HH EY1", 850000, &view);
     feed(16, 500);
     CHECK(!view.triggered);
     // Route the first two pulses to the English head instead. The final
@@ -156,7 +253,7 @@ static void configuration(void)
     CHECK(size >= 448 * 25);
     unsigned char *head = copy + size - 448 * 25;
     head[421 * 16] = head[418 * 16 + 1] = 64; // HH EY
-    xt_xiaozhi_configure(copy, size, "HH EY1", 850000, &view);
+    single(copy, size, "HH EY1", 850000, &view);
     CHECK(view.ready && !view.error);
     feed(16, 500);
     CHECK(view.triggered == 1);
@@ -204,5 +301,6 @@ int main(void)
     inference_clock(300001);
     inference_clock(-1);
     configuration();
+    product_words();
     return 0;
 }

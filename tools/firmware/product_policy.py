@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import wake_words
 from .board_registry import USER_KEYS
 
 ARBITRATION_POLICIES = {"phone", "doorbell", "care", "custom"}
@@ -118,7 +119,8 @@ SCHEMA = {
         "key_timings": {name: _integer(0, 0xffffffff) for name in TIMINGS},
         "key_bindings": _bindings,
         "rescue_key": {"enabled": _boolean, "hold_ms": _integer(5000, 30000), "combo_enabled": _boolean},
-        "voice": {"enabled": _boolean, "force_wake_headless": _boolean,
+        "voice": {"local": {"wake_words": lambda v: isinstance(v, list)},
+                  "enabled": _boolean, "force_wake_headless": _boolean,
                   "allowed_intents": lambda v: _names(v, INTENTS),
                   "forbidden_intents": lambda v: _names(v, INTENTS), "custom_skills_passthrough": _boolean},
     },
@@ -155,6 +157,12 @@ def validate(data):
     if arb.get("policy") == "custom" and not arb.get("priorities"):
         errors.append("P7 custom 需要非空 arbitration.priorities")
     voice = data["interaction"].get("voice", {})
+    local = voice.get("local", {})
+    if "wake_words" in local:
+        try:
+            wake_words.normalize(local["wake_words"])
+        except ValueError as exc:
+            errors.append(f"P1 interaction.voice.local.wake_words {exc}")
     if set(voice.get("allowed_intents", [])) & set(voice.get("forbidden_intents", [])):
         errors.append("P1 interaction.voice.allowed_intents 和 forbidden_intents 不能重复")
     return errors
@@ -163,7 +171,7 @@ def validate(data):
 def _merge(defaults, supplied):
     for name, value in supplied.items():
         if isinstance(value, dict):
-            _merge(defaults[name], value)
+            _merge(defaults.setdefault(name, {}), value)
         else:
             defaults[name] = deepcopy(value)
 
@@ -178,4 +186,7 @@ def normalize(data):
             policy["call_policy"]["ring_timeout_s"] = legacy["ring_timeout_s"]
     else:
         _merge(policy, {k: data[k] for k in SCHEMA if k in data})
+        local = policy["interaction"]["voice"].get("local", {})
+        if "wake_words" in local:
+            local["wake_words"] = wake_words.normalize(local["wake_words"])
     return policy

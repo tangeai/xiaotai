@@ -26,7 +26,13 @@ XT_WAKE_PRIVATE void xt_wake_suspend(void);
 #if defined(XT_WAKE_XIAOZHI)
 extern XT_WAKE_PRIVATE const unsigned char xiaozhi_wake_model[];
 extern XT_WAKE_PRIVATE const size_t xiaozhi_wake_model_size;
+typedef struct {
+    const char *const *words;
+    size_t count;  /* Zero disables the product list. */
+    const char *override;
+} xt_wake_words_t;
+
 /* The observer owns configuration and feeding. Borrow the model until close. */
-XT_WAKE_PRIVATE void xt_xiaozhi_configure(const void *model, size_t size, const char *phrase,
+XT_WAKE_PRIVATE void xt_xiaozhi_configure(const void *model, size_t size, xt_wake_words_t words,
                                           unsigned ppm, xiaotai_media_wake_status_t *view);
 #endif

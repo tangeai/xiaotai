@@ -6,8 +6,9 @@
 #if defined(XT_WAKE_XIAOZHI)
 void xt_wake_configure(unsigned threshold_ppm, xiaotai_media_wake_status_t *view)
 {
-    xt_xiaozhi_configure(xiaozhi_wake_model, xiaozhi_wake_model_size, XT_WAKE_PHRASE,
-                         threshold_ppm, view);
+    static const char *const words[] = {XT_WAKE_WORDS NULL};
+    xt_wake_words_t config = {words, sizeof(words) / sizeof(*words) - 1, XT_WAKE_PHRASE};
+    xt_xiaozhi_configure(xiaozhi_wake_model, xiaozhi_wake_model_size, config, threshold_ppm, view);
 }
 #elif defined(XT_WAKE_MODEL)
 #include "kws_features.h"
