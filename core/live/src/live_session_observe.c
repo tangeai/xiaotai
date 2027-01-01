@@ -324,7 +324,7 @@ static void reset_consent_owner(void)
     observer.epoch = 0;
     observer.wake_deadline = 0;
     observer.wake_source = observer.detections = observer.camera = 0;
-    observer.scene = (VisionEvidence){0};
+    observer.scene = (VisionEvidence){.generation = 0};
     live_view_revoke_locked();
     observer.enabled = false;
     disarm(VISION_ALARM_AUTH_LOST);
@@ -350,7 +350,7 @@ void live_observation_tick_owner(void)
     live_lock_release();
     live_sound_tick_owner(admitted, &config);
     if (!idle) live_watch_relinquish_owner();
-    live_watch_status_t sample = {0};
+    live_watch_status_t sample = {.gen = 0};
     live_watch_tick_owner(&config, &sample);
     live_sound_publish_owner(&sample, admitted);
     uint64_t now = xiaotai_time_us() / 1000;
@@ -359,7 +359,7 @@ void live_observation_tick_owner(void)
         observer.camera = camera;
         /* While handing the camera to the call, retain only the originating
          * evidence for the final freshness check. Reject a new source. */
-        if (camera || !observer.alert) observer.scene = (VisionEvidence){0};
+        if (camera || !observer.alert) observer.scene = (VisionEvidence){.generation = 0};
     }
     live_lock_acquire();
     evaluate_alarm_locked(now);
