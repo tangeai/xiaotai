@@ -23,11 +23,13 @@ import re
 import time
 from typing import Callable
 
-# A crash is never expected. A restart is, when the case asked for it: the ROM
+# Only initial attachment and explicit restart cases may observe a boot. The ROM
 # prints "rst:0x..", and the console prints "+READY:" once per boot.
-CRASH = re.compile(r"Guru Meditation|abort\(\) was called|assert failed|Backtrace:|stack overflow|CORRUPT HEAP|"
-                   r"Task watchdog got triggered", re.I)
-RESTART = re.compile(r"rst:0x[0-9a-f]+|^\+READY: at=\d+")
+CRASH = re.compile(r"\bpanic\b|Guru Meditation|abort\(\) was called|assert failed|Backtrace:|stack overflow|CORRUPT HEAP|"
+                   r"Task watchdog got triggered|WDT_(CPU|SYS)_RESET", re.I)
+# Known power-on and USB UART reset causes. Other ROM reasons stay fatal.
+OPEN_RESET = re.compile(r"rst:0x(?:1|15)\b")
+RESTART = re.compile(r"rst:0x[0-9a-fA-F]+|^\+READY: at=\d+")
 READY = re.compile(r"^\+READY: at=\d+ source=\S+ locked=[01]")
 FINAL = re.compile(r"^(OK|ERROR: .*)$")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -176,14 +178,24 @@ class Link:
         self.partial = b""
         self.deadline: float | None = None
         self.resets_expected = 0
+        self.opening: str | None = None
+        self.open_boot_banner: dict | None = None
+        self.lost_evidence: dict | None = None
         self.base: tuple[float, float] | None = None    # uptime ms, host time it was read at
 
     # -- input ---------------------------------------------------------------
+    def _disconnect(self, operation: str, error: OSError) -> Gone:
+        self.lost_evidence = {"operation": operation, "errno": error.errno, "at": self.clock.now()}
+        message = "lost_evidence 串口断了：%s %s errno=%s" % (operation, type(error).__name__, error.errno)
+        if self.record:
+            self.record("%.3f %s" % (self.clock.now(), message))
+        return Gone(message)
+
     def pump(self, until: float | None = None) -> bool:
         try:
             data = self.port.read(4096, until) if isinstance(self.port, Port) else self.port.read(4096)
         except OSError as error:
-            raise Gone("串口断了：%s" % type(error).__name__) from error
+            raise self._disconnect("read", error) from error
         if not data:
             return False
         parts = (self.partial + data).split(b"\n")
@@ -200,7 +212,22 @@ class Link:
             self.record("%.3f %s" % (self.clock.now(), redact(text)))
         if CRASH.search(text):
             raise Gone("板子崩了：" + redact(text)[:120])
+        # Ignore stale finals while listening. Once the probe finishes, even
+        # a reset in the same read is unexpected unless a boot is in progress.
+        if self.opening == "probe" and FINAL.match(text) and self.open_boot_banner is None:
+            self.opening = None
         if RESTART.search(text):
+            if self.opening:
+                boot = self.open_boot_banner
+                if boot is None and OPEN_RESET.search(text):
+                    self.open_boot_banner = {"line": redact(text), "at": self.lines[-1].at,
+                                             "ready_at": None, "recovered_at": None}
+                    if self.record:
+                        self.record("%.3f open_boot_banner %s" % (self.lines[-1].at, redact(text)))
+                    return
+                if boot and boot["ready_at"] is None and READY.match(text):
+                    boot["ready_at"] = self.lines[-1].at
+                    return
             if not self.resets_expected:
                 raise Gone("板子重启了：" + redact(text)[:120])
             if READY.match(text):
@@ -264,7 +291,9 @@ class Link:
             else:
                 self.port.write(data)
         except OSError as error:
-            raise Gone("串口断了：%s" % type(error).__name__) from error
+            raise self._disconnect("write", error) from error
+        if self.opening == "listen" and command == "AT+STATE":
+            self.opening = "probe"
         failure = CloseFailed if any(re.fullmatch(p, command) for p in CLOSING) else Failed
         if self.record:
             self.record("%.3f > %s" % (start, redact(command)))
@@ -280,6 +309,8 @@ class Link:
             if self.clock.now() >= end:
                 raise failure("%s：%g 秒没有应答" % (redact(command), end - start))
             self.pump(end if until is not None else None)
+            if self.opening and self.open_boot_banner:
+                raise Failed("开口复位中断了首次探测")
 
     def poll(self, command: str, head: str, test: Callable[[dict[str, str]], bool], seconds: float, what: str,
              every: float | None = None) -> dict[str, str]:
@@ -361,10 +392,13 @@ class Bench:
             raise Failed(why)
 
 
-def uptime(link: Link) -> int:
+def uptime(link: Link, *, until: float | None = None) -> int:
     """Uptime, checked against the host's clock: a board that restarted without
     a word has been up for less time than has passed since the last reading."""
-    now = int(link.ask("AT+STATE").row("STATE").get("uptime_ms", "0"))
+    value = link.ask("AT+STATE", until=until).row("STATE").get("uptime_ms", "")
+    if not value.isdecimal():
+        raise Failed("AT+STATE：无有效 uptime_ms")
+    now = int(value)
     if link.base is not None:
         least = link.base[0] + (link.clock.now() - link.base[1]) * 980 - 1500
         if now < least:
@@ -415,11 +449,46 @@ class Runner:
         self.results: list[dict] = []
         self.bench.link.grants |= self.grants
 
-    def _alive(self) -> None:
-        """Three tries, then the board counts as silent."""
+    def _handshake(self) -> None:
+        """Only the first listen and probe can encounter an opening reset.
+        Keep resets_expected clear so a USB disconnect cannot trigger a retry.
+        """
+        link = self.bench.link
+        end = link.clock.now() + min(40, self.budget)
+        if link.base is not None:
+            self._alive()
+            return
+        link.opening = "listen"
+        try:
+            link.settle(.2)
+            if link.open_boot_banner is None:
+                try:
+                    uptime(link, until=end)
+                    return
+                except Failed:
+                    if link.open_boot_banner is None:
+                        link.opening = None
+                        self._alive((2.0, 5.0))
+                        return
+            boot = link.open_boot_banner
+            while boot["ready_at"] is None and link.clock.now() < end:
+                link.pump(end)
+            if boot["ready_at"] is None or link.clock.now() >= end:
+                raise Gone("open_boot_banner：未在限时内就绪")
+        finally:
+            link.opening = None
+        # Discard any probe crossing the reset. Require a fresh reply.
+        link.base = (0, boot["ready_at"])
+        uptime(link, until=end)
+        boot["recovered_at"] = link.clock.now()
+        if link.record:
+            link.record("%.3f open_boot_banner recovered" % boot["recovered_at"])
+
+    def _alive(self, waits=(0.2, 2.0, 5.0)) -> None:
+        """Exhaust the remaining probes before declaring the board silent."""
         link, last = self.bench.link, None
         link.deadline = None
-        for wait in (0.2, 2.0, 5.0):
+        for wait in waits:
             link.settle(wait)
             try:
                 uptime(link)
@@ -439,7 +508,7 @@ class Runner:
     def run(self) -> dict:
         link, start, gone = self.bench.link, self.bench.link.clock.now(), None
         try:
-            self._alive()
+            self._handshake()
             busy = open_sessions(link) if self.grants & ACTING else {}
             if busy:
                 gone = "开始时板子正忙：%s，不是这个脚本开的，不去关它" % "、".join(busy.values())
@@ -461,7 +530,8 @@ class Runner:
         if gone is None:
             gone = self._last_look()
         counts = {k: sum(r["status"] == k for r in self.results) for k in ("pass", "fail", "manual", "skip", "not_run")}
-        return {"board": self.bench.board, "stopped": gone, "counts": counts, "results": self.results,
+        return {"open_boot_banner": link.open_boot_banner, "lost_evidence": link.lost_evidence,
+                "board": self.bench.board, "stopped": gone, "counts": counts, "results": self.results,
                 "seconds": round(link.clock.now() - start, 1)}
 
     def _last_look(self) -> str | None:
@@ -521,6 +591,12 @@ def table(report: dict) -> str:
                                                        note.replace("|", "／"), " ".join(r["sources"])))
     c = report["counts"]
     head = "过 %(pass)d，不过 %(fail)d，等人看 %(manual)d，没许可 %(skip)d，没跑到 %(not_run)d。" % c
+    if boot := report.get("open_boot_banner"):
+        def timestamp(value):
+            return "%.3f" % value if value is not None else "None"
+
+        head += " open_boot_banner %.3f %s，ready_at=%s，recovered_at=%s。" % (
+            boot["at"], boot["line"], timestamp(boot["ready_at"]), timestamp(boot["recovered_at"]))
     if report["stopped"]:
         head += "中途停了：" + redact(report["stopped"]) + "。"
     return head + "\n\n" + "\n".join(rows) + "\n"
