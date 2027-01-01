@@ -49,11 +49,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        board:
-          - m5stack-cores3-lite
-          - waveshare-esp32p4-touch-lcd-43c-v10
-          - xmini-c3-v3
-          - waveshare-esp32-c6-touch-amoled-1-8-v2
+        include:
+          - board: m5stack-cores3-lite
+          - board: lckfb-szpi-esp32s3
+            memory_audit: true
+          - board: waveshare-esp32p4-touch-lcd-43c-v10
+            memory_audit: true
+          - board: xmini-c3-v3
+            memory_audit: true
+          - board: waveshare-esp32-c6-touch-amoled-1-8-v2
     env:
       BOARD: ${{ matrix.board }}
       IDF_CCACHE_ENABLE: '1'
@@ -72,6 +76,7 @@ jobs:
             idf-6.1.1-${{ matrix.board }}-
 
       - name: Build development firmware without TiRTC and measure size
+        id: build
         shell: bash
         run: |
           source "$IDF_PATH/export.sh"
@@ -151,7 +156,19 @@ jobs:
           PY
           cat "$GITHUB_WORKSPACE/report/size.md" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Audit static RAM, Flash and quad_state placement
+        if: matrix.memory_audit
+        shell: bash
+        run: |
+          set -o pipefail
+          audit=(python3 tools/firmware/memory_budget_audit.py --board "$BOARD" --map /tmp/firmware/build/xiaotai_app.map)
+          rc=0
+          "${audit[@]}" --json | tee report/memory-budget.json || rc=$?
+          "${audit[@]}" --markdown >> "$GITHUB_STEP_SUMMARY" || rc=$?
+          exit "$rc"
+
       - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         with:
           name: firmware-${{ matrix.board }}
           path: report/
