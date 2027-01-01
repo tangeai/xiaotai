@@ -8,9 +8,16 @@
 
 Board ID: `espressif-esp-mosaico-v3` (`xiaotai_app`), supporting core boards V1.0 and V1.2.
 At boot the firmware probes I2C0 to detect the hardware revision before powering rails. See
-[v3.0.0-rc.6](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6) for the current 3.0 release candidate.
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) for the stable release.
 
 ## Flashing
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| [v3.0.0_espressif-esp-mosaico-v3.irisfw](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3.irisfw) | 3,756,729 | `f632e5f6bbacb51d2f8a853deb9365199e5ff2899c56585ea001df7046ec6eb0` |
+| [v3.0.0_espressif-esp-mosaico-v3_app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3_app.bin) | 5,990,608 | `0f223a78c7cd37c2e76a27f4cf21ab0daa9f6c69092eac6ba88010da8605f834` |
+
+Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
 
 ### Critical safety rule: factory partition protection (`0x0`–`0x20FFFF`)
 
@@ -25,14 +32,14 @@ confirm `main_app` starts at `0x210000`, fits the image, and does not overlap a 
 
 Measured boards can have a `0x770000` `main_app` slot (followed by `assets` @ `0x980000`) instead of the project table's `0xdf0000`.
 
-### Installing a release candidate (app-only at `0x210000`)
+### Installing the stable release (choose the app BIN or IrisFW)
 
-Download the matching file from [v3.0.0-rc.6](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6) and
-verify its SHA-256 against `v3.0.0-rc.6_SHA256SUMS.txt` (`Get-FileHash -Algorithm SHA256` on Windows,
+Download the matching file from [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) and
+verify its SHA-256 against `v3.0.0_SHA256SUMS.txt` (`Get-FileHash -Algorithm SHA256` on Windows,
 `sha256sum` on Linux, `shasum -a 256` on macOS). Stop on any layout, version, or checksum mismatch:
 
-- **Application only (recommended)**: `v3.0.0-rc.6_espressif-esp-mosaico-v3_app.bin` (6,246,192 B, SHA-256 `0bdb40910343728071816022ddc1a94fb1f1bf9cb41a6360a08e7204ed95ee98`). Enter ROM download mode and write ONLY at `0x210000`, preserving `0x0`–`0x20FFFF` and shared NVS.
-- **Partition-table update via Vibe Mode**: `v3.0.0-rc.6_espressif-esp-mosaico-v3.irisfw` (3,798,324 B, SHA-256 `dcd416ac10d021fafc466821f937e2335f1d768e2614f8b965022806734f5c2e`). Only for compatible Vibe Mode recovery (>= 0.2.0); it also updates the `0x8000` partition table sector. Never flash it as a raw BIN with esptool.
+- **Application only (recommended)**: `v3.0.0_espressif-esp-mosaico-v3_app.bin` (5,990,608 B, SHA-256 `0f223a78c7cd37c2e76a27f4cf21ab0daa9f6c69092eac6ba88010da8605f834`). Enter ROM download mode and write ONLY at `0x210000`, preserving `0x0`–`0x20FFFF` and shared NVS.
+- **Partition-table update via Vibe Mode**: `v3.0.0_espressif-esp-mosaico-v3.irisfw` (3,756,729 B, SHA-256 `f632e5f6bbacb51d2f8a853deb9365199e5ff2899c56585ea001df7046ec6eb0`). Only for compatible Vibe Mode recovery (>= 0.2.0); it also updates the `0x8000` partition table sector. Never flash it as a raw BIN with esptool.
 
 The commands below target **esptool 5.x** (on **esptool 4.x**, replace `read-mac`, `read-flash`, and `write-flash` with `read_mac`, `read_flash`, and `write_flash`).
 Save backups outside the repository; see [USB backup](AT.md#usb). On macOS, select `/dev/cu.*` and disable automatic DTR/RTS toggling.
@@ -43,11 +50,11 @@ python3 -m esptool --chip esp32s31 -p <PORT> --before no-reset --after no-reset 
 python3 -m esptool --chip esp32s31 -p <PORT> --before no-reset --after no-reset --no-stub read-flash 0x200000 0x10000 mosaico-nvs.bin
 
 # 2. After verifying slot capacity and SHA-256, flash ONLY main_app (0x210000)
-python3 -m esptool --chip esp32s31 -p <PORT> --before no-reset --after watchdog-reset --no-stub write-flash --verify 0x210000 v3.0.0-rc.6_espressif-esp-mosaico-v3_app.bin
+python3 -m esptool --chip esp32s31 -p <PORT> --before no-reset --after watchdog-reset --no-stub write-flash --verify 0x210000 v3.0.0_espressif-esp-mosaico-v3_app.bin
 ```
 
 After reboot, open a 115200 8N1 console on the TinyUSB CDC port (`XiaoTai Mosaico`) and run `AT+HELP` and `AT+VERSION`
-to verify board ID `espressif-esp-mosaico-v3` and version `3.0.0-rc.6` (build 6).
+to verify board ID `espressif-esp-mosaico-v3` and version `3.0.0` (build 1000).
 
 Because there is only one app slot, there is no automatic rollback; re-enter download mode and restore a backup app if boot fails.
 
@@ -197,20 +204,24 @@ python3 -m unittest tools/tests/test_s31_profile.py tools/tests/test_app_only_fl
 
 ## Validation status and limitations
 
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (build 1000) passed build and host checks. Hardware validation of the rebuilt release image is pending.
+
+### Historical records
+
 Validation status is tracked per exact release and build baseline; untested items remain pending hardware verification.
 
-### Compiled and host-verified baselines
+#### Compiled and host-verified baselines
 
 - **`v3.0.0-rc.6` (build 6)**: Built with ESP-IDF v6.1.1 + official TiRTC 2.6.3; host packaging verified `_app.bin` (6,246,192 B), `.irisfw` (3,798,324 B), and the app-only write plan.
 - **`3.0` branch post-PR #1274 (`f5137a34`)**: With PSRAM/DMA split defaults and TiRTC 2.6.3 `thread_join.c` enabled, strict `--release` build `xiaotai_app.bin` shrank to 5,937,328 B (−308,864 B) and static DIRAM dropped to 208,482 B (−51,946 B); ELF checks confirmed `--wrap` routing with zero `ts_service.o` duplicate joins, and host tests passed.
 
-### Recorded hardware observations (2026-12-16, core board V1.2)
+#### Recorded hardware observations (2026-12-16, core board V1.2)
 
 - ROM download mode identified ESP32-S31 (revision v0.0, USB-OTG), requiring `--before no-reset --no-stub` to connect and `--after watchdog-reset` to boot the app.
 - Partition table readback at `0x8000` confirmed factory `main_app` (`ota_0`) at `0x210000` with size `0x770000` before `assets` (spiffs @ `0x980000`, `0x680000`); `app_only_flash.py --board-partition-table` blocks oversized or overlapping writes.
 - esptool reported NRV32 / 32 MB PSRAM on that V1.2 sample versus the 16 MB PSRAM config; runtime PSRAM size, Flash JEDEC ID, and USB VID/PID require dedicated probe verification.
 
-### Pending hardware validation and limitations
+#### Pending hardware validation and limitations
 
 - Full hardware validation on current `3.0` (including PR #1274) is pending: boot and AI-call DMA headroom, multi-round fast re-entry largest-block recovery, 480x480 CO5300 display and CST9217/CST9220 touch, ES8311 playback and AEC double-talk, native Wi-Fi with `sysmeta` fallback, and Function button gestures.
 - Single-app-slot layout has no automatic OTA rollback. Validation packages must specify both `--board` and `--build-dir` with receipt verification and must never be written to `0x0`.

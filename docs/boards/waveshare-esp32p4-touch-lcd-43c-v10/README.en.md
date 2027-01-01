@@ -2,22 +2,28 @@
 
 [3.0 AT quick reference](AT.md) · [Serial commands by version](../../development/SERIAL_COMMANDS.en.md)
 
-[Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#waveshare-esp32p4-touch-lcd-43c-v10)
+[Back to boards](../README.en.md) · [Firmware and release notes](../../downloads.en.md#sha-256)
 
 [中文](README.md) · [English](README.en.md)
 
-Board ID: `waveshare-esp32p4-touch-lcd-43c-v10`. This guide uses release candidate [v3.0.0-rc.4](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4), not the stable image on the downloads page.
+Board ID: `waveshare-esp32p4-touch-lcd-43c-v10`. This guide uses release [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0).
 
 ## Flashing
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| [v3.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin) | 8,850,816 | `eab5147e908c87ad597f9343b768fd346ce508b12a82be1a72ce5a8728e84f2d` |
+
+Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
 
 ### Flash with the browser
 
 Plug a USB data cable into the Type-C port marked **USB TO UART**. Close any serial monitor using this port.
 
-Back up first. Compare SHA-256 with `v3.0.0-rc.4_SHA256SUMS.txt` on the [release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4). Stop on a mismatch. Flash the merged BIN at `0x0` with esptool or the browser's local BIN mode below. It overwrites nonvolatile storage (NVS). Set up Wi-Fi and bind again.
+Back up first. Compare SHA-256 with `v3.0.0_SHA256SUMS.txt` on the [release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0). Stop on a mismatch. Flash the merged BIN at `0x0` with esptool or the browser's local BIN mode below. It overwrites nonvolatile storage (NVS). Set up Wi-Fi and bind again.
 
 1. Open the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) in desktop Chrome or Edge. Select **乐鑫 Espressif（ESP32 系列）**. Click **连接设备** and select the port. If needed, hold BOOT, press RESET and release BOOT. Expect ESP32-P4. If you see ESP32-C6, check the connection.
-2. Select **本地 BIN** (local BIN) and open `v3.0.0-rc.4_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin`.
+2. Select **本地 BIN** (local BIN) and open `v3.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin`.
 3. Confirm the complete image starts at `0x0` and click **开始烧录** (start flashing). Keep the board connected until **烧录过程** (flash log) reports completion.
 4. Open **串口日志** (serial log) at 115200 baud. On first boot, `xiaotai_c6_factory_updater` runs from `factory` before the board reboots into `xiaotai_app` in `ota_0`. **Do not disconnect power, unplug USB or reset the board during the update.**
 
@@ -29,7 +35,7 @@ Compare its SHA-256 with the release notes. Use `Get-FileHash -Algorithm SHA256 
 
 ## First use
 
-> **Wait with power connected.** After flashing the full image at `0x0`, the P4 checks the C6 firmware and updates it if needed. Wait for `xiaotai_app`, check `AT+HELP`, then verify board ID and `3.0.0-rc.4` using `AT+VERSION` if listed. The project name alone does not identify the board.
+> **Wait with power connected.** After flashing the full image at `0x0`, the P4 checks the C6 firmware and updates it if needed. Wait for `xiaotai_app`, check `AT+HELP`, then verify board ID and `3.0.0` using `AT+VERSION` if listed. The project name alone does not identify the board.
 
 ### 1. Configure Wi-Fi
 
@@ -77,6 +83,8 @@ The 3.0 [companion product](../../../products/companion/product.json) selects **
 ## Audio and video parameters
 
 ES7210 captures and ES8311 plays audio. The 3.0 network default is mono G.711 A-law (`alaw`) at 8 kHz. AI uses it both ways by default, requests `g711a` and accepts `alaw` in replies.
+
+### Historical records
 
 OV5647 orientation is independent of the 800×480 display. The camera manifest changed from `rotation=3` in rc.4 to `rotation=1` in later 3.0 source. Record the running version and check orientation, frame rate and bitrate at the receiver.
 
@@ -197,6 +205,10 @@ On hardware, cover display/touch orientation, C6 networking, camera keyframes, H
 - Problems after session exit: check rejection of old-generation callbacks and camera/audio resource release.
 
 ## Validation status and limitations
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (build 1000) passed build and host checks. Hardware validation of the rebuilt release image is pending.
+
+### Historical records
 
 rc.4 was built and awaits hardware validation. Rapid answer and hangup may reset the board. Stop repeated attempts and save the version, boot slot, reset reason and redacted log.
 

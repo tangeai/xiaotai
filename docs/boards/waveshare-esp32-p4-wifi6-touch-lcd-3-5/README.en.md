@@ -8,9 +8,15 @@
 
 Board ID: `waveshare-esp32-p4-wifi6-touch-lcd-3-5` (`xiaotai_app`), for ESP32-P4 rev3.1–3.99, 16 MB Flash, 32 MB PSRAM, and a 480×320 display.
 
-Onboard ESP32-C6 provides Wi-Fi over ESP-Hosted 3.0.7. See [v3.0.0-rc.6](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6) for the current 3.0 release candidate. Never cross-flash Waveshare P4 4.3C images or its C6 factory updater.
+Onboard ESP32-C6 provides Wi-Fi over ESP-Hosted 3.0.7. See [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) for the stable release. Never cross-flash Waveshare P4 4.3C images or its C6 factory updater.
 
 ## Flashing
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| [v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin) | 6,816,528 | `ca707c13364599042b789e5dd42b514a7e539e00508cb18294d2f15e7acb323d` |
+
+Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
 
 ### Confirm the board and prevent cross-flashing
 
@@ -20,10 +26,10 @@ Onboard ESP32-C6 provides Wi-Fi over ESP-Hosted 3.0.7. See [v3.0.0-rc.6](https:/
 Never flash **Waveshare P4 4.3C (`waveshare-esp32p4-touch-lcd-43c-v10`, rev1.0–1.99, 32 MB Flash, `factory-dual-ota` and `c6-factory-updater`)** images onto this board.
 On macOS, select the matching `/dev/cu.*` device and disable automatic DTR/RTS toggling in your serial monitor.
 
-### Full-chip candidate installation (esptool & Web Flasher)
+### Full-chip installation (esptool & Web Flasher)
 
-Download `v3.0.0-rc.6_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin` from the
-[v3.0.0-rc.6 release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6) and verify its SHA-256 against `v3.0.0-rc.6_SHA256SUMS.txt`.
+Download `v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin` from the
+[v3.0.0 release page](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) and verify its SHA-256 against `v3.0.0_SHA256SUMS.txt`.
 
 Use `Get-FileHash -Algorithm SHA256` on Windows, `sha256sum` on Linux, or `shasum -a 256` on macOS. Stop on any mismatch.
 
@@ -42,15 +48,15 @@ python3 -m esptool --chip esp32p4 -p <PORT> --after no-reset read-flash 0x9000 0
 python3 -m esptool --chip esp32p4 -p <PORT> --after no-reset read-flash 0xf000 0x1000 p4-35-phy.bin
 
 # 2. Flash the verified merged image at 0x0 (never at the 0x10000 app slot offset)
-python3 -m esptool --chip esp32p4 -p <PORT> write-flash --verify 0x0 v3.0.0-rc.6_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin
+python3 -m esptool --chip esp32p4 -p <PORT> write-flash --verify 0x0 v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin
 ```
 
 You can also flash with desktop Chrome or Edge using the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/):
 
 1. Under **芯片平台** (chip platform), select **乐鑫 Espressif（ESP32 系列）**, click **连接设备** (connect), and select the CH343 serial port. Confirm ESP32-P4 is detected.
-2. Switch to **本地 BIN** (local BIN) and open the verified `v3.0.0-rc.6_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin`.
+2. Switch to **本地 BIN** (local BIN) and open the verified `v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin`.
 3. Confirm the start address is `0x0`, click **开始烧录** (start flashing), and keep USB connected until complete.
-4. Reboot, open a 115200 8N1 serial console, check project name `xiaotai_app`, and run `AT+HELP` and `AT+VERSION` to confirm board ID `waveshare-esp32-p4-wifi6-touch-lcd-3-5` and version `3.0.0-rc.6` (build 6).
+4. Reboot, open a 115200 8N1 serial console, check project name `xiaotai_app`, and run `AT+HELP` and `AT+VERSION` to confirm board ID `waveshare-esp32-p4-wifi6-touch-lcd-3-5` and version `3.0.0` (build 1000).
 
 The P4 image does not update the onboard C6 firmware. If a brand-new board never broadcasts a provisioning hotspot, see [Coprocessor firmware](#coprocessor-firmware).
 
@@ -245,18 +251,22 @@ Download both official release images and verify every SHA-256 before flashing:
 
 - Transitional image: [v0.5.5_waveshare-esp32p4-3.5_merged.bin](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.5/v0.5.5_waveshare-esp32p4-3.5_merged.bin) ([checksums](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.5/SHA256SUMS.txt))
   - SHA-256: `3a8cf0e6ccc7e80b0fbb0b2dc5749ae3b7827d7ee2a4c8de31d41e1365415378`
-- Return image: [v3.0.0-rc.6 merged image for this board](#full-chip-candidate-installation-esptool--web-flasher), SHA-256 `9032fbcaf8563d073107066c1f16565e591db62fb9e5c0963a0f8968789bf85c` (verify against `v3.0.0-rc.6_SHA256SUMS.txt`).
+- Return image: [v3.0.0 merged image for this board](#full-chip-installation-esptool--web-flasher), SHA-256 `ca707c13364599042b789e5dd42b514a7e539e00508cb18294d2f15e7acb323d` (verify against `v3.0.0_SHA256SUMS.txt`).
 
 1. **Flash the transitional image.** Connect to the UART / USB TO UART port (not USB OTG), close serial monitors, and verify ESP32-P4 rev3.1–3.99 and 16 MB Flash with `esptool flash-id` (`flash_id` on 4.x). Write `v0.5.5` at `0x0` (not `0x10000`). Do not download or flash C6 firmware separately.
 2. **Wait for automatic C6 update and verify version.** Keep powered and monitor UART0 at 115200. Do not press buttons, cut power, or re-flash during the SDIO update. After reboot, confirm `firmware 3.0.7-xiaotai.5 verified after activation; no update`, or send `AT+COMPANION` and verify `project=eh_cp_wifi_sta`, `version=3.0.7-xiaotai.5`, `protocol=3.0.7`, and `OK`.
 
    **Stop here if the version cannot be confirmed.** On `no update path`, `write result uncertain`, `an earlier update is unconfirmed`, or boot loops, save the redacted boot log for maintainers instead of re-flashing repeatedly.
 
-3. **Flash back to 3.0 after C6 confirmation.** Close monitors and write `v3.0.0-rc.6` at `0x0` on the same port. Verify the running P4 version and ESP-Hosted `3.0.7` on both sides, provision Wi-Fi per [First use](#first-use), confirm `AT+NET` reports `connected=1`, and power-cycle to re-check.
+3. **Flash back to 3.0 after C6 confirmation.** Close monitors and write `v3.0.0` at `0x0` on the same port. Verify the running P4 version and ESP-Hosted `3.0.7` on both sides, provision Wi-Fi per [First use](#first-use), confirm `AT+NET` reports `connected=1`, and power-cycle to re-check.
 
 **Pending hardware validation.** Save redacted logs if the update outcome is uncertain or the UI stays on the boot screen.
 
 ## Validation status and limitations
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (build 1000) passed build and host checks. Hardware validation of the rebuilt release image is pending.
+
+### Historical records
 
 - `v3.0.0-rc.6` (build 6) is built and host-verified; **hardware validation is pending**. Fast answer/hangup still carries a reset risk (see [#804](https://github.com/tangeai/xiaotai/issues/804)). Two targeted checks on `49eda131` apply only to that earlier commit.
 - Cloud OTA defaults to off in the 3.0 shared build, and the single-slot `factory` layout has no dual-slot rollback. `boards/waveshare/esp32-p4-wifi6-touch-lcd-3-5/board.json` remains `status: bring-up` until full hardware sign-off completes.

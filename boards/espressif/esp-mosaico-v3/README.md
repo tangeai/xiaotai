@@ -1,5 +1,7 @@
 # 乐鑫 ESP-Mosaico（ESP32-S31，480×480 方屏）· 3.0 板卡清单
 
+[v3.0.0 正式版下载与 SHA-256](../../../docs/downloads.md#sha-256) · [安装指南](../../../docs/boards/espressif-esp-mosaico-v3/README.md)。按 `espressif-esp-mosaico-v3` 选包，重启后核对 `3.0.0`（build 1000）。默认不开热点配网，请先在 Vibe Mode 保存可用的 2.4 GHz Wi-Fi。
+
 [中文详页](../../../docs/boards/espressif-esp-mosaico-v3/README.md) · [English guide](../../../docs/boards/espressif-esp-mosaico-v3/README.en.md) · 固件版本与验证范围以详页为准。
 
 3.0 的 schema 2 板卡清单只写硬件事实。使用 [companion 产品清单](../../../products/companion/product.json)、[ESP-IDF 共享工程](../../../firmware/esp-idf/app) 和 [S31 芯片配置](../../../firmware/esp-idf/common/chips/esp32s31)。构建与分区核对见[板卡指南](../../../docs/boards/espressif-esp-mosaico-v3/README.md)。

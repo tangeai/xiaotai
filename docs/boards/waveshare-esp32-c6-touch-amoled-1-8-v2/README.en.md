@@ -6,7 +6,7 @@
 
 [中文](README.md) · [English](README.en.md)
 
-`waveshare-esp32-c6-touch-amoled-1-8-v2` (`xiaotai_app`) runs on a standalone ESP32-C6 MCU (16 MB Flash, 512 KB internal SRAM, no PSRAM). Do not flash the ESP32-P4 onboard C6 coprocessor firmware. The current 3.0 release candidate is [v3.0.0-rc.6](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6).
+`waveshare-esp32-c6-touch-amoled-1-8-v2` (`xiaotai_app`) runs on a standalone ESP32-C6 MCU (16 MB Flash, 512 KB internal SRAM, no PSRAM). Do not flash the ESP32-P4 onboard C6 coprocessor firmware. The stable release is [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0).
 
 Check your hardware revision first. This guide applies only to **hardware V2** (CO5300 display, CST820 touch).
 
@@ -14,17 +14,23 @@ V1 uses different display and touch controllers, and V3 (PCB silkscreen V1.2) ch
 
 ## Flashing
 
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| [v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin) | 6,108,656 | `7add14cae81e1b9a64ad403b4a6c2f652d8461ce44cc97ea88ccd42d45db7ee7` |
+
+Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
+
 ### Board Identification and Anti-Cross-Flash Warning
 
 > **Warning: Never cross-flash.** This board uses ESP32-C6 native USB Serial/JTAG (not a unique board ID). Close all serial monitors, confirm the hardware is **V2 (CO5300 + CST820)**, and verify **ESP32-C6, 16 MB Flash**, and chip MAC with `esptool flash-id` and `read-mac`.
 
 Never flash V1, V3 (PCB silkscreen V1.2), ESP32-P4 onboard C6 coprocessor firmware, or ESP32-C3/S3 images onto this board. If the port will not connect, hold BOOT (GPIO9) while plugging in USB to enter download mode. On macOS, select `/dev/cu.*` and disable automatic DTR/RTS toggling.
 
-### Release Candidate Full-Chip Install (CLI and Web Flasher)
+### Full-Chip Install (CLI and Web Flasher)
 
-Download `v3.0.0-rc.6_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin` (6,058,128 bytes) from [v3.0.0-rc.6](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.6).
+Download `v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin` (6,108,656 bytes) from [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0).
 
-Verify its SHA-256 digest (`43ea86a0910f4d32e417d2c5c2b339f37bd55165adffa3d4c92a6a4f694e68f8`) against `v3.0.0-rc.6_SHA256SUMS.txt` (`Get-FileHash -Algorithm SHA256` on Windows, `sha256sum` on Linux, `shasum -a 256` on macOS). Stop if the board ID or digest does not match.
+Verify its SHA-256 digest (`7add14cae81e1b9a64ad403b4a6c2f652d8461ce44cc97ea88ccd42d45db7ee7`) against `v3.0.0_SHA256SUMS.txt` (`Get-FileHash -Algorithm SHA256` on Windows, `sha256sum` on Linux, `shasum -a 256` on macOS). Stop if the board ID or digest does not match.
 
 **Flashing a merged image at `0x0` overwrites Wi-Fi and binding credentials in NVS.** This board uses a single-slot layout (no `otadata`, no `ota_0`/`ota_1`, no automatic rollback).
 
@@ -41,17 +47,17 @@ python3 -m esptool --chip esp32c6 -p <PORT> --after no-reset read-flash 0x9000 0
 python3 -m esptool --chip esp32c6 -p <PORT> --after no-reset read-flash 0xf000 0x1000 c6-18-phy.bin
 
 # 2. Flash the verified merged image at 0x0 (never at app slot 0x10000)
-python3 -m esptool --chip esp32c6 -p <PORT> write-flash --verify 0x0 v3.0.0-rc.6_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin
+python3 -m esptool --chip esp32c6 -p <PORT> write-flash --verify 0x0 v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin
 ```
 
 You can also flash with desktop Chrome or Edge via the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/):
 
 1. Under **Chip Platform**, choose **Espressif (ESP32 Series)**, click **Connect Device**, select the board's USB Serial/JTAG port, and confirm ESP32-C6 is detected.
-2. Switch to **Local BIN** and open the verified `v3.0.0-rc.6_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin`.
+2. Switch to **Local BIN** and open the verified `v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin`.
 3. Confirm the start offset is `0x0`, click **Start Flashing**, and keep USB connected until completion.
-4. After reboot, open a 115200 8N1 serial console, confirm project `xiaotai_app`, and send `AT+HELP` and `AT+VERSION` to verify board ID `waveshare-esp32-c6-touch-amoled-1-8-v2` and version `3.0.0-rc.6` (build 6).
+4. After reboot, open a 115200 8N1 serial console, confirm project `xiaotai_app`, and send `AT+HELP` and `AT+VERSION` to verify board ID `waveshare-esp32-c6-touch-amoled-1-8-v2` and version `3.0.0` (build 1000).
 
-Voice tests remain **skipped** on `v3.0.0-rc.6` for this board. Start with display, touch, provisioning, and binding checks.
+Voice tests were **skipped** on `v3.0.0-rc.6` for this board. Start with display, touch, provisioning, and binding checks.
 
 ### App-Only and Split Flashing for Local Builds
 
@@ -109,7 +115,7 @@ The board exposes one physical main key `main` (GPIO9 / BOOT, active-low, intern
 
 | State | Action | Behavior |
 |---|---|---|
-| Idle | Single click | Start AI chat (voice tests skipped on current 3.0 candidates) |
+| Idle | Single click | Start AI chat (voice tests skipped on rc.6) |
 | Idle / AI chat | Double click | Quick audio call to first valid contact (WeChat before device; shows WeChat auth QR when empty on Idle) |
 | AI speaking | Single click | Interrupt playback and keep listening |
 | Any AI sub-state | Long press 0.7 s | Exit AI chat to Idle |
@@ -205,6 +211,8 @@ Because ESP32-C6 has no PSRAM (512 KB shared internal SRAM), `3.0` applies the f
 - **AI burst playback queue**: `core/media/src/pipeline.h` sizes `BURST_BYTES_INTERNAL` to 400 ms on PSRAM-less targets (3,200 `uint16_t` slots = **6,400 B / 6.25 KiB**).
 - **Contact book limit**: `XIAOTAI_DESK_CONTACTS_MAX` defaults to 16 on PSRAM-less boards (16 devices + 16 WeChat contacts, ~8.8 KB static RAM; tunable 16–64 at ~550 B per extra entry).
 
+### Historical records
+
 The table below is an early static link ledger from 2026-12-25 (ESP-IDF 6.1.1, `-Os`). The two columns came from different commits; differences are not solely due to TiRTC and do not measure `v3.0.0-rc.6` runtime headroom:
 
 | Item | No TiRTC (bytes) | With TiRTC (bytes) | Notes |
@@ -226,6 +234,10 @@ Runtime voice sessions additionally require session task stacks, command buffers
 - **Image fails to boot**: Single `factory` slot has no dual-slot rollback; hold BOOT (GPIO9) while plugging in USB to enter download mode and re-flash.
 
 ## Validation Status and Known Limitations
+
+[v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (build 1000) passed build and host checks. Hardware validation of the rebuilt release image is pending.
+
+### Historical records
 
 - `v3.0.0-rc.6` (build 6) is compiled and host-package verified, **pending hardware validation**. Voice tests remain **skipped** on 3.0 release candidates; do not assume voice session availability on current 3.0 builds. `boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board.json` remains `status: bring-up`.
 - Explicitly disabling TiRTC (`--tirtc-dir ""`) disables AI chat and calls. Without PSRAM, record both largest contiguous free block and minimum free internal RAM when checking headroom.
