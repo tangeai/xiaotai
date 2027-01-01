@@ -13,7 +13,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 |---|---:|---|
-| [v3.0.0_m5stack-cores3-lite_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_m5stack-cores3-lite_merged.bin) | 6,030,656 | `d2de1853fd505c3799fc47439643ee18e07142c0b7259450aace17b2153b828f` |
+| [v3.0.0_m5stack-cores3-lite_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_m5stack-cores3-lite_merged.bin) | 6,032,544 | `ae7320c9d63b1a523021e37f503e041a27f825e3b07f6c050c494d0a83e1e0ca` |
 
 烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
 

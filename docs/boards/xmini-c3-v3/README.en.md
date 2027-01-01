@@ -10,7 +10,7 @@ Board ID: `xmini-c3-v3`. Applies to **V3 wiring only**, with a 128×64 monochrom
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| [v3.0.0_xmini-c3-v3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_xmini-c3-v3_merged.bin) | 2,168,592 | `cda76c9332c93f1c75dc179c23851259a45b1558b02df3100f508f4ff71a520c` |
+| [v3.0.0_xmini-c3-v3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_xmini-c3-v3_merged.bin) | 2,169,728 | `cab079d79ea67f08d441e5bdb5df03922db9e42e3a8c4ae2f66ee19bea13604b` |
 
 Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
 

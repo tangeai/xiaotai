@@ -14,8 +14,8 @@
 
 | 文件 | 字节数 | SHA-256 |
 |---|---:|---|
-| [v3.0.0_espressif-esp-mosaico-v3.irisfw](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3.irisfw) | 3,756,729 | `f632e5f6bbacb51d2f8a853deb9365199e5ff2899c56585ea001df7046ec6eb0` |
-| [v3.0.0_espressif-esp-mosaico-v3_app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3_app.bin) | 5,990,608 | `0f223a78c7cd37c2e76a27f4cf21ab0daa9f6c69092eac6ba88010da8605f834` |
+| [v3.0.0_espressif-esp-mosaico-v3.irisfw](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3.irisfw) | 3,757,798 | `09cd26e2b187793aa7769780d9fc23775effee5124b3ae7222964a0223fad5d0` |
+| [v3.0.0_espressif-esp-mosaico-v3_app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_espressif-esp-mosaico-v3_app.bin) | 5,991,952 | `7e1a09e120f22f0d49ce82652047830c706cd164020d2fb79d0675b473cb3817` |
 
 烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
 
@@ -36,8 +36,8 @@
 对照同页 `v3.0.0_SHA256SUMS.txt` 核验 SHA-256（Windows 用 `Get-FileHash -Algorithm SHA256`，
 Linux 用 `sha256sum`，macOS 用 `shasum -a 256`）。布局、版本或校验值不符时立即停止：
 
-- **只写应用（推荐）**：`v3.0.0_espressif-esp-mosaico-v3_app.bin`（5,990,608 B，SHA-256 `0f223a78c7cd37c2e76a27f4cf21ab0daa9f6c69092eac6ba88010da8605f834`）。进入 ROM 下载模式后仅写 `0x210000`，保留 `0x0`–`0x20FFFF` 出厂系统与共享 NVS。
-- **经 Vibe Mode 更新分区表**：`v3.0.0_espressif-esp-mosaico-v3.irisfw`（3,756,729 B，SHA-256 `f632e5f6bbacb51d2f8a853deb9365199e5ff2899c56585ea001df7046ec6eb0`）。仅限兼容的 Vibe Mode 恢复系统（≥ 0.2.0）安装，会同时更新 `0x8000` 分区表扇区；切勿作为原始 BIN 用 esptool 写入。
+- **只写应用（推荐）**：`v3.0.0_espressif-esp-mosaico-v3_app.bin`（5,991,952 B，SHA-256 `7e1a09e120f22f0d49ce82652047830c706cd164020d2fb79d0675b473cb3817`）。进入 ROM 下载模式后仅写 `0x210000`，保留 `0x0`–`0x20FFFF` 出厂系统与共享 NVS。
+- **经 Vibe Mode 更新分区表**：`v3.0.0_espressif-esp-mosaico-v3.irisfw`（3,757,798 B，SHA-256 `09cd26e2b187793aa7769780d9fc23775effee5124b3ae7222964a0223fad5d0`）。仅限兼容的 Vibe Mode 恢复系统（≥ 0.2.0）安装，会同时更新 `0x8000` 分区表扇区；切勿作为原始 BIN 用 esptool 写入。
 
 以下命令行适用于 **esptool 5.x**（若使用 **esptool 4.x**，请将 `read-mac`、`read-flash`、`write-flash` 改为下划线子命令 `read_mac`、`read_flash`、`write_flash`）。
 备份文件请保存在仓外私有目录，详见 [USB 备份说明](AT.md#usb)。macOS 请选用 `/dev/cu.*` 并关闭终端自动切换 DTR/RTS。

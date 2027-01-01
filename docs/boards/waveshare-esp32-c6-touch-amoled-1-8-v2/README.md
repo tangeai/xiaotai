@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 |---|---:|---|
-| [v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin) | 6,108,656 | `7add14cae81e1b9a64ad403b4a6c2f652d8461ce44cc97ea88ccd42d45db7ee7` |
+| [v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin) | 6,110,208 | `99d79bda0ec7765410f5dd94b3edf59a65d3a34add54f0dc9bd8fbe5f1034bf5` |
 
 烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
 
@@ -26,9 +26,9 @@
 
 ### 正式版整片安装（命令行与网页烧录）
 
-从 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 下载 `v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin`（6,108,656 字节）。
+从 [v3.0.0 发布页](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 下载 `v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin`（6,110,208 字节）。
 
-对照同页 `v3.0.0_SHA256SUMS.txt` 核验 SHA-256（`7add14cae81e1b9a64ad403b4a6c2f652d8461ce44cc97ea88ccd42d45db7ee7`；Windows 用 `Get-FileHash -Algorithm SHA256`，Linux 用 `sha256sum`，macOS 用 `shasum -a 256`）。板型或校验值不符就停止。
+对照同页 `v3.0.0_SHA256SUMS.txt` 核验 SHA-256（`99d79bda0ec7765410f5dd94b3edf59a65d3a34add54f0dc9bd8fbe5f1034bf5`；Windows 用 `Get-FileHash -Algorithm SHA256`，Linux 用 `sha256sum`，macOS 用 `shasum -a 256`）。板型或校验值不符就停止。
 
 **整片包从 `0x0` 写入会覆盖 NVS（非易失存储）中的 Wi-Fi 和绑定。** 本板为默认单槽布局（无 `otadata` 与 `ota_0`/`ota_1`，无自动回滚）。写入前先在仓外私有目录备份分区表（`0x8000`，4 KiB）、`nvs`（`0x9000`，24 KiB）与 `phy_init`（`0xf000`，4 KiB）；详见 [USB 备份说明](AT.md#usb)。
 
