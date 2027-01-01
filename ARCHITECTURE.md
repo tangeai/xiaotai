@@ -105,7 +105,7 @@ flowchart TB
     Call --> EndCall["挂断后默认不自动回房"]
 ```
 
-房间分配记录用户属于哪个房间，媒体连接表示此刻能否收发声音。接听时断开房间媒体并通知离线，保留平台分配。恢复策略见 `resume_room_after_call`。检查冲突时对照[状态优先级](docs/product/PRODUCT_REQUIREMENTS.md#5-状态优先级)和[房间实现](core/live/src/live_session_room.c)。
+房间分配记录用户属于哪个房间，媒体连接表示此刻能否收发声音。接听时断开房间媒体并通知离线，保留平台分配。恢复策略见 `resume_room_after_call`。检查冲突时对照[状态优先级](docs/product/PRODUCT_REQUIREMENTS.md#5-状态优先级)和[房间实现](core/intercom/src/live_session_room.c)。
 
 ## 音视频合同
 

@@ -105,7 +105,7 @@ flowchart TB
     Call --> EndCall["No automatic return to room by default"]
 ```
 
-A room assignment records membership. Its media connection carries live audio. Answering disconnects room media and signals absence while retaining the assignment. See `resume_room_after_call`, [priorities (Chinese)](docs/product/PRODUCT_REQUIREMENTS.md#5-状态优先级) and [room logic](core/live/src/live_session_room.c).
+A room assignment records membership. Its media connection carries live audio. Answering disconnects room media and signals absence while retaining the assignment. See `resume_room_after_call`, [priorities (Chinese)](docs/product/PRODUCT_REQUIREMENTS.md#5-状态优先级) and [room logic](core/intercom/src/live_session_room.c).
 
 ## Audio and video contract
 

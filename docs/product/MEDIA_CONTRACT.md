@@ -52,7 +52,7 @@ H5 是浏览器页面。A-law 是 G.711 A-law（电话语音常用的 8 位压�
 约束流编号。在 3.0 实现中，微信来电拒接通过带设备身份的服务请求发送（`net/api/src/cloud_voip_rtc.h`
 与 `net/rtc/tirtc/src/rtc_tirtc_service.h`）；已接通通话本机主动挂断发送控制字 `0x2001`
 （`net/api/src/cloud_rtc_run.h`）。接听一对一来电中断多人对讲时，断开房间媒体但保留平台房间分配
-（`core/live/src/live_session_room.c`）。
+（`core/intercom/src/live_session_room.c`）。
 
 S3（2.x 固件）启动只登记本变体声明且本地能承接订阅的摄像头，首次获准的视频订阅才启动传感器并验证首帧；
 失败时撤回视频并重新上报，保留音频。纯音频的 H5 与设备通话场景用空数组撤回视频方向，微信用字符串 `"none"`。
@@ -371,7 +371,7 @@ AEC 还要分别测试远端单讲、近端单讲和双方同时说话。验收�
 ## 代码依据
 
 - **3.0 音频格式枚举与配对规则**：[`core/media/include/xiaotai/media_audio_format.h`](../../core/media/include/xiaotai/media_audio_format.h)、[`core/media/src/pipeline.c`](../../core/media/src/pipeline.c)
-- **3.0 业务会话宏控与流号**：[`core/live/src/live_session_internal.h`](../../core/live/src/live_session_internal.h)、[`core/ai_chat/src/ai_session.c`](../../core/ai_chat/src/ai_session.c)、[`core/live/src/live_session_call.c`](../../core/live/src/live_session_call.c)、[`core/live/src/live_session_view.c`](../../core/live/src/live_session_view.c)、[`core/live/src/live_session_room.c`](../../core/live/src/live_session_room.c)
+- **3.0 业务会话宏控与流号**：[`core/live/src/live_session_internal.h`](../../core/live/src/live_session_internal.h)、[`core/ai_chat/src/ai_session.c`](../../core/ai_chat/src/ai_session.c)、[`core/live/src/live_session_call.c`](../../core/live/src/live_session_call.c)、[`core/live/src/live_session_view.c`](../../core/live/src/live_session_view.c)、[`core/intercom/src/live_session_room.c`](../../core/intercom/src/live_session_room.c)
 - **3.0 能力上报、AI 线协议与信令**：[`net/api/src/cloud_codec.h`](../../net/api/src/cloud_codec.h)、[`net/api/src/cloud_ai_wire.c`](../../net/api/src/cloud_ai_wire.c)、[`net/api/src/cloud_signal.h`](../../net/api/src/cloud_signal.h)、[`net/api/src/cloud_voip_rtc.h`](../../net/api/src/cloud_voip_rtc.h)、[`net/api/src/cloud_rtc_run.h`](../../net/api/src/cloud_rtc_run.h)
 - **3.0 Linux 包音频构建宏**：[`firmware/linux/app/CMakeLists.txt`](../../firmware/linux/app/CMakeLists.txt)
 - **3.0 BK7258 音频与 AEC**：[`core/media/src/audio.c`](../../core/media/src/audio.c) 与 [`hal/beken/beken_sdk_ops.c`](../../hal/beken/beken_sdk_ops.c)

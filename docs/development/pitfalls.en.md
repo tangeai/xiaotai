@@ -30,7 +30,7 @@ The room must be assigned and `ROOM_ACTIVE`, with the current online generation.
 
 During `ROOM_CONNECTING` or `ROOM_JOINING`, cleanup still calls `room_leave()` if the cloud operation is available, the room ID is valid and access has not been revoked.
 
-[Room cleanup](../../core/live/src/live_session_room.c) retries presence updates and assignment release independently. A departure notification does not cancel the assignment.
+[Room cleanup](../../core/intercom/src/live_session_room.c) retries presence updates and assignment release independently. A departure notification does not cancel the assignment.
 
 The following recovery rules and tests cover the legacy product runtime.
 

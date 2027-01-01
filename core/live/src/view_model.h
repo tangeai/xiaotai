@@ -2,7 +2,7 @@
 #pragma once
 
 #include "call_sm.h"
-#include "room_sm.h"
+#include "../../internal/room_sm.h"
 #include "live_internal.h"
 #include "xiaotai/cloud_ai_wire.h"
 

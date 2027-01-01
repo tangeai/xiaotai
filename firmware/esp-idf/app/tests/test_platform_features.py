@@ -90,8 +90,8 @@ class PlatformFeatures(unittest.TestCase):
                 if not path.is_relative_to(ROOT):
                     continue
                 src = path.relative_to(ROOT).as_posix()
-                if src.startswith("core/ai_chat/src/"):
-                    self.assertNotIn(src, sources, f"duplicate AI source: {src}")
+                if src.startswith(("core/ai_chat/src/", "core/intercom/src/", "core/contacts/src/")):
+                    self.assertNotIn(src, sources, f"duplicate business source: {src}")
                 sources.add(src)
                 args = shlex.split(item["command"])
                 stack_defs = {arg for arg in args if arg.startswith("-DCONFIG_XIAOTAI_UI_TASK_STACK_BYTES=")}
@@ -132,6 +132,9 @@ class PlatformFeatures(unittest.TestCase):
                              "core/cloud/assembly/live_start.c", "core/ai_chat/src/ai_worker.c",
                              "core/ai_chat/src/ai_session.c", "core/ai_chat/src/ai_actions.c",
                              "core/ai_chat/src/ai_handoff.c",
+                             "core/intercom/src/live_session_room.c", "core/intercom/src/room_join.c",
+                             "core/intercom/src/room_io.c", "core/live/src/room_owner.c",
+                             "core/contacts/src/contact_identity.c", "core/live/src/contact_owner.c",
                              "core/call/src/call.c", "core/intercom/src/intercom.c",
                              "app/status_panel/src/live_screen.c"} <= sources)
             call, wechat, ai, room, view, video = bits or "111111"

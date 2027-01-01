@@ -27,7 +27,7 @@ BK7258 独占监视器对原子状态所在内存段有要求，必要时应将�
 
 3.0 接听来电中断房间媒体时，[租约清理](../../core/live/src/session_lease.c)仅在以下条件同时满足时设置 `ROOM_KEEP_ASSIGNMENT` 并跳过 `room_leave()`。接听交接代次须非零且匹配当前通话，房间已获分配并处于 `ROOM_ACTIVE`，房间与当前在线代次一致，云端在线，设备未停机且授权未吊销。
 
-`ROOM_CONNECTING` 和 `ROOM_JOINING` 不满足保留条件，云端接口可用、房间 ID 有效且授权未吊销时仍调用 `room_leave()`。[房间清理](../../core/live/src/live_session_room.c)分别重试离场通知和取消分配。不能把离场通知当成取消分配。
+`ROOM_CONNECTING` 和 `ROOM_JOINING` 不满足保留条件，云端接口可用、房间 ID 有效且授权未吊销时仍调用 `room_leave()`。[房间清理](../../core/intercom/src/live_session_room.c)分别重试离场通知和取消分配。不能把离场通知当成取消分配。
 
 以下恢复规则和回归用例适用于原产品工程。
 
