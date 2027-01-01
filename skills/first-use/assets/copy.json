@@ -582,7 +582,7 @@
   },
   "live-touch/build_setup_view": {
    "name": "初次设置（连网）",
-   "about": "用手机连热点，填好家里的 Wi-Fi。",
+   "about": "用手机连热点，填好要连接的 Wi-Fi。",
    "kind": "system"
   },
   "live-touch/build_binding_view": {
@@ -684,7 +684,7 @@
   },
   "web/net/web/setup.html": {
    "name": "手机配网页",
-   "about": "手机连上设备热点后打开，选择家里的 Wi-Fi。",
+   "about": "手机连上设备热点后打开，选择要连接的 Wi-Fi。",
    "kind": "system"
   },
   "web/tools/aquarium/author.html": {
