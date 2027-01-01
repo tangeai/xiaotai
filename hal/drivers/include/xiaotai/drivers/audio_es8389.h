@@ -57,7 +57,7 @@ typedef struct {
  * Allocation failure returns XIAOTAI_ERR_NO_MEM. Failure leaves both results
  * unchanged.
  *
- * Before either part opens, board assembly (hal/drivers/assembly/audio_pcm.h)
+ * Before either part opens, board assembly (hal/assembly/audio_pcm.h)
  * must bind stereo 64fs PCM and XIAOTAI_CHIP_GPIO for the required amp_pin.
  * Until binding succeeds, open() returns XIAOTAI_ERR_INVALID_STATE. */
 xiaotai_err_t xiaotai_audio_es8389_create(const xiaotai_audio_es8389_config_t *config,

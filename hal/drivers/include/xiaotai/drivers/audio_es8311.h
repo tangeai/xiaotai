@@ -16,11 +16,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "xiaotai/drivers/i2c_bus.h"
-#include "xiaotai/hal.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct xiaotai_audio_input;
+struct xiaotai_audio_output;
 
 typedef struct {
     xiaotai_i2c_bus_t *bus;
@@ -56,10 +58,11 @@ typedef struct {
 /* [board] Creates both parts without touching the hardware. The configuration
  * is copied; the parts live for the whole run. */
 xiaotai_err_t xiaotai_audio_es8311_create(const xiaotai_audio_es8311_config_t *config,
-                                          const xiaotai_audio_input_t **input,
-                                          const xiaotai_audio_output_t **output);
+                                          const struct xiaotai_audio_input **input,
+                                          const struct xiaotai_audio_output **output);
 /* [any] Diagnostics: open state, counters. */
-void xiaotai_audio_es8311_report(const xiaotai_audio_input_t *input, xiaotai_hal_write_fn_t write, void *ctx);
+void xiaotai_audio_es8311_report(const struct xiaotai_audio_input *input,
+                                 void (*write)(void *ctx, const char *line), void *ctx);
 
 #ifdef __cplusplus
 }

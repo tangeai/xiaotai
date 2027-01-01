@@ -8,14 +8,17 @@
 extern "C" {
 #endif
 
+struct xiaotai_display;
+
 typedef xiaotai_display_spi_lcd_config_t xiaotai_display_st7796_config_t;
 
 /* [board] Creates the part without touching the hardware; open() powers it.
  * The configuration is copied. *out lives for the whole run. */
 xiaotai_err_t xiaotai_display_st7796_create(const xiaotai_display_st7796_config_t *config,
-                                            const xiaotai_display_t **out);
+                                            const struct xiaotai_display **out);
 /* [any] Diagnostics: open state, bus speed, touch controller identity. */
-void xiaotai_display_st7796_report(const xiaotai_display_t *display, xiaotai_hal_write_fn_t write, void *ctx);
+void xiaotai_display_st7796_report(const struct xiaotai_display *display,
+                                   void (*write)(void *ctx, const char *line), void *ctx);
 
 #ifdef __cplusplus
 }

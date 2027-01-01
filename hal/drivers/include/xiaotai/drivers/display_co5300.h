@@ -15,11 +15,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "xiaotai/drivers/i2c_bus.h"
-#include "xiaotai/hal.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct xiaotai_display;
 
 /* One command of the panel's initialization sequence: command byte, its
  * parameters, then a pause. */
@@ -59,9 +60,10 @@ typedef struct {
 /* [board] Creates the part without touching the hardware; open() powers it.
  * The configuration is copied. *out lives for the whole run. */
 xiaotai_err_t xiaotai_display_co5300_create(const xiaotai_display_co5300_config_t *config,
-                                            const xiaotai_display_t **out);
+                                            const struct xiaotai_display **out);
 /* [any] Diagnostics: open state, bus speed, transfers, touch reads. */
-void xiaotai_display_co5300_report(const xiaotai_display_t *display, xiaotai_hal_write_fn_t write, void *ctx);
+void xiaotai_display_co5300_report(const struct xiaotai_display *display,
+                                   void (*write)(void *ctx, const char *line), void *ctx);
 
 #ifdef __cplusplus
 }

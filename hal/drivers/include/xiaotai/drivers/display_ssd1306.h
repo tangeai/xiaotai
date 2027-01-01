@@ -16,11 +16,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "xiaotai/drivers/i2c_bus.h"
-#include "xiaotai/hal.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct xiaotai_display;
 
 typedef struct {
     xiaotai_i2c_bus_t *bus;
@@ -35,9 +36,10 @@ typedef struct {
  * the controller with the display off. The configuration is copied. *out lives
  * for the whole run. One part per firmware. */
 xiaotai_err_t xiaotai_display_ssd1306_create(const xiaotai_display_ssd1306_config_t *config,
-                                             const xiaotai_display_t **out);
+                                             const struct xiaotai_display **out);
 /* [any] Diagnostics: address, open state, presents, pages sent and errors. */
-void xiaotai_display_ssd1306_report(const xiaotai_display_t *display, xiaotai_hal_write_fn_t write, void *ctx);
+void xiaotai_display_ssd1306_report(const struct xiaotai_display *display,
+                                    void (*write)(void *ctx, const char *line), void *ctx);
 
 #ifdef __cplusplus
 }
