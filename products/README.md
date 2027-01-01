@@ -11,6 +11,10 @@
 
 **可选顶层字段 `ap_guide_prompt`**：用于指定 AP 配网热点就绪后播报的本地提示音文件名（构建期导出为 `XIAOTAI_AP_GUIDE_PROMPT`，资源目录固定为 `product/assets/audio/prompts/`，须满足 `[A-Za-z0-9_-]+\.wav` 且文件存在）。该字段默认省略或取空字符串 `""`（不嵌入、不播报本地引导音），以避免非小钛衍生产品默认播报小钛品牌；官方参考产品 `companion` 显式配置 `"ap_guide_prompt": "ap_provisioning_guide_8k.wav"`（播报「已进入配网模式，请连接小钛热点」）。
 
+**可选字段 `interaction.voice.local.wake_words`**（仅 `schema_version: 3`）：用于声明产品的本地离线唤醒词发音数组（最多 8 条；每条为 2～16 个音节或音素、最多 63 字符，同条须统一为无声调小写拼音或大写 ARPAbet 音素；ARPAbet 音素允许末尾带 `0`/`1`/`2` 重音数字，且去重时忽略重音数字）。
+
+配置 `wake_words` 时，一般须显式设置 `interaction.voice.enabled: true`（省略时仅在无触摸无按键且 `force_wake_headless` 启用时自动生效，显式设为 `false` 会直接拒绝），且产品声明并在装配后保留至少一项音频功能；配置为 `[]` 表示显式禁用产品唤醒词，省略时生成文件不导出 `XIAOTAI_WAKE_WORDS`。官方参考产品 `companion` 显式配置 `"wake_words": ["ni hao xiao tai"]`。
+
 产品的交互与显示严格遵循 **4 + 1 独立维度解耦模型**：硬件层（`board.json`）只声明屏幕数量与几何、`full_ui_capable`、`touch` 与物理按键集合（未定义即无响应）；产品层（`product.json`）独立声明屏上显示什么（完整 UI 交互界面、状态字幕、双眼表情、自定义画面或无显示 `none`）、策略开关、按键映射与语音意图白名单，且 `full_ui_capable: false` 的小屏不允许强制启用完整交互 UI。
 
 过渡期交互形态收敛为 `touch-full`、`display-key`、`headless-key` 三档，双眼动画仅作为 UI 层显示内容选择，不再单独定义为交互档名或产品名。框架级通用交互机制、安全默认值原则与可配置策略维度详见[开源框架多形态交互机制与配置指南](../docs/product/PRODUCT_INTERACTION_PROFILES.md)。

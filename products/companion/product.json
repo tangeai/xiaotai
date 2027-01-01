@@ -40,6 +40,9 @@
     "voice": {
       "enabled": true,
       "force_wake_headless": true,
+      "local": {
+        "wake_words": ["ni hao xiao tai"]
+      },
       "allowed_intents": ["ai_talk", "call_contact", "call_answer", "call_reject", "room_join"],
       "forbidden_intents": ["call_hangup", "room_leave", "room_create", "room_ptt", "provisioning", "factory_reset"],
       "custom_skills_passthrough": false
