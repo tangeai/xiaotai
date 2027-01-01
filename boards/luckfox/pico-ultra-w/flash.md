@@ -16,9 +16,9 @@
 | `update.img` | 解压[幸狐官方底包](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing)。确认文件名为 `Luckfox_Pico_Ultra_W_EMMC_250607.zip` | 交给 SocToolKit，包含引导、内核、驱动和 Buildroot 系统 |
 | `xiaotai-ultra-w.zip` | 在 Linux 上[准备构建环境](download/README.md#从源码编译)，运行 `python3 tools/build_rv1106.py`。将 `port/linux/rv1106/dist/` 下的 ZIP 复制到 Windows | 解压后运行 `install.cmd` |
 
-也可直接下载 [rc.4 公开首装包](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) `v3.0.0-rc.4_luckfox-pico-ultra-w_usb.zip`，代替本地的 `xiaotai-ultra-w.zip`。两个 ZIP 任选一个，都不含整机镜像。公开包已编译，待实板验证。
+也可在 [GitHub Releases](https://github.com/tangeai/xiaotai/releases) 打开所需正式版本的发布页，下载同版本的 USB 首装包 `*_luckfox-pico-ultra-w_usb.zip` 和校验清单 `*_SHA256SUMS.txt`。首装包与本地构建的 `xiaotai-ultra-w.zip` 任选其一，两者都不含整机镜像。
 
-解压前用 `Get-FileHash -Algorithm SHA256` 核对 ZIP。rc.4 公开包的 SHA-256 为 `2cdd72b74236d0bec0392b32687b043b7ce10021656718d7d09f26b9d9ccc546`。本地包用本次构建的摘要。校验不符时停止。
+解压前用 `Get-FileHash -Algorithm SHA256` 计算 ZIP 的摘要。下载的首装包请对照同页校验清单中对应文件名的 SHA-256，本地包请对照本次构建的摘要。校验不符时停止。
 
 电脑需安装[瑞芯微 USB 驱动](https://github.com/LuckfoxTECH/luckfox-aura-docs/releases/download/v0.0.1/DriverAssitant_v5.13.zip)，重启后解压 [SocToolKit](https://files.luckfox.com/wiki/Luckfox-Pico/Software/SocToolKit_v1.98_20240705_01_win.zip)。
 

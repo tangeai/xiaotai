@@ -16,9 +16,9 @@ For an existing installation, use the complete `.tar` produced with `--package`.
 | `update.img` | Extract the [official image](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing). Select `Luckfox_Pico_Ultra_W_EMMC_250607.zip` | Flash the bootloader, kernel, drivers and Buildroot system with SocToolKit |
 | `xiaotai-ultra-w.zip` | On Linux, [prepare the build environment](download/README.md#build-from-source), then run `python3 tools/build_rv1106.py`. Copy the ZIP from `port/linux/rv1106/dist/` to Windows | Extract it to run `install.cmd` |
 
-Instead of building `xiaotai-ultra-w.zip`, download the [rc.4 first-install kit](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4) named `v3.0.0-rc.4_luckfox-pico-ultra-w_usb.zip`. Choose one kit. Neither includes the system image. The release build awaits hardware validation.
+On [GitHub Releases](https://github.com/tangeai/xiaotai/releases), open the stable release you want and download both the USB first-install kit (`*_luckfox-pico-ultra-w_usb.zip`) and its checksum file (`*_SHA256SUMS.txt`) from that page. Choose either the release kit or the locally built `xiaotai-ultra-w.zip`. Neither includes the system image.
 
-Before extraction, run `Get-FileHash -Algorithm SHA256` on the ZIP. The public kit digest is `2cdd72b74236d0bec0392b32687b043b7ce10021656718d7d09f26b9d9ccc546`. For a local kit use the digest from that build. Stop on any mismatch.
+Before extraction, run `Get-FileHash -Algorithm SHA256` on the ZIP. For a release kit, compare the result with the SHA-256 listed for that exact filename in the checksum file. For a local kit, use the digest from that build. Stop on any mismatch.
 
 Install the [Rockchip USB driver](https://github.com/LuckfoxTECH/luckfox-aura-docs/releases/download/v0.0.1/DriverAssitant_v5.13.zip) and restart Windows.
 
