@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: MIT
 if(TARGET lvgl::lvgl)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        xiaotai_host_test(lcd_face_heap SOURCES lcd_face_heap_test.c INCLUDE ../src LINK xiaotai_theme_lcd_kit)
+        target_link_options(lcd_face_heap PRIVATE
+            -Wl,--wrap=xiaotai_mem_alloc,--wrap=xiaotai_mem_calloc,--wrap=xiaotai_mem_free)
+    endif()
     if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         xiaotai_host_test(lcd_code_oom SOURCES code_oom_test.c INCLUDE ../src LINK xiaotai_theme_lcd_kit)
         set_property(TARGET lcd_code_oom PROPERTY LINKER_LANGUAGE C)

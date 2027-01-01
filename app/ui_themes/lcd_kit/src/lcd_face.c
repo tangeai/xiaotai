@@ -707,6 +707,13 @@ static uint16_t look_for(const lcd_face_t *f)
     return f->asked;
 }
 
+/* CPU-only working storage. Only the draw target receives the finished pixels. */
+static void *face_alloc(size_t bytes)
+{
+    void *p = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, bytes);
+    return p ? p : xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, bytes);
+}
+
 xiaotai_err_t lcd_face_size(lcd_face_t *f, uint16_t width, uint16_t height)
 {
     if (!f || !width || !height) return XIAOTAI_ERR_INVALID_ARG;
@@ -717,12 +724,9 @@ xiaotai_err_t lcd_face_size(lcd_face_t *f, uint16_t width, uint16_t height)
     first[0] = 0;
     for (unsigned i = 0; i < SHAPES; ++i) first[i + 1] = (uint16_t)(first[i] + (uint16_t)((float)shape_room[i] * scale) + 3U);
     const size_t room = first[SHAPES];
-    ink_column_t *columns = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, room * sizeof(*columns));
-    /* One row is worked on pixel by pixel: it is kept where that is quick. */
-    uint32_t *row = xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, width * sizeof(*row));
-    if (!row) row = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, width * sizeof(*row));
-    uint16_t *mask = xiaotai_mem_alloc(XIAOTAI_MEM_INTERNAL, width * sizeof(*mask));
-    if (!mask) mask = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, width * sizeof(*mask));
+    ink_column_t *columns = face_alloc(room * sizeof(*columns));
+    uint32_t *row = face_alloc(width * sizeof(*row));
+    uint16_t *mask = face_alloc(width * sizeof(*mask));
     if (!columns || !row || !mask) {
         xiaotai_mem_free(columns);
         xiaotai_mem_free(row);
@@ -751,8 +755,9 @@ xiaotai_err_t lcd_face_create(uint32_t background_rgb, lcd_face_t **out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
     *out = NULL;
-    lcd_face_t *f = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*f));
+    lcd_face_t *f = face_alloc(sizeof(*f));
     if (!f) return XIAOTAI_ERR_NO_MEM;
+    memset(f, 0, sizeof(*f));
     f->background = background_rgb;
     f->frame_ms = LCD_FACE_FRAME_MS;
     f->look = &lcd_face_looks[LOOK_NEUTRAL];
