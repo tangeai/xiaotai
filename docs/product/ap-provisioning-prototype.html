@@ -10,15 +10,15 @@
 </head>
 <body>
 <div class="page">
-  <div class="intro"><h1>小钛 AP 配网 · 已确认产品方案</h1><p>唯一方案：先选择家庭 Wi-Fi，再在独立步骤输入密码。本页不连接真实设备。</p></div>
+  <div class="intro"><h1>小钛 AP 配网 · 已确认产品方案</h1><p>唯一方案：先选择要连接的 Wi-Fi，再在独立步骤输入密码。本页不连接真实设备。</p></div>
   <section class="layout">
     <div><p class="label">设备屏幕</p><div class="device"><div class="device-screen">
-      <div class="device-top">配置网络</div><h2>让设备连接家庭 Wi-Fi</h2>
-      <ol><li>手机连接设备热点 <b>XiaoTai-3C63</b>（无需密码）</li><li>选择家庭 Wi-Fi 并输入密码</li></ol>
-      <small>提示“无互联网”是正常的；没自动弹出？请访问 192.168.6.1</small>
+      <div class="device-top">配置网络</div><h2>连接 2.4 GHz Wi-Fi，让设备上线</h2>
+      <ol><li>手机连接设备热点 <b>XiaoTai-3C63</b>（无需密码）</li><li>选择要连接的 Wi-Fi 并输入密码</li></ol>
+      <small>提示“无互联网”是正常的；配网页没自动弹出？用浏览器访问 http://192.168.6.1</small>
     </div></div></div>
     <div><p class="label">手机配网页 · 两步向导</p><div class="phone"><div class="phone-inner">
-      <div class="brand">小钛联网助手</div><h2 id="title">选择家庭 Wi-Fi</h2><p class="lead" id="lead">请选择设备要连接的 2.4 GHz 网络</p><div class="steps"><i class="on"></i><i id="step2"></i></div>
+      <div class="brand">小钛联网助手</div><h2 id="title">选择要连接的 Wi-Fi</h2><p class="lead" id="lead">请选择设备要连接的 2.4 GHz 网络</p><div class="steps"><i class="on"></i><i id="step2"></i></div>
       <div id="list"><div class="notice"><b>手机已连接 XiaoTai-3C63</b>显示“无互联网连接”属于正常现象，请不要切回移动网络。</div><button class="button secondary" onclick="scan()">重新扫描</button><div class="networks" id="networks"></div><button class="link" onclick="manualWifi()">手动输入网络名称</button></div>
       <div id="detail" class="hidden"><button class="back" onclick="chooseAgain()">← 重新选择 Wi-Fi</button><h2>输入 Wi-Fi 密码</h2><p class="lead">确认网络名称后输入密码</p><div class="chosen"><b id="ssid"></b><span>信号很好</span></div><label class="field-label">Wi-Fi 密码</label><div class="field"><input id="password" type="password" placeholder="开放网络可留空"><button onclick="togglePassword(this)">显示</button></div><p class="lead" style="margin-top:10px">密码只保存在小钛设备中。</p></div>
     </div><div class="footer hidden" id="footer"><button class="button" onclick="connect()">连接此 Wi-Fi</button><small>连接通常需要 10–30 秒</small></div></div></div>
@@ -26,12 +26,12 @@
   <div class="state" id="state"></div>
 </div>
 <script>
-const wifi=[['Office-Guest',-42],['Home-WiFi',-66],['Lab-2.4G',-69],['Guest-2.4G',-71]];let selected='',phase='选择网络';
+const wifi=[['Office-Guest',-42],['Studio-2.4G',-66],['Lab-2.4G',-69],['Guest-2.4G',-71]];let selected='',phase='选择网络';
 function renderNetworks(){networks.innerHTML=wifi.map(([name,rssi])=>`<button class="network" onclick="choose('${name}')"><span><strong>${name}</strong><small>${rssi} dBm · ${rssi>-50?'信号很好':'信号可用'}</small></span><span>🔒</span></button>`).join('')}
 function scan(){phase='扫描完成';renderNetworks();renderState()}
 function choose(name){selected=name;phase='输入密码';list.classList.add('hidden');detail.classList.remove('hidden');footer.classList.remove('hidden');title.textContent='输入 Wi-Fi 密码';lead.textContent='确认网络名称后输入密码';step2.classList.add('on');ssid.textContent=name;renderState();setTimeout(()=>password.focus(),80)}
-function manualWifi(){let name=prompt('请输入家庭 Wi-Fi 名称');if(name&&name.trim())choose(name.trim())}
-function chooseAgain(){selected='';phase='选择网络';list.classList.remove('hidden');detail.classList.add('hidden');footer.classList.add('hidden');title.textContent='选择家庭 Wi-Fi';lead.textContent='请选择设备要连接的 2.4 GHz 网络';step2.classList.remove('on');renderState()}
+function manualWifi(){let name=prompt('请输入 Wi-Fi 名称');if(name&&name.trim())choose(name.trim())}
+function chooseAgain(){selected='';phase='选择网络';list.classList.remove('hidden');detail.classList.add('hidden');footer.classList.add('hidden');title.textContent='选择要连接的 Wi-Fi';lead.textContent='请选择设备要连接的 2.4 GHz 网络';step2.classList.remove('on');renderState()}
 function togglePassword(button){password.type=password.type==='password'?'text':'password';button.textContent=password.type==='password'?'显示':'隐藏'}
 function connect(){phase='正在保存…';renderState();setTimeout(()=>{phase='配置已保存：设备正在重启并尝试连接';renderState()},900)}
 function renderState(){state.textContent=`原型状态\n唯一方案：两步向导\n步骤：${phase}\n已选网络：${selected||'无'}\n真实写入：否`}
