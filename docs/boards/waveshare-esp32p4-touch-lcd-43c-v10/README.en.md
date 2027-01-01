@@ -33,6 +33,8 @@ Compare its SHA-256 with the release notes. Use `Get-FileHash -Algorithm SHA256 
 
 ### 1. Configure Wi-Fi
 
+When the setup hotspot is ready, the device plays a local voice prompt. Scan a QR code only after connecting to Wi-Fi, for device binding or contact authorization. See [First use](../../../README.en.md#first-use).
+
 On first flashing, after clearing Wi-Fi, or when the saved network fails, the display shows setup guidance and broadcasts an open `XiaoTai-XXXX` hotspot. Connect a phone; “no internet” is normal. If no page opens, visit `http://192.168.6.1`, choose 2.4 GHz Wi-Fi, enter the password, and submit.
 
 If the hotspot returns, check the password, signal and ESP-Hosted connection between P4 and C6.

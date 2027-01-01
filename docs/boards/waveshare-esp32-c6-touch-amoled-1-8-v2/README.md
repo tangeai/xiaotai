@@ -70,9 +70,11 @@ idf.py -C <输出目录>/project -B <输出目录>/build -p <串口> flash monit
 
 ## 首次使用
 
-开机后屏幕显示竖屏 LVGL 伴侣界面（368×448）。BOOT 键（GPIO9）兼任物理主按键，开机时不要按住 BOOT，否则会进下载模式。板上没存过 Wi-Fi 时显示配网引导，网页配网与串口配网任选一种。
+开机后屏幕显示竖屏 LVGL 小钛界面（368×448）。BOOT 键（GPIO9）兼任物理主按键，开机时不要按住 BOOT，否则会进下载模式。板上没存过 Wi-Fi 时显示配网引导，网页配网与串口配网任选一种。
 
 **网页配网**
+
+配网热点就绪时，设备会播放本地语音提示。扫码仅用于联网后的设备绑定或联系人授权，详见[首次体验](../../../README.md#首次体验)。
 
 1. 手机连接屏幕所示热点 `XiaoTai-XXXX`，无密码（提示“无互联网”属正常）。
 2. 用手机浏览器打开 `http://192.168.6.1`，选择 2.4 GHz Wi-Fi 并提交密码。
@@ -110,8 +112,8 @@ wifi-set "<Wi-Fi 名称>" "<密码>"
 | 来电振铃 | 单击 / 双击或长按 0.7 s | 单击接听；双击或长按 0.7 s 拒接 |
 | 呼出 / 通话中 | 单击 | 取消呼出或挂断通话 |
 | 多人对讲房内 | 按住 / 松开 | 按住开麦发言（PTT），松开停麦回听（待机不绑定入房，房内不绑定双击退房） |
-| 待机 | 按住 3 s–10 s 松手 | 触发重新配网（保留绑定） |
-| 待机 | 按住满 10 s | 触发恢复出厂独立救援 |
+| 待机 | 按满 3 秒且未到 10 秒时松手 | 仅重新配网，保留绑定身份 |
+| 待机 | 按满 10 秒 | 立即恢复出厂设置，即使此时松手也会清除凭据和 Wi-Fi 配置 |
 
 ## 规格
 
@@ -121,7 +123,7 @@ wifi-set "<Wi-Fi 名称>" "<密码>"
 | 硬件版次与指纹 | 硬件 V2（详情见 [`board-identity.json`](../../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board-identity.json)） |
 | 存储 | 16 MB Flash（原理图 XM25QH128D），512 KB 内部 SRAM，无 PSRAM |
 | 分区布局 | 默认单槽 [`partitions.csv`](../../../firmware/esp-idf/common/chips/esp32c6/partitions.csv)：`nvs` `0x9000`（24 KiB）、`phy_init` `0xf000`（4 KiB）、`factory` `0x10000`（`0xff0000`） |
-| 屏幕 / 主题 | 1.8 寸 AMOLED，CO5300（QSPI host 1 @ 40 MHz，SCLK 0、D0–D3 1–4、CS 5，列偏移 `gap_x=16`，4 行条带 `transfer_pixels=1472`，仅开关无调光），竖屏 368×448；LVGL 9.5.0 伴侣界面（竖屏带触控优先走 `lcd320` 适配） |
+| 屏幕 / 主题 | 1.8 寸 AMOLED，CO5300（QSPI host 1 @ 40 MHz，SCLK 0、D0–D3 1–4、CS 5，列偏移 `gap_x=16`，4 行条带 `transfer_pixels=1472`，仅开关无调光），竖屏 368×448；LVGL 9.5.0 小钛界面（竖屏带触控优先走 `lcd320` 适配） |
 | 触摸 | CST820（共享 I2C0 `0x15` @ 400 kHz，SDA 8 / SCL 7，轮询；INT 15 未占用） |
 | IO 扩展 | TCA9554PWR（共享 I2C0 `0x20`）：P4 屏复位、P5 触摸复位（均低有效）、P7 NS4150B 功放使能（高有效）；P3 接 AXP2101 `SYS_OUT`（当前不读） |
 | 音频 | ES8311（共享 I2C0 `0x18` @ 400 kHz，I2S0 16 kHz 两槽），单麦、单扬声器，NS4150B 功放由扩展口 P7 控制 |
@@ -161,7 +163,7 @@ TiRTC 使用官方组件仓的 ESP-IDF 6.1 预编译库 2.6.3（[`net/rtc/source
 
 硬件改动改板级清单；TCA9554 复位与功放时序改 [`board_hooks.c`](../../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board_hooks.c)；ESP32-C6 的内存、分区和组件版本改[芯片配置](../../../firmware/esp-idf/common/chips/esp32c6/)。
 
-产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)，默认走[共享工程 LVGL 伴侣入口](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)。
+产品选择在 [`products/companion/product.json`](../../../products/companion/product.json)，默认走[共享工程 LVGL 小钛入口](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)。
 
 本板 368×448 带触控在 `app/companion_ui/src/companion_start.c` 中优先选用 `lcd320` 竖屏适配并跳过 `compact` 注册；无 PSRAM，视频画布为可选资源，内存不足时保留基础交互。启动脚（GPIO4/5/8/9）已在 `boards/schema/chips.json` 登记。
 

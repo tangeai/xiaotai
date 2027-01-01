@@ -1,5 +1,7 @@
 # 乐鑫 ESP-Mosaico（ESP32-S31，480×480 方屏）· 3.0 板卡清单
 
+[中文详页](../../../docs/boards/espressif-esp-mosaico-v3/README.md) · [English guide](../../../docs/boards/espressif-esp-mosaico-v3/README.en.md) · 固件版本与验证范围以详页为准。
+
 3.0 的 schema 2 板卡清单只写硬件事实。使用 [companion 产品清单](../../../products/companion/product.json)、[ESP-IDF 共享工程](../../../firmware/esp-idf/app) 和 [S31 芯片配置](../../../firmware/esp-idf/common/chips/esp32s31)。构建与分区核对见[板卡指南](../../../docs/boards/espressif-esp-mosaico-v3/README.md)。
 
 | 项 | 内容 |
@@ -12,7 +14,7 @@
 | 网络 | Wi-Fi |
 | 级别 | T2：彩屏 + 音频，没有摄像头 |
 
-**禁止整片擦除或从 `0x0` 写入。** 保留出厂系统和 `0x200000` 的共享 NVS（非易失存储）。只写应用时用 rc.4 的 `_app.bin`，核对板上分区表后仅写 `main_app`（`0x210000`）。源码构建用 `tools/firmware/app_only_flash.py` 检查计划，复位用 `--after watchdog-reset`。
+**禁止整片擦除或从 `0x0` 写入。** 保留出厂系统和 `0x200000` 的共享 NVS（非易失存储）。只写应用时用详页所列的 `_app.bin`，核对板上分区表后仅写 `main_app`（`0x210000`）。源码构建用 `tools/firmware/app_only_flash.py` 检查计划，复位用 `--after watchdog-reset`。
 
 未签名的 `.irisfw` 仅供兼容的 Vibe Mode 恢复系统（≥ 0.2.0）安装，会同时更新 `0x8000` 分区表扇区。仅允许改应用时不要选它。
 

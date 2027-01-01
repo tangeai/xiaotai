@@ -72,7 +72,7 @@ python3 tools/firmware/app_only_flash.py output/mosaico/build --project output/m
 2. **扫码或手动绑定**：联网后 480×480 屏幕同时展示绑定二维码与六位数字验证码（保留前导零）。
    - **扫码绑定**：用手机扫描二维码打开 `https://xiaotai.chat/bind/qr/open?code=<6位码>` 按提示确认。
    - **手动绑定**：在浏览器登录[小钛设备页](https://xiaotai.chat/devices)，进入“添加设备”并输入屏幕六位验证码；码过期时使用刷新后的新码。
-3. **伴侣界面与基础操作**：绑定后进入 480×480 方屏 [LVGL 伴侣界面](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)（主题 `lcd480-square`，复用 480×320 横屏的动态表情、状态栏和页面）。首页左滑进入时钟，右滑返回；首次校时前显示 `--:--`，校时后按产品时区显示时间。
+3. **小钛界面与基础操作**：绑定后进入 480×480 方屏 [LVGL 小钛界面](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md)（主题 `lcd480-square`，复用 480×320 横屏的动态表情、状态栏和页面）。首页左滑进入时钟，右滑返回；首次校时前显示 `--:--`，校时后按产品时区显示时间。
 
 串口核对时，先发 `AT+HELP` 确认命令列表，再参照 [AT 速查](AT.md) 发 AT+UI 核对分辨率与主题、发 AT+UI PERF 检查刷新耗时与错误计数。
 
@@ -90,8 +90,8 @@ python3 tools/firmware/app_only_flash.py output/mosaico/build --project output/m
 | 来电振铃 | 单击 / 双击或长按 0.7 s | 单击接听；双击或长按 0.7 s 拒接 |
 | 呼出 / 通话中 | 单击 | 取消呼出或挂断通话 |
 | 多人对讲房内 | 按住 / 松开 | 按住开麦发言（PTT），松开停麦回听（待机不绑定入房，房内不绑定双击退房） |
-| 待机 | 按住 3 s–10 s 松手 | 触发重新配网流程（保留绑定） |
-| 待机 | 按住满 10 s | 触发恢复出厂独立救援 |
+| 待机 | 按满 3 秒且未到 10 秒时松手 | 仅重新配网，保留绑定身份。默认关闭热点门户，请检查已存网络或回到 Vibe Mode 配置 Wi-Fi |
+| 待机 | 按满 10 秒 | 立即恢复出厂设置，即使此时松手也会清除凭据和 Wi-Fi 配置 |
 
 ## 规格
 

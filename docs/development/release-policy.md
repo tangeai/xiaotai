@@ -2,7 +2,7 @@
 
 [中文](release-policy.md) · [English](release-policy.en.md)
 
-找正式固件时，按板卡和变体查[固件下载](../downloads.md)。参加 3.0 测试时，从对应的 [GitHub Release](https://github.com/tangeai/xiaotai/releases) 选择附件，先看写入范围。**Mosaico 禁止整片烧录，幸狐 USB ZIP 只供首装。**
+找正式固件时，按板卡和变体查[固件下载](../downloads.md)。核验预发布包时，从对应的 [GitHub Release](https://github.com/tangeai/xiaotai/releases) 选择附件，先看写入范围。**Mosaico 禁止整片烧录，幸狐 USB ZIP 只供首装。**
 
 ## 时间线与版本
 
@@ -23,11 +23,13 @@
 
 每板记录板卡 ID、变体、产品、原始构建提交、整合提交、工具链与 SDK（软件开发工具包）、运行期版本、构建号、产物字节数和 SHA-256。若构建与标签提交不同，保留源码等价性证据。明确记录隔离构建中的版本覆盖，不凭外部文件名认定内部版本。
 
+以下历史候选仅作格式参考。正式包必须按实际交付文件重新生成 SHA-256 清单，严禁沿用候选包哈希。
+
 以 [v3.0.0-rc.5](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.5) 为例，`main` 与 `3.0` 的共同提交是 `e6ace9b23bd40b34720b815712c87080f1d06f10`。隔离构建只将 `VERSION` 设为 `3.0.0-rc.5`，十板均为 build 5。该版已编译，主机或 CI 已验证，待实板验证。
 
 ## 下载文件
 
-**3.0 全量候选必须打包全部 10 板。** 在仓库根目录运行 `python3 tools/build.py --list-boards`。11 个 ID 中，`lckfb-esp32s3` 属于 2.x 独立工程，同一实物的 3.0 ID 是 `lckfb-szpi-esp32s3`。样例清单不计入。注册表变化时逐项核对，不静默漏板。
+**3.0 全量正式版和全量候选版必须打包全部 10 板。** 在仓库根目录运行 `python3 tools/build.py --list-boards`。11 个 ID 中，`lckfb-esp32s3` 属于 2.x 独立工程，同一实物的 3.0 ID 是 `lckfb-szpi-esp32s3`。样例清单不计入。注册表变化时逐项核对，不静默漏板。
 
 下表给出文件名前缀 `v<版本>_<board-id>` 后要追加的内容。多变体在板卡 ID 后加 `_<variant>`，唯一默认变体可省略。按当前矩阵应有 **11 个交付件和 1 份 `v<版本>_SHA256SUMS.txt`**。GitHub 自动生成的源码归档另计。
 
@@ -71,7 +73,7 @@
 3. **核 Mosaico 双件。** 用 `tools/firmware/app_only_flash.py` 核对应用写入计划。用 `python3 tools/firmware/irisfw_package.py --read <文件.irisfw>` 回读，核对分区表扇区、应用偏移、容量、组件摘要及与独立应用的一致性。
 4. **核两款 BK。** 反汇编核对运行期身份，校验每个 CRC16 块，将双核载荷与同次 CP、AP 构建逐字节比对。核对分区边界和 AP 上限 2,621,440 字节。公开文件与原厂 `all-app.bin` 摘要相同。
 5. **核 RV1106。** 解开 USB ZIP 和内层包，核对安装清单、文件摘要、ARMv7 EABI5 硬浮点架构与运行期版本。确认首装脚本及依赖齐备。
-6. **核全集。** 按上表逐一清点名称和字节数，排除缺件、重复和额外附件。生成 SHA-256 清单，再从 `public/` 复验全部 11 件。以 rc.5 的文件名为例，以下命令应逐件返回 `OK`。
+6. **核全集。** 按上表逐一清点名称和字节数，排除缺件、重复和额外附件。生成 SHA-256 清单，再从 `public/` 复验全部 11 件。rc.5 仅示范命名格式，请换成待验版本的清单，以下命令应逐件返回 `OK`。
 
 ```bash
 shasum -a 256 -c v3.0.0-rc.5_SHA256SUMS.txt

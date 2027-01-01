@@ -1,5 +1,7 @@
 # 百里 ACE86S Module + Baseboard V3
 
+板表样例，未注册。开发板目录 · [中文](../../../docs/boards/README.md) · [English](../../../docs/boards/README.en.md)
+
 [板表样本](board.sample.json) 描述 JL701N（BR28）的无屏接法，供 Schema v2 单文件校验使用。
 样本使用 `bring-up` 状态、单个 `default` 变体和共享工程根 `firmware/byle/app`。
 构建工具会扫描 `boards/*/*/board.json`，包括 `bring-up` 板卡。请保留样本文件名，避免将未装配的工程加入构建清单。

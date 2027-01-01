@@ -1,5 +1,7 @@
 # 立创·实战派BK7258
 
+[中文详页](../../../docs/boards/lckfb-bk7258/README.md) · [English guide](../../../docs/boards/lckfb-bk7258/README.en.md) · 固件版本与验证范围以详页为准。
+
 [立创实战派 BK7258 实物图](../../../docs/images/boards/lckfb-bk7258.webp)只供辨认型号。照片与[启动探针报告](../../../docs/boards/lckfb-bk7258/probe-report.hardware.json)是否对应同一 PCB（印刷电路板）版本尚未确认，请对照实物丝印。
 
 完整的环境、构建、烧录和验证步骤见
@@ -24,4 +26,4 @@ Flash JEDEC ID 仍待实板探针补齐。证据等级和分区明细见
 [板卡使用说明](../../../docs/boards/lckfb-bk7258/README.md)及
 [Flash 预算](../../../docs/boards/lckfb-bk7258/FLASH_BUDGET.md)。
 
-[rc.4 发布记录](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4)列出双核固件的编译与主机验包结果。该镜像待实板验证。
+[历史候选版 rc.4 发布记录](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.4)列出双核固件的编译与主机验包结果。该镜像待实板验证。

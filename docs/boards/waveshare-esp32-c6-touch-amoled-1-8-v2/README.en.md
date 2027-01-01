@@ -74,9 +74,11 @@ idf.py -C <OUT_DIR>/project -B <OUT_DIR>/build -p <PORT> flash monitor
 
 ## First Use
 
-On boot, the display shows the portrait LVGL companion UI (368x448). BOOT (GPIO9) doubles as the main key; do not hold BOOT during power-on or the chip enters download mode. If no Wi-Fi is saved, the provisioning screen appears; use either portal or serial provisioning.
+On boot, the display shows the portrait LVGL XiaoTai UI (368x448). BOOT (GPIO9) doubles as the main key; do not hold BOOT during power-on or the chip enters download mode. If no Wi-Fi is saved, the provisioning screen appears; use either portal or serial provisioning.
 
 **Web Portal Provisioning**
+
+When the setup hotspot is ready, the device plays a local voice prompt. Scan a QR code only after connecting to Wi-Fi, for device binding or contact authorization. See [First use](../../../README.en.md#first-use).
 
 1. Connect your phone to the `XiaoTai-XXXX` open hotspot shown on screen ("No Internet" is expected).
 2. Open `http://192.168.6.1` in the phone browser, choose a 2.4 GHz Wi-Fi network, and submit its password.
@@ -114,8 +116,8 @@ The board exposes one physical main key `main` (GPIO9 / BOOT, active-low, intern
 | Incoming ringing | Single click / double click or 0.7 s hold | Click to answer; double click or 0.7 s hold to reject |
 | Dialing / in call | Single click | Cancel dialing or hang up |
 | In intercom room | Hold / release | Hold to talk (PTT), release to listen (idle does not join; double click does not leave) |
-| Idle | Hold 3 s–10 s and release | Enter re-provisioning (keeps binding) |
-| Idle | Hold 10 s | Trigger factory-reset rescue |
+| Idle | Release after at least 3 seconds but before 10 seconds | Reconfigure Wi-Fi only. Device binding is preserved. |
+| Idle | Hold for 10 seconds | Factory reset starts immediately and clears credentials and Wi-Fi settings, even if you release at exactly 10 seconds. |
 
 ## Specifications
 
@@ -125,7 +127,7 @@ The board exposes one physical main key `main` (GPIO9 / BOOT, active-low, intern
 | Hardware Revision & Identity | Hardware V2 (see [`board-identity.json`](../../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board-identity.json)) |
 | Memory | 16 MB Flash (XM25QH128D per schematic), 512 KB internal SRAM, no PSRAM |
 | Partition Layout | Default single-slot [`partitions.csv`](../../../firmware/esp-idf/common/chips/esp32c6/partitions.csv): `nvs` `0x9000` (24 KiB), `phy_init` `0xf000` (4 KiB), `factory` `0x10000` (`0xff0000`) |
-| Display / Theme | 1.8" AMOLED, CO5300 (QSPI host 1 @ 40 MHz, SCLK 0, D0–D3 1–4, CS 5, `gap_x=16`, 4-row strip `transfer_pixels=1472`, switch-only), 368x448 portrait; LVGL 9.5.0 companion UI (`lcd320` portrait adaptation preferred with touch) |
+| Display / Theme | 1.8" AMOLED, CO5300 (QSPI host 1 @ 40 MHz, SCLK 0, D0–D3 1–4, CS 5, `gap_x=16`, 4-row strip `transfer_pixels=1472`, switch-only), 368x448 portrait; LVGL 9.5.0 XiaoTai UI (`lcd320` portrait adaptation preferred with touch) |
 | Touch | CST820 (shared I2C0 `0x15` @ 400 kHz, SDA 8 / SCL 7, polling; INT 15 unused) |
 | IO Expander | TCA9554PWR (shared I2C0 `0x20`): P4 panel reset, P5 touch reset (both active-low), P7 NS4150B PA enable (active-high); P3 AXP2101 `SYS_OUT` unread |
 | Audio | ES8311 (shared I2C0 `0x18` @ 400 kHz, I2S0 16 kHz 2-slot), single mic, single speaker, NS4150B PA via TCA9554 P7 |
@@ -167,7 +169,7 @@ The contract requires `newlib`, `CONFIG_FREERTOS_HZ=1000`, `StaticTask_t=336` by
 
 Edit the board manifest for wiring changes, [`board_hooks.c`](../../../boards/waveshare/esp32-c6-touch-amoled-1-8-v2/board_hooks.c) for TCA9554 reset/PA sequencing, and the [ESP32-C6 chip profile](../../../firmware/esp-idf/common/chips/esp32c6/) for memory, partition, and component defaults.
 
-Product choices live in [`products/companion/product.json`](../../../products/companion/product.json), using the [shared LVGL companion entry](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md).
+Product choices live in [`products/companion/product.json`](../../../products/companion/product.json), using the [shared LVGL XiaoTai UI entry](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md).
 
 For 368x448 with touch, `app/companion_ui/src/companion_start.c` prefers the `lcd320` portrait adaptation and skips `compact` registration. Without PSRAM, the video canvas is optional and basic interaction is retained under memory pressure. Strapping pins (GPIO4/5/8/9) are documented in `boards/schema/chips.json`.
 

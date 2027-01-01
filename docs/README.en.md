@@ -37,7 +37,7 @@ Start from the symptom below and then check the Troubleshooting section of your 
 | Symptom | What to check first | Reference |
 |---|---|---|
 | No serial port / cannot enter download mode | Use a data cable, close other serial monitors, and follow the board's BOOT/RESET sequence | Your board guide's Flashing & Troubleshooting |
-| No hotspot / captive portal fails to load | Keep your phone on `XiaoTai-XXXX` with cellular fallback disabled, then open `http://192.168.6.1` | [Root README first use](../README.en.md#first-use) |
+| No hotspot / captive portal fails to load | Check whether the firmware enables the AP portal. [Mosaico S31](boards/espressif-esp-mosaico-v3/README.en.md) disables it by default. Check saved networks or Vibe Mode. On [Luckfox RV1106](boards/luckfox-pico-ultra-w/README.en.md), select Wi-Fi on screen. With the portal enabled, listen for the local voice prompt when the hotspot is ready. Join `XiaoTai-XXXX`, disable cellular fallback and open `http://192.168.6.1` if no page appears. | [Root README first use](../README.en.md#first-use) |
 | Binding code invalid or rejected | Verify 2.4 GHz internet connectivity and NTP sync; enter all 6 digits including leading zeros | [Root README first use](../README.en.md#first-use) |
 | No audio / one-way video / rotated screen | Check 2.x vs. 3.0 codec and display/camera notes; C6 and Xmini C3 candidates currently skip voice tests | Your board guide's Audio/Video & Troubleshooting |
 | Upgrade failure / boot loop | Verify full-image vs. app-slot offsets; never flash S31 at `0x0`, and keep P4 4.3" powered during C6 update | [2.x to 3.0 migration guide](migration/2.x-to-3.0.en.md#nvs-backup-partition-changes-and-flashing-safety) |

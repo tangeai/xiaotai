@@ -77,6 +77,8 @@ Confirm `all-app.bin` was fully flashed and the board rebooted normally before s
 
 ### 1. Configure Wi-Fi
 
+When the setup hotspot is ready, the device plays a local voice prompt. Scan a QR code only after connecting to Wi-Fi, for device binding or contact authorization. See [First use](../../../README.en.md#first-use).
+
 When setup starts because no network is saved or a connection failed, join the `XiaoTai-XXXX` hotspot shown on the screen. “No internet” is expected. Open `http://192.168.6.1`, choose 2.4 GHz Wi-Fi and submit. If the hotspot returns, check the password and signal.
 
 ### 2. Bind the device

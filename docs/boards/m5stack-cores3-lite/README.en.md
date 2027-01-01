@@ -41,6 +41,8 @@ Compare its SHA-256 with the release notes. Use `Get-FileHash -Algorithm SHA256 
 
 Confirm the complete `_merged.bin` was flashed at `0x0` and the device rebooted, then configure Wi-Fi and bind.
 
+When the setup hotspot is ready, the device plays a local voice prompt. Scan a QR code only after connecting to Wi-Fi, for device binding or contact authorization. See [First use](../../../README.en.md#first-use).
+
 1. **Wi-Fi**. When prompted, join the open `XiaoTai-` hotspot on a phone or computer. Ignore the offline warning. On the setup page, select a 2.4 GHz network and submit its password. If needed, open `http://192.168.6.1`. If the hotspot reappears, check the password and signal.
 2. **Binding**. When the six-digit code appears, reconnect to the internet and sign in or register on the [XiaoTai device page](https://xiaotai.chat/devices). Enter the current code under Add device. Check that the board shows its home screen and appears in your device list.
 3. **Try features and recover:** use the touch menu for AI, contacts, group intercom, and settings. To change network or rebind, confirm Reset device in settings, then set up and bind again. Do not erase the entire Flash.
@@ -134,7 +136,7 @@ python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
 python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
 ```
 
-The only 3.0 variant is `default`, with a fixed ILI9342C panel and the LVGL companion UI. The application and symbols are `output/cores3/build/xiaotai_app.bin` and `xiaotai_app.elf`.
+The only 3.0 variant is `default`, with a fixed ILI9342C panel and the LVGL XiaoTai UI. The application and symbols are `output/cores3/build/xiaotai_app.bin` and `xiaotai_app.elf`.
 
 To retain settings, read the partition table and `otadata` and check `output/cores3/build/flasher_args.json`. The `legacy-dual-ota` slots start at `0x20000` and `0x720000`.
 

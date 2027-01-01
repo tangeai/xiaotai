@@ -1,5 +1,7 @@
 # Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3
 
+[中文详页](../../../docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.md) · [English guide](../../../docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.en.md) · 固件版本与验证范围以详页为准。
+
 > 请以完整型号（商品编号 33875）和 PCB（印刷电路板）V1.0 丝印核对硬件。
 
 完整的环境、构建、烧录和验证步骤见

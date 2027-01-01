@@ -1,5 +1,7 @@
 # 觅感 BK7258
 
+[中文详页](../../../docs/boards/mgkfb-bk7258/README.md) · [English guide](../../../docs/boards/mgkfb-bk7258/README.en.md) · 固件版本与验证范围以详页为准。
+
 本板已迁入 3.0 共享工程 [`firmware/beken/app/`](../../../firmware/beken/app/)，
 由 [`board.json`](board.json) 声明双 GC9D01 圆屏（逻辑画布 320×160、`count: 2`）、
 实体按键（S1/S2/S3 与硬件复位 K1）、无触摸配置、GC2145 DVP 摄像头、音频功放（GPIO50）与共享供电（GPIO52），

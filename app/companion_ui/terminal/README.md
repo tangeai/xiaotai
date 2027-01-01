@@ -1,8 +1,8 @@
-# 伴侣终端界面
+# 小钛终端界面
 
 [中文](README.md) · [English](README.en.md)
 
-[前景循环](foreground.c)在安装显示表面的任务上处理本地控制和输入。[终端适配器](projector.c)把输入交给共享伴侣页面，通过 [ui_core](../../ui_core) 驱动 [lcd480 主题](../../ui_themes/lcd480)。[本地控制台](console.c)从[快照](snapshot.c)读取状态，向界面契约提交动作。
+[前景循环](foreground.c)在安装显示表面的任务上处理本地控制和输入。[终端适配器](projector.c)把输入交给共享小钛页面，通过 [ui_core](../../ui_core) 驱动 [lcd480 主题](../../ui_themes/lcd480)。[本地控制台](console.c)从[快照](snapshot.c)读取状态，向界面契约提交动作。
 
 ## 字体和许可
 

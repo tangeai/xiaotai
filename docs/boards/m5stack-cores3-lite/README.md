@@ -42,6 +42,8 @@ Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路
 
 确认完整 `_merged.bin` 已从 `0x0` 烧录且设备正常重启，然后配网和绑定。
 
+配网热点就绪时，设备会播放本地语音提示。扫码仅用于联网后的设备绑定或联系人授权，详见[首次体验](../../../README.md#首次体验)。
+
 1. **配置 Wi-Fi**：设备没有 Wi-Fi 凭证时会显示配网提示。用手机或电脑连接 `XiaoTai-`
    开头的开放热点；提示“无互联网”属于正常现象。在弹出页面选择目标 2.4 GHz Wi-Fi，
    输入密码并提交。没有弹窗时打开 `http://192.168.6.1`。热点重新出现表示联网失败，
@@ -150,7 +152,7 @@ python3 tools/tirtc_sources.py fetch esp32s3-idf6.1
 python3 tools/build.py --board m5stack-cores3-lite --out output/cores3
 ```
 
-3.0 的唯一变体是 `default`，面板固定为 ILI9342C，默认使用 LVGL 伴侣界面。应用与符号文件为
+3.0 的唯一变体是 `default`，面板固定为 ILI9342C，默认使用 LVGL 小钛界面。应用与符号文件为
 `output/cores3/build/xiaotai_app.bin` 和 `xiaotai_app.elf`。
 
 开发时如需保留配置，先读回分区表与 `otadata`（启动记录），核对 `output/cores3/build/flasher_args.json`。`legacy-dual-ota` 两槽在 `0x20000` 与 `0x720000`。用 `tools/firmware/app_only_flash.py` 检查本机非活动槽与试启动计划，先写应用并验证，再更新启动记录。布局或当前槽不明就停止。

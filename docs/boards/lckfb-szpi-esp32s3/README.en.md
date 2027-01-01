@@ -98,11 +98,13 @@ To preserve an existing 2.x dual-slot app, use the inactive-slot workflow above.
 Release BOOT during normal power-up or reset so the board does not enter download mode.
 A 0.2 s startup key guard ignores accidental BOOT presses right after app startup.
 
+When the setup hotspot is ready, the device plays a local voice prompt. Scan a QR code only after connecting to Wi-Fi, for device binding or contact authorization. See [First use](../../../README.en.md#first-use).
+
 1. **Configure Wi-Fi**: Without saved credentials, the screen shows setup guidance and starts an open `XiaoTai-XXXX` hotspot (no password). Connect on a phone (the "no internet" notice is normal), open `http://192.168.6.1` if the portal does not pop up, pick a 2.4 GHz Wi-Fi network, and submit its password. Five consecutive connection failures reopen the hotspot while preserving saved settings.
 2. **Bind via QR code or manual code**: Once online, the screen displays both a QR code and a 6-digit binding code (preserving leading zeros).
    - **QR code**: Scan the on-screen QR code to open `https://xiaotai.chat/bind/qr/open?code=<6-digit-code>` and confirm binding.
    - **Manual entry**: Sign in at [XiaoTai Devices](https://xiaotai.chat/devices), choose Add device, and enter the current 6-digit code. Use the refreshed code if it expires.
-3. **Home screen**: After binding, the device enters the [LVGL companion UI](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md), controlled via touch or the GPIO0 BOOT button. Boot initializes only display, backlight, and button; audio and camera open on demand.
+3. **Home screen**: After binding, the device enters the [LVGL XiaoTai UI](../../../firmware/esp-idf/common/xiaotai_esp_app/README.md), controlled via touch or the GPIO0 BOOT button. Boot initializes only display, backlight, and button; audio and camera open on demand.
 
 ### GPIO0 BOOT button mapping
 
@@ -118,8 +120,8 @@ accidentally hitting RST and rebooting or entering download mode. See [XiaoTai i
 | Incoming ring | Single press / double press or hold 0.7 s | Answer / Reject |
 | Dialing / In call | Single press | Cancel or hang up |
 | Group intercom room | Hold / Release | Push-to-talk (PTT) / release to listen (no idle room-join or in-room double-press leave) |
-| Idle | Hold 3 s–10 s then release | Re-provision Wi-Fi (keeps binding) |
-| Idle | Hold 10 s | Factory reset rescue |
+| Idle | Release after at least 3 seconds but before 10 seconds | Reconfigure Wi-Fi only. Device binding is preserved. |
+| Idle | Hold for 10 seconds | Factory reset starts immediately and clears credentials and Wi-Fi settings, even if you release at exactly 10 seconds. |
 
 ## Specifications
 
