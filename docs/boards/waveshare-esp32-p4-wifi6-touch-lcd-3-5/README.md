@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 |---|---:|---|
-| [v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin) | 6,816,528 | `ca707c13364599042b789e5dd42b514a7e539e00508cb18294d2f15e7acb323d` |
+| [v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin) | 6,818,192 | `f41560455ef7da10ad5a95afc2f3b9102966d65955905c23b686432f9b391503` |
 
 烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
 
@@ -232,7 +232,7 @@ python3 tools/run_3_0_host_tests.py
 
 - 过渡包：[v0.5.5_waveshare-esp32p4-3.5_merged.bin](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.5/v0.5.5_waveshare-esp32p4-3.5_merged.bin)（[校验清单](https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.5/SHA256SUMS.txt)）
   - SHA-256：`3a8cf0e6ccc7e80b0fbb0b2dc5749ae3b7827d7ee2a4c8de31d41e1365415378`
-- 回刷包用[本板 v3.0.0 整片包](#正式版整片安装命令行与网页烧录)，SHA-256 为 `ca707c13364599042b789e5dd42b514a7e539e00508cb18294d2f15e7acb323d`（请以同页 `v3.0.0_SHA256SUMS.txt` 为准）。
+- 回刷包用[本板 v3.0.0 整片包](#正式版整片安装命令行与网页烧录)，SHA-256 为 `f41560455ef7da10ad5a95afc2f3b9102966d65955905c23b686432f9b391503`（请以同页 `v3.0.0_SHA256SUMS.txt` 为准）。
 
 1. **刷入过渡包。** 接标有 UART / USB TO UART 的 Type-C 口，不接 USB OTG 口。关闭串口监视器，用 esptool 的 `flash-id`（4.x 为 `flash_id`）确认目标为 ESP32-P4 rev3.1～3.99、Flash 为 16 MB。确认无误后，从 `0x0` 写入 `v0.5.5` 整片包，不是从应用槽地址 `0x10000` 写入。无需单独下载或烧录 C6 固件。
 2. **等自动升级并核对版本。** 保持供电，通过串口（115200）观察启动日志。过渡包识别出支持的旧协议后，会通过 SDIO 更新板载 C6 并自动重启。期间不要按键、断电或再次烧录，也不用配网或绑定。重启后查找 `firmware 3.0.7-xiaotai.5 verified after activation; no update`，或发 `AT+COMPANION`，确认返回 `project=eh_cp_wifi_sta`、`version=3.0.7-xiaotai.5`、`protocol=3.0.7` 和 `OK`。只看到升级进度或热点不算成功。

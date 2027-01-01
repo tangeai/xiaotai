@@ -14,7 +14,7 @@ The [2.x stable build `lckfb-esp32s3`](../lckfb-esp32s3/README.en.md) uses a sep
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| [v3.0.0_lckfb-szpi-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-szpi-esp32s3_merged.bin) | 6,037,088 | `7016dfa7a27c87a04963b83dd5074c4edf5eb5f351e0a3436d1739fc35a25c01` |
+| [v3.0.0_lckfb-szpi-esp32s3_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-szpi-esp32s3_merged.bin) | 6,038,816 | `8807144b788b7c7bcff82da2931e3ac288f667052e566bc5e4faddb09cd2a669` |
 
 Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
 

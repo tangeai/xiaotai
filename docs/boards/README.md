@@ -31,7 +31,7 @@
 
 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)
 
-SHA-256 `0a2cbe9d48291cd97fb252ce996f7119cfbc6a3f6a1d246483ded4d67f732376`
+SHA-256 `25ab141516478ea08f99cf1256549fa953eead94687289e4a6108c45dd8bef13`
 
 [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 十板已编译，主机或 CI 已验证。正式版重新编译后未重跑实板，待实板验证。发布说明中的实板结果仅覆盖 rc.8 的立创 S3 与微雪 P4 4.3C 指定场景。
 

@@ -10,7 +10,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 |---|---:|---|
-| [v3.0.0_lckfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-bk7258_all-app.bin) | 2,992,000 | `f59e3870a3421a0f43c18ba4e603c856522335684acd0a2c83c98a0c876dc94f` |
+| [v3.0.0_lckfb-bk7258_all-app.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-bk7258_all-app.bin) | 2,992,960 | `b3dda4a09b3b71ebaad485f841ef1689aa420f39b339a71cfcf934e7d83e5872` |
 
 烧录前请对照校验清单 [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt)，不符时停止。
 

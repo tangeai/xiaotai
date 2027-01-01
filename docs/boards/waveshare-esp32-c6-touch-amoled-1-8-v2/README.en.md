@@ -16,7 +16,7 @@ V1 uses different display and touch controllers, and V3 (PCB silkscreen V1.2) ch
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| [v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin) | 6,108,656 | `7add14cae81e1b9a64ad403b4a6c2f652d8461ce44cc97ea88ccd42d45db7ee7` |
+| [v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin) | 6,110,208 | `99d79bda0ec7765410f5dd94b3edf59a65d3a34add54f0dc9bd8fbe5f1034bf5` |
 
 Before installation, compare the file digest with [v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt). Stop on any mismatch.
 
@@ -28,9 +28,9 @@ Never flash V1, V3 (PCB silkscreen V1.2), ESP32-P4 onboard C6 coprocessor firmwa
 
 ### Full-Chip Install (CLI and Web Flasher)
 
-Download `v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin` (6,108,656 bytes) from [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0).
+Download `v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin` (6,110,208 bytes) from [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0).
 
-Verify its SHA-256 digest (`7add14cae81e1b9a64ad403b4a6c2f652d8461ce44cc97ea88ccd42d45db7ee7`) against `v3.0.0_SHA256SUMS.txt` (`Get-FileHash -Algorithm SHA256` on Windows, `sha256sum` on Linux, `shasum -a 256` on macOS). Stop if the board ID or digest does not match.
+Verify its SHA-256 digest (`99d79bda0ec7765410f5dd94b3edf59a65d3a34add54f0dc9bd8fbe5f1034bf5`) against `v3.0.0_SHA256SUMS.txt` (`Get-FileHash -Algorithm SHA256` on Windows, `sha256sum` on Linux, `shasum -a 256` on macOS). Stop if the board ID or digest does not match.
 
 **Flashing a merged image at `0x0` overwrites Wi-Fi and binding credentials in NVS.** This board uses a single-slot layout (no `otadata`, no `ota_0`/`ota_1`, no automatic rollback).
 

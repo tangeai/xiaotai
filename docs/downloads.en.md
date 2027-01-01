@@ -39,18 +39,18 @@ Follow the filename to the board guide for the file and checksum list. Run `Get-
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
-| [v3.0.0_lckfb-szpi-esp32s3_merged.bin](boards/lckfb-szpi-esp32s3/README.en.md#flashing) | 6,037,088 | `7016dfa7a27c87a04963b83dd5074c4edf5eb5f351e0a3436d1739fc35a25c01` |
-| [v3.0.0_m5stack-cores3-lite_merged.bin](boards/m5stack-cores3-lite/README.en.md#flashing) | 6,030,656 | `d2de1853fd505c3799fc47439643ee18e07142c0b7259450aace17b2153b828f` |
-| [v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin](boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.en.md#flashing) | 6,816,528 | `ca707c13364599042b789e5dd42b514a7e539e00508cb18294d2f15e7acb323d` |
-| [v3.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin](boards/waveshare-esp32p4-touch-lcd-43c-v10/README.en.md#flashing) | 8,850,816 | `eab5147e908c87ad597f9343b768fd346ce508b12a82be1a72ce5a8728e84f2d` |
-| [v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin](boards/waveshare-esp32-c6-touch-amoled-1-8-v2/README.en.md#flashing) | 6,108,656 | `7add14cae81e1b9a64ad403b4a6c2f652d8461ce44cc97ea88ccd42d45db7ee7` |
-| [v3.0.0_xmini-c3-v3_merged.bin](boards/xmini-c3-v3/README.en.md#flashing) | 2,168,592 | `cda76c9332c93f1c75dc179c23851259a45b1558b02df3100f508f4ff71a520c` |
-| [v3.0.0_espressif-esp-mosaico-v3.irisfw](boards/espressif-esp-mosaico-v3/README.en.md#flashing) | 3,756,729 | `f632e5f6bbacb51d2f8a853deb9365199e5ff2899c56585ea001df7046ec6eb0` |
-| [v3.0.0_espressif-esp-mosaico-v3_app.bin](boards/espressif-esp-mosaico-v3/README.en.md#flashing) | 5,990,608 | `0f223a78c7cd37c2e76a27f4cf21ab0daa9f6c69092eac6ba88010da8605f834` |
-| [v3.0.0_lckfb-bk7258_all-app.bin](boards/lckfb-bk7258/README.en.md#flashing) | 2,992,000 | `f59e3870a3421a0f43c18ba4e603c856522335684acd0a2c83c98a0c876dc94f` |
-| [v3.0.0_mgkfb-bk7258_all-app.bin](boards/mgkfb-bk7258/README.en.md#flashing) | 3,383,520 | `7a5c239db9c1b27931241e89bc13facb1bccc3b6edc79913fa61c4760a27f7f3` |
-| [v3.0.0_luckfox-pico-ultra-w_usb.zip](boards/luckfox-pico-ultra-w/README.en.md#install-the-application) | 3,737,032 | `05e0f239ce90e1bc5d0f4c8e090a716b5ffae50f65a4fadc5e152016c9971f44` |
-| [v3.0.0_SHA256SUMS.txt](boards/README.en.md#sha-256) | 1,178 | `0a2cbe9d48291cd97fb252ce996f7119cfbc6a3f6a1d246483ded4d67f732376` |
+| [v3.0.0_lckfb-szpi-esp32s3_merged.bin](boards/lckfb-szpi-esp32s3/README.en.md#flashing) | 6,038,816 | `8807144b788b7c7bcff82da2931e3ac288f667052e566bc5e4faddb09cd2a669` |
+| [v3.0.0_m5stack-cores3-lite_merged.bin](boards/m5stack-cores3-lite/README.en.md#flashing) | 6,032,544 | `ae7320c9d63b1a523021e37f503e041a27f825e3b07f6c050c494d0a83e1e0ca` |
+| [v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin](boards/waveshare-esp32-p4-wifi6-touch-lcd-3-5/README.en.md#flashing) | 6,818,192 | `f41560455ef7da10ad5a95afc2f3b9102966d65955905c23b686432f9b391503` |
+| [v3.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin](boards/waveshare-esp32p4-touch-lcd-43c-v10/README.en.md#flashing) | 8,852,464 | `679bffd568037d20b9f5347bdd6eae68553abee66bf2c7916bc23ba0847181ed` |
+| [v3.0.0_waveshare-esp32-c6-touch-amoled-1-8-v2_merged.bin](boards/waveshare-esp32-c6-touch-amoled-1-8-v2/README.en.md#flashing) | 6,110,208 | `99d79bda0ec7765410f5dd94b3edf59a65d3a34add54f0dc9bd8fbe5f1034bf5` |
+| [v3.0.0_xmini-c3-v3_merged.bin](boards/xmini-c3-v3/README.en.md#flashing) | 2,169,728 | `cab079d79ea67f08d441e5bdb5df03922db9e42e3a8c4ae2f66ee19bea13604b` |
+| [v3.0.0_espressif-esp-mosaico-v3.irisfw](boards/espressif-esp-mosaico-v3/README.en.md#flashing) | 3,757,798 | `09cd26e2b187793aa7769780d9fc23775effee5124b3ae7222964a0223fad5d0` |
+| [v3.0.0_espressif-esp-mosaico-v3_app.bin](boards/espressif-esp-mosaico-v3/README.en.md#flashing) | 5,991,952 | `7e1a09e120f22f0d49ce82652047830c706cd164020d2fb79d0675b473cb3817` |
+| [v3.0.0_lckfb-bk7258_all-app.bin](boards/lckfb-bk7258/README.en.md#flashing) | 2,992,960 | `b3dda4a09b3b71ebaad485f841ef1689aa420f39b339a71cfcf934e7d83e5872` |
+| [v3.0.0_mgkfb-bk7258_all-app.bin](boards/mgkfb-bk7258/README.en.md#flashing) | 3,384,480 | `e860ac9866e9cd05f699fcead517bcbd5db576205b83df85ad167d899d0d62ac` |
+| [v3.0.0_luckfox-pico-ultra-w_usb.zip](boards/luckfox-pico-ultra-w/README.en.md#install-the-application) | 3,738,050 | `eb532c591ec1bd8ee69d6694a5a0ea6435eb590942fda52df10ec7f12b33bd24` |
+| [v3.0.0_SHA256SUMS.txt](boards/README.en.md#sha-256) | 1,178 | `25ab141516478ea08f99cf1256549fa953eead94687289e4a6108c45dd8bef13` |
 
 ## Stable releases (v2.1 line)
 
