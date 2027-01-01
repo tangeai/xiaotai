@@ -2097,7 +2097,6 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         message(one, true, invalid[i]);
     const char *ignored[] = {
         "{\"type\":\"call_incoming\",\"payload\":{\"room_id\":\"abc\",\"caller_id\":\"me\"}}",
-        "{\"type\":\"callee_answered\",\"payload\":{\"room_id\":\"abc\"}}",
         "{\"type\":\"call_reject_extra\",\"payload\":{\"room_id\":\"abc\"}}",
         "{\"type\":\"call_reject\",\"type\":\"call_cancel\",\"payload\":{\"room_id\":\"abc\"}}",
         "{\"type\":\"room_cancel\",\"payload\":[]}",
@@ -2106,7 +2105,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         "{\"type\":\"call_reject\",\"payload\":{\"room_id\":\"abc\",\"room_id\":\"abc\"}}"};
     for (unsigned i = 0; i < sizeof ignored / sizeof *ignored; ++i)
         message(one, true, ignored[i]);
-    assert(signals == 5);
+    ASSERT_HOST(signals == 5);
 
     /* Both envelopes expose the same signal; only the call owner can deduplicate it. */
     const struct {
@@ -2128,6 +2127,26 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         const CS(call_signal) *sig = &calls[5 + i];
         assert(sig->online_generation == first && sig->kind == frames[i].kind);
         assert(!strcmp(sig->room_id, "out") && !sig->caller_id[0]);
+    }
+    const char *all = "[\"h265\",\"h264\",\"mjpeg\"]";
+    const uint8_t codecs = XIAOTAI_CLOUD_SERVICE_VIDEO_SET(XIAOTAI_CLOUD_SERVICE_VIDEO_BITS_ALL);
+    for (unsigned up = 0; up < 2; ++up) {
+        char json[256];
+        snprintf(json, sizeof json,
+                 "{\"type\":\"callee_answered\",\"channel\":\"device\",\"payload\":{\"room_id\":\"out-%u\","
+                 "\"call_type\":\"video\",\"profiles\":{\"call\":{\"up_video_mt\":%s,\"down_video_mt\":%s}}}}",
+                 up, up ? all : "[]", up ? "[]" : all);
+        for (unsigned delivery = 0; delivery < 2; ++delivery) {
+            const unsigned index = signals;
+            message(one, delivery == 0, json);
+            wait_count(&signals, index + 1);
+            const CS(call_signal) *sig = &calls[index];
+            ASSERT_HOST(sig->kind == XIAOTAI_CLOUD_SERVICE_CALLEE_ANSWERED && sig->video);
+            ASSERT_HOST(sig->online_generation == first && !strcmp(sig->room_id, up ? "out-1" : "out-0"));
+            ASSERT_HOST(sig->peer_video.up_video == (up ? codecs : CODEC(NONE)));
+            ASSERT_HOST(sig->peer_video.down_video == (up ? CODEC(NONE) : codecs));
+            ASSERT_HOST(sig->video_dir == (up ? VOIP(RECVONLY) : VOIP(SENDONLY)));
+        }
     }
     for (unsigned kind = 0; kind < 2; ++kind) {
         for (size_t i = 0; i < sizeof video_offers / sizeof *video_offers; ++i) {
