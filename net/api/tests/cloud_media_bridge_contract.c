@@ -32,6 +32,8 @@ CHECK(offsetof(xiaotai_rtc_caps_t, opus_16k_duplex) >
 CHECK(XIAOTAI_RTC_AUDIO_PCMA_8K == 0, "legacy audio uses codec zero");
 CHECK(XIAOTAI_RTC_VIDEO_NONE == 0 && XIAOTAI_RTC_VIDEO_H264 == 1 && XIAOTAI_RTC_VIDEO_MJPEG == 2,
       "legacy video codecs");
+CHECK(XIAOTAI_RTC_VIDEO_H265 == 5, "H265 follows the audio tags");
+CHECK(XIAOTAI_RTC_VIDEO_BIT(XIAOTAI_RTC_VIDEO_H265) == (1u << 5), "H265 capability bit");
 CHECK(XIAOTAI_RTC_AUDIO_ALAW_16K == 3 && XIAOTAI_RTC_AUDIO_OPUS_16K == 4,
       "directional audio must not alias a legacy video codec");
 CHECK_TYPE(((xiaotai_media_audio_pair_t *)0)->up, xiaotai_audio_uplink_t);

@@ -8,6 +8,14 @@
 #endif
 #define OFFSET(type, field, pos) CHECK(offsetof(type, field) == (pos), #type "." #field)
 
+CHECK(sizeof(((xiaotai_ui_video_view_t *)0)->duplex_mask) == 2, "nine concurrent video pairs");
+CHECK(sizeof(xiaotai_ui_video_view_t) == 6, "video view layout");
+OFFSET(xiaotai_ui_video_view_t, up_mask, 0);
+OFFSET(xiaotai_ui_video_view_t, down_mask, 1);
+OFFSET(xiaotai_ui_video_view_t, duplex_mask, 2);
+OFFSET(xiaotai_ui_video_view_t, up_video, 4);
+OFFSET(xiaotai_ui_video_view_t, down_video, 5);
+
 typedef xiaotai_ui_call_t Call;
 typedef xiaotai_ui_contact_t Contact;
 typedef xiaotai_ui_wechat_contact_t Wechat;

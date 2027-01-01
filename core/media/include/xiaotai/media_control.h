@@ -19,8 +19,26 @@ extern "C" {
 typedef enum {
     XIAOTAI_VIDEO_OFF = 0,
     XIAOTAI_VIDEO_H264,
-    XIAOTAI_VIDEO_MJPEG
+    XIAOTAI_VIDEO_MJPEG,
+    XIAOTAI_VIDEO_H265 = 3
 } xiaotai_video_mode_t;
+
+/* Each new mode extends the previous square with a column then a row.
+ * Bits 0..3 retain H264/MJPEG order. Bits 4..5 receive H265, 6..8 send it.
+ * Accept raw mode numbers so callers can reject invalid values without
+ * converting them to an enum. OFF and unknown modes return zero. */
+#ifdef __cplusplus
+constexpr
+#endif
+static inline uint16_t xiaotai_video_duplex_bit(unsigned up, unsigned down)
+{
+    const unsigned u = up - 1U;
+    const unsigned d = down - 1U;
+    if (u >= XIAOTAI_VIDEO_H265 || d >= XIAOTAI_VIDEO_H265)
+        return 0;
+    const unsigned bit = u < d ? d * d + u : u * u + u + d;
+    return (uint16_t)(1U << bit);
+}
 
 /* Read-only query on the serial media control task (owner thread). No
  * generation required. Never open, reserve or alter the camera or encoder.
@@ -36,12 +54,13 @@ typedef enum {
 xiaotai_video_mode_t xiaotai_media_get_preferred_video_mode(void);
 
 /* up_mask and down_mask use bit (1u << mode) for each non-OFF encoder
- * and decoder/display path. duplex_mask bit (2 * (up - 1) + down - 1)
- * denotes an actually concurrent pair (H264=1, MJPEG=2). Never infer
+ * and decoder/display path. duplex_mask uses xiaotai_video_duplex_bit
+ * for each actually concurrent pair (H264=1, MJPEG=2, H265=3). Never infer
  * sendrecv from independent paths. Caller sendonly needs an encoder
  * and a receive-only callee with the matching decoder. */
 typedef struct {
-    uint8_t up_mask, down_mask, duplex_mask;
+    uint8_t up_mask, down_mask;
+    uint16_t duplex_mask;
     uint16_t screen_width, screen_height; /* logical pixels, both zero if absent */
     /* Actual uplink camera capture size in pixels before rotation.
      * Zero if the camera is absent or the dimension is unknown. */

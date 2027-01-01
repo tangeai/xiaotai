@@ -10,6 +10,7 @@
 #define CHECK_TYPE(expr, type) _Static_assert(_Generic((expr), type: 1, default: 0), #expr)
 #endif
 
+CHECK(XIAOTAI_FRAME_H265 == 5, "H.265 appended");
 typedef xiaotai_frame_result_t (*sink_t)(uint64_t, const xiaotai_media_frame_t *);
 typedef xiaotai_frame_result_t (*take_t)(uint64_t, xiaotai_frame_kind_t, sink_t);
 CHECK_TYPE(&xiaotai_media_take, take_t);

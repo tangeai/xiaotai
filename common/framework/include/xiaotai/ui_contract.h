@@ -517,9 +517,11 @@ typedef struct {
 } xiaotai_ui_wechat_view_t;
 
 typedef struct {
-    /* H264=1, MJPEG=2. Bit (1u << mode) per direction and bit
-     * (2 * (up - 1) + down - 1) per concurrent pair. */
-    uint8_t up_mask, down_mask, duplex_mask;
+    /* H264=1, MJPEG=2, H265=3. Bit (1u << mode) per direction.
+     * xiaotai_video_duplex_bit(up, down) numbers pairs (1,1), (1,2),
+     * (2,1), (2,2), (1,3), (2,3), (3,1), (3,2), (3,3) from bit 0 to 8. */
+    uint8_t up_mask, down_mask;
+    uint16_t duplex_mask;
     uint8_t up_video, down_video; /* active local modes, zero when off */
 } xiaotai_ui_video_view_t;
 

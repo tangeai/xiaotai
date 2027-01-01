@@ -54,6 +54,31 @@ CHECK_COUNTER(playback_write_errors);
 #else
 #define CHECK_CONST(expr, msg) _Static_assert((expr), msg)
 #endif
+CHECK_CONST(XIAOTAI_VIDEO_OFF == 0 && XIAOTAI_VIDEO_H264 == 1 &&
+            XIAOTAI_VIDEO_MJPEG == 2 && XIAOTAI_VIDEO_H265 == 3, "video modes");
+CHECK_CONST(sizeof(((xiaotai_media_video_capabilities_t *)0)->duplex_mask) == 2, "nine pairs");
+CHECK_CONST(sizeof(xiaotai_media_video_capabilities_t) == 14 &&
+            offsetof(xiaotai_media_video_capabilities_t, duplex_mask) == 2 &&
+            offsetof(xiaotai_media_video_capabilities_t, screen_width) == 4 &&
+            offsetof(xiaotai_media_video_capabilities_t, up_rotation_deg) == 12, "capture layout");
+#ifdef __cplusplus
+constexpr bool check_duplex_bits()
+{
+    constexpr unsigned expected[4][4] = {
+        {0, 0, 0, 0},
+        {0, 1, 2, 16},
+        {0, 4, 8, 32},
+        {0, 64, 128, 256},
+    };
+    for (unsigned up = 0; up < 4; ++up)
+        for (unsigned down = 0; down < 4; ++down)
+            if (xiaotai_video_duplex_bit(up, down) != expected[up][down])
+                return false;
+    return true;
+}
+static_assert(check_duplex_bits());
+#endif
+
 CHECK_CONST(XIAOTAI_H264_LIVE == 0, "XIAOTAI_H264_LIVE must remain 0");
 CHECK_CONST(XIAOTAI_H264_SELF_TEST == 1, "XIAOTAI_H264_SELF_TEST must remain 1");
 CHECK_CONST(XIAOTAI_H264_VOIP == 2, "XIAOTAI_H264_VOIP appended at tail");
