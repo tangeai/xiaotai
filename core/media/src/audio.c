@@ -365,7 +365,7 @@ static void capture(void *arg)
     const xiaotai_audio_input_t *m = s->mic;
     const size_t bytes = XIAOTAI_MEDIA_BOARD_FRAME * m->desc.channels * sizeof(int16_t);
     uint32_t last = 0;
-    unsigned consec_read_err = 0, immediate_reads = 0;
+    unsigned consec_read_err = 0, backlog_reads = 0;
     int64_t next_err_log_us = 0;
     int64_t next_summary_us = 0;
     uint64_t slot_sum_sq[4] = {0};
@@ -406,11 +406,10 @@ static void capture(void *arg)
         const int64_t read_start = xiaotai_time_us();
         xiaotai_err_t err = m->read(m->self, s->input, bytes, &got);
         bool bad = err || got != bytes;
-        /* A queued read can spend several ms copying without blocking.
-         * Allow half a frame for that work before treating it as paced. */
+        /* Preemption can mask a fast read. Count either backlog signal once per frame. */
         const int64_t half_frame_us = 500000LL * XIAOTAI_MEDIA_BOARD_FRAME / XIAOTAI_MEDIA_BOARD_RATE;
-        const bool immediate = !bad && transmit && s->aec && xiaotai_time_us() - read_start < half_frame_us;
-        immediate_reads = immediate ? immediate_reads + 1U : 0U;
+        const bool watch_backlog = !bad && transmit && s->aec;
+        const bool immediate = watch_backlog && xiaotai_time_us() - read_start < half_frame_us;
         bool settling = settle != 0;
         uint32_t delta = 0;
         if (settling) {
@@ -432,6 +431,7 @@ static void capture(void *arg)
                 last = now;
             }
         }
+        backlog_reads = watch_backlog && (immediate || delta > 0) ? backlog_reads + 1U : 0U;
         media_lock();
         if (bad) media_add(&s->diag.audio_read_errors, 1);
         media_add(&s->diag.capture_overruns, delta);
@@ -512,8 +512,8 @@ static void capture(void *arg)
             }
         }
         media_lock();
-        if (immediate_reads == 2U) {
-            immediate_reads = 0;
+        if (backlog_reads == 2U) {
+            backlog_reads = 0;
             if (s->phase == RUNNING && !s->park_input && epoch == s->epoch) media_wait_locked(MEDIA_INPUT, 2);
         }
     }
