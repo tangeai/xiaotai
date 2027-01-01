@@ -123,14 +123,15 @@ class PlatformFeatures(unittest.TestCase):
                 if src.startswith("core/"):
                     self.assertNotIn(str(gen), item["command"], src)
                     self.assertNotIn("-include", args, src)
-                if sdk == "esp-idf" and src == "core/cloud/assembly/live_start.c":
+                if sdk == "esp-idf" and src in ("core/cloud/assembly/live_start.c", "core/cloud/assembly/live_services.c"):
                     self.assertIn("xiaotai_live_start.dir", item["command"])
             self.assertIn("assembly/live_start.c", sources)
             self.assertIn("net/rtc/src/rtc_session.c", sources)
             self.assertIn("hal/src/hal.c", sources)
             self.assertTrue({"net/api/src/cloud_ai_wire.c", "net/api/src/cloud_rtc.c",
                              "net/api/src/cloud_rtc_control.c", "net/api/src/cloud_rtc_notifications.c",
-                             "core/cloud/assembly/live_start.c", "core/ai_chat/src/ai_worker.c",
+                             "core/cloud/assembly/live_start.c", "core/cloud/assembly/live_services.c",
+                             "core/ai_chat/src/ai_worker.c",
                              "core/ai_chat/src/ai_session.c", "core/ai_chat/src/ai_actions.c",
                              "core/ai_chat/src/ai_handoff.c",
                              "core/intercom/src/live_session_room.c", "core/intercom/src/room_join.c",

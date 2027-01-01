@@ -3,7 +3,7 @@
 option(XIAOTAI_BIND_REQUIRE_LOCAL_CONFIRM
        "Require local physical key/touch confirmation during first binding" OFF)
 set(cloud_sources src/cloud.c src/desk_ui_selftest.c src/first_bind.c src/live_binding.c)
-set(live_sources assembly/live_start.c station/live_station.c assembly/online.c assembly/online_worker.c
+set(live_sources assembly/live_start.c assembly/live_services.c station/live_station.c assembly/online.c assembly/online_worker.c
                  assembly/binding.c assembly/contact_sync.c assembly/factory_reset.c)
 list(TRANSFORM live_sources PREPEND "${CMAKE_CURRENT_LIST_DIR}/")
 

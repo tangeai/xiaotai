@@ -179,7 +179,7 @@ target_link_libraries(xt_net PRIVATE xt_rtc xt_common xt_hal)
 include("${XT_ROOT}/core/live/CMakeLists.txt")
 xt_module(xt_core
     core/cloud/assembly/live_process.c
-    assembly/live_start.c core/cloud/assembly/live_start.c core/cloud/assembly/online.c core/cloud/assembly/online_worker.c
+    assembly/live_start.c core/cloud/assembly/live_start.c core/cloud/assembly/live_services.c core/cloud/assembly/online.c core/cloud/assembly/online_worker.c
     core/cloud/assembly/binding.c core/cloud/assembly/contact_sync.c core/cloud/assembly/factory_reset.c
     core/cloud/src/cloud.c core/cloud/src/first_bind.c core/cloud/src/live_binding.c
     core/identity/src/identity.c core/identity/src/identity_jobs.c core/identity/src/identity_layout.c

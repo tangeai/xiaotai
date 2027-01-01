@@ -177,7 +177,7 @@ class Bk7258ComponentsCmakeTests(unittest.TestCase):
             sections = _parse_register_sections(cloud_cmake)
             assembly = ROOT / "core/cloud/assembly"
             expected = [assembly / f"{name}.c" for name in
-                        ("live_start", "online", "online_worker", "binding", "contact_sync", "factory_reset")]
+                        ("live_start", "live_services", "online", "online_worker", "binding", "contact_sync", "factory_reset")]
             self.assertCountEqual([Path(src) for src in sections["SRCS"] if Path(src).parent == assembly],
                                   expected)
             self.assertNotIn("XIAOTAI_LIVE_NTP_", cloud_cmake)

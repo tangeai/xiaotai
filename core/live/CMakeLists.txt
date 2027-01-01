@@ -53,6 +53,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         "${CMAKE_CURRENT_LIST_DIR}/../intercom/src/intercom.c"
         "${CMAKE_CURRENT_LIST_DIR}/../ai_chat/src/ai_chat.c"
         "${CMAKE_CURRENT_LIST_DIR}/../cloud/assembly/live_start.c"
+        "${CMAKE_CURRENT_LIST_DIR}/../cloud/assembly/live_services.c"
         "${CMAKE_CURRENT_LIST_DIR}/../cloud/assembly/contact_sync.c"
         APPEND PROPERTY COMPILE_DEFINITIONS ${core_feature_definitions})
 endif()
