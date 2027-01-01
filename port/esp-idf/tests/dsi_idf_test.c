@@ -13,6 +13,8 @@
 #include "bus_idf.h"
 #include "bus_internal.h"
 #include "esp_attr.h"
+#include "esp_timer.h"
+#include "cache_internal.h"
 #include "xiaotai_os_host.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_io.h"
@@ -119,9 +121,11 @@ void dsi_test_record_log_error(const char *tag, const char *fmt, ...)
 }
 
 static char warning[256];
+static unsigned warnings;
 void dsi_test_record_warning(const char *tag, const char *fmt, ...)
 {
     assert(!strcmp(tag, "xiaotai_dsi"));
+    ++warnings;
     va_list args;
     va_start(args, fmt);
     vsnprintf(warning, sizeof(warning), fmt, args);
@@ -129,6 +133,52 @@ void dsi_test_record_warning(const char *tag, const char *fmt, ...)
 }
 
 static int s_ldo_token, s_bus_token, s_io_token, s_dpi_token;
+static _Alignas(128) uint16_t fb[800 * 480];
+static size_t sync_bytes, sync_calls, invalidations;
+static bool fail_sync;
+static int64_t now;
+
+esp_err_t esp_lcd_dpi_panel_get_frame_buffer(esp_lcd_panel_handle_t panel, uint32_t count, void **out, ...)
+{
+    assert(panel == (esp_lcd_panel_handle_t)&s_dpi_token && count == 1);
+    *out = fb;
+    return ESP_OK;
+}
+
+static xiaotai_err_t clean_lines(const void *addr, uint32_t size)
+{
+    assert((uintptr_t)addr >= (uintptr_t)fb && (uintptr_t)addr + size <= (uintptr_t)fb + sizeof(fb));
+    assert(size && !(((uintptr_t)addr | size) & 127));
+    sync_bytes += size;
+    ++sync_calls;
+    return fail_sync ? XIAOTAI_FAIL : XIAOTAI_OK;
+}
+
+static xiaotai_err_t invalidate_lines(void *addr, uint32_t size)
+{
+    ++invalidations;
+    return clean_lines(addr, size);
+}
+
+const xiaotai_chip_cap_t *bus_cache_query(void)
+{
+    static const xiaotai_cache_ops_t ops = {clean_lines, invalidate_lines};
+    static const xiaotai_chip_cap_t cap = CACHE_CAP(128, ops);
+    return &cap;
+}
+
+#ifndef XIAOTAI_TEST_NO_MIPI_DSI
+int64_t __real_xiaotai_time_us(void);
+static int64_t test_time_us(void) { return now ? now : __real_xiaotai_time_us(); }
+int64_t __wrap_xiaotai_time_us(void)
+{
+    assert(!in_isr);
+    return test_time_us();
+}
+#if defined(CONFIG_ESP_TIMER_IN_IRAM) && CONFIG_ESP_TIMER_IN_IRAM
+int64_t esp_timer_get_time(void) { return test_time_us(); }
+#endif
+#endif
 
 esp_err_t esp_ldo_acquire_channel(const esp_ldo_channel_config_t *config, esp_ldo_channel_handle_t *out_handle)
 {
@@ -276,6 +326,7 @@ esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t panel, int x_start, i
                                     int x_end, int y_end, const void *color_data)
 {
     assert(panel == (esp_lcd_panel_handle_t)&s_dpi_token && s_dsi_mock.dpi_live == 1 && color_data);
+    if (now) now += 2750;
     ++s_dsi_mock.draw_calls;
     s_dsi_mock.last_x0 = x_start;
     s_dsi_mock.last_y0 = y_start;
@@ -331,6 +382,15 @@ typedef struct {
     bool verified;
 } delayed_dma_ctx_t;
 
+static void fire_dma_done(void)
+{
+    esp_lcd_dpi_panel_event_data_t ev = {0};
+    assert(s_dsi_mock.done_cb != NULL);
+    in_isr = true;
+    s_dsi_mock.done_cb((esp_lcd_panel_handle_t)&s_dpi_token, &ev, s_dsi_mock.done_ctx);
+    in_isr = false;
+}
+
 static void *delayed_dma_worker(void *arg)
 {
     delayed_dma_ctx_t *ctx = (delayed_dma_ctx_t *)arg;
@@ -342,10 +402,7 @@ static void *delayed_dma_worker(void *arg)
         if (ctx->pixels[i] == 0xCCCCu) ok = false;
     }
     ctx->verified = ok;
-    esp_lcd_dpi_panel_event_data_t ev = {0};
-    in_isr = true;
-    assert(s_dsi_mock.done_cb != NULL);
-    s_dsi_mock.done_cb((esp_lcd_panel_handle_t)&s_dpi_token, &ev, s_dsi_mock.done_ctx);
+    fire_dma_done();
     return NULL;
 }
 
@@ -452,9 +509,7 @@ static void test_dsi_concurrent_disp_lifecycle(const xiaotai_dsi_ops_t *dsi,
     xiaotai_err_t res2 = XIAOTAI_FAIL;
     uint32_t prod2 = 77;
     assert(disp->wait(job, 5, &res2, &prod2) == XIAOTAI_ERR_BUSY);
-    esp_lcd_dpi_panel_event_data_t ev = {0};
-    assert(s_dsi_mock.done_cb != NULL);
-    s_dsi_mock.done_cb((esp_lcd_panel_handle_t)&s_dpi_token, &ev, s_dsi_mock.done_ctx);
+    fire_dma_done();
     assert(pthread_join(th, NULL) == 0);
     assert(wctx.err == XIAOTAI_OK && wctx.wait_res == XIAOTAI_OK && wctx.wait_prod == 0);
     assert(disp->close(stream, 100) == XIAOTAI_OK && s_dsi_mock.dpi_live == 0);
@@ -483,6 +538,63 @@ static void test_dsi_concurrent_disp_lifecycle(const xiaotai_dsi_ops_t *dsi,
 
     assert(dsi->close(h) == XIAOTAI_OK);
     assert(s_dsi_mock.io_live == 0 && s_dsi_mock.bus_live == 0 && s_dsi_mock.ldo_live == 0);
+}
+
+static void check_vertical_bands(const xiaotai_display_ops_t *disp, xiaotai_stream_t *stream)
+{
+    static uint16_t pixels[76 * 654];
+    const unsigned draws = s_dsi_mock.draw_calls;
+    const unsigned widths[] = {76, 76, 76, 76, 76, 74, 26};
+    size_t expected = 0;
+    memset(fb, 0xab, sizeof(fb));
+    xiaotai_job_t *job;
+    xiaotai_err_t result;
+    uint32_t produced;
+    xiaotai_buffer_t b = {.struct_size = sizeof(b), .height = 654, .y = 73};
+    for (unsigned i = 0; i < 7; ++i) {
+        b.width = widths[i];
+        b.stride = b.width * 2;
+        b.bytes = b.capacity = b.stride * b.height;
+        for (unsigned y = 0; y < b.height; ++y) {
+            const size_t off = ((b.y + y) * 480 + b.x) * 2;
+            expected += ((off + b.stride + 127) & ~(size_t)127) - (off & ~(size_t)127);
+            for (unsigned x = 0; x < b.width; ++x)
+                pixels[y * b.width + x] = (uint16_t)((y + b.y) * 480 + b.x + x);
+        }
+        assert(disp->submit(stream, (uint8_t *)pixels, &b, NULL, NULL, 0, &job) == XIAOTAI_OK);
+        assert(disp->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK);
+        b.x += b.width;
+    }
+    assert(s_dsi_mock.draw_calls == draws && sync_calls == 7 * 654 && sync_bytes == expected);
+    assert(sync_bytes < 7 * 653 * 960 / 3);
+    for (unsigned i = 0; i < 480 * 800; ++i)
+        assert(fb[i] == (i / 480 >= 73 && i / 480 < 727 ? (uint16_t)i : 0xabab));
+    /* Interleave an IDF draw. No CPU writes may overlap the loan, and
+     * speculative reads are discarded once on return to narrow bands. */
+    b.x = 0;
+    xiaotai_buffer_t patch = b;
+    patch.height = 1;
+    patch.bytes = patch.capacity = patch.stride;
+    s_dsi_mock.fire_done_on_draw = false;
+    assert(disp->submit(stream, (uint8_t *)pixels, &patch, NULL, NULL, 0, &job) == XIAOTAI_OK);
+    xiaotai_job_t *other = NULL;
+    assert(disp->submit(stream, (uint8_t *)pixels, &b, NULL, NULL, 0, &other) == XIAOTAI_ERR_BUSY);
+    assert(!invalidations && sync_bytes == expected);
+    fire_dma_done();
+    assert(disp->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK);
+    s_dsi_mock.fire_done_on_draw = true;
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(disp->submit(stream, (uint8_t *)pixels, &b, NULL, NULL, 0, &job) == XIAOTAI_OK);
+        assert(disp->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK);
+        assert(invalidations == 1);
+    }
+    fail_sync = true;
+    assert(disp->submit(stream, (uint8_t *)pixels, &b, NULL, NULL, 0, &job) == XIAOTAI_OK);
+    assert(disp->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_FAIL);
+    fail_sync = false;
+    assert(disp->submit(stream, (uint8_t *)pixels, &b, NULL, NULL, 0, &job) == XIAOTAI_OK);
+    assert(disp->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK);
+    assert(s_dsi_mock.draw_calls == draws + 2); /* recovery via IDF */
 }
 
 static void test_dsi_and_ldo3(void)
@@ -573,6 +685,8 @@ static void test_dsi_and_ldo3(void)
     assert(s_dsi_mock.dpi_live == 1 && s_dsi_mock.last_h == 480 && s_dsi_mock.last_v == 800 &&
            s_dsi_mock.last_fbs == 2 && s_dsi_mock.dma2d_enabled && s_dsi_mock.panel_inited);
 
+    check_vertical_bands(disp, stream);
+
     /* DSI control cannot close while display stream is scanning */
     assert(dsi->close(h) == XIAOTAI_ERR_BUSY);
 
@@ -623,6 +737,25 @@ static void test_dsi_and_ldo3(void)
     assert(disp->submit(stream, (const uint8_t *)strided, &sbuf, NULL, NULL, 0, &job) == XIAOTAI_OK && job != NULL);
     assert(disp->cancel(job, 100) == XIAOTAI_OK);
 
+    /* ISR arrives at 3.25 ms, task resumes at 48.50 ms. Subtract before rounding. */
+    unsigned before = warnings;
+    s_dsi_mock.fire_done_on_draw = false;
+    now = 1000000;
+    for (unsigned i = 1; i <= 64; ++i) {
+        assert(disp->submit(stream, (uint8_t *)pixels, &buf, NULL, NULL, 0, &job) == XIAOTAI_OK);
+        now += 500;
+        fire_dma_done();
+        now += 45250;
+        assert(disp->wait(job, 0, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
+        assert(warnings == before + (i == 64 ? 2 : 1));
+#if defined(CONFIG_ESP_TIMER_IN_IRAM) && CONFIG_ESP_TIMER_IN_IRAM
+        assert(strstr(warning, "dsi_submit_ms=2 dsi_done_ms=3 wait_ms=45"));
+#else
+        assert(strstr(warning, "dsi_submit_ms=2 dsi_done_ms=-1 wait_ms=45"));
+#endif
+    }
+    now = 0;
+
     /* P0 regression 1: delayed DMA callback timeout MUST keep job active and
      * refuse to release borrowed pixels until on_color_trans_done arrives. */
     s_dsi_mock.fire_done_on_draw = false;
@@ -639,6 +772,7 @@ static void test_dsi_and_ldo3(void)
     /* Short wait/cancel timeout MUST NOT clear job->active or allow concurrent submit */
     assert(disp->wait(job, 5, &res, &produced) == XIAOTAI_ERR_TIMEOUT);
     assert(strstr(warning, "stage=wait") && strstr(warning, "timeouts=1"));
+    assert(strstr(warning, "dsi_done_ms=-1"));
     assert(disp->cancel(job, 5) == XIAOTAI_ERR_TIMEOUT);
     xiaotai_job_t *dup_job = NULL;
     assert(disp->submit(stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0, &dup_job) == XIAOTAI_ERR_BUSY);
@@ -647,7 +781,7 @@ static void test_dsi_and_ldo3(void)
     xiaotai_signal_give(&dctx.release_gate);
     /* Blocking wait completes only after DMA callback confirms buffer release */
     assert(disp->wait(job, 5000, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == 0);
-    assert(strstr(warning, "stage=done") && strstr(warning, "slow=1"));
+    assert(warnings == before + 3); /* 65th slow draw suppressed */
     memset(heap_pixels, 0xCC, sizeof(pixels));
     free(heap_pixels);
     assert(pthread_join(dma_th, NULL) == 0 && dctx.verified);
@@ -656,7 +790,7 @@ static void test_dsi_and_ldo3(void)
     /* A late completion does not grant a second loan. */
     assert(disp->submit(stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0, &job) == XIAOTAI_OK);
     assert(disp->wait(job, 80, &res, &produced) == XIAOTAI_ERR_TIMEOUT);
-    s_dsi_mock.done_cb((esp_lcd_panel_handle_t)&s_dpi_token, NULL, s_dsi_mock.done_ctx);
+    fire_dma_done();
     assert(disp->cancel(job, 0) == XIAOTAI_OK);
 
     /* P0 regression 2: strided row-0 timeout in disp_submit() MUST keep
@@ -712,6 +846,24 @@ static void test_dsi_and_ldo3(void)
     assert(disp->open(&scfg, &stream, &align) == XIAOTAI_OK && stream != NULL);
     assert(s_dsi_mock.dpi_live == 1);
     assert(!pthread_equal(s_dsi_mock.dpi_open_thread, pthread_self()));
+
+    /* A failed invalidation after DMA must disable direct writes until reopen. */
+    assert(disp->submit(stream, (const uint8_t *)pixels, &buf, NULL, NULL, 0, &job) == XIAOTAI_OK);
+    assert(disp->wait(job, 0, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
+    const unsigned draws = s_dsi_mock.draw_calls;
+    const size_t prior = invalidations;
+    uint16_t band[2 * 32] = {0};
+    xiaotai_buffer_t narrow = buf;
+    narrow.height = 32;
+    narrow.capacity = narrow.bytes = sizeof(band);
+    fail_sync = true;
+    assert(disp->submit(stream, (const uint8_t *)band, &narrow, NULL, NULL, 0, &job) == XIAOTAI_OK);
+    assert(disp->wait(job, 0, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_FAIL);
+    fail_sync = false;
+    assert(invalidations == prior + 1 && s_dsi_mock.draw_calls == draws);
+    assert(disp->submit(stream, (const uint8_t *)band, &narrow, NULL, NULL, 0, &job) == XIAOTAI_OK);
+    assert(disp->wait(job, 0, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK);
+    assert(invalidations == prior + 1 && s_dsi_mock.draw_calls == draws + 1);
     assert(disp->close(stream, 100) == XIAOTAI_OK);
     assert(!s_dsi_mock.dma2d_enabled && s_dsi_mock.dpi_live == 0);
     /* Faulted cross-core creation cannot borrow a stack object, release

@@ -294,8 +294,6 @@ typedef struct {
     bool fail_frame_ready;
 } first_frame_bind_ctx_t;
 
-static void check_idle_cleanup(const xiaotai_display_t *disp);
-
 static xiaotai_err_t first_frame_binder(void *arg, const xiaotai_display_handles_t *handles, bool *released)
 {
     first_frame_bind_ctx_t *ctx = (first_frame_bind_ctx_t *)arg;
@@ -329,13 +327,13 @@ static xiaotai_err_t first_frame_binder(void *arg, const xiaotai_display_handles
         /* Bottom-right 2x2 alone still does not unlock */
         assert(ctx->disp->present(ctx->disp->self, &bottom_right_2x2, pixels) == XIAOTAI_OK);
         assert(g.bl_gpio_write_count == 0u && g.pwm_live == 0 && g.bl_pin_level == 1);
-        assert(xiaotai_mem_host_outstanding() == 0);
+        assert(xiaotai_mem_host_outstanding() == 1);
         /* Single full-screen present triggers st7701_frame_ready() after 4-chunk submit */
         g.expected_frame = ctx->full_pixels;
         g.next_y = 0u;
         assert(ctx->disp->present(ctx->disp->self, &full_rect, ctx->full_pixels) == XIAOTAI_OK);
         assert(g.next_y == 800u && g.submit_count == 5u && g.bl_gpio_write_count == 1u);
-        check_idle_cleanup(ctx->disp);
+        assert(xiaotai_mem_host_outstanding() == 1); /* rollback releases it */
     }
     *released = true;
     return XIAOTAI_FAIL;
@@ -367,7 +365,7 @@ static void check_region_cache(const xiaotai_display_t *disp, uint16_t *pixels)
     }
 }
 
-/* A small UI update reuses the video strip once and returns it to the heap. */
+/* Only an explicit display blank releases the idle high-water allocation. */
 static void check_idle_cleanup(const xiaotai_display_t *disp)
 {
     const xiaotai_rect_t patch = {0, 0, 1, 1};
@@ -377,6 +375,8 @@ static void check_idle_cleanup(const xiaotai_display_t *disp)
     g.expected_frame = NULL;
     assert(disp->present(disp->self, &patch, &pixel) == XIAOTAI_OK);
     assert(xiaotai_mem_host_allocations() == allocations);
+    assert(xiaotai_mem_host_outstanding() == 1);
+    assert(disp->set_backlight(disp->self, 0) == XIAOTAI_OK);
     assert(!g.job_live && xiaotai_mem_host_outstanding() == 0);
 }
 
@@ -532,6 +532,15 @@ int main(void)
     assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
 
     static uint16_t full_pixels[480 * 800];
+    const xiaotai_rect_t tail = {454, 73, 26, 654};
+    const unsigned before = xiaotai_mem_host_allocations();
+    for (unsigned i = 0; i < 100; ++i) {
+        full_pixels[0] = (uint16_t)i;
+        assert(disp->present(disp->self, &tail, full_pixels) == XIAOTAI_OK);
+        assert(xiaotai_mem_host_allocations() == before + 1);
+        assert(xiaotai_mem_host_outstanding() == 1 && g.dma_bytes == 34008u);
+        assert(!memcmp(g.dma_source, full_pixels, g.dma_bytes));
+    }
     check_region_cache(disp, full_pixels);
     xiaotai_rect_t bottom_band = {0, 798, 480, 2};
     assert(disp->present(disp->self, &bottom_band, full_pixels) == XIAOTAI_OK);
@@ -561,8 +570,9 @@ int main(void)
     assert(disp->set_backlight(disp->self, 101) == XIAOTAI_ERR_INVALID_ARG);
     assert(disp->set_backlight(disp->self, 60) == XIAOTAI_OK && g.last_ppm == 400000u);
     assert(disp->set_backlight(disp->self, 0) == XIAOTAI_OK && g.last_ppm == 1000000u);
+    assert(xiaotai_mem_host_outstanding() == 0);
     assert(disp->set_backlight(disp->self, 100) == XIAOTAI_OK && g.last_ppm == 0u);
-    assert(xiaotai_mem_host_outstanding() == 1);
+    assert(xiaotai_mem_host_outstanding() == 0);
 
     /* Double-failure lock 1 (wait TIMEOUT + cancel TIMEOUT):
      * Must return error immediately without infinite wait, lock state, retain
@@ -585,6 +595,8 @@ int main(void)
     const uint16_t expected[] = {1, 2, 3, 4};
     assert(memcmp(g.dma_source, expected, sizeof(expected)) == 0);
 
+    assert(disp->set_backlight(disp->self, 0) == XIAOTAI_OK);
+    assert(xiaotai_mem_host_outstanding() == 1);
     /* Locked state rejects new present() non-blockingly without calling submit() */
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_ERR_BUSY);
     assert(g.submit_count == submits_before + 1u && g.last_wait_ms == 0u && g.job_live == 1);
@@ -628,7 +640,7 @@ int main(void)
     assert(disp->open(disp->self, NULL) == XIAOTAI_OK && g.job_live == 0);
     assert(xiaotai_mem_host_outstanding() == 0);
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK && g.job_live == 0);
-    assert(xiaotai_mem_host_outstanding() == 0);
+    assert(xiaotai_mem_host_outstanding() == 1);
 
     /* Wait timeout where cancel() succeeds releases strip immediately (no lock, no leak). */
     g.force_wait_err = XIAOTAI_ERR_TIMEOUT;
@@ -636,7 +648,7 @@ int main(void)
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_ERR_TIMEOUT);
     assert(g.job_live == 0 && xiaotai_mem_host_outstanding() == 0);
     g.force_wait_err = XIAOTAI_OK;
-    assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK && xiaotai_mem_host_outstanding() == 0);
+    assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK && xiaotai_mem_host_outstanding() == 1);
 
     /* Submit error and job result error both clean up strip cleanly. */
     g.submit_err = XIAOTAI_FAIL;
@@ -679,7 +691,7 @@ int main(void)
     const uint32_t before_retry = xiaotai_mem_host_allocations();
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK && g.job_live == 0);
     assert(xiaotai_mem_host_allocations() == before_retry + 1u);
-    assert(xiaotai_mem_host_outstanding() == 0);
+    check_idle_cleanup(disp);
 
     check_cached_strip_growth_oom(disp, full_pixels);
 
