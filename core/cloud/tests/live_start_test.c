@@ -150,6 +150,9 @@ static unsigned g_console_init_calls;
 
 /* Production online / binding / presence chain telemetry */
 static atomic_uint g_http_reports;
+static atomic_bool slow_bind, conflict_once, replacement;
+static void owner_pause_cb(void *ctx);
+#define BIND_CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); abort(); } } while (0)
 static atomic_bool g_signed_report;
 static atomic_int g_report_fail_left;
 static atomic_int g_live_bind_create_fail_left;
@@ -283,7 +286,13 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
             atomic_fetch_add(&transitions, 1);
         }
         atomic_fetch_add(&g_http_reports, 1U);
-        body = atomic_load(&remote_code)
+        if (atomic_exchange(&conflict_once, false))
+            body = "{\"code\":40901}";
+        else if (atomic_load(&replacement))
+            body = "{\"code\":200,\"data\":{\"code\":\"012345\",\"expires_in\":180,\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}";
+        else if (atomic_load(&slow_bind))
+            body = "{\"code\":200,\"data\":{\"code\":\"246810\",\"expires_in\":180,\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}";
+        else body = atomic_load(&remote_code)
             ? "{\"code\":200,\"data\":{\"code\":\"012345\",\"expires_in\":90,\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}"
             : "{\"code\":200,\"data\":{\"code\":\"246810\",\"temp_client_id\":\"guest\",\"temp_token\":\"tok\"}}";
     } else if (strstr(q->url, "/token")) {
@@ -525,6 +534,10 @@ xiaotai_err_t __wrap_xiaotai_mqtt_subscribe(xiaotai_mqtt_t *c, const xiaotai_mqt
     }
 #endif
     if (e == XIAOTAI_OK && n == 1U && t && strstr(t->topic, "guest")) {
+        if (atomic_load(&slow_bind)) {
+            BIND_CHECK(!xiaotai_run(owner_pause_cb, NULL));
+            xiaotai_delay_ms(1100);
+        }
         g_guest_mqtt = c;
         snprintf(g_guest_topic, sizeof(g_guest_topic), "%s", t->topic);
         if (atomic_load(&g_send_bind_grant)) {
@@ -645,7 +658,8 @@ static uint32_t voice_asset;
 xiaotai_err_t __wrap_xiaotai_cloud_service_bind_fetch_tts(xiaotai_cloud_service_session *session,
     const char *code, uint32_t timeout, xiaotai_cloud_service_bind_pcm *out)
 {
-    assert(session && !xiaotai_on_owner() && timeout && !strcmp(code, atomic_load(&remote_code) ? "012345" : "246810"));
+    BIND_CHECK(session && !xiaotai_on_owner() && timeout &&
+               !strcmp(code, (remote_code || replacement) ? "012345" : "246810"));
     assert(out->capacity >= 4 && out->data);
     atomic_store(&voice_buffer, (uintptr_t)out->data);
     atomic_fetch_add(&voice_fetches, 1);
@@ -1036,6 +1050,7 @@ static void reset_harness(void)
     g_net_init_calls = 0U;
     g_ui_init_calls = 0U;
     g_console_init_calls = 0U;
+    slow_bind = conflict_once = replacement = false;
     atomic_store(&g_http_reports, 0U);
     atomic_store(&g_signed_report, false);
     atomic_store(&g_report_fail_left, 0);
@@ -4853,6 +4868,104 @@ static void boot_unbound(void)
     assert(xiaotai_event_emit("net.up", &up, NULL, 0U) == XIAOTAI_OK);
 }
 
+static bool replacement_ready(const xiaotai_ui_snapshot_t *snap)
+{
+    return snap->binding.state == XIAOTAI_UI_BIND_WAITING && !strcmp(snap->binding.code, "012345");
+}
+
+static void test_bind_eof(void)
+{
+    reset_harness();
+    boot_unbound();
+    xiaotai_ui_snapshot_t snap;
+    BIND_CHECK(wait_snap(snap_waiting_with_code, &snap, 4000));
+    const uint64_t generation = snap.binding.generation;
+    const unsigned clients = g_mqtt_creates_opts;
+    xiaotai_mqtt_t *old = g_guest_mqtt;
+    xiaotai_mqtt_host_fail_stop(old, false);
+    BIND_CHECK(!xiaotai_mqtt_host_disconnect(old));
+    BIND_CHECK(wait_snap(snap_bind_failed, &snap, 1200));
+    BIND_CHECK(!snap.binding.code[0] && !snap.bind_expiry_known);
+    BIND_CHECK(!xiaotai_live_binding_wait_idle(500));
+    BIND_CHECK(xiaotai_live_binding_close_pending());
+    xiaotai_delay_ms(2200); /* cross the first retry while stop is quarantined */
+    BIND_CHECK(g_http_reports == 1 && g_mqtt_creates_opts == clients);
+    conflict_once = replacement = true;
+    xiaotai_mqtt_host_allow_retry(old);
+    const int64_t limit = xiaotai_time_us() + 8000000;
+    while (g_http_reports == 1) {
+        BIND_CHECK(xiaotai_time_us() < limit);
+        xiaotai_delay_ms(5);
+    }
+    const int64_t conflict = xiaotai_time_us();
+    BIND_CHECK(g_mqtt_creates_opts == clients);
+    BIND_CHECK(wait_snap(replacement_ready, &snap, 10000));
+    BIND_CHECK(xiaotai_time_us() - conflict >= 3500000);
+    BIND_CHECK(g_http_reports == 3 && g_mqtt_creates_opts == clients + 1);
+    BIND_CHECK(snap.binding.generation > generation && snap.bind_remaining_s > 0);
+    xiaotai_live_start_reset();
+}
+
+static void cancel_on_full_queue(void *ctx)
+{
+    xiaotai_signal_give(&g_owner_pause_entered);
+    BIND_CHECK(xiaotai_signal_take(&g_bus_release, 3000));
+    BIND_CHECK(!xiaotai_live_binding_action(XIAOTAI_UI_BIND_CANCEL, *(uint64_t *)ctx, false));
+    owner_pause_cb(NULL);
+}
+
+static void test_bind_full_queue(uint8_t terminal)
+{
+    reset_harness();
+    boot_unbound();
+    xiaotai_ui_snapshot_t snap;
+    BIND_CHECK(wait_snap(snap_waiting_with_code, &snap, 4000));
+    const bool cancel = terminal == XIAOTAI_UI_UNBOUND;
+    BIND_CHECK(!xiaotai_run(cancel ? cancel_on_full_queue : owner_pause_cb, &snap.binding.generation));
+    BIND_CHECK(xiaotai_signal_take(&g_owner_pause_entered, 1000));
+    unsigned queued = 0;
+    while (!xiaotai_run(owner_sync_barrier_cb, NULL)) BIND_CHECK(++queued <= 32768);
+    BIND_CHECK(queued);
+    if (cancel) {
+        xiaotai_signal_give(&g_bus_release);
+        BIND_CHECK(xiaotai_signal_take(&g_owner_pause_entered, 1000));
+    } else if (terminal == XIAOTAI_UI_BOUND) {
+        const size_t len = strlen(k_bind_grant);
+        BIND_CHECK(!xiaotai_mqtt_host_message(g_guest_mqtt, g_guest_topic, k_bind_grant, len,
+                                              1, 5, false, false, &len, 1));
+    } else {
+        BIND_CHECK(!xiaotai_mqtt_host_disconnect(g_guest_mqtt));
+    }
+    BIND_CHECK(!xiaotai_live_binding_wait_idle(1200));
+    xiaotai_signal_give(&g_owner_pause_release);
+    if (cancel) {
+        BIND_CHECK(wait_snap(snap_unbound, &snap, 1500) && !snap.binding.code[0]);
+    } else if (terminal == XIAOTAI_UI_BOUND) {
+        BIND_CHECK(wait_snap(snap_resident_with_contacts_confirmed, &snap, 4000));
+    } else {
+        BIND_CHECK(wait_snap(snap_bind_failed, &snap, 1500));
+        BIND_CHECK(wait_snap(snap_waiting_with_code, &snap, 5000));
+        BIND_CHECK(g_http_reports == 2);
+    }
+    xiaotai_live_start_reset();
+}
+
+static void test_bind_deadline(void)
+{
+    reset_harness();
+    slow_bind = true;
+    boot_unbound();
+    BIND_CHECK(xiaotai_signal_take(&g_owner_pause_entered, 3000));
+    xiaotai_delay_ms(2250); /* both subscription and owner queue consume the budget */
+    xiaotai_ui_binding_t pending;
+    BIND_CHECK(!xiaotai_live_binding_state(&pending) && pending.code[0]);
+    xiaotai_signal_give(&g_owner_pause_release);
+    xiaotai_ui_snapshot_t snap;
+    BIND_CHECK(wait_snap(snap_waiting_with_code, &snap, 1500));
+    BIND_CHECK(snap.bind_expiry_known && snap.bind_remaining_s && snap.bind_remaining_s <= 178);
+    xiaotai_live_start_reset();
+}
+
 /* No code could be fetched: later requests follow without a user action, further apart each time. */
 static void test_bind_code_fetch_failure_retries(void)
 {
@@ -5866,6 +5979,11 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "issue_160_410") == 0) { test_issue_160_login_410_unbound_and_non_unbound_faults(); return 0; }
         if (strcmp(argv[1], "issue_160_p1_3") == 0) { test_issue_160_p1_3_board_identity_registration(); return 0; }
         if (strcmp(argv[1], "issue_160_rtc_key") == 0) { test_issue_160_rtc_key_requests_media_keyframe(); return 0; }
+        if (!strcmp(argv[1], "bind_eof")) { test_bind_eof(); return 0; }
+        if (!strcmp(argv[1], "bind_queue")) { test_bind_full_queue(XIAOTAI_UI_BIND_FAILED); return 0; }
+        if (!strcmp(argv[1], "bind_queue_cancel")) { test_bind_full_queue(XIAOTAI_UI_UNBOUND); return 0; }
+        if (!strcmp(argv[1], "bind_queue_bound")) { test_bind_full_queue(XIAOTAI_UI_BOUND); return 0; }
+        if (!strcmp(argv[1], "bind_deadline")) { test_bind_deadline(); return 0; }
         if (strcmp(argv[1], "bind_fetch_retry") == 0) { test_bind_code_fetch_failure_retries(); return 0; }
         if (strcmp(argv[1], "bind_cancel_now") == 0) { test_bind_cancel_takes_effect_at_once(); return 0; }
         if (strcmp(argv[1], "bind_expiry") == 0) { test_bind_code_expiry_refreshes_until_cancel(); return 0; }

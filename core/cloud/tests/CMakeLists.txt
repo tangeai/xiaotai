@@ -147,6 +147,7 @@ if(TEST cloud_live_start)
     foreach(case contacts_before contacts_after contacts_replaced contacts_network contacts_complete
                  contacts_e2e contacts_pending_update contacts_exhaust contacts_reconnect unbind_commit
                  contacts_rearm contacts_first_busy contacts_mid_busy contacts_read_error contacts_empty contacts_full
+                 bind_eof bind_queue bind_queue_cancel bind_queue_bound bind_deadline
                  bind_fetch_retry bind_cancel_now bind_expiry bind_cancel bind_reconnect bind_task_retry
                  unbind_event unbind_room unbind_reject unbind_race unbind_profile unbind_contacts unbind_refresh
                  issue_160_410 issue_420_replace issue_420_delayed_bound issue_420_save_retry)
