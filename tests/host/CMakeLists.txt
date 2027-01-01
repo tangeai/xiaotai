@@ -168,7 +168,8 @@ if(XIAOTAI_HOST_LUA_UI AND XIAOTAI_HOST_TESTS AND XIAOTAI_HOST_SANITIZE)
     xiaotai_host_test(lua_hw_control_replay SOURCES lua_hw_control_replay.c
         "${XIAOTAI_ROOT}/assembly/lua_hw_control.c"
         "${XIAOTAI_ROOT}/app/lua_ui/tests/kit.c"
-        "${XIAOTAI_ROOT}/net/api/src/cloud_rtc.c" "${XIAOTAI_ROOT}/net/api/src/cloud_rtc_bridge.c"
+        "${XIAOTAI_ROOT}/net/api/src/cloud_rtc.c"
+        "${XIAOTAI_ROOT}/net/api/src/cloud_rtc_control.c" "${XIAOTAI_ROOT}/net/api/src/cloud_rtc_notifications.c" "${XIAOTAI_ROOT}/net/api/src/cloud_rtc_bridge.c"
         INCLUDE "${XIAOTAI_ROOT}/assembly" "${XIAOTAI_ROOT}/app/lua_ui/tests"
                 "${XIAOTAI_ROOT}/net/rtc/include" "${XIAOTAI_ROOT}/net/rtc/tirtc/include"
                 "${XIAOTAI_ROOT}/core/media/include"

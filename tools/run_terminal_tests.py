@@ -21,7 +21,8 @@ JSON = "common/json/src/json_parse.c common/json/src/json_query.c common/json/sr
 CLOUD_COMMON = (f"{JSON} net/api/src/api.c net/discovery/src/discovery.c net/discovery/src/endpoint_url.c "
          "net/api/src/api_http.c net/api/src/cloud_service.c net/api/src/cloud_requests.c "
          "net/api/src/cloud_notices.c net/api/src/cloud_voip.c "
-         "net/api/src/cloud_binding.c net/api/src/cloud_hw_ctrl.c net/api/src/cloud_rtc.c net/api/src/cloud_recognition.c "
+         "net/api/src/cloud_binding.c net/api/src/cloud_hw_ctrl.c net/api/src/cloud_rtc.c "
+         "net/api/src/cloud_rtc_control.c net/api/src/cloud_rtc_notifications.c net/api/src/cloud_recognition.c "
          "net/api/src/recognition_json.c -DXIAOTAI_CLOUD_RECOGNITION=1 -Inet/signaling/include "
          "net/signaling/src/signal_scan.c net/signaling/src/presence.c ")
 PACKET = (f"{CLOUD_COMMON} port/host/http.c port/host/mqtt.c port/common/mqtt_config.c port/common/mqtt_stop.c port/common/http_rules.c port/host/digest.c "

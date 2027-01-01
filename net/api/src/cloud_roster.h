@@ -28,7 +28,7 @@ typedef struct Roster {
 
 /* Coalesce deltas from one poll. Never call back into the backend from
  * on_command: even a send can synchronously deliver another notification. */
-static void request_snapshot(Run *r, xiaotai_rtc_backend_t b)
+void cloud_rtc_request_snapshot(Run *r, xiaotai_rtc_backend_t b)
 {
     static const uint8_t request[] = "{\"jsonrpc\":\"2.0\",\"method\":\"get_room_snapshot\"}";
     if (!b.ops || !b.ops->command || !r->roster || !r->roster->request_pending ||

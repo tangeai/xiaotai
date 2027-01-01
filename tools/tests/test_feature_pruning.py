@@ -239,9 +239,9 @@ class FeaturePruning(unittest.TestCase):
         check("api", "cloud_requests", wechat, "cloud_request_wx_call_id")
         check("api", "cloud_notices", room, "room_notice")
         check("api", "cloud_requests", room, "cloud_repeat_room")
-        check("api", "cloud_rtc", room, "room_control room_signal decode_members prepare_members")
-        check("api", "cloud_rtc", device or room, "domain_control")
-        check("api", "cloud_rtc", phone, "call_signal")
+        check("api", "cloud_rtc_control", room, "room_control room_signal decode_members prepare_members")
+        check("api", "cloud_rtc_control", device or room, "domain_control")
+        check("api", "cloud_rtc_control", phone, "call_signal")
         check("api", "cloud_rtc_bridge", camera, "valid_video video_result")
 
         # A public name in the provider can be a stub. Check the actual

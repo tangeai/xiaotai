@@ -94,7 +94,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_definitions(net_recognition PRIVATE REC_LINK_WRAP=1)
     target_link_options(net_recognition PRIVATE -Wl,--wrap=rec_parse_response -Wl,--wrap=xiaotai_http_cancel)
 endif()
-set(rtc_sources ../src/cloud_rtc.c ../src/cloud_rtc_bridge.c)
+set(rtc_sources ../src/cloud_rtc.c
+    ../src/cloud_rtc_control.c ../src/cloud_rtc_notifications.c ../src/cloud_rtc_bridge.c)
 set_source_files_properties(${rtc_sources} PROPERTIES COMPILE_DEFINITIONS XIAOTAI_RTC_SEPARATE_BRIDGE=1)
 # Only the bridge and its tests need the frame declarations.
 set_source_files_properties(cloud_media_bridge_contract.c cloud_extension_test.c cloud_packet_replay.c
