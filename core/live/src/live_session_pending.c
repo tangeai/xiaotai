@@ -40,11 +40,50 @@ static void remove_notice_locked(live_call_notice_t *notice)
     xiaotai_live_wipe(&g_live_variant.notices[--g_live.call.notice_count], sizeof *notice);
 }
 
+/* Losing presence keeps the account. Rebinding, revocation or replacing the
+ * service invalidates the borrowed handle, including between BUSY retries. */
+static bool notice_current_locked(const live_call_notice_t *notice)
+{
+    return notice->account_epoch && notice->account_epoch == g_live_variant.account_epoch &&
+           g_live_variant.account != ACCOUNT_REVOKED && notice->cs && notice->cs == g_live.cloud_session;
+}
+
+static void deliver_notice(const live_call_notice_t *notice)
+{
+    unsigned attempts = 0, failures = 0;
+    xiaotai_err_t err = XIAOTAI_ERR_TIMEOUT;
+    while (!live_sess_deadline_expired(notice->deadline_us)) {
+        live_lock_acquire();
+        const bool current = notice_current_locked(notice);
+        const int64_t stop = g_live_variant.notice_stop_us;
+        live_lock_release();
+        if (live_sess_deadline_expired(stop)) break;
+        if (!current) {
+            err = XIAOTAI_ERR_INVALID_STATE;
+            break;
+        }
+        ++attempts;
+        err = notice->tell(notice->cs, notice->room);
+        if (!err) return;
+        /* BUSY means no admission. Only transient transport/allocation
+         * errors warrant another submission, within the original budget. */
+        uint32_t delay = 20U;
+        if (err != XIAOTAI_ERR_BUSY) {
+            if ((err != XIAOTAI_ERR_TIMEOUT && err != XIAOTAI_ERR_NO_MEM) || ++failures >= 3U) break;
+            delay = 100U * failures;
+        }
+        const int64_t deadline = stop && stop < notice->deadline_us ? stop : notice->deadline_us;
+        if (!live_sess_wait_progress(deadline, delay)) break;
+    }
+    XIAOTAI_LOGW(LIVE_TAG, "call END failed lane=%u gen=%llu attempts=%u err=%d",
+                 (unsigned)notice->lane, (unsigned long long)notice->biz_gen, attempts, (int)err);
+}
+
 /* A lane has exactly one consumer. Keep its head visible until HTTP returns. */
 static bool tell_next_notice(unsigned lane)
 {
     live_lock_acquire();
-    live_call_notice_t *const next = g_live.ai.io_stopping ? NULL : next_notice_locked(lane);
+    live_call_notice_t *const next = next_notice_locked(lane);
     if (!next) {
         /* Test for arrivals and relinquish the lane under the same lock. */
         if (lane == LIVE_NOTICE_REJECT && live_sess_has_voip_rejection_locked()) {
@@ -61,21 +100,12 @@ static bool tell_next_notice(unsigned lane)
     const live_call_notice_t notice = *next;
     live_lock_release();
 
-    xiaotai_err_t err = XIAOTAI_ERR_BUSY;
-    while (!live_sess_deadline_expired(notice.deadline_us)) {
-        err = notice.tell(notice.cs, notice.room);
-        if (err != XIAOTAI_ERR_BUSY) break;
-        if (!live_sess_wait_progress(notice.deadline_us, 20U)) break;
-        live_lock_acquire();
-        const bool stopping = g_live.ai.io_stopping;
-        live_lock_release();
-        if (stopping) break;
-    }
-    if (err != XIAOTAI_OK) XIAOTAI_LOGW(LIVE_TAG, "call notice failed: lane=%u err=%d", lane, (int)err);
+    deliver_notice(&notice);
 
     live_lock_acquire();
     live_call_notice_t *const told = next_notice_locked(lane);
-    if (told) remove_notice_locked(told);
+    if (told && told->account_epoch == notice.account_epoch && told->biz_gen == notice.biz_gen &&
+        !strcmp(told->room, notice.room)) remove_notice_locked(told);
     live_lock_release();
     live_sess_notify_progress();
     live_sess_post_wire_drain_if_needed();
@@ -116,8 +146,7 @@ static void start_telling(unsigned lane)
     /* Reset may itself decline a ringing invitation after sealing ordinary
      * admission. Its drain still joins this worker before releasing the session. */
     const bool invitation = lane == LIVE_NOTICE_REJECT && live_sess_has_voip_rejection_locked();
-    const bool start = !g_live.call.notice_running[lane] &&
-                       (invitation || (!g_live.ai.io_stopping && next_notice_locked(lane)));
+    const bool start = !g_live.call.notice_running[lane] && (invitation || next_notice_locked(lane));
     if (start) g_live.call.notice_running[lane] = true;
     live_lock_release();
     if (!start) return;
@@ -137,7 +166,8 @@ static void start_telling(unsigned lane)
     live_lock_acquire();
     g_live.call.notice_running[lane] = false;
     live_call_notice_t *const next = next_notice_locked(lane);
-    const bool expired = next && live_sess_deadline_expired(next->deadline_us);
+    const bool expired = next && (live_sess_deadline_expired(next->deadline_us) ||
+                                  live_sess_deadline_expired(g_live_variant.notice_stop_us));
     if (expired) remove_notice_locked(next);
     if (lane == LIVE_NOTICE_REJECT) live_sess_expire_rejections_locked();
     live_lock_release();
@@ -145,11 +175,11 @@ static void start_telling(unsigned lane)
     live_sess_request_drain_retry();
 }
 
-void live_sess_join_reject_worker(void)
+void live_sess_join_notice_workers(void)
 {
     for (;;) {
         live_lock_acquire();
-        const bool running = g_live.call.notice_running[LIVE_NOTICE_REJECT];
+        const bool running = live_sess_call_notice_thread_locked();
         live_lock_release();
         if (!running) return;
         if (!live_sess_wait_progress(xiaotai_time_us() + 1000000LL, 50U))
@@ -167,23 +197,44 @@ bool live_sess_flush_voip_rejections(void)
     return busy;
 }
 
+void live_sess_queue_notice_locked(live_call_notice_t notice, const char *room)
+{
+    if (!room || !room[0] || (notice.biz_gen && g_live_variant.last_device_end == notice.biz_gen)) return;
+    notice.account_epoch = g_live_variant.account_epoch;
+    if (!notice.tell || !notice_current_locked(&notice) ||
+        (notice.biz_gen && notice.biz_gen <= notice.account_epoch)) {
+        XIAOTAI_LOGW(LIVE_TAG, "call END dropped: stale account or unavailable operation gen=%llu",
+                     (unsigned long long)notice.biz_gen);
+        return;
+    }
+    /* A worker keeps its in-flight head visible. Neither a second terminal
+     * nor a repeated ring may create a parallel request for that room. */
+    for (size_t i = 0; i < g_live.call.notice_count; ++i) {
+        const live_call_notice_t *pending = &g_live_variant.notices[i];
+        if (pending->account_epoch == notice.account_epoch && !strcmp(pending->room, room)) return;
+    }
+    const unsigned limit = LIVE_CALL_NOTICE_CAP - (notice.lane == LIVE_NOTICE_REJECT ? 1U : 0U);
+    if (g_live.call.notice_count >= limit) {
+        XIAOTAI_LOGW(LIVE_TAG, "call END queue full lane=%u gen=%llu",
+                     (unsigned)notice.lane, (unsigned long long)notice.biz_gen);
+        return;
+    }
+    notice.deadline_us = xiaotai_time_us() + CALL_NOTICE_BUSY_US;
+    live_copy_utf8(notice.room, sizeof notice.room, room);
+    g_live_variant.notices[g_live.call.notice_count++] = notice;
+    if (notice.biz_gen) g_live_variant.last_device_end = notice.biz_gen;
+}
+
 void live_sess_add_call_notice(live_call_notice_lane_t lane, xiaotai_cloud_service_session *cs,
                                xiaotai_err_t (*tell)(xiaotai_cloud_service_session *, const char *),
                                const char *room)
 {
-    if (!cs || !tell || !room[0]) return;
-    live_lock_acquire();
-    /* A burst of incoming calls must leave space to end the primary call. */
-    const unsigned limit = LIVE_CALL_NOTICE_CAP - (lane == LIVE_NOTICE_REJECT ? 1U : 0U);
-    const bool taken = !g_live.ai.io_stopping && g_live.call.notice_count < limit;
-    if (taken) {
-        live_call_notice_t *const notice = &g_live_variant.notices[g_live.call.notice_count++];
-        *notice = (live_call_notice_t){.cs = cs, .tell = tell, .lane = (uint8_t)lane};
-        notice->deadline_us = xiaotai_time_us() + CALL_NOTICE_BUSY_US;
-        live_copy_utf8(notice->room, sizeof notice->room, room);
-    }
-    live_lock_release();
-    if (!taken) XIAOTAI_LOGW(LIVE_TAG, "call notice lost: lane=%u", (unsigned)lane);
+    const xiaotai_ui_call_t *call = &live_snap_locked()->call;
+    const bool primary = call->state == XIAOTAI_UI_CALL_RINGING && !live_snap_locked()->call_is_wechat &&
+                         room && !strcmp(g_live.call_room, room);
+    live_sess_queue_notice_locked((live_call_notice_t){
+        .cs = cs, .tell = tell, .lane = lane, .biz_gen = primary ? call->generation : 0,
+    }, room);
 }
 
 void live_sess_start_call_notices(void)
@@ -202,7 +253,7 @@ void live_sess_warn_call_notices(const char *when)
 
 void live_sess_drop_call_notices(void)
 {
-    live_sess_warn_call_notices("reset");
+    live_sess_warn_call_notices("revocation");
     live_lock_acquire();
     xiaotai_live_wipe(g_live_variant.notices, sizeof g_live_variant.notices);
     g_live.call.notice_count = 0U;

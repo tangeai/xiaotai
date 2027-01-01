@@ -94,6 +94,12 @@ typedef struct {
     xiaotai_live_system_hooks_t system_hooks;
     enum { ACCOUNT_OPEN, ACCOUNT_REVOKED } account;
     uint64_t login, revoked_login;
+    /* Allocated from the same monotonic sequence as calls. A call older
+     * than this boundary cannot belong to the current account, even when
+     * its room first arrives after a rebind or reuse of the same handle. */
+    uint64_t account_epoch;
+    int64_t notice_stop_us;
+    uint64_t last_device_end; /* A rollback may prepare END before the owner closes the call. */
     live_call_notice_t notices[LIVE_CALL_NOTICE_CAP]; /* oldest first */
 #if LIVE_LOCAL_WORKERS
     /* Private, set before admission. A zero limit leaves all existing sessions unchanged. */
@@ -261,11 +267,13 @@ xiaotai_err_t live_sess_enqueue_ai_io(const live_ai_io_op_t *op);
 void live_sess_dispatch_request_impl(const xiaotai_ui_request_t *req, bool external);
 
 /* Telling the platform that a call is over, and starts that wait for it (live_session_pending.c).
- * Add the notice before the local teardown, so that a system action waits for it,
+ * Add under live_lock before the local teardown, so that a system action waits for it,
  * and start it afterwards, so that the teardown finds the business slot free. */
 void live_sess_add_call_notice(live_call_notice_lane_t lane, xiaotai_cloud_service_session *cs,
                                xiaotai_err_t (*tell)(xiaotai_cloud_service_session *, const char *),
                                const char *room);
+void live_sess_queue_notice_locked(live_call_notice_t notice, const char *room);
+void live_sess_cancel_late_dial_locked(uint64_t login, uint64_t gen, const char *room);
 void live_sess_start_call_notices(void);
 bool live_sess_call_end_pending_locked(void);
 bool live_sess_call_notice_thread_locked(void);
@@ -319,7 +327,7 @@ void live_ring_stop_owner(void);
 void live_ring_start_owner(void);
 xiaotai_err_t live_sess_flush_voip_cancel(void);
 bool live_sess_has_voip_rejection_locked(void);
-void live_sess_join_reject_worker(void);
+void live_sess_join_notice_workers(void);
 bool live_sess_flush_voip_rejections(void);
 void live_sess_expire_rejections_locked(void);
 bool live_sess_retry_rejection_worker(unsigned i);
@@ -328,6 +336,8 @@ void live_sess_toggle_inputs_owner(uint64_t call, bool camera);
 void live_sess_inputs_done_owner(void *unused);
 #endif
 void live_sess_finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, bool teardown_resources);
+void live_sess_finish_platform_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, bool teardown_resources);
+void live_call_prepare_end_locked(uint64_t gen);
 void live_sess_on_answer_timeout(void *ctx);
 void live_sess_handover_complete_job(void *ctx);
 void live_sess_on_answer_lease_granted_owner(uint64_t gen);

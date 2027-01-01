@@ -232,7 +232,8 @@ static void record_dial_end_locked(const xiaotai_cloud_service_call_signal *sig,
 {
     /* Keep the first reason per room. Duplicate deliveries must not evict another candidate. */
     for (unsigned i = 0; i < LIVE_DIAL_END_CAP; ++i) {
-        if (!strcmp(g_live.call.dial_ends[i].room, sig->room_id)) return;
+        if (g_live.call.dial_ends[i].generation == live_snap_locked()->call.generation &&
+            !strcmp(g_live.call.dial_ends[i].room, sig->room_id)) return;
     }
     live_dial_end_t *end = &g_live.call.dial_ends[g_live.call.next_dial_end];
     end->generation = live_snap_locked()->call.generation;
@@ -257,10 +258,8 @@ static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
     const live_call_video_t pair = live_match_video_locked(sig->peer_video, sig->video ? sig->video_dir : 0, false);
     const bool video = live_video_direction(pair) != XIAOTAI_UI_CALL_VIDEO_NONE;
     if (live_sess_system_busy_locked() || (sig->video && !video && !can_fallback_to_audio(false))) {
-        xiaotai_cloud_service_session *cs = g_live.cloud_session;
-        xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
+        live_sess_add_call_notice(LIVE_NOTICE_REJECT, g_live.cloud_session, g_live.cloud_ops.call_reject, sig->room_id);
         live_lock_release();
-        live_sess_add_call_notice(LIVE_NOTICE_REJECT, cs, cops.call_reject, sig->room_id);
         live_sess_start_call_notices();
         return;
     }
@@ -272,11 +271,9 @@ static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
         /* Second distinct incoming call: auto BUSY_REJECT, keep primary untouched! */
         live_view_count_busy_rejects_locked();
         live_view_set_call_second_reason_locked(XIAOTAI_UI_BUSY_REJECT);
-        xiaotai_cloud_service_session *cs = g_live.cloud_session;
-        xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
         live_publish_locked();
+        live_sess_add_call_notice(LIVE_NOTICE_REJECT, g_live.cloud_session, g_live.cloud_ops.call_reject, sig->room_id);
         live_lock_release();
-        live_sess_add_call_notice(LIVE_NOTICE_REJECT, cs, cops.call_reject, sig->room_id);
         live_sess_start_call_notices();
         return;
     }
@@ -285,20 +282,21 @@ static void device_incoming_locked(const xiaotai_cloud_service_call_signal *sig)
      * timer FIRST; never enter RINGING without an active deadline timer. */
     const uint64_t gen = live_alloc_gen_locked();
     const uint32_t ring_ms = g_live.config.ring_timeout_ms;
-    xiaotai_cloud_service_session *cs = g_live.cloud_session;
-    xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
     live_lock_release();
 
     const int64_t ring_deadline = xiaotai_time_us() + (int64_t)ring_ms * 1000;
     uint32_t tid = 0U;
     if (xiaotai_timer_start(ring_ms, live_call_on_ring_timeout, (void *)(uintptr_t)gen, &tid) != XIAOTAI_OK) {
-        live_sess_add_call_notice(LIVE_NOTICE_REJECT, cs, cops.call_reject, sig->room_id);
+        live_lock_acquire();
+        if (gen > g_live_variant.account_epoch)
+            live_sess_add_call_notice(LIVE_NOTICE_REJECT, g_live.cloud_session, g_live.cloud_ops.call_reject, sig->room_id);
+        live_lock_release();
         live_sess_start_call_notices();
         return;
     }
 
     live_lock_acquire();
-    if (!g_live.registered || live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE) {
+    if (!g_live.registered || gen <= g_live_variant.account_epoch || live_snap_locked()->call.state != XIAOTAI_UI_CALL_IDLE) {
         live_lock_release();
         xiaotai_timer_cancel(tid);
         return;
@@ -358,6 +356,7 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
                      sig->room_id[0] && !strcmp(g_live.call_room, sig->room_id);
         uint64_t gen = live_snap_locked()->call.generation;
         if (match && !match_answer_locked(sig->video, sig->video_dir, sig->peer_video)) {
+            g_live.call.peer = CALL_PEER_ANSWERED;
             live_lock_release();
             live_sess_finish_call_owner(gen, XIAOTAI_UI_MEDIA_FAILED, true);
             return;
@@ -389,7 +388,7 @@ static void live_session_on_call_signal_impl(const xiaotai_cloud_service_call_si
             live_diag_count_stale();
             return;
         }
-        live_sess_finish_call_owner(gen, reason, state != XIAOTAI_UI_CALL_RINGING);
+        live_sess_finish_platform_call_owner(gen, reason, state != XIAOTAI_UI_CALL_RINGING);
         return;
     }
 

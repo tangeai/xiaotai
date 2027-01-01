@@ -272,8 +272,17 @@ static xiaotai_err_t invoke(Session *s, Input a)
         return XIAOTAI_ERR_NO_MEM;
     const int64_t start = xiaotai_time_us();
     xiaotai_err_t e = request(s, &a, r);
-    if (e && (a.op == PROFILE || a.op == CALL || a.op == ASSIGN || a.op == CREATE || a.op == JOIN)) {
-        const xiaotai_api_result_t *res = &r->result;
+    const xiaotai_api_result_t *res = &r->result;
+    if (a.op == HANGUP || a.op == CANCEL || a.op == REJECT_CALL) {
+        if (e)
+            XIAOTAI_LOGW("cloud", "END %s http_status=%d code=%lld transport=%d err=%d",
+                         paths[a.op], res->status, (long long)res->code, (int)res->transport, (int)e);
+        else
+            XIAOTAI_LOGI("cloud", "END %s http_status=%d code=%lld err=0",
+                         paths[a.op], res->status, (long long)res->code);
+    } else if (a.op == CALL && res->has_code && res->code == 40202) {
+        XIAOTAI_LOGW("cloud", "call request conflict http_status=%d code=40202 err=%d", res->status, (int)e);
+    } else if (e && (a.op == PROFILE || a.op == CALL || a.op == ASSIGN || a.op == CREATE || a.op == JOIN)) {
         XIAOTAI_LOGW("cloud", "%s http_status=%d has_code=%d code=%lld transport=%d elapsed_ms=%lld field=%s err=%d msg=%s",
                      paths[a.op], res->status, res->has_code,
                      (long long)res->code, (int)res->transport, (long long)((xiaotai_time_us() - start) / 1000),

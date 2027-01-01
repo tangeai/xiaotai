@@ -206,6 +206,7 @@ typedef enum { LIVE_NOTICE_END = 0, LIVE_NOTICE_REJECT, LIVE_NOTICE_LANES } live
 typedef struct {
     xiaotai_cloud_service_session *cs;
     xiaotai_err_t (*tell)(xiaotai_cloud_service_session *, const char *);
+    uint64_t account_epoch, biz_gen;
     int64_t deadline_us;
     char room[64];
     uint8_t lane;

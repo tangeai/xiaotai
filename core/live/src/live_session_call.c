@@ -19,6 +19,9 @@ static void rollback_call_media_failure_owner(uint64_t biz_gen, uint64_t rtc_gen
     /* #144: NEVER commit TALKING. Keep media_ready false, roll back safely,
      * and record every cleanup/shutdown error independently without masking
      * the original failure. */
+    live_lock_acquire();
+    live_call_prepare_end_locked(biz_gen);
+    live_lock_release();
     const xiaotai_err_t pump_cleanup =
         (pump_start_err != XIAOTAI_OK) ? pump_start_err : live_sess_stop_pump_if_running(rtc_gen);
     const xiaotai_media_status_t media_cleanup = live_sess_stop_media_for_gen(rtc_gen);
@@ -187,9 +190,10 @@ void live_call_device_answer_owner(uint64_t gen, bool confirmed)
         return;
     }
     xiaotai_err_t err = XIAOTAI_OK;
-    if (g_live.call.peer == CALL_PEER_WAITING && !live_sess_deadline_expired(g_live.call.answer_deadline_us)) {
+    if (g_live.call.peer == CALL_PEER_WAITING) {
         g_live.call.peer = CALL_PEER_ANSWERED;
-        err = live_call_restart_answer_locked(gen, g_live.config.answer_timeout_ms);
+        if (!live_sess_deadline_expired(g_live.call.answer_deadline_us))
+            err = live_call_restart_answer_locked(gen, g_live.config.answer_timeout_ms);
     }
     if (confirmed) g_live.call.peer = CALL_PEER_CONFIRMED;
     live_lock_release();

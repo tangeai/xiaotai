@@ -239,7 +239,8 @@ typedef struct {
     atomic_uint call_cancel_calls;
     atomic_uint call_info_calls;
     atomic_bool call_info_busy_once, info_inflight, hangup_waiting;
-    atomic_uint hangup_busy;
+    atomic_uint hangup_busy, hangup_failures;
+    xiaotai_err_t hangup_error;
     atomic_bool ending;      /* teardown owns the business slot */
     atomic_bool close_during_idle;
     atomic_uint end_clashes; /* and something else asked for it */
@@ -490,6 +491,11 @@ static xiaotai_err_t fc_call_hangup(xiaotai_cloud_service_session *s, const char
         return XIAOTAI_ERR_BUSY;
     }
     snprintf(g_cloud.last_hangup_room, sizeof g_cloud.last_hangup_room, "%s", room);
+    if (g_cloud.hangup_failures) {
+        pause_view(CALL_HANGUP);
+        --g_cloud.hangup_failures;
+        return g_cloud.hangup_error;
+    }
     if (g_cloud.hangup_busy) {
         --g_cloud.hangup_busy;
         return XIAOTAI_ERR_BUSY;
@@ -3392,6 +3398,7 @@ static void test_listen_restarts_once_after_answered_call(void)
 #include "ai_audio_dial.inc"
 
 #include "call_video_fixture.h"
+#include "device_call_end.inc"
 
 static void test_wechat_video_pull_and_voip_profile(void)
 {
@@ -4176,6 +4183,14 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reset_pump")) test_view_reset(VIEW_PUMP);
     if (!only || !strcmp(only, "reset_rollback")) test_view_reset(VIEW_ROLLBACK);
     if (!only || !strcmp(only, "reset_drain")) test_drain_reset(VIEW_DRAIN);
+    if (only && !strcmp(only, "call_rollback")) test_device_end_rollback();
+    if (only && !strcmp(only, "call_disconnect")) test_device_end_disconnect();
+    if (only && !strcmp(only, "call_dial_end")) test_device_end_dial();
+    if (only && !strcmp(only, "call_answer_end")) test_device_end_answer();
+    if (only && !strcmp(only, "call_reset_end")) test_device_end_reset();
+    if (only && !strcmp(only, "call_reset_timeout")) test_notice_reset_timeout();
+    if (only && !strncmp(only, "call_reconnect_", 15)) test_device_end_reconnect(only + 15);
+    if (only && !strcmp(only, "call_delivery")) test_device_end_delivery();
     if (only && !strcmp(only, "call_http")) {
         test_fast_video_answer(AI_QUEUED, MATCHING_ANSWER);
         test_fast_video_answer(AI_READY, MATCHING_ANSWER);
