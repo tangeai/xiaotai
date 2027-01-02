@@ -143,6 +143,10 @@ target_link_options(cloud_service PRIVATE
     LINKER:--wrap=xiaotai_task_create
     LINKER:--wrap=xiaotai_mem_calloc LINKER:--wrap=xiaotai_mem_alloc
     LINKER:--wrap=xiaotai_mem_has_external LINKER:--wrap=xiaotai_mem_free)
+if(TEST cloud_service)
+    add_test(NAME net_cloud_send_end COMMAND cloud_service extension send_end)
+    set_tests_properties(net_cloud_send_end PROPERTIES TIMEOUT 15 LABELS xiaotai_api)
+endif()
 add_test(NAME net_cloud_online_wake COMMAND cloud_service online_wake)
 set_tests_properties(net_cloud_online_wake PROPERTIES TIMEOUT 15 LABELS xiaotai_api)
 target_include_directories(cloud_service PRIVATE ../../rtc/include ../../rtc/tirtc/include)
@@ -150,7 +154,7 @@ target_include_directories(cloud_service PRIVATE ../../rtc/include ../../rtc/tir
 set_source_files_properties(live_pump_test.c ../src/live_pump.c PROPERTIES
     INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/media/include")
 function(test_live_pump target api)
-    xiaotai_host_test(${target} SOURCES live_pump_test.c
+    xiaotai_host_test(${target} SOURCES live_pump_test.c rtc_end_fake.c
         ${rtc_sources} ../src/live_pump.c LINK ${api} INCLUDE_ONLY xiaotai_hal)
     target_compile_definitions(${target} PRIVATE LIVE_PUMP_INTERLEAVING_TEST XIAOTAI_CLOUD_TIRTC=1)
     target_link_options(${target} PRIVATE
@@ -241,7 +245,7 @@ if(XIAOTAI_HOST_SANITIZE)
         cloud_feature_options(${target}_lib)
         if(bits STREQUAL "000000" OR bits STREQUAL "111111")
             set(replay net_hw_ctrl_${bits})
-            xiaotai_host_test(net_hw_ctrl_${bits} SOURCES cloud_hw_ctrl_replay.c ${rtc_sources} LINK ${target}_lib)
+            xiaotai_host_test(net_hw_ctrl_${bits} SOURCES cloud_hw_ctrl_replay.c rtc_end_fake.c ${rtc_sources} LINK ${target}_lib)
             cloud_feature_options(${replay})
             if(bits STREQUAL "000000")
                 add_test(NAME net_hw_ctrl_unsubscribed COMMAND ${replay} unsubscribed)
@@ -276,7 +280,7 @@ if(XIAOTAI_HOST_SANITIZE)
 endif()
 
 if(XIAOTAI_HOST_SANITIZE)
-    xiaotai_host_test(net_ai_nodes SOURCES rtc_nodes_test.c ${rtc_sources} LINK xiaotai_api
+    xiaotai_host_test(net_ai_nodes SOURCES rtc_nodes_test.c rtc_end_fake.c ${rtc_sources} LINK xiaotai_api
         INCLUDE ../../rtc/include ../../rtc/tirtc/include ../../../core/media/include TIMEOUT 15)
     target_compile_definitions(net_ai_nodes PRIVATE XIAOTAI_CLOUD_TIRTC=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
     target_link_options(net_ai_nodes PRIVATE LINKER:--wrap=xiaotai_event_emit LINKER:--wrap=xiaotai_clock_synced
@@ -284,7 +288,7 @@ if(XIAOTAI_HOST_SANITIZE)
     add_test(NAME net_room_nodes COMMAND net_ai_nodes room)
     set_tests_properties(net_room_nodes PROPERTIES LABELS xiaotai_api TIMEOUT 15)
 
-    xiaotai_host_test(net_watch_revoke SOURCES watch_revoke_test.c ${rtc_sources} LINK xiaotai_api
+    xiaotai_host_test(net_watch_revoke SOURCES watch_revoke_test.c rtc_end_fake.c ${rtc_sources} LINK xiaotai_api
         INCLUDE ../../rtc/include ../../rtc/tirtc/include TIMEOUT 20)
     target_compile_definitions(net_watch_revoke PRIVATE XIAOTAI_CLOUD_TIRTC=1)
     xiaotai_host_test(net_watch_revoke_disabled SOURCES watch_revoke_test.c LINK net_api_features_111100_lib

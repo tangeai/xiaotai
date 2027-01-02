@@ -333,6 +333,17 @@ static void one_call(void)
     CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_ERR_BUSY);
     CHECK(xiaotai_rtc_session_send(&s_session, &audio, pcma, sizeof pcma) == XIAOTAI_OK);
     queued_bytes = 0;
+    /* Only the detail distinguishes a peer hangup from the same generic
+     * send error caused by a timeout or another transport failure. */
+    const int errors[] = {TIRTC_E_CONN_TIMEOUTCLOSE, TIRTC_E_CONN_OTHER_ERROR, TIRTC_E_CONN_REMOTECLOSE};
+    for (size_t i = 0; i < sizeof errors / sizeof *errors; ++i) {
+        fake_tirtc.send_result = errors[i];
+        const bool remote = errors[i] == TIRTC_E_CONN_REMOTECLOSE;
+        CHECK(b.ops->send(b.self, 0x1234, &audio, pcma, sizeof pcma, &detail) == XIAOTAI_FAIL);
+        CHECK(detail == errors[i] && (xiaotai_rtc_tirtc_end(detail) == XIAOTAI_RTC_END_REMOTE) == remote);
+        CHECK(b.ops->send(b.self, 0x1234, &video, pcma, 4, &detail) == XIAOTAI_ERR_INVALID_STATE);
+        CHECK(detail == errors[i] && (xiaotai_rtc_tirtc_end(detail) == XIAOTAI_RTC_END_REMOTE) == remote);
+    }
     fake_tirtc.send_result = TIRTC_E_CONN_REMOTECLOSE;
     CHECK(xiaotai_rtc_session_send(&s_session, &video, pcma, 4) == XIAOTAI_ERR_INVALID_STATE);
     fake_tirtc.send_result = 0;

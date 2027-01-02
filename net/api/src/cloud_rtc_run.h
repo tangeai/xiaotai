@@ -257,6 +257,7 @@ bool cloud_rtc_pending_tx(Run *r);
 void cloud_rtc_live_publish(Run *r);
 void cloud_rtc_live_unpublish(Run *r);
 void cloud_rtc_live_notify(void);
+void cloud_rtc_send_stopped(Run *r, xiaotai_rtc_backend_t backend, xiaotai_err_t err, int detail);
 void cloud_rtc_transmit(Run *r, xiaotai_rtc_backend_t backend);
 void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_frame_t *wire,
                         const uint8_t *data, size_t size);

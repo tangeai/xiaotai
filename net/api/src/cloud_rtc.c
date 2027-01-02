@@ -1121,6 +1121,36 @@ static void closed(void *ctx, xiaotai_rtc_conn_t conn)
     }
 }
 
+/* Owner only. A failed send can outrun the queued end callback. The
+ * generic audio/video errors also describe local failures, so require
+ * both the adapter's exact classification and the active link's end. */
+void cloud_rtc_send_stopped(Run *r, xiaotai_rtc_backend_t b, xiaotai_err_t err, int detail)
+{
+#if XIAOTAI_CLOUD_TIRTC && CLOUD_DEVICE_CALL
+    if (r->device && !r->delivery_failed && (err == XIAOTAI_FAIL || err == XIAOTAI_ERR_INVALID_STATE) &&
+        xiaotai_rtc_tirtc_end(detail) == XIAOTAI_RTC_END_REMOTE) {
+        /* Allow one normal owner tick for publication. No lock, retry or
+         * further media send while waiting for confirmation. */
+        const int64_t deadline = after_ms(20);
+        while (b.ops->poll && current(r, r->conn)) {
+            b.ops->poll(b.self);
+            const uint32_t left = left_ms(deadline);
+            if (!left || !current(r, r->conn)) break;
+            if (!xiaotai_signal_take(&r->wake, left)) {
+                b.ops->poll(b.self);
+                break;
+            }
+        }
+        if (r->ended && r->end_reason == XIAOTAI_RTC_END_REMOTE) return;
+    }
+#else
+    (void)b;
+    (void)err;
+    (void)detail;
+#endif
+    r->delivery_failed = true;
+}
+
 static xiaotai_cloud_service_rtc_end_reason end_reason(Run *r)
 {
     if (r->result == XIAOTAI_ERR_TIMEOUT) return RTC(END_TIMEOUT);

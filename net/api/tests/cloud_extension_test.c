@@ -2,7 +2,7 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
-#include "../src/cloud_internal.h"
+#include "../src/cloud_rtc_run.h"
 #include "xiaotai/json.h"
 #include "xiaotai/cloud_media_bridge.h"
 #include "xiaotai/framework.h"
@@ -244,6 +244,22 @@ static atomic_bool duplicate_inbound_then_closed, duplicate_inbound_reuse, poll_
 static atomic_uint_fast64_t last_disconnected_conn;
 static atomic_uint starts, releases, services, devices;
 static bool quarantine;
+enum { PEER_CLOSED = -777, LOCAL_ERROR = -778 };
+typedef struct {
+    bool video;
+    xiaotai_err_t error;
+    int detail;
+    xiaotai_rtc_end_t reason;
+    enum { INLINE_END, NEXT_POLL, LATER_POLL, FOREIGN_END, PRIOR_SEND, PRIOR_KEY } timing;
+    bool remote;
+} SendEnd;
+static const SendEnd *send_end;
+static unsigned end_polls;
+
+xiaotai_rtc_end_t xiaotai_rtc_tirtc_end(int detail)
+{
+    return detail == PEER_CLOSED ? XIAOTAI_RTC_END_REMOTE : XIAOTAI_RTC_END_FAILED;
+}
 static pthread_key_t owner_exit;
 static xiaotai_rtc_tirtc_config_t cfg;
 static xiaotai_rtc_upcalls_t up;
@@ -514,7 +530,7 @@ static xiaotai_err_t start(void *self, const xiaotai_rtc_start_t *o, const xiaot
         assert(o->client_id && !strcmp(o->client_id, expected_id));
     else
         assert(!o->client_id);
-    if (starts == 3) {
+    if (starts == 3 && !send_end) {
         assert(!strcmp(o->device_id, "other") && !strcmp(o->device_secret, "different"));
     } else {
         assert(!strcmp(o->device_id, "fixture") && !strcmp(o->device_secret, "key"));
@@ -586,6 +602,8 @@ static unsigned poll_backend(void *self)
         idle_start = pending_stop = false;
         return 1;
     }
+    if (end_polls && !--end_polls)
+        up.on_ended(up.ctx, 7, send_end->reason, PEER_CLOSED);
     if (pending_reply && !hold_reply) {
         pending_reply(reply_ctx, XIAOTAI_OK, 0, "{\"code\":200}");
         pending_reply = NULL;
@@ -1045,6 +1063,23 @@ static xiaotai_err_t send_frame(void *self, xiaotai_rtc_conn_t c, const xiaotai_
     (void)self;
     (void)d;
     assert(pthread_equal(owner, pthread_self()) && c == 7);
+    if (send_end) {
+        assert(send_end->video == (f->media == XIAOTAI_RTC_MEDIA_VIDEO));
+        /* A fatal result normally stops both lanes before the next send.
+         * Inject the earlier completion on the owner to exercise precedence. */
+        if (send_end->timing == PRIOR_SEND)
+            cloud_rtc_send_stopped(up.ctx, (xiaotai_rtc_backend_t){0}, XIAOTAI_FAIL, LOCAL_ERROR);
+        if (send_end->timing == PRIOR_KEY) {
+            lose_key = true;
+            up.on_key_request(up.ctx, c, 9);
+            assert(!lose_key);
+        }
+        if (send_end->timing == NEXT_POLL) end_polls = 1;
+        else if (send_end->timing == LATER_POLL) end_polls = 2;
+        else up.on_ended(up.ctx, send_end->timing == FOREIGN_END ? 9 : c, send_end->reason, PEER_CLOSED);
+        *d = send_end->detail;
+        return send_end->error;
+    }
     if (profile) {
         profile_send(f, data, n);
         xiaotai_signal_give(&changed);
@@ -3392,6 +3427,48 @@ static void bridge_cases(Session *s)
     expected_id = NULL;
 }
 
+static void send_end_cases(Session *s)
+{
+    static const SendEnd cases[] = {
+        {false, XIAOTAI_FAIL, PEER_CLOSED, XIAOTAI_RTC_END_REMOTE, NEXT_POLL, true},
+        {true, XIAOTAI_ERR_INVALID_STATE, PEER_CLOSED, XIAOTAI_RTC_END_REMOTE, LATER_POLL, true},
+        {false, XIAOTAI_FAIL, PEER_CLOSED, XIAOTAI_RTC_END_NONE, INLINE_END, false},
+        {false, XIAOTAI_FAIL, PEER_CLOSED, XIAOTAI_RTC_END_FAILED, NEXT_POLL, false},
+        {true, XIAOTAI_ERR_INVALID_STATE, PEER_CLOSED, XIAOTAI_RTC_END_TIMEOUT, INLINE_END, false},
+        {false, XIAOTAI_FAIL, PEER_CLOSED, XIAOTAI_RTC_END_REMOTE, FOREIGN_END, false},
+        {false, XIAOTAI_FAIL, LOCAL_ERROR, XIAOTAI_RTC_END_REMOTE, INLINE_END, false},
+        {true, XIAOTAI_ERR_INVALID_STATE, LOCAL_ERROR, XIAOTAI_RTC_END_REMOTE, INLINE_END, false},
+        {false, XIAOTAI_ERR_NO_MEM, 0, XIAOTAI_RTC_END_REMOTE, INLINE_END, false},
+        {false, XIAOTAI_ERR_INVALID_ARG, PEER_CLOSED, XIAOTAI_RTC_END_REMOTE, INLINE_END, false},
+        {true, XIAOTAI_ERR_INVALID_STATE, PEER_CLOSED, XIAOTAI_RTC_END_REMOTE, PRIOR_SEND, false},
+        {true, XIAOTAI_ERR_INVALID_STATE, PEER_CLOSED, XIAOTAI_RTC_END_REMOTE, PRIOR_KEY, false},
+        {false, XIAOTAI_FAIL, PEER_CLOSED, XIAOTAI_RTC_END_REMOTE, INLINE_END, true},
+    };
+    const uint8_t jpeg[] = {0xff, 0xd8, 1, 0xff, 0xd9};
+    const xiaotai_media_frame_t video = {XIAOTAI_FRAME_MJPEG, jpeg, sizeof jpeg, 123, true};
+    const xiaotai_cloud_media_bridge_options opt = {3, 9, down};
+    permit_stop = true;
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        const uint64_t gen = 100 + i;
+        send_end = &cases[i];
+        Access access;
+        xiaotai_frame_sink_t sink;
+        assert(!CS(call_info)(s, "peer", "abc", &access));
+        assert(!CS(rtc_start)(s, RTC(DIAL), gen));
+        expect(gen, RTC(READY));
+        assert(!CS(rtc_connect)(s, gen, access.ref));
+        expect(gen, RTC(CONNECTED));
+        assert(!xiaotai_cloud_media_bridge_bind(s, gen, &opt, &sink));
+        assert(sink(gen, cases[i].video ? &video : &voice_frame) == XIAOTAI_FRAME_OK);
+        expect(gen, RTC(ENDED));
+        assert(detail_reason == (cases[i].remote ? RTC(END_REMOTE) : RTC(END_FAILED)));
+        assert(last.result == (cases[i].remote ? XIAOTAI_OK : XIAOTAI_FAIL));
+        expect(gen, RTC(CLOSED));
+        idle(s, gen);
+    }
+    send_end = NULL;
+}
+
 void cloud_extension_test(const char *only)
 {
     static const xiaotai_module_t module = {.name = "cloud", .init = subscribe};
@@ -3409,6 +3486,13 @@ void cloud_extension_test(const char *only)
     options = {.override_base = "http://base.test", .bind_budget_ms = 500, .cleanup_margin_ms = 50};
     CS(login_fields) login = {.identity = {"fixture", "key"}, .fingerprint = "other"};
     Session *s, *other;
+    if (only && !strcmp(only, "send_end")) {
+        assert(!CS(session_create)(&options, &s) && !CS(session_login)(s, &login, 500));
+        send_end_cases(s);
+        assert(!CS(session_destroy)(&s));
+        xiaotai_framework_reset();
+        return;
+    }
     if (only && !strcmp(only, "quarantine")) {
         /* The thread-specific destructor fences the owner's final access.
          * This process deliberately ends with its second run quarantined. */
