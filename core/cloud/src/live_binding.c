@@ -601,6 +601,25 @@ static bool recover_before_retry(bind_worker_ctx_t *w)
     return false;
 }
 
+static void deliver_receipt(bind_worker_ctx_t *w, uint32_t step_ms, bool retry)
+{
+    const int64_t deadline = xiaotai_time_us() + (int64_t)step_ms * 1000;
+    xiaotai_err_t err = XIAOTAI_ERR_BUSY;
+    while (err == XIAOTAI_ERR_BUSY) {
+        if (!lock()) break;
+        const bool stopping = w->stopping;
+        unlock();
+        if (stopping) break;
+        int64_t left = deadline - xiaotai_time_us();
+        if (left <= 0) break;
+        const uint32_t wait_ms = (uint32_t)((left + 999) / 1000);
+        err = retry ? first_bind_retry(&w->fb, wait_ms) : first_bind_confirm(&w->fb, wait_ms);
+        left = deadline - xiaotai_time_us();
+        if (err != XIAOTAI_ERR_BUSY || left <= 0) break;
+        (void)xiaotai_signal_take(&w->sync->wake, left < 10000 ? (uint32_t)((left + 999) / 1000) : 10U);
+    }
+}
+
 static void run_start_flow(bind_worker_ctx_t *w)
 {
     const xiaotai_live_binding_env_t *env = &w->env;
@@ -738,28 +757,16 @@ static void run_start_flow(bind_worker_ctx_t *w)
         return;
     }
 
-    /* Hold verified identity through receipt submission (inside first_bind_confirm). */
-    (void)first_bind_confirm(&w->fb, step_ms);
+    /* Hold verified identity through receipt submission (inside first_bind_confirm),
+     * retrying transient BUSY when concurrent login borrows the shared session lock. */
+    deliver_receipt(w, step_ms, false);
     finish_bound_delivery(w, XIAOTAI_UI_DELIVERY_NOT_SENT);
 }
 
 static void run_retry_receipt(bind_worker_ctx_t *w)
 {
     const uint32_t step_ms = w->env.step_timeout_ms ? w->env.step_timeout_ms : 5000U;
-    const int64_t deadline = xiaotai_time_us() + (int64_t)step_ms * 1000;
-    xiaotai_err_t err = XIAOTAI_ERR_BUSY;
-    while (err == XIAOTAI_ERR_BUSY) {
-        if (!lock()) break;
-        const bool stopping = w->stopping;
-        unlock();
-        if (stopping) break;
-        int64_t left = deadline - xiaotai_time_us();
-        if (left <= 0) break;
-        err = first_bind_retry(&w->fb, (uint32_t)((left + 999) / 1000));
-        left = deadline - xiaotai_time_us();
-        if (err != XIAOTAI_ERR_BUSY || left <= 0) break;
-        (void)xiaotai_signal_take(&w->sync->wake, left < 10000 ? (uint32_t)((left + 999) / 1000) : 10U);
-    }
+    deliver_receipt(w, step_ms, true);
 
     uint8_t prev_deliv = XIAOTAI_UI_DELIVERY_UNKNOWN;
     if (lock()) {

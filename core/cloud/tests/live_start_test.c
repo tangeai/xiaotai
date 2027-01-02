@@ -151,6 +151,21 @@ static unsigned g_console_init_calls;
 static atomic_uint g_http_reports;
 static atomic_bool absolute_bind, slow_bind, conflict_once, replacement;
 static void owner_pause_cb(void *ctx);
+static void wait_owner_settled(void);
+
+/* Synchronize on a published milestone, never on a number of scheduler ticks.
+ * The caller still checks the exact count when extra work would be a bug. */
+static void wait_count(const atomic_uint *count, unsigned target, const char *name, int line)
+{
+    const int64_t until = xiaotai_time_us() + 5000000;
+    while (atomic_load(count) < target && xiaotai_time_us() < until) xiaotai_delay_ms(2);
+    const unsigned seen = atomic_load(count);
+    if (seen < target) {
+        fprintf(stderr, "%d: timed out waiting for %s (%u of %u)\n", line, name, seen, target);
+        abort();
+    }
+}
+#define WAIT_COUNT(value, target) wait_count(&(value), (target), #value, __LINE__)
 #define BIND_CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); abort(); } } while (0)
 static atomic_bool g_signed_report;
 static atomic_int g_report_fail_left;
@@ -160,6 +175,11 @@ static atomic_uint g_http_logins;
 static atomic_uint g_http_profiles;
 static atomic_uint g_ota_probes;
 static char g_last_profile_json[2048];
+static pthread_mutex_t profile_lock = PTHREAD_MUTEX_INITIALIZER;
+static atomic_uint generation_busy, stats_completed, login_completed, login_steps_completed, login_busy_count,
+    receive_started, clock_sync_calls;
+static atomic_bool hold_owner_on_guest_fail;
+
 static atomic_bool fail_profile_once;
 static atomic_int profile_status, contacts_status, business_status;
 static atomic_bool remote_code;
@@ -201,6 +221,9 @@ static xiaotai_cloud_service_wechat_ref held_ref;
 static atomic_uintptr_t held_devices, held_routes;
 static _Atomic(const char *) book_reply;
 static atomic_int book_case;
+static atomic_uint presence_events, committed_books;
+enum book_stage { BEFORE_COMMIT, AFTER_COMMIT, BEFORE_RESIDENT };
+static _Atomic enum book_stage paused_at;
 #endif
 static atomic_int g_fail_contacts_left;
 static atomic_uint g_mqtt_creates_plain;
@@ -253,9 +276,9 @@ static xiaotai_signal_t g_bus_release;
 static xiaotai_signal_t g_bus_done;
 static xiaotai_signal_t g_sync_sig;
 static bool g_test_sigs_ready;
-static xiaotai_cloud_service_session *g_last_online_session;
+static _Atomic(xiaotai_cloud_service_session *) g_last_online_session;
 static _Atomic uint64_t g_last_online_gen;
-static atomic_bool g_send_bind_grant;
+static atomic_bool g_send_bind_grant, hold_received_grant;
 static xiaotai_mqtt_t *g_guest_mqtt;
 static char g_guest_topic[96];
 static const char k_bind_grant[] =
@@ -279,7 +302,11 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
         atomic_store(&g_signed_report, old_id && signed_request);
         if (atomic_load(&remote_code)) {
             xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof snap};
-            while (xiaotai_ui_snapshot(&snap) == XIAOTAI_ERR_BUSY) xiaotai_delay_ms(1);
+            const int64_t until = xiaotai_time_us() + 5000000;
+            xiaotai_err_t err;
+            while ((err = xiaotai_ui_snapshot(&snap)) == XIAOTAI_ERR_BUSY && xiaotai_time_us() < until)
+                xiaotai_delay_ms(1);
+            assert(!err);
             assert(snap.binding.state == XIAOTAI_UI_UNBOUND && !snap.binding.code[0] && !snap.bind_remaining_s);
             assert(snap.bind_reason == XIAOTAI_UI_BIND_REASON_REMOTE_UNBIND);
             atomic_fetch_add(&transitions, 1);
@@ -343,7 +370,9 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
             char json[2048] = {0};
             assert(q->body && q->body_size < sizeof json);
             memcpy(json, q->body, q->body_size);
+            pthread_mutex_lock(&profile_lock);
             memcpy(g_last_profile_json, json, sizeof g_last_profile_json);
+            pthread_mutex_unlock(&profile_lock);
             assert(!!strstr(json, "\"stream\":{\"up_audio_mt\":[\"alaw\"]") == TEST_PROFILE_LIVE_VIEW);
             assert(!!strstr(json, "\"call\":{\"up_audio_mt\":[\"alaw\"]") == (TEST_PROFILE_CALL || TEST_PROFILE_VIDEO_CALL));
             assert(!!strstr(json, "\"voip\":{\"up_audio_mt\":\"alaw\"") == TEST_PROFILE_WECHAT);
@@ -364,7 +393,7 @@ static void prod_http_responder(void *ctx, const xiaotai_http_host_request_t *q,
                         .caller_id = "peer-window-01",
                     };
                     (void)xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL, NULL, &sig, sizeof(sig));
-                    xiaotai_delay_ms(30U);
+                    wait_owner_settled();
                 }
             }
             body = "{\"code\":200,\"data\":{}}";
@@ -396,8 +425,8 @@ static _Atomic uint64_t g_media_req_key_last_gen;
 xiaotai_media_status_t __real_xiaotai_media_request_key(uint64_t generation);
 xiaotai_media_status_t __wrap_xiaotai_media_request_key(uint64_t generation)
 {
-    atomic_fetch_add(&g_media_req_key_calls, 1U);
     atomic_store(&g_media_req_key_last_gen, generation);
+    atomic_fetch_add(&g_media_req_key_calls, 1U);
     return __real_xiaotai_media_request_key(generation);
 }
 
@@ -560,14 +589,21 @@ xiaotai_err_t __wrap_xiaotai_mqtt_publish(xiaotai_mqtt_t *c, const char *topic, 
 #ifdef LIVE_RX_POOL_TEST
     const char prefix[] = "{\"type\":\"device.profile\",";
     if (n >= sizeof prefix && !memcmp(data, prefix, sizeof prefix - 1)) {
+        pthread_mutex_lock(&profile_lock);
         assert(n == sizeof prefix - 2 + strlen(g_last_profile_json));
         assert(!memcmp((const char *)data + sizeof prefix - 1, g_last_profile_json + 1, n - sizeof prefix + 1));
+        pthread_mutex_unlock(&profile_lock);
         atomic_store(&profile_mqtt, true);
     }
 #endif
     if (topic && strstr(topic, "guest")) {
         const int injected = atomic_exchange(&g_fail_guest_publish_err, 0);
-        if (injected != 0) return (xiaotai_err_t)injected;
+        if (injected != 0) {
+            if (atomic_exchange(&hold_owner_on_guest_fail, false)) {
+                assert(xiaotai_run(owner_pause_cb, NULL) == XIAOTAI_OK);
+            }
+            return (xiaotai_err_t)injected;
+        }
         if (atomic_load(&g_drop_guest_puback)) {
             xiaotai_mqtt_host_puback(c, false);
             const xiaotai_err_t e = __real_xiaotai_mqtt_publish(c, topic, data, n, qos, mode, id);
@@ -589,8 +625,7 @@ xiaotai_err_t __wrap_xiaotai_presence_publish(xiaotai_presence_t *p, const void 
 
 static void owner_sync_barrier_cb(void *ctx)
 {
-    (void)ctx;
-    xiaotai_signal_give(&g_sync_sig);
+    xiaotai_signal_give(ctx ? (xiaotai_signal_t *)ctx : &g_sync_sig);
 }
 
 void __real_xiaotai_live_wipe(void *data, size_t size);
@@ -617,7 +652,7 @@ void __wrap_xiaotai_live_wipe(void *data, size_t size)
 static atomic_uint voice_fetches, voice_starts, voice_erases, voice_frees;
 static atomic_bool voice_block, voice_fail;
 static atomic_uintptr_t voice_buffer;
-static uint64_t voice_active, voice_last;
+static _Atomic uint64_t voice_active, voice_last;
 static atomic_uint ring_asset;
 
 /* A borrower enters between the initial idle check and detachment. Keep
@@ -661,7 +696,7 @@ void __wrap_xiaotai_live_set_media(const xiaotai_live_media_ops_t *ops)
     }
     __real_xiaotai_live_set_media(ops);
 }
-static uint32_t voice_asset;
+static atomic_uint voice_asset;
 
 xiaotai_err_t __wrap_xiaotai_cloud_service_bind_fetch_tts(xiaotai_cloud_service_session *session,
     const char *code, uint32_t timeout, xiaotai_cloud_service_bind_pcm *out)
@@ -671,7 +706,9 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_bind_fetch_tts(xiaotai_cloud_service_
     assert(out->capacity >= 4 && out->data);
     atomic_store(&voice_buffer, (uintptr_t)out->data);
     atomic_fetch_add(&voice_fetches, 1);
-    while (atomic_load(&voice_block)) xiaotai_delay_ms(1);
+    const int64_t until = xiaotai_time_us() + 10000000;
+    while (atomic_load(&voice_block) && xiaotai_time_us() < until) xiaotai_delay_ms(1);
+    assert(!voice_block);
     memcpy(out->data, "abcd", 4);
     if (atomic_load(&voice_fail)) return XIAOTAI_ERR_TIMEOUT;
     out->size = 4;
@@ -830,14 +867,13 @@ xiaotai_err_t __wrap_xiaotai_intent_post(const char *name, const xiaotai_args_t 
 }
 
 static atomic_bool g_restart_returns;
-static atomic_bool g_restart_worker_tid_set;
-static pthread_t g_restart_worker_tid;
+static _Thread_local bool restart_worker;
 static atomic_uint g_restart_worker_exits;
 
 void __real_xiaotai_task_exit(void);
 void __wrap_xiaotai_task_exit(void)
 {
-    if (atomic_load(&g_restart_worker_tid_set) && pthread_equal(pthread_self(), g_restart_worker_tid)) {
+    if (restart_worker) {
         atomic_fetch_add(&g_restart_worker_exits, 1U);
     }
     __real_xiaotai_task_exit();
@@ -846,8 +882,7 @@ void __wrap_xiaotai_task_exit(void)
 void __real_xiaotai_restart(void);
 void __wrap_xiaotai_restart(void)
 {
-    g_restart_worker_tid = pthread_self();
-    atomic_store(&g_restart_worker_tid_set, true);
+    restart_worker = true;
     atomic_fetch_add(&g_fallback_restart_calls, 1U);
     if (!atomic_load(&g_restart_returns)) {
         xiaotai_task_exit();
@@ -901,20 +936,80 @@ static void spawn_business_holder(xiaotai_cloud_service_session *s)
     assert(xiaotai_signal_take(&g_bus_entered, 3000U));
 }
 
+/* Observe calls on the production worker without changing their results. */
+xiaotai_err_t __real_xiaotai_cloud_service_online_generation(xiaotai_cloud_service_session *, uint64_t *);
+xiaotai_err_t __wrap_xiaotai_cloud_service_online_generation(xiaotai_cloud_service_session *s, uint64_t *out)
+{
+    const xiaotai_err_t err = __real_xiaotai_cloud_service_online_generation(s, out);
+    if (err == XIAOTAI_ERR_BUSY && g_hold_business_profile) ++generation_busy;
+    return err;
+}
+
+xiaotai_err_t __real_xiaotai_cloud_service_online_snapshot(xiaotai_cloud_service_session *,
+                                                          xiaotai_cloud_service_online_stats *);
+xiaotai_err_t __wrap_xiaotai_cloud_service_online_snapshot(xiaotai_cloud_service_session *s,
+                                                          xiaotai_cloud_service_online_stats *out)
+{
+    const xiaotai_err_t err = __real_xiaotai_cloud_service_online_snapshot(s, out);
+    if (!xiaotai_on_owner()) ++stats_completed;
+    return err;
+}
+
+xiaotai_err_t __real_xiaotai_cloud_service_session_login_with_client_id(xiaotai_cloud_service_session *,
+    const xiaotai_cloud_service_login_fields *, const char *, uint32_t);
+xiaotai_err_t __wrap_xiaotai_cloud_service_session_login_with_client_id(xiaotai_cloud_service_session *s,
+    const xiaotai_cloud_service_login_fields *login, const char *client, uint32_t timeout)
+{
+    const xiaotai_err_t err = __real_xiaotai_cloud_service_session_login_with_client_id(s, login, client, timeout);
+    if (err == XIAOTAI_ERR_BUSY) ++login_busy_count;
+    ++login_completed;
+    return err;
+}
+
+void __real_cloud_login_step(xiaotai_cloud_service_session *, const uint8_t *, uint32_t, uint32_t, int64_t, uint32_t);
+void __wrap_cloud_login_step(xiaotai_cloud_service_session *s, const uint8_t *mac, uint32_t net_gen,
+                             uint32_t online_retry_net_gen, int64_t online_next_retry_us, uint32_t idle_wait)
+{
+    const unsigned before = login_completed;
+    __real_cloud_login_step(s, mac, net_gen, online_retry_net_gen, online_next_retry_us, idle_wait);
+    if (login_completed != before) ++login_steps_completed;
+}
+
+xiaotai_err_t __real_xiaotai_cloud_service_bind_receive(xiaotai_cloud_service_session *, uint32_t,
+    xiaotai_cloud_service_grant_ref *, xiaotai_cloud_service_bind_reason *);
+xiaotai_err_t __wrap_xiaotai_cloud_service_bind_receive(xiaotai_cloud_service_session *s, uint32_t timeout,
+    xiaotai_cloud_service_grant_ref *grant, xiaotai_cloud_service_bind_reason *reason)
+{
+    ++receive_started;
+    const xiaotai_err_t err = __real_xiaotai_cloud_service_bind_receive(s, timeout, grant, reason);
+    /* After receive returns the binding worker can close and free the guest
+     * client. Keep it alive through the test peer's final flush. */
+    if (!err && atomic_exchange(&hold_received_grant, false)) {
+        xiaotai_signal_give(&g_bus_entered);
+        assert(xiaotai_signal_take(&g_bus_release, 5000));
+    }
+    return err;
+}
+
 xiaotai_err_t __real_xiaotai_cloud_service_online_start(xiaotai_cloud_service_session *s, uint32_t timeout_ms);
 xiaotai_err_t __real_xiaotai_cloud_service_online_stop(xiaotai_cloud_service_session *s);
 xiaotai_err_t __wrap_xiaotai_cloud_service_online_start(xiaotai_cloud_service_session *s, uint32_t timeout_ms)
 {
+#ifdef LIVE_CONTACT_TEST
+    const unsigned before = presence_events;
+#endif
     g_last_online_session = s;
     atomic_fetch_add(&g_online_starts, 1U);
     const xiaotai_err_t err = __real_xiaotai_cloud_service_online_start(s, timeout_ms);
     if (err == XIAOTAI_OK) {
 #ifdef LIVE_CONTACT_TEST
-        /* Drain the initial presence update before arming the session, so
-         * a second contacts request must come from the retry timer. */
-        if (book_case == BOOK_READ || book_case == BOOK_UPDATE || book_case == BOOK_E2E || g_snapshot_busy) {
-            assert(!xiaotai_run(owner_sync_barrier_cb, NULL));
-            assert(xiaotai_signal_take(&g_sync_sig, 3000U));
+        /* Presence publishes its connected bit before emitting the event.
+         * Drain the producer first, then its owner queue, before arming the
+         * login. Otherwise a late initial up looks like a reconnect and
+         * invalidates the first contact ticket. */
+        if (book_case || g_snapshot_busy || remote_code) {
+            WAIT_COUNT(presence_events, before + 1);
+            wait_owner_settled();
         }
 #endif
         uint64_t og = 0U;
@@ -928,7 +1023,7 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_online_start(xiaotai_cloud_service_se
                     .caller_id = "peer-handshake-01",
                 };
                 (void)xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_CALL_SIGNAL, NULL, &sig, sizeof(sig));
-                xiaotai_delay_ms(20U);
+                wait_owner_settled();
             }
             if (atomic_exchange(&g_inject_fifo_incoming_then_cancel, false) && og != 0U) {
                 /* 1. Emit INCOMING while s_online_starting == true and wait until owner buffers it. */
@@ -1149,9 +1244,13 @@ static void reset_harness(void)
     while (xiaotai_signal_take(&g_bus_release, 0U)) {}
     while (xiaotai_signal_take(&g_bus_done, 0U)) {}
     while (xiaotai_signal_take(&g_sync_sig, 0U)) {}
+    generation_busy = stats_completed = login_completed = login_steps_completed = login_busy_count =
+        receive_started = clock_sync_calls = 0;
+    atomic_store(&hold_owner_on_guest_fail, false);
     g_last_online_session = NULL;
     atomic_store(&g_last_online_gen, 0U);
     atomic_store(&g_send_bind_grant, false);
+    atomic_store(&hold_received_grant, false);
     g_guest_mqtt = NULL;
     memset(g_guest_topic, 0, sizeof(g_guest_topic));
     xiaotai_http_host_set_responder(NULL, NULL, false);
@@ -1204,8 +1303,8 @@ static void fake_net_reprovision_intent(const xiaotai_args_t *args, void *ctx)
 {
     (void)ctx;
     const int32_t req_id = args ? args->value : 0;
-    atomic_fetch_add(&g_net_reprovision_calls, 1U);
     atomic_store(&g_net_reprovision_last_req_id, req_id);
+    atomic_fetch_add(&g_net_reprovision_calls, 1U);
     if (atomic_load(&g_defer_net_reprovision_done)) return;
     const xiaotai_args_t done_args = {.value = req_id};
     const int32_t code = atomic_load(&g_net_reprovision_err);
@@ -1560,8 +1659,8 @@ xiaotai_err_t xiaotai_net_link_snapshot(xiaotai_net_link_info_t *out)
 xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
-    ++g_snapshot_reads;
     if (g_snapshot_busy) {
+        ++g_snapshot_reads;
         assert(xiaotai_on_owner());
         ++g_busy_reads;
         return XIAOTAI_ERR_BUSY;
@@ -1577,6 +1676,7 @@ xiaotai_err_t xiaotai_net_live_snapshot(xiaotai_live_network_t *out)
         strcpy(out->setup_name, "AP");
         strcpy(out->setup_address, "url");
     }
+    ++g_snapshot_reads;
     return XIAOTAI_OK;
 }
 
@@ -2099,8 +2199,6 @@ static void expect_memory_sample(size_t bytes, uint32_t expected)
     assert(0 && "heartbeat did not refresh diagnostics");
 }
 
-static void wait_owner_settled(void);
-
 static uint64_t emit_net_state(uint8_t fault, uint8_t setup)
 {
     g_net_fault = fault;
@@ -2189,7 +2287,13 @@ static void test_real_framework_mount_and_cleanup_on_failure(void)
     link_reads = 0;
     link_busy = 100;
     assert(!xiaotai_event_emit("net.state", NULL, NULL, 0));
-    xiaotai_delay_ms(500);
+    const int64_t observe_until = xiaotai_time_us() + 500000;
+    const int64_t until = xiaotai_time_us() + 5000000;
+    while ((link_reads < 4 || xiaotai_time_us() < observe_until) && xiaotai_time_us() < until) {
+        assert(link_reads <= 4);
+        xiaotai_delay_ms(2);
+    }
+    wait_owner_settled();
     assert(link_reads == 4);
     link_busy = 0;
     g_link_down = true;
@@ -2307,7 +2411,7 @@ static void test_production_online_binding_and_presence_chain(void)
     expect_link(true, -56, true);
     /* Duplicate net.up with same generation MUST be idempotent (no duplicate login/online_start). */
     assert(xiaotai_event_emit("net.up", &up_args, NULL, 0U) == XIAOTAI_OK);
-    xiaotai_delay_ms(50U);
+    wait_owner_settled();
     assert(atomic_load(&g_http_logins) == 1U);
     assert(atomic_load(&g_online_starts) == 1U);
 
@@ -2344,6 +2448,7 @@ static void test_production_online_binding_and_presence_chain(void)
     /* 5. Network down stops cloud online session cleanly and clears online/resident. */
     assert(xiaotai_event_emit("net.down", NULL, NULL, 0U) == XIAOTAI_OK);
     assert(wait_snap(snap_offline, &snap, 5000U));
+    WAIT_COUNT(g_online_stops, 1);
     assert(atomic_load(&g_online_stops) >= 1U);
 
     reset_harness();
@@ -2389,7 +2494,7 @@ static void test_production_online_binding_optin_local_confirm(void)
         .generation = snap.binding.generation,
     };
     assert(xiaotai_ui_post_external(&confirm_req) == XIAOTAI_ERR_NOT_ALLOWED);
-    xiaotai_delay_ms(50U);
+    wait_owner_settled();
     snap = (xiaotai_ui_snapshot_t){.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
     assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
     assert(snap.binding.state == XIAOTAI_UI_BIND_PENDING_CONFIRM);
@@ -2576,17 +2681,58 @@ static void test_p0_3_not_sent_receipt_unblocks_production_online(void)
     reset_harness();
 }
 
+/* Regression: if login hits BUSY again while owner_retry_bind_receipt is still
+ * queued behind notify_state_owner(BOUND, NOT_SENT), binding.c MUST NOT close
+ * guest binding and drop the receipt before the queued auto-retry executes. */
+static void test_bound_receipt_retry_survives_second_busy(void)
+{
+    reset_harness();
+    xiaotai_kv_host_clear();
+    xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
+    atomic_store(&g_send_bind_grant, true);
+    atomic_store(&g_fail_guest_publish_err, (int)XIAOTAI_ERR_NO_MEM);
+    atomic_store(&hold_owner_on_guest_fail, true);
+
+    g_delegate_fw_start = true;
+    xiaotai_app_start("http://ep.example.test/services", fake_boot);
+    assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
+
+    const uint8_t mac[6] = {0xAAU, 0xBBU, 0xCCU, 0xDDU, 0xEEU, 0xFFU};
+    const xiaotai_args_t up1 = {.value = 1};
+    assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof(mac)) == XIAOTAI_OK);
+    assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+
+    assert(xiaotai_signal_take(&g_owner_pause_entered, 5000U));
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
+    const unsigned busy_when_idle = atomic_load(&login_busy_count);
+    WAIT_COUNT(login_busy_count, busy_when_idle + 2U);
+    xiaotai_signal_give(&g_owner_pause_release);
+
+    xiaotai_ui_snapshot_t snap = {0};
+    assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 5000U));
+    assert(snap.binding.state == XIAOTAI_UI_BOUND && snap.binding.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED);
+    assert(atomic_load(&g_online_starts) == 1U);
+
+    reset_harness();
+}
+
 #ifdef TEST_CLOCK_CONFIG
 static atomic_bool clock_config_seen;
 static atomic_bool fail_clock_init;
 static atomic_bool awaiting_clock_retry;
+#endif
 xiaotai_err_t __real_xiaotai_clock_sync(uint32_t timeout_ms);
 xiaotai_err_t __wrap_xiaotai_clock_sync(uint32_t timeout_ms)
 {
+#ifdef TEST_CLOCK_CONFIG
     assert(!atomic_load(&awaiting_clock_retry));
-    return __real_xiaotai_clock_sync(timeout_ms);
+#endif
+    const xiaotai_err_t err = __real_xiaotai_clock_sync(timeout_ms);
+    ++clock_sync_calls;
+    return err;
 }
 
+#ifdef TEST_CLOCK_CONFIG
 xiaotai_err_t __real_xiaotai_clock_init(const xiaotai_clock_config_t *config);
 xiaotai_err_t __wrap_xiaotai_clock_init(const xiaotai_clock_config_t *config)
 {
@@ -2639,14 +2785,12 @@ static void test_p0_4_clock_sync_interrupt_and_busy_handle_retention(void)
     assert(xiaotai_event_emit("net.live.mac", &up1, mac, sizeof(mac)) == XIAOTAI_OK);
     assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
 
-    /* Wait until live_online_worker enters clock synchronization (stalled by hold=true). */
-    const int64_t wait_dl = xiaotai_time_us() + 5000000LL;
-    while (xiaotai_time_us() < wait_dl) {
-        xiaotai_clock_stats_t cst = {0};
-        xiaotai_clock_stats(&cst);
-        if (cst.starts > 0U) break;
-        xiaotai_delay_ms(5U);
-    }
+    /* Reading clock stats during initialization races the port's ready bit.
+     * The first nonblocking sync has started the held clock service. */
+    WAIT_COUNT(clock_sync_calls, 1);
+    xiaotai_clock_stats_t cst = {0};
+    xiaotai_clock_stats(&cst);
+    assert(cst.starts > 0U);
 
 #ifdef TEST_CLOCK_CONFIG
     assert(atomic_load(&clock_config_seen));
@@ -2720,9 +2864,7 @@ static void test_c5_1_online_window_incoming_then_cancel_fifo(void)
 
     /* Release the paused owner task so CANCEL and buffered INCOMING drain. */
     xiaotai_signal_give(&g_owner_pause_release);
-    assert(xiaotai_run(owner_sync_barrier_cb, NULL) == XIAOTAI_OK);
-    assert(xiaotai_signal_take(&g_sync_sig, 3000U));
-    xiaotai_delay_ms(30U);
+    wait_owner_settled();
 
     xiaotai_ui_snapshot_t snap = {0};
     assert(wait_snap(snap_resident_with_contacts, &snap, 5000U));
@@ -2766,9 +2908,11 @@ static void test_c5_2_auto_retry_unknown_closes_binding_and_goes_online(void)
 }
 
 static atomic_bool g_reset_thread_done;
+static atomic_uint reset_started;
 static void reset_thread_entry(void *arg)
 {
     (void)arg;
+    ++reset_started;
     xiaotai_framework_reset();
     xiaotai_live_start_reset();
     atomic_store(&g_reset_thread_done, true);
@@ -2802,6 +2946,7 @@ static void test_c5_3_destroy_waits_for_blocked_bind_worker_no_uaf(void)
      * NOT run until the blocked bind_worker has exited! */
     xiaotai_live_binding_reset_timeout(20U);
     atomic_store(&g_session_destroy_calls, 0U);
+    reset_started = 0;
     atomic_store(&g_reset_thread_done, false);
     xiaotai_task_t t;
     const xiaotai_task_config_t cfg = {
@@ -2815,6 +2960,7 @@ static void test_c5_3_destroy_waits_for_blocked_bind_worker_no_uaf(void)
     };
     assert(xiaotai_task_create(&cfg, &t) == XIAOTAI_OK);
 
+    WAIT_COUNT(reset_started, 1);
     /* Give teardown thread 150ms while bind_worker is still blocked in KV save:
      * session_destroy MUST NOT have been called yet! */
     xiaotai_delay_ms(150U);
@@ -2866,8 +3012,8 @@ static void test_c6_online_gen_busy_retry_and_error_rollback(void)
     }
     assert(!atomic_load(&g_inject_gen_busy_and_incoming));
 
-    /* Keep BUSINESS held across multiple BUSY retries (~120ms), then release it. */
-    xiaotai_delay_ms(120U);
+    /* The injection flag clears before the holder has even started. */
+    WAIT_COUNT(generation_busy, 3);
     atomic_store(&g_hold_business_profile, false);
     xiaotai_signal_give(&g_bus_release);
     assert(xiaotai_signal_take(&g_bus_done, 3000U));
@@ -2928,7 +3074,7 @@ static void test_c6_online_gen_busy_retry_and_error_rollback(void)
         xiaotai_delay_ms(5U);
     }
     assert(!atomic_load(&g_inject_gen_busy_then_net_down));
-    xiaotai_delay_ms(60U);
+    WAIT_COUNT(generation_busy, 2);
 
     /* Emit net.down while BUSINESS is still held -> worker must abort retry & mark offline. */
     assert(xiaotai_event_emit("net.down", NULL, NULL, 0U) == XIAOTAI_OK);
@@ -2949,9 +3095,22 @@ static void test_c6_online_gen_busy_retry_and_error_rollback(void)
 }
 
 #ifdef LIVE_CONTACT_TEST
-static unsigned wx_size, fault_index, wx_reads;
+xiaotai_err_t __real_xiaotai_cloud_service_contacts(xiaotai_cloud_service_session *,
+    xiaotai_cloud_service_contact *, size_t, xiaotai_cloud_service_contact_stats *);
+xiaotai_err_t __wrap_xiaotai_cloud_service_contacts(xiaotai_cloud_service_session *session,
+    xiaotai_cloud_service_contact *items, size_t cap, xiaotai_cloud_service_contact_stats *stats)
+{
+    /* Publishing online also queues a diagnostic read on the owner. Both
+     * use the BUSINESS gate. Finish that read before testing a specific GET
+     * or commit window, including the deliberately injected BUSY cases. */
+    if (book_case || remote_code) wait_owner_settled();
+    return __real_xiaotai_cloud_service_contacts(session, items, cap, stats);
+}
+
+static unsigned wx_size, fault_index;
+static atomic_uint wx_reads;
 static xiaotai_err_t read_fault;
-static int64_t failed_at;
+static _Atomic int64_t failed_at;
 static xiaotai_cloud_service_wechat_ref old_first;
 
 xiaotai_err_t __real_xiaotai_cloud_service_wechat_contact_get(xiaotai_cloud_service_session *, uint16_t,
@@ -2971,8 +3130,9 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_wechat_contact_get(xiaotai_cloud_serv
     return err;
 }
 
-static void pause_book(void)
+static void pause_book(enum book_stage stage)
 {
+    paused_at = stage;
     xiaotai_signal_give(&g_bus_entered);
     assert(xiaotai_signal_take(&g_bus_release, 5000U));
 }
@@ -3001,16 +3161,17 @@ xiaotai_err_t __wrap_live_contacts_commit(uint64_t refresh, const xiaotai_cloud_
         }
     }
     if (book_case == BOOK_BEFORE || book_case == BOOK_REPLACED || book_case == BOOK_NETWORK ||
-        book_case == BOOK_REARM) pause_book();
-    if (book_case == BOOK_UPDATE && g_http_contacts == 2) pause_book();
+        book_case == BOOK_REARM) pause_book(BEFORE_COMMIT);
+    if (book_case == BOOK_UPDATE && g_http_contacts == 2) pause_book(BEFORE_COMMIT);
     if (book_case == BOOK_READ && g_http_contacts == 2) {
         assert(wx_count == wx_size && entries);
         if (fault_index) assert(memcmp(&entries[0].ref, &old_first, sizeof old_first));
     }
     const xiaotai_err_t result = __real_live_contacts_commit(refresh, items, count, entries, wx_count);
+    if (!result) ++committed_books;
     if (book_case == BOOK_E2E && !result) ++commit_successes;
     /* The single commit must already contain both lists before disconnect. */
-    if (book_case == BOOK_AFTER || (book_case == BOOK_UPDATE && g_http_contacts == 3)) pause_book();
+    if (book_case == BOOK_AFTER || (book_case == BOOK_UPDATE && g_http_contacts == 3)) pause_book(AFTER_COMMIT);
     return result;
 }
 
@@ -3019,7 +3180,7 @@ xiaotai_err_t __wrap_live_contacts_commit(uint64_t refresh, const xiaotai_cloud_
 xiaotai_err_t __real_xiaotai_live_set_resident(bool resident);
 xiaotai_err_t __wrap_xiaotai_live_set_resident(bool resident)
 {
-    if (resident && book_case && (book_case != BOOK_E2E || g_http_contacts == 1)) pause_book();
+    if (resident && book_case && (book_case != BOOK_E2E || g_http_contacts == 1)) pause_book(BEFORE_RESIDENT);
     return __real_xiaotai_live_set_resident(resident);
 }
 
@@ -3080,6 +3241,7 @@ static void start_book(int window)
     xiaotai_app_start("http://ep.example.test/services", fake_boot);
     assert(!xiaotai_live_start_last_error());
     install_bound_identity();
+    committed_books = 0;
     book_case = window;
     const uint8_t mac[] = {2, 3, 4, 5, 6, 7};
     const xiaotai_args_t up = {.value = 1};
@@ -3122,12 +3284,21 @@ static void test_contacts_updated(void)
     assert(snap.device_count == 1 && snap.wechat_count == 1);
     assert(snap.contacts_generation == first.contacts_generation &&
            snap.wechat_contacts_revision == first.wechat_contacts_revision);
+    assert(paused_at == AFTER_COMMIT && committed_books == 3);
     xiaotai_signal_give(&g_bus_release);
+    const unsigned stats = stats_completed;
+    assert(!xiaotai_event_emit("presence.heartbeat", NULL, NULL, 0));
+    WAIT_COUNT(stats_completed, stats + 1);
+    /* stats_log_dirty runs before contacts_dirty and restarts the worker loop;
+     * keep a quiet window after stats completes so any spurious contacts_dirty runs. */
     xiaotai_delay_ms(100);
     assert(g_http_contacts == 3);
     const xiaotai_args_t down = {.value = 0};
+    const unsigned before_down = stats_completed;
     assert(!xiaotai_event_emit("presence.changed", &down, NULL, 0));
     contacts_notice(gen, size);
+    wait_owner_settled();
+    WAIT_COUNT(stats_completed, before_down + 1);
     xiaotai_delay_ms(100);
     assert(!xiaotai_live_cloud_online() && g_http_contacts == 3);
     reset_harness();
@@ -3154,7 +3325,8 @@ static void test_book_read(unsigned size, unsigned index, xiaotai_err_t error)
     } else {
         assert(wx_reads == size);
         xiaotai_signal_give(&g_bus_release);
-        xiaotai_delay_ms(180);
+        assert(wait_snap(snap_resident_with_contacts, NULL, 3000));
+        xiaotai_delay_ms(180); /* span the 80 ms retry window */
         assert(g_http_contacts == 1);
     }
     assert(snap.device_count == 1 && snap.wechat_count == size);
@@ -3165,6 +3337,8 @@ static void test_book_read(unsigned size, unsigned index, xiaotai_err_t error)
 static void test_contact_window(int window)
 {
     start_book(window);
+    assert(paused_at == (window == BOOK_COMPLETE ? BEFORE_RESIDENT :
+                         window == BOOK_AFTER ? AFTER_COMMIT : BEFORE_COMMIT));
     uint64_t replacement = 0;
     if (window != BOOK_COMPLETE) {
         if (window == BOOK_REPLACED || window == BOOK_REARM) {
@@ -3195,6 +3369,7 @@ static void test_contact_window(int window)
         }
         xiaotai_signal_give(&g_bus_release);
         assert(xiaotai_signal_take(&g_bus_entered, 5000U));
+        assert(paused_at == BEFORE_RESIDENT);
     }
     const xiaotai_ui_snapshot_t snap = book_snapshot();
     const uint64_t dials = (UINT64_C(1) << XIAOTAI_UI_DIAL) | (UINT64_C(1) << XIAOTAI_UI_WECHAT_AUDIO_DIAL);
@@ -3269,7 +3444,8 @@ static void test_busy_net_snapshot(void)
             assert(live_start_fixture.net_connected() && snap.contacts_generation && snap.wechat_count == 1U);
             assert(snap.wechat_contacts_revision == 1U && g_http_contacts == 1U);
         } else {
-            xiaotai_delay_ms(150U);
+            wait_owner_settled();
+            xiaotai_delay_ms(150U); /* cover multiple snapshot retry intervals */
             assert(live_start_fixture.net_connected() == (scenario == MQTT_DOWN));
             assert(!g_http_contacts && !book_snapshot().contacts_generation);
             if (scenario == REPLACED) assert(g_snapshot_reads == reads);
@@ -3339,13 +3515,16 @@ static void test_reg_contacts_retry_and_presence_reconnect_refetch(void)
         xiaotai_delay_ms(10U);
     }
     assert(atomic_load(&g_http_contacts) > contacts_before);
+    assert(wait_snap(snap_resident_with_contacts, &snap, 3000));
     snap = (xiaotai_ui_snapshot_t){.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
     assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK && snap.online == 1U);
 
     /* presence.heartbeat event wakes worker to log MQTT stats without errors. */
+    const unsigned before = stats_completed;
     const xiaotai_args_t hb = {.value = 1};
     assert(xiaotai_event_emit("presence.heartbeat", &hb, NULL, 0U) == XIAOTAI_OK);
-    xiaotai_delay_ms(30U);
+    wait_owner_settled();
+    WAIT_COUNT(stats_completed, before + 1);
 
     reset_harness();
 }
@@ -3401,6 +3580,7 @@ static void test_reg_p0_3_online_stats_concurrent_with_reset(void)
         assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
         xiaotai_ui_snapshot_t snap = {0};
         assert(wait_snap(snap_resident_with_contacts, &snap, 5000U));
+        WAIT_COUNT(g_stats_reads, before + 1);
         assert(atomic_load(&g_stats_reads) > before);
         /* Destroy s_cloud_session while reader hammers xiaotai_live_start_online_stats(). */
         reset_harness();
@@ -3437,9 +3617,11 @@ static void test_reg_p0_4_nonbusy_rollback_ignores_stale_wakeup(void)
     }
     assert(!atomic_load(&g_inject_gen_nonbusy_err));
 
+    WAIT_COUNT(g_online_stops, 1);
     /* Inject stale/duplicate net.up (same net_gen=1) right during failure rollback:
      * worker MUST still honor its 2000ms retry backoff and NOT immediately go online! */
     assert(xiaotai_event_emit("net.up", &up1, NULL, 0U) == XIAOTAI_OK);
+    wait_owner_settled();
     xiaotai_delay_ms(120U);
 
     xiaotai_ui_snapshot_t snap = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(snap)};
@@ -3675,8 +3857,10 @@ static void run_profile_json_case(int board_mode, char *out_json, size_t cap)
 #ifdef TEST_STABLE_VERSION
     assert_diag_version();
 #endif
+    pthread_mutex_lock(&profile_lock);
     assert(strlen(g_last_profile_json) < cap);
     strcpy(out_json, g_last_profile_json);
+    pthread_mutex_unlock(&profile_lock);
 #ifdef LIVE_RX_POOL_TEST
     check_receive_pool(deadline);
 #endif
@@ -3799,9 +3983,11 @@ static void panel_http_responder(void *ctx, const xiaotai_http_host_request_t *q
     prod_http_responder(ctx, q, r);
     if (!strstr(q->url, "/profile")) return;
     char stream[512], voip[512], call[512];
+    pthread_mutex_lock(&profile_lock);
     assert(extract_json_object(g_last_profile_json, "\"stream\":", stream, sizeof stream));
     assert(extract_json_object(g_last_profile_json, "\"voip\":", voip, sizeof voip));
     assert(extract_json_object(g_last_profile_json, "\"call\":", call, sizeof call));
+    pthread_mutex_unlock(&profile_lock);
     assert(strstr(stream, "\"up_video_mt\":[\"h264\"]"));
     assert(strstr(stream, "\"aspect_ratio\":0.75,"));
     ASSERT_HOST(strstr(call, "\"up_video_mt\":[\"h264\",\"mjpeg\"]"));
@@ -3934,8 +4120,13 @@ static void actions25_27_http_responder(void *ctx, const xiaotai_http_host_reque
 
 static void wait_owner_settled(void)
 {
-    ASSERT_HOST(xiaotai_run(owner_sync_barrier_cb, NULL) == XIAOTAI_OK);
-    ASSERT_HOST(xiaotai_signal_take(&g_sync_sig, 3000U));
+    /* Other fixtures intentionally queue callbacks that signal g_sync_sig.
+     * Only our own callback can acknowledge this fence. */
+    xiaotai_signal_t done;
+    assert(!xiaotai_signal_init(&done));
+    assert(!xiaotai_run(owner_sync_barrier_cb, &done));
+    assert(xiaotai_signal_take(&done, 5000));
+    xiaotai_signal_deinit(&done);
 }
 
 typedef struct {
@@ -4335,7 +4526,6 @@ static void test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker(void)
     atomic_store(&g_fail_xiaotai_run_non_owner, 0);
     atomic_store(&g_fail_restart_intent, false);
     atomic_store(&g_fallback_restart_calls, 0U);
-    atomic_store(&g_restart_worker_tid_set, false);
     atomic_store(&g_restart_worker_exits, 0U);
     atomic_store(&g_restart_returns, true);
     xiaotai_http_host_set_responder(prod_http_responder, NULL, false);
@@ -4380,7 +4570,6 @@ static void test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker(void)
     atomic_store(&g_fail_xiaotai_run_non_owner, 0);
     atomic_store(&g_fail_restart_intent, false);
     atomic_store(&g_restart_returns, false);
-    atomic_store(&g_restart_worker_tid_set, false);
     atomic_store(&g_defer_net_reprovision_done, false);
     xiaotai_live_start_reset();
     xiaotai_framework_reset();
@@ -4390,6 +4579,20 @@ static void test_b2_2_c2_p1_3_fallback_restart_returns_exits_worker(void)
     xiaotai_identity_reset();
     reset_harness();
     printf("  [pass] b2_2_c2_p1_3_fallback_restart_returns_exits_worker\n");
+}
+
+/* notify_state_owner publishes state and expiry in two successive calls.
+ * Finish that dispatch and re-read the same attempt before checking both. */
+static void read_binding_expiry(xiaotai_ui_snapshot_t *snap)
+{
+    const xiaotai_ui_binding_t binding = snap->binding;
+    wait_owner_settled();
+    const int64_t until = xiaotai_time_us() + 1000000;
+    xiaotai_err_t err;
+    while ((err = xiaotai_ui_snapshot(snap)) == XIAOTAI_ERR_BUSY && xiaotai_time_us() < until)
+        xiaotai_delay_ms(1);
+    assert(!err && snap->binding.generation == binding.generation && snap->binding.state == binding.state);
+    assert(!strcmp(snap->binding.code, binding.code));
 }
 
 static bool snap_waiting_with_code(const xiaotai_ui_snapshot_t *s)
@@ -4553,6 +4756,7 @@ static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
         xiaotai_app_start("http://ep.example.test/services", fake_boot);
         assert(xiaotai_live_start_last_error() == XIAOTAI_OK);
         install_bound_identity();
+        const uint32_t id_gen = xiaotai_identity_generation();
 
         atomic_store(&g_discovery_missing_device, non_unbound_cases[i].missing_device);
         atomic_store(&g_login_http_status_override, non_unbound_cases[i].status);
@@ -4570,10 +4774,13 @@ static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
             while (xiaotai_time_us() < dl && atomic_load(&g_http_logins) == 0U) xiaotai_delay_ms(5U);
             assert(atomic_load(&g_http_logins) >= 1U);
         }
-        xiaotai_delay_ms(80U);
+        /* Wait for cloud_login_step() itself to finish (including any erroneous
+         * cloud_confirm_revocation) before net.up(2) changes net_gen. */
+        WAIT_COUNT(login_steps_completed, 1);
         wait_owner_settled();
 
         assert(xiaotai_identity_state() == XIAOTAI_IDENTITY_VALID);
+        assert(xiaotai_identity_generation() == id_gen);
         assert(xiaotai_identity_matches("prod-dev-01", "prod-secret-01"));
         assert(xiaotai_ui_snapshot(&snap) == XIAOTAI_OK);
         assert(snap.binding.state == XIAOTAI_UI_BOUND);
@@ -4634,9 +4841,12 @@ static void test_issue_160_login_410_unbound_and_non_unbound_faults(void)
     xiaotai_identity_stats(&before);
     assert(g_guest_mqtt != NULL && g_guest_topic[0] != '\0');
     size_t grant_len = strlen(k_bind_grant);
+    hold_received_grant = true;
     assert(xiaotai_mqtt_host_message(g_guest_mqtt, g_guest_topic, k_bind_grant, grant_len, 1, 5, false, false,
                                      &grant_len, 1) == XIAOTAI_OK);
+    assert(xiaotai_signal_take(&g_bus_entered, 5000));
     assert(xiaotai_mqtt_host_flush(g_guest_mqtt, 500U) == XIAOTAI_OK);
+    xiaotai_signal_give(&g_bus_release);
     assert(wait_snap(snap_resident_with_contacts_confirmed, &snap, 5000U));
     assert(xiaotai_live_binding_wait_idle(4000U) == XIAOTAI_OK);
     assert(atomic_load(&g_http_logins) == 2U);
@@ -4823,6 +5033,7 @@ static void test_issue_160_p1_3_board_identity_registration(void)
     assert(atomic_load(&g_http_profiles) >= 1U);
     char expected_json[128];
     snprintf(expected_json, sizeof expected_json, "\"board_model\":\"%s\"", expected_model);
+    pthread_mutex_lock(&profile_lock);
     assert(strstr(g_last_profile_json, expected_json) != NULL);
 #ifdef TEST_STABLE_VERSION
     assert(strstr(g_last_profile_json, "\"firmware_version\":\"3.0.12\""));
@@ -4833,6 +5044,7 @@ static void test_issue_160_p1_3_board_identity_registration(void)
 #endif
 #endif
 
+    pthread_mutex_unlock(&profile_lock);
     xiaotai_live_start_reset();
     xiaotai_at_set_board(NULL);
     reset_harness();
@@ -4929,6 +5141,7 @@ static void test_bind_eof(void)
     xiaotai_mqtt_host_fail_stop(old, false);
     BIND_CHECK(!xiaotai_mqtt_host_disconnect(old));
     BIND_CHECK(wait_snap(snap_bind_failed, &snap, 1200));
+    read_binding_expiry(&snap);
     BIND_CHECK(!snap.binding.code[0] && !snap.bind_expiry_known);
     BIND_CHECK(!xiaotai_live_binding_wait_idle(500));
     BIND_CHECK(xiaotai_live_binding_close_pending());
@@ -4946,6 +5159,7 @@ static void test_bind_eof(void)
     BIND_CHECK(wait_snap(replacement_ready, &snap, 10000));
     BIND_CHECK(xiaotai_time_us() - conflict >= 3500000);
     BIND_CHECK(g_http_reports == 3 && g_mqtt_creates_opts == clients + 1);
+    read_binding_expiry(&snap);
     BIND_CHECK(snap.binding.generation > generation && snap.bind_remaining_s > 0);
     xiaotai_live_start_reset();
 }
@@ -5007,6 +5221,7 @@ static void test_bind_clock(bool timeout)
     BIND_CHECK(wait_snap(snap_waiting_with_code, &snap, 2000));
     xiaotai_clock_stats_t stats;
     xiaotai_clock_stats(&stats);
+    read_binding_expiry(&snap);
     BIND_CHECK(stats.starts == 1 && g_http_reports == 1);
     if (timeout) {
         BIND_CHECK(!stats.syncs && !snap.bind_expiry_known && !snap.bind_remaining_s);
@@ -5030,6 +5245,7 @@ static void test_bind_clock_failure(void)
     boot_unbound();
     xiaotai_ui_snapshot_t snap;
     BIND_CHECK(wait_snap(snap_waiting_with_code, &snap, 1500));
+    read_binding_expiry(&snap);
     BIND_CHECK(awaiting_clock_retry && g_http_reports == 1 && !snap.bind_expiry_known);
     xiaotai_live_start_reset();
 }
@@ -5043,11 +5259,12 @@ static void test_bind_clock_stop(void)
     boot_unbound();
     const int64_t deadline = xiaotai_time_us() + 2000000;
     xiaotai_clock_stats_t stats;
-    do {
-        xiaotai_delay_ms(1);
-        xiaotai_clock_stats(&stats);
+    while (!clock_sync_calls) {
         BIND_CHECK(!g_http_reports && xiaotai_time_us() < deadline);
-    } while (!stats.starts);
+        xiaotai_delay_ms(1);
+    }
+    xiaotai_clock_stats(&stats);
+    BIND_CHECK(stats.starts && !g_http_reports && xiaotai_time_us() < deadline);
     const int64_t start = xiaotai_time_us();
     xiaotai_live_start_reset();
     BIND_CHECK(xiaotai_time_us() - start < 500000 && !g_http_reports);
@@ -5065,6 +5282,7 @@ static void test_bind_deadline(void)
     xiaotai_signal_give(&g_owner_pause_release);
     xiaotai_ui_snapshot_t snap;
     BIND_CHECK(wait_snap(snap_waiting_with_code, &snap, 1500));
+    read_binding_expiry(&snap);
     BIND_CHECK(snap.bind_expiry_known && snap.bind_remaining_s && snap.bind_remaining_s <= 178);
     xiaotai_live_start_reset();
 }
@@ -5092,7 +5310,7 @@ static void test_bind_cancel_takes_effect_at_once(void)
     boot_unbound();
     xiaotai_ui_snapshot_t snap;
     assert(wait_snap(snap_waiting_with_code, &snap, 4000U));
-    xiaotai_delay_ms(200U); /* let the worker enter the receive */
+    WAIT_COUNT(receive_started, 1);
     const xiaotai_ui_request_t cancel = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof cancel,
         .action = XIAOTAI_UI_BIND_CANCEL, .generation = snap.binding.generation};
     assert(xiaotai_ui_post(&cancel) == XIAOTAI_OK);
@@ -5620,11 +5838,15 @@ static void test_live_preferences(void)
 }
 
 #ifdef LIVE_BIND_VOICE_TEST
-static void voice_wait(atomic_uint *value, unsigned expected)
+#define voice_wait(value, expected) wait_exact(value, expected, #value, __LINE__)
+static void wait_exact(atomic_uint *value, unsigned expected, const char *name, int line)
 {
-    const int64_t deadline = xiaotai_time_us() + 3000000;
-    while (atomic_load(value) < expected && xiaotai_time_us() < deadline) xiaotai_delay_ms(2);
-    assert(atomic_load(value) == expected);
+    wait_count(value, expected, name, line);
+    const unsigned actual = atomic_load(value);
+    if (actual != expected) {
+        fprintf(stderr, "%d: %s expected %u, got %u\n", line, name, expected, actual);
+        abort();
+    }
 }
 
 static bool remote_waiting(const xiaotai_ui_snapshot_t *s)
@@ -5653,10 +5875,11 @@ xiaotai_err_t __wrap_xiaotai_cloud_service_connection_snapshot(xiaotai_cloud_ser
 {
     assert(!xiaotai_on_owner());
     const int fault = atomic_exchange(&snapshot_fault, 0);
-    atomic_fetch_add(&snapshot_checks, 1);
-    if (!fault) return __real_xiaotai_cloud_service_connection_snapshot(session, out);
-    *out = (xiaotai_cloud_service_connection){0};
-    return fault;
+    xiaotai_err_t result = fault;
+    if (fault) *out = (xiaotai_cloud_service_connection){0};
+    else result = __real_xiaotai_cloud_service_connection_snapshot(session, out);
+    ++snapshot_checks;
+    return result;
 }
 
 static void notify_unbind(xiaotai_cloud_service_connection id)
@@ -5693,16 +5916,29 @@ static void test_remote_unbind(const char *mode)
     assert(wait_snap(snap_resident_with_contacts, &snap, 4000));
     const uint32_t epoch = xiaotai_identity_generation();
     xiaotai_cloud_service_connection id;
-    assert(!xiaotai_cloud_service_connection_snapshot(g_last_online_session, &id));
+    /* A resident snapshot can precede release of the service gate. Count
+     * worker checks relative to this probe, including any real BUSY retries. */
+    const int64_t until = xiaotai_time_us() + 4000000;
+    xiaotai_err_t result;
+    do {
+        result = xiaotai_cloud_service_connection_snapshot(g_last_online_session, &id);
+        if (result == XIAOTAI_ERR_BUSY) xiaotai_delay_ms(2);
+    } while (result == XIAOTAI_ERR_BUSY && xiaotai_time_us() < until);
+    assert(!result);
     assert(id.online_generation && id.connection_generation);
     if (!strcmp(mode, "event")) {
+        unsigned completed = snapshot_checks;
         atomic_store(&snapshot_fault, XIAOTAI_ERR_INVALID_STATE);
         notify_unbind(id);
-        voice_wait(&snapshot_checks, 2);
-        notify_unbind((xiaotai_cloud_service_connection){0});
-        notify_unbind((xiaotai_cloud_service_connection){id.online_generation + 1, id.connection_generation});
-        notify_unbind((xiaotai_cloud_service_connection){id.online_generation, id.connection_generation + 1});
-        xiaotai_delay_ms(150);
+        voice_wait(&snapshot_checks, ++completed);
+        const xiaotai_cloud_service_connection stale[] = {
+            {0}, {id.online_generation + 1, id.connection_generation},
+            {id.online_generation, id.connection_generation + 1},
+        };
+        for (size_t i = 0; i < sizeof stale / sizeof stale[0]; ++i) {
+            notify_unbind(stale[i]);
+            voice_wait(&snapshot_checks, ++completed);
+        }
         assert(!atomic_load(&g_http_reports) && xiaotai_identity_generation() == epoch);
         atomic_store(&g_fail_online_stop_busy, 1);
         atomic_store(&g_destroy_busy_polls, 1);
@@ -5749,9 +5985,13 @@ static void test_remote_unbind(const char *mode)
     } else {
         const int faults[] = {401, 503, -1};
         for (unsigned i = 0; i < 3; ++i) {
-            unsigned before = atomic_load(&g_http_contacts);
+            const unsigned before = atomic_load(&g_http_contacts);
+            const unsigned commits = committed_books;
             atomic_store(&profile_status, faults[i]);
             reconnect();
+            /* A GET starts before its ticket is committed. Do not invalidate
+             * this refresh by reconnecting while it is still in flight. */
+            voice_wait(&committed_books, commits + 1);
             voice_wait(&g_http_contacts, before + 1);
             assert(wait_snap(snap_resident_with_contacts, &snap, 3000));
             assert(!atomic_load(&g_http_reports) && xiaotai_identity_generation() == epoch);
@@ -5774,6 +6014,7 @@ static void test_remote_unbind(const char *mode)
 #endif
     notify_unbind(id);
     voice_wait(&voice_starts, 1);
+    read_binding_expiry(&snap);
     assert(!snap.online && !snap.resident && !snap.device_count && !snap.wechat_count);
     assert(!snap.bind_reason && snap.bind_expiry_known && snap.bind_remaining_s && snap.bind_remaining_s <= 90);
     assert(atomic_load(&transitions) == 1 && atomic_load(&g_signed_report));
@@ -5791,8 +6032,15 @@ static void test_remote_unbind(const char *mode)
 #ifdef LIVE_CONTACT_TEST
     if (!strcmp(mode, "commit")) assert(!snap.wechat_count);
 #endif
+    wait_owner_settled();
+    const unsigned before_stale = snapshot_checks;
     notify_unbind(id);
-    xiaotai_delay_ms(100);
+    WAIT_COUNT(snapshot_checks, before_stale + 1);
+    /* The online worker checks revocations before servicing heartbeats. */
+    const unsigned stats = stats_completed;
+    assert(!xiaotai_event_emit("presence.heartbeat", NULL, NULL, 0));
+    WAIT_COUNT(stats_completed, stats + 1);
+    wait_owner_settled();
     assert(atomic_load(&g_http_reports) == 1 && atomic_load(&voice_starts) == 1);
     assert(xiaotai_live_cloud_online());
     xiaotai_live_start_reset();
@@ -5825,7 +6073,10 @@ static void test_bind_voice(void)
         assert(wait_snap(snap_waiting_with_code, &snap, 4000));
         voice_wait(&voice_fetches, 1);
         if (scenario < FAILURE) voice_wait(&voice_starts, 1);
-        if (scenario <= FAILURE) voice_wait(&voice_frees, 1);
+        if (scenario <= FAILURE) {
+            voice_wait(&voice_frees, 1);
+            wait_owner_settled();
+        }
         if (scenario == CANCEL) {
             const xiaotai_ui_request_t replay = {.version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof replay,
                 .action = XIAOTAI_UI_BIND_REPLAY_CODE, .generation = snap.binding.generation};
@@ -5833,6 +6084,7 @@ static void test_bind_voice(void)
             assert(xiaotai_ui_post_external(&replay) == XIAOTAI_ERR_NOT_ALLOWED);
             ASSERT_HOST(xiaotai_ui_post(&replay) == XIAOTAI_OK);
             voice_wait(&voice_starts, 2);
+            wait_owner_settled();
             assert(atomic_load(&voice_fetches) == 1);
         }
         if (scenario == REFRESH) {
@@ -5851,11 +6103,13 @@ static void test_bind_voice(void)
             assert(!!atomic_load(&g_http_contacts) == CORE_ANY_CALL);
             atomic_store(&voice_block, false);
         } else if (scenario == RESET) {
+            reset_started = 0;
             atomic_store(&g_reset_thread_done, false);
             xiaotai_task_t task;
             const xiaotai_task_config_t cfg = {.name = "voice_reset", .entry = reset_thread_entry,
                 .stack_bytes = 8192, .stack = XIAOTAI_MEM_INTERNAL, .priority = 4, .core = XIAOTAI_CORE_ANY};
             assert(!xiaotai_task_create(&cfg, &task));
+            WAIT_COUNT(reset_started, 1);
             xiaotai_delay_ms(150);
             assert(!atomic_load(&g_reset_thread_done) && !atomic_load(&g_session_destroy_calls));
             atomic_store(&voice_block, false);
@@ -6077,6 +6331,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[1], "p0_1") == 0) { test_p0_1_online_window_first_packet_not_dropped(); return 0; }
         if (strcmp(argv[1], "p0_2") == 0) { test_p0_2_online_stop_busy_retry_and_recovery(); return 0; }
         if (strcmp(argv[1], "p0_3") == 0) { test_p0_3_not_sent_receipt_unblocks_production_online(); return 0; }
+        if (strcmp(argv[1], "receipt_busy_race") == 0) { test_bound_receipt_retry_survives_second_busy(); return 0; }
         if (strcmp(argv[1], "p0_4") == 0) { test_p0_4_clock_sync_interrupt_and_busy_handle_retention(); return 0; }
         if (strcmp(argv[1], "c5_1") == 0) { test_c5_1_online_window_incoming_then_cancel_fifo(); return 0; }
         if (strcmp(argv[1], "c5_2") == 0) { test_c5_2_auto_retry_unknown_closes_binding_and_goes_online(); return 0; }
@@ -6134,6 +6389,7 @@ int main(int argc, char **argv)
     test_p0_1_online_window_first_packet_not_dropped();
     test_p0_2_online_stop_busy_retry_and_recovery();
     test_p0_3_not_sent_receipt_unblocks_production_online();
+    test_bound_receipt_retry_survives_second_busy();
     test_p0_4_clock_sync_interrupt_and_busy_handle_retention();
     test_c5_1_online_window_incoming_then_cancel_fifo();
     test_c5_2_auto_retry_unknown_closes_binding_and_goes_online();
