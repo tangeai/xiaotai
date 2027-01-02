@@ -3464,6 +3464,21 @@ static void test_profile_directions(void)
         .up_rotation_deg = 270,
     };
     xiaotai_cloud_service_profile_fields full_profile = {0};
+    for (unsigned rotation = 0; rotation < 360; rotation += 90) {
+        xiaotai_media_video_capabilities_t rotated = full_caps;
+        rotated.up_rotation_deg = rotation;
+        live_profile_scenes(&full_profile, rotated);
+        BIND_CHECK(full_profile.stream_layout.up_width == 1280 && full_profile.stream_layout.up_height == 720);
+        BIND_CHECK(full_profile.call_layout.up_width == 1280 && full_profile.call_layout.up_height == 960);
+        BIND_CHECK(full_profile.voip_layout.up_width == 1280 && full_profile.voip_layout.up_height == 960);
+        BIND_CHECK(full_profile.stream_layout.camera_rotation_deg == rotation &&
+                   full_profile.call_layout.camera_rotation_deg == rotation &&
+                   full_profile.voip_layout.camera_rotation_deg == rotation);
+    }
+    caps = full_caps;
+    caps.up_mask = 1U << XIAOTAI_VIDEO_MJPEG;
+    live_profile_scenes(&full_profile, caps);
+    BIND_CHECK(full_profile.stream_layout.up_height == 960);
     live_profile_scenes(&full_profile, full_caps);
     assert(full_profile.stream.up_video == XIAOTAI_CLOUD_SERVICE_CODEC_H264 &&
            full_profile.stream.down_video == XIAOTAI_CLOUD_SERVICE_CODEC_NONE);
@@ -3762,7 +3777,13 @@ static void panel_http_responder(void *ctx, const xiaotai_http_host_request_t *q
     assert(extract_json_object(g_last_profile_json, "\"voip\":", voip, sizeof voip));
     assert(extract_json_object(g_last_profile_json, "\"call\":", call, sizeof call));
     assert(strstr(stream, "\"up_video_mt\":[\"h264\"]"));
-    assert(strstr(stream, "\"aspect_ratio\":0.75,"));
+    BIND_CHECK(strstr(stream, "\"aspect_ratio\":0.5625,"));
+    assert(strstr(call, "\"aspect_ratio\":0.75,"));
+    BIND_CHECK(strstr(voip, "\"aspect_ratio\":0.75,"));
+    BIND_CHECK(!strstr(stream, "watch_revoke_v1"));
+    unsigned keys = 0;
+    for (const char *key = stream; (key = strstr(key, "\":")); key += 2) ++keys;
+    BIND_CHECK(keys == 13);
     assert(strstr(call, "\"up_video_mt\":[\"h264\",\"mjpeg\"]"));
     assert(strstr(call, (g_prepare_needs & XIAOTAI_NEED_DISPLAY)
                             ? "\"down_video_mt\":[\"mjpeg\"]" : "\"down_video_mt\":[]"));

@@ -30,5 +30,14 @@ typedef struct {
 } media_encoder_ops_t;
 const media_encoder_ops_t *media_encoder_for(xiaotai_video_mode_t mode);
 
+/* select_video always requests the full sensor. Only the encoder's open
+ * mode can request a shorter visible height, leaving capture unchanged. */
+enum { MEDIA_H264_CROP_HEIGHT = 720U };
+static inline bool media_live_sensor(const xiaotai_camera_mode_t *mode, xiaotai_h264_profile_t profile)
+{
+    return profile == XIAOTAI_H264_LIVE &&
+           mode->format == XIAOTAI_CAMERA_YUV420_PAIRED && mode->width == 1280 && mode->height == 960;
+}
+
 /* Camera worker only. HAL now borrows the private scaled input. */
 void media_video_scaled(uint32_t us);
