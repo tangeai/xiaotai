@@ -2,9 +2,8 @@
 #include "pipeline.h"
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
 #include "../stream/device_io.h"
-#else
-#include "xiaotai/port/log.h"
 #endif
+#include "xiaotai/port/log.h"
 #include "xiaotai/framework.h"
 #include "xiaotai/port/atomic.h"
 #include <string.h>
@@ -531,8 +530,23 @@ xiaotai_media_status_t xiaotai_media_set_capture(uint64_t g, bool transmit)
     return leave(XIAOTAI_MEDIA_OK);
 }
 
+/* Called only by the output owner, after an accepted decoded block. The
+ * final PCM includes mute and mixing. A failed or filler write never arms it. */
+void media_playback_written(media_session_t *s, const int16_t *pcm, size_t samples)
+{
+    if (s->policy != XIAOTAI_PLAYBACK_BURST || s->playback_started) return;
+    for (size_t i = 0; i < samples; ++i) {
+        if (!pcm[i]) continue;
+        s->playback_started = true;
+        XIAOTAI_LOGI("media", "playback_first gen=%llu at_us=%llu samples=%u",
+                     (unsigned long long)s->generation, (unsigned long long)xiaotai_time_us(), (unsigned)samples);
+        break;
+    }
+}
+
 xiaotai_media_status_t xiaotai_media_flush_playback(uint64_t g)
 {
+    const int64_t start = xiaotai_time_us();
     if (!g) return XIAOTAI_MEDIA_INVALID;
     if (!atomic_load(&initialized)) return XIAOTAI_MEDIA_STATE;
     CONTROL();
@@ -540,7 +554,7 @@ xiaotai_media_status_t xiaotai_media_flush_playback(uint64_t g)
     if (!s || g != s->generation || s->phase != RUNNING || !s->cfg.playback) return leave(XIAOTAI_MEDIA_STATE);
 
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
-    return leave(xt_stream_flush_locked(s));
+    xiaotai_media_status_t result = xt_stream_flush_locked(s);
 #else
     /* Submit copies whole packets under this lock. Keep arrivals after this
      * point, even while the worker is finishing an admitted device write. */
@@ -549,8 +563,16 @@ xiaotai_media_status_t xiaotai_media_flush_playback(uint64_t g)
     s->flush_pending = true;
     media_wake(MEDIA_OUTPUT);
     while (s->flush_pending) media_pause_locked();
-    return leave(XIAOTAI_MEDIA_OK);
+    xiaotai_media_status_t result = XIAOTAI_MEDIA_OK;
 #endif
+    bool burst = s->policy == XIAOTAI_PLAYBACK_BURST;
+    media_unlock();
+    if (burst) {
+        const int64_t end = xiaotai_time_us();
+        XIAOTAI_LOGI("media", "playback_flush gen=%llu flush_us=%llu status=%d", (unsigned long long)g,
+                     (unsigned long long)(end > start ? end - start : 0), (int)result);
+    }
+    return result;
 }
 
 xiaotai_media_status_t xiaotai_media_request_key(uint64_t g)
@@ -684,6 +706,10 @@ xiaotai_media_status_t xiaotai_media_stop(uint64_t g, uint32_t ms)
     stopped = g;
     media_unlock();
     media_audio_close(s);
+    if (s->policy == XIAOTAI_PLAYBACK_BURST && s->diag.generation)
+        XIAOTAI_LOGI("media", "playback_queue gen=%llu underrun=%lu overflow=%lu write_fail=%llu",
+                     (unsigned long long)g, (unsigned long)s->playback_underruns, (unsigned long)s->playback_overflows,
+                     (unsigned long long)s->diag.playback_write_errors);
     xiaotai_media_status_t result = s->io        ? XIAOTAI_MEDIA_IO
                                     : s->timeout ? XIAOTAI_MEDIA_TIMEOUT
                                                  : XIAOTAI_MEDIA_OK;
@@ -806,6 +832,7 @@ xiaotai_frame_result_t xiaotai_media_take(uint64_t g, xiaotai_frame_kind_t kind,
         lane->ready = s->capture_count != 0;
     }
 #endif
+    if (kind == XIAOTAI_FRAME_VIDEO && s->cfg.video == XIAOTAI_VIDEO_MJPEG) lane->delivery = result;
     lane->busy = false;
 #if defined(XIAOTAI_MEDIA_STREAM_IO) && XIAOTAI_MEDIA_STREAM_IO
     if (kind == XIAOTAI_FRAME_AUDIO) media_wake(MEDIA_CAPTURE_DRAIN);
@@ -846,7 +873,10 @@ xiaotai_frame_result_t xiaotai_media_submit(uint64_t g, const xiaotai_media_fram
 #else
         if ((!s->policy && s->count == PLAY_DEPTH) || f->size > s->capacity - s->queued)
 #endif
+        {
+            ++s->playback_overflows;
             return finish(XIAOTAI_FRAME_AGAIN);
+        }
         if (!s->prime_deadline) {
             if (s->policy == XIAOTAI_PLAYBACK_CONTINUOUS)
                 s->prime_deadline = xiaotai_time_us() + 320000;

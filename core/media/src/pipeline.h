@@ -58,6 +58,7 @@ typedef struct {
 typedef struct {
     xiaotai_media_frame_t frame;
     bool ready, busy, copying;
+    xiaotai_frame_result_t delivery; /* Synchronous sink result, valid after busy clears. */
     xiaotai_loopback_result_t *result;
     expected_t *first, *last;
     size_t pending_frames, pending_bytes;
@@ -139,6 +140,8 @@ typedef struct {
     unsigned capacity, queued;
     int64_t prime_deadline;
     bool flush_pending;
+    bool playback_started; /* Only the output worker observes and rearms the first write. */
+    uint32_t playback_underruns, playback_overflows;
     xiaotai_playback_policy_t policy;
     xiaotai_h264_profile_t profile;
     xiaotai_media_diagnostics_t diag;
@@ -211,6 +214,7 @@ xiaotai_media_status_t media_audio_prepare(media_session_t *s);
 xiaotai_media_status_t media_audio_start(media_session_t *s);
 xiaotai_media_status_t media_refresh_capture_locked(media_session_t *s);
 void media_audio_close(media_session_t *s);
+void media_playback_written(media_session_t *s, const int16_t *pcm, size_t samples);
 xiaotai_media_status_t media_video_prepare(media_session_t *s);
 void media_camera_task(void *arg);
 xiaotai_frame_result_t media_video_submit_locked(media_session_t *s, const xiaotai_media_frame_t *frame);

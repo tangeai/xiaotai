@@ -31,7 +31,7 @@ CLOUD = (f"{CLOUD_COMMON} "
 FRAMEWORK = ("common/framework/src/framework.c common/framework/src/settings.c common/framework/src/commands.c "
              "port/common/kv_worker.c port/host/kv_memory.c port/common/log_gate.c port/common/log_store.c "
              "port/host/sys.c port/host/diag.c port/host/scratch.c")
-IO_STREAM = "-DXIAOTAI_MEDIA_STREAM_IO=1 core/media/src/pipeline.c core/media/stream/video_io.c core/media/stream/prompt.c core/media/sense/speech.c core/media/stream/ingress.c core/media/stream/stream.c core/media/stream/pcm.c core/media/stream/h264.c"
+IO_STREAM = "-DXIAOTAI_MEDIA_STREAM_IO=1 port/common/log_gate.c core/media/src/pipeline.c core/media/stream/video_io.c core/media/stream/prompt.c core/media/sense/speech.c core/media/stream/ingress.c core/media/stream/stream.c core/media/stream/pcm.c core/media/stream/h264.c"
 VISION = ("core/media/vision/worker.c core/media/vision/image_model.c hal/src/tensor.c "
           "-Icore/media_plugins/companion core/media_plugins/companion/analyzer.c "
           "core/media_plugins/companion/vision_flame.c core/media_plugins/companion/detector.c "

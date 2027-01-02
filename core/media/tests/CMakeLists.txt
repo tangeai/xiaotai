@@ -237,3 +237,16 @@ xiaotai_host_test(core_media_prompt SOURCES prompt_test.c LINK xiaotai_media xia
 target_link_options(core_media_prompt PRIVATE "LINKER:--wrap=xiaotai_event_emit")
 xiaotai_host_test(media_stream_av_sync SOURCES av_sync_test.c LINK xiaotai_media INCLUDE ../stream)
 xiaotai_host_test(media_stream_alaw SOURCES alaw_test.c LINK xiaotai_media INCLUDE ../stream)
+
+xiaotai_host_test(core_media_playback_observability SOURCES observability_test.c LINK xiaotai_media xiaotai_hal)
+xiaotai_host_test(core_media_device_observability SOURCES observability_test.c LINK test_device_media)
+foreach(target core_media_playback_observability core_media_device_observability)
+    target_link_options(${target} PRIVATE
+        LINKER:--wrap=xiaotai_time_us LINKER:--wrap=fprintf LINKER:--wrap=media_encoder_for
+        LINKER:--wrap=xiaotai_mem_has_external LINKER:--wrap=xiaotai_signal_take LINKER:--wrap=xiaotai_media_bridge_close)
+endforeach()
+if(XIAOTAI_HOST_SANITIZE)
+    add_test(NAME core_media_mjpeg_observability COMMAND core_media_playback_observability video)
+    add_test(NAME core_media_burst_observability COMMAND core_media_playback_observability rounds)
+    set_tests_properties(core_media_mjpeg_observability core_media_burst_observability PROPERTIES TIMEOUT 15 LABELS media)
+endif()
