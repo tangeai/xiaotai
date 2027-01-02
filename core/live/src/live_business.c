@@ -1075,6 +1075,7 @@ static bool replace_wechat_locked(uint16_t index, const live_wechat_entry_t *nex
     live_wechat_entry_t *old = &g_live.wechats[index];
     const bool changed = strcmp(old->id, next->id) || strcmp(old->display_name, next->display_name) ||
                          old->video_capable != next->video_capable || !same_video(old->peer_video, next->peer_video) ||
+                         old->bridge_up != next->bridge_up || old->bridge_down != next->bridge_down ||
                          old->legacy_first != next->legacy_first || old->has_opaque_ref != next->has_opaque_ref ||
                          (!next->id[0] && memcmp(&old->opaque_ref, &next->opaque_ref, sizeof next->opaque_ref));
     *old = *next;
@@ -1134,6 +1135,7 @@ static uint64_t publish_routes_locked(const xiaotai_cloud_service_contact *items
             .opaque_ref = entries[i].ref, .peer_video = entries[i].peer_video,
             .has_opaque_ref = entries[i].ref.opaque[0] || entries[i].ref.opaque[1],
             .video_capable = entries[i].video_capable,
+            .bridge_up = entries[i].bridge_up, .bridge_down = entries[i].bridge_down,
         };
         while (row < count && items[row].source != XIAOTAI_CLOUD_SERVICE_CONTACT_WECHAT) ++row;
         if (row < count) {

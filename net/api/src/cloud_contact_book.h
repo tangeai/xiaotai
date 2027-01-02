@@ -89,7 +89,7 @@ static xiaotai_err_t keep_contacts(Session *s, const xiaotai_json_doc_t *doc, Co
         const int item = wx_tokens[i];
         Contact c = {.id = ""};
         /* Same immutable token already validated by read_contacts_full. */
-        contact(doc, item, &c);
+        contact(doc, item, &c, &entries[i].offer_absent);
         fill_voip_contact(doc, item, &c, &entries[i].contact);
         entries[i].peer_video = c.peer_video;
         if (xiaotai_json_bool(doc, xiaotai_json_get(doc, item, "video_capable"), &entries[i].video_capable))

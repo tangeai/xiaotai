@@ -463,11 +463,17 @@ static xiaotai_media_status_t mock_set_cap(uint64_t gen, bool tx)
     s_mock.last_mic_tx = tx;
     return XIAOTAI_MEDIA_OK;
 }
-static bool up_only, down_only;
+static xiaotai_media_status_t mock_set_inputs(uint64_t gen, bool silence, xiaotai_media_camera_gate_t gate)
+{
+    (void)gate;
+    return mock_set_cap(gen, !silence);
+}
+
+static bool up_only, down_only, bridge_uplink;
 static xiaotai_media_status_t mock_video_caps(xiaotai_media_video_capabilities_t *out)
 {
     *out = (xiaotai_media_video_capabilities_t){
-        .up_mask = down_only ? 0 : 1U << XIAOTAI_VIDEO_H264,
+        .up_mask = down_only ? 0 : 1U << (bridge_uplink ? XIAOTAI_VIDEO_MJPEG : XIAOTAI_VIDEO_H264),
         .down_mask = up_only ? 0 : 1U << XIAOTAI_VIDEO_H264,
         .duplex_mask = 1U << 0,
         .screen_width = 320U,
@@ -692,6 +698,7 @@ static xiaotai_err_t init_desk_mod(void)
         .prepare_profile = mock_prepare,
         .start = mock_start,
         .set_capture = mock_set_cap,
+        .set_inputs = mock_set_inputs,
         .stop = mock_stop,
         .get_video_capabilities = mock_video_caps,
         .get_preferred_video_mode = mock_pref_video,
@@ -779,6 +786,7 @@ static bool found;
 static char last_view_id[40], last_title[80], last_payload[144], last_choice[64];
 
 static size_t settings_fields;
+static bool has_audio_choice, has_camera, has_rotation, has_video_area;
 static void capture_target(const xiaotai_view_t *view, void *ctx)
 {
     (void)ctx;
@@ -805,6 +813,20 @@ static void capture_target(const xiaotai_view_t *view, void *ctx)
         snprintf(last_view_id, sizeof last_view_id, "%s", view->id);
         snprintf(last_title, sizeof last_title, "%s", view->title ? view->title : "");
         snprintf(last_payload, sizeof last_payload, "%s", view->text ? view->text : "");
+        if (!strcmp(view->id, "contact.detail")) {
+            has_audio_choice = view->item_count && !strcmp(view->items[0].intent, "companion.detail.audio") &&
+                               !strcmp(view->items[0].label, "语音通话");
+        }
+        if (!strcmp(view->id, "call.active")) {
+            has_video_area = (view->flags & XIAOTAI_VIEW_VIDEO) != 0;
+            has_camera = has_rotation = false;
+            for (size_t i = 0; i < view->action_count; ++i) {
+                const xiaotai_view_action_t *action = &view->actions[i];
+                has_camera |= !strcmp(action->intent, "companion.call.cam_toggle") &&
+                              !strcmp(action->label, "摄像头已开");
+                has_rotation |= !strcmp(action->intent, "companion.call.rotate");
+            }
+        }
         if (!strcmp(view->id, "contact.detail") && view->item_count == 2)
             snprintf(last_choice, sizeof last_choice, "%s", view->items[1].label);
     }
@@ -1084,6 +1106,50 @@ static void test_ai_audio_shortcut(void)
         }
         stop_capture();
     }
+}
+
+static void test_wechat_bridge_detail(void)
+{
+    const xiaotai_cloud_service_wechat_entry route = {
+        .ref = {{1, 72}}, .video_capable = true, .name = "妈妈",
+        .bridge_up = XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG, .bridge_down = XIAOTAI_CLOUD_SERVICE_CODEC_NONE};
+    up_only = bridge_uplink = true;
+    for (unsigned camera = 0; camera <= 1; ++camera) {
+        down_only = !camera;
+        start_capture("companion.call.quick");
+        CHECK(!xiaotai_live_set_contacts(NULL, 0));
+        CHECK(!xiaotai_live_set_wechat_entries(&route, 1));
+        show_home();
+        target = "companion.detail.video";
+        found = false;
+        CHECK(!xiaotai_intent_post("companion.call.quick", &projected));
+        owner_settle();
+        CHECK(!strcmp(last_view_id, "contact.detail") && has_audio_choice && found == camera);
+        if (camera) {
+            CHECK(!strcmp(last_choice, "单向视频（对方可见画面）"));
+            CHECK(!xiaotai_intent_post(target, &projected));
+            owner_settle();
+            CHECK(s_mock.voip_by_ref_calls == 1 && s_mock.voip_dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY);
+            xiaotai_cloud_service_voip_signal answer = {
+                .online_gen = 1, .attempt = s_mock.wx_attempt, .ref = {{1, 77}},
+                .kind = XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, .video = true,
+                .video_dir = s_mock.voip_dir, .bridge_up = route.bridge_up, .bridge_down = route.bridge_down};
+            CHECK(!xiaotai_run(voip_sig_job, &answer));
+            CHECK(xiaotai_signal_take(&s_owner_done, 5000));
+            owner_settle();
+            const xiaotai_cloud_service_rtc_signal confirmed = {
+                .generation = s_mock.last_rtc_gen, .kind = XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED};
+            CHECK(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, NULL, &confirmed, sizeof confirmed));
+            owner_settle();
+            CHECK(snapshot().call.state == XIAOTAI_UI_CALL_TALKING);
+            CHECK(!xiaotai_run(owner_sync_cb, NULL));
+            CHECK(xiaotai_signal_take(&s_owner_done, 5000));
+            CHECK(!strcmp(last_view_id, "call.active") && !strcmp(last_title, "单向视频（对方可见画面）"));
+            CHECK(has_camera && !has_rotation && !has_video_area);
+        }
+        stop_capture();
+    }
+    up_only = down_only = bridge_uplink = false;
 }
 
 static void test_home_phone(void)
@@ -1953,6 +2019,7 @@ int main(void)
     test_settings_mask();
     test_ai_audio_shortcut();
     test_home_phone();
+    test_wechat_bridge_detail();
     test_expression_preview();
 #if defined(CONFIG_XIAOTAI_UI_LVGL) && CONFIG_XIAOTAI_UI_LVGL
     verify_7_page_groups_on_resolution(320U, 240U, XIAOTAI_UI_SURFACE_PIXEL_RGB565, "lcd320", true, true);
