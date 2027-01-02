@@ -168,7 +168,7 @@ Flash 擦写可能关闭缓存，PSRAM 任务栈不能直接执行这段操作�
 入口为 `starter_media_prepare_ai_preroll`、`call_ring_task` 和 `service_ai_media_admission`。
 
 回归：`tools/tests/test_wake_ack_overlap.py`、`tools/tests/test_wake_audio_boundary.py`，
-以及原立创 S3 工程中的 [test_voice_reliability.py](../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/tools/test_voice_reliability.py)。
+以及共享平台的 [test_voice_reliability.py](../../platforms/esp-idf/tools/test_voice_reliability.py)。
 实板验证快慢网络、最大音量与混响、回应后首字以及连续取消重试。
 
 ## 后续维护

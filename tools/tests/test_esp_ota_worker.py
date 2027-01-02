@@ -17,7 +17,7 @@ def project_name(directory):
 class Worker(unittest.TestCase):
     def test_bad_digest_interruption_and_confirm(self):
         worker = OTA.read_text().split('#define OTA_READ_BYTES', 1)[1]
-        installed = project_name('esp32s3/lckfb-esp32s3-xiaotai')
+        installed = 'lckfb_esp32s3_xiaotai'  # Project name embedded in deployed 2.x images.
         shared = project_name('app')
         self.assertNotEqual(installed, shared)
         self.assertLess(max(len(installed), len(shared)), 32)

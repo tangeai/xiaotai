@@ -140,7 +140,7 @@ Use `tools/build.py` for cross-platform builds. Select one board and variant per
 
 Reuse the same product, variant, output and profile for packaging without advancing the build number. Follow the [local artifact rules](docs/development/release-policy.en.md#local-firmware-artifacts).
 
-The traditional full-image packager currently supports only `lckfb-esp32s3`, `lckfb-bk7258` and `mgkfb-bk7258`. Specify `--board`. Package either BK release build with `--beken-build-profile release`.
+The traditional full-image packager currently supports only `lckfb-bk7258` and `mgkfb-bk7258`. Specify `--board`. Package either BK release build with `--beken-build-profile release`.
 
 Full images and application validation bundles have different purposes. Omitting `--board` fails preflight. Retain native files, configuration and identity for the selected build. Rebuild if files are missing.
 
@@ -264,7 +264,7 @@ Maintain English versions of the root `README.md` and these Chinese sources. The
 | Version migration | `docs/migration/2.x-to-3.0.md` |
 | Glossary | `docs/glossary.md` |
 | Board overview | `docs/boards/README.md` |
-| LCKFB ESP32-S3 | `docs/boards/lckfb-esp32s3/README.md` |
+| LCKFB ESP32-S3 | `docs/boards/lckfb-szpi-esp32s3/README.md` |
 | LCKFB BK7258 | `docs/boards/lckfb-bk7258/README.md` |
 | Waveshare ESP32-P4 | `docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.md` |
 | M5Stack CoreS3-Lite | `docs/boards/m5stack-cores3-lite/README.md` |

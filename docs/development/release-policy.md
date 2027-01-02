@@ -29,7 +29,7 @@
 
 ## 下载文件
 
-**3.0 全量正式版和全量候选版必须打包全部 10 板。** 在仓库根目录运行 `python3 tools/build.py --list-boards`。11 个 ID 中，`lckfb-esp32s3` 属于 2.x 独立工程，同一实物的 3.0 ID 是 `lckfb-szpi-esp32s3`。样例清单不计入。注册表变化时逐项核对，不静默漏板。
+**3.0 全量正式版和全量候选版必须打包全部 10 板。** 在仓库根目录运行 `python3 tools/build.py --list-boards`。历史固件 `lckfb-esp32s3` 对应的 3.0 ID 是 `lckfb-szpi-esp32s3`。样例清单不计入。注册表变化时逐项核对，不静默漏板。
 
 下表给出文件名前缀 `v<版本>_<board-id>` 后要追加的内容。多变体在板卡 ID 后加 `_<variant>`，唯一默认变体可省略。按当前矩阵应有 **11 个交付件和 1 份 `v<版本>_SHA256SUMS.txt`**。GitHub 自动生成的源码归档另计。
 

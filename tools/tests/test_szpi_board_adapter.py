@@ -1,87 +1,42 @@
-"""The SZPI project must build the selected board hardware implementation."""
-
-from __future__ import annotations
-
-import subprocess
-import unittest
+"""Check the shared S3 board contract used by generated HAL driver tests."""
+import json
 from pathlib import Path
+import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PROJECT = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"
-BOARD = ROOT / "boards/lckfb/esp32s3"
+BOARD = ROOT / "boards/lckfb/szpi-esp32s3/board.json"
 
 
 class SzpiBoardAdapterTest(unittest.TestCase):
-    def test_media_component_selects_board_adapter(self) -> None:
-        cmake = (PROJECT / "components/starter_media/CMakeLists.txt").read_text()
-        media = (PROJECT / "components/starter_media/src/starter_media.c").read_text()
-        adapter = (BOARD / "board_adapter.c").read_text()
-        self.assertIn('"${board_dir}/board_adapter.c"', cmake)
-        self.assertIn("szpi_board_init()", media)
-        self.assertIn("szpi_board_select_lcd(selected)", media)
-        self.assertIn("szpi_board_camera_adapter()", media)
-        self.assertIn("s_camera_adapter->start", media)
-        self.assertIn("s_camera_adapter->acquire", media)
-        self.assertIn("s_camera_adapter->release", media)
-        self.assertIn("szpi_board_power_amplifier(enabled)", media)
-        self.assertIn("pca9557_write_register", adapter)
-        self.assertIn("esp_camera_init(&config)", adapter)
-        self.assertNotIn("pca9557_write_register", media)
-        self.assertNotIn("esp_camera_init(&config)", media)
+    def setUp(self):
+        self.board = json.loads(BOARD.read_text(encoding="utf-8"))
+        self.devices = self.board["wiring"]["devices"]
 
-    def test_i2s_contract_reads_board_config(self) -> None:
-        result = subprocess.run(
-            ["bash", str(PROJECT / "tools/check_i2s_resource_policy.sh")],
-            cwd=PROJECT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    def test_camera_uses_both_supported_sensors(self):
+        camera = self.devices["camera"]
+        self.assertEqual(camera["driver"], "dvp")
+        self.assertEqual((camera["sensor_id"], camera["alternate_sensor_id"]), (0x2145, 0x9B))
+        self.assertEqual(camera["power_pin"], dict(expander="pca9557", line=2, active_low=True))
 
-    def test_audio_hardware_is_owned_by_board_adapter(self) -> None:
-        media = (PROJECT / "components/starter_media/src/starter_media.c").read_text()
-        adapter = (BOARD / "board_adapter.c").read_text()
-        board_config = (BOARD / "board_config.h").read_text()
-        for operation in (
-            "szpi_board_audio_adapter()",
-            "s_audio_adapter->start",
-            "s_audio_adapter->read_pcm",
-            "s_audio_adapter->write_pcm",
-            "s_audio_adapter->set_volume",
-            "s_audio_adapter->set_muted",
-        ):
-            self.assertIn(operation, media)
-        self.assertIn("xiaotai_board_audio_adapter_t", adapter)
-        for hardware_call in (
-            "i2s_new_channel(",
-            "esp_codec_dev_read(",
-            "esp_codec_dev_write(",
-            "es7210_codec_new(",
-            "es8311_codec_new(",
-        ):
-            self.assertIn(hardware_call, adapter)
-            self.assertNotIn(hardware_call, media)
-        self.assertIn("#define AUDIO_HW_SAMPLE_RATE_HZ 16000U", board_config)
+    def test_full_duplex_audio_shares_one_clock(self):
+        buses = self.board["wiring"]["buses"]
+        self.assertEqual(buses["i2s"], dict(i2s_port=0, mclk_pin=38, bclk_pin=14, ws_pin=13,
+                                            din_pin=12, dout_pin=45, mclk_multiple=256,
+                                            dma_descriptors=6, dma_frames=240))
+        self.assertIn("aec", self.board["capabilities"])
+        for name, part in (("microphone", "ES7210"), ("speaker", "ES8311")):
+            device = self.board["peripherals"][name]
+            self.assertEqual((device["part"], device["sample_rate_hz"]), (part, 16000))
+        self.assertEqual(self.devices["audio"]["amp_pin"], dict(expander="pca9557", line=1, active_low=False))
 
-    def test_display_and_touch_hardware_are_owned_by_board(self) -> None:
-        product = (
-            ROOT / "platforms/esp-idf/components/starter_product/src/starter_product.c"
-        ).read_text()
-        display = (BOARD / "board_display.c").read_text()
-        cmake = (PROJECT / "components/starter_product/CMakeLists.txt").read_text()
-        self.assertIn('"${board_dir}/board_display.c"', cmake)
-        self.assertIn("szpi_board_display_init(&s_board_display)", product)
-        self.assertIn("szpi_board_display_set_awake(awake)", product)
-        for call in (
-            "esp_lcd_new_panel_st7789(",
-            "esp_lcd_touch_new_i2c_ft5x06(",
-            "szpi_board_i2c_bus()",
-            "szpi_board_select_lcd(true)",
-        ):
-            self.assertIn(call, display)
-            self.assertNotIn(call, product)
+    def test_display_touch_and_boot_key(self):
+        lcd = self.devices["display"]
+        self.assertEqual((lcd["driver"], lcd["touch_address"]), ("st7789", 0x38))
+        self.assertEqual((lcd["backlight_pin"], lcd["backlight_active_low"]), (42, True))
+        self.assertEqual(lcd["cs_pin"], dict(expander="pca9557", line=0, active_low=True, external_pullup=True))
+        key = self.devices["buttons"]
+        self.assertEqual((key["pin"], key["active_low"], key["pullup"]), (0, True, True))
 
 
 if __name__ == "__main__":

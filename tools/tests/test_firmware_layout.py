@@ -113,20 +113,20 @@ class FirmwareLayoutTests(unittest.TestCase):
     def test_allowlisted_legacy_project_is_accepted(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            project = root / "firmware" / "esp-idf" / "esp32s3" / "lckfb-esp32s3-xiaotai"
+            project = root / "firmware" / "esp-idf" / "esp32s3" / "legacy-project"
             project.mkdir(parents=True)
             allowlist = root / "allowlist.txt"
             write_allowlist(
                 allowlist,
-                ["firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"],
+                ["firmware/esp-idf/esp32s3/legacy-project"],
             )
             self.assertEqual(layout.check_layout(root, allowlist_path=allowlist), [])
 
     def test_allowlist_cannot_gain_entries(self):
         findings = layout.allowlist_additions(
-            previous=["firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"],
+            previous=["firmware/esp-idf/esp32s3/legacy-project"],
             current=[
-                "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai",
+                "firmware/esp-idf/esp32s3/legacy-project",
                 "firmware/esp-idf/esp32s3/brand-new-board",
             ],
         )
@@ -135,10 +135,10 @@ class FirmwareLayoutTests(unittest.TestCase):
     def test_allowlist_may_shrink(self):
         findings = layout.allowlist_additions(
             previous=[
-                "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai",
+                "firmware/esp-idf/esp32s3/legacy-project",
                 "firmware/esp-idf/esp32s3/m5stack-cores3-lite",
             ],
-            current=["firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"],
+            current=["firmware/esp-idf/esp32s3/legacy-project"],
         )
         self.assertEqual(findings, [])
 

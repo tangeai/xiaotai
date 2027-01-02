@@ -84,9 +84,8 @@ int main(void) {
 ''')
 
     def test_public_media_snapshot_gates_mute_owner_and_generation(self):
-        for board in ('esp32s3/lckfb-esp32s3-xiaotai',):
-            source = (ROOT / 'firmware/esp-idf' / board / 'components/starter_media/src/starter_media.c').read_text()
-            run_c(f'#include "{INCLUDE / "starter_playback_scope.h"}"\n' + r'''
+        source = (ROOT / "platforms/esp-idf/components/starter_media_s3/starter_media.c").read_text()
+        run_c(f'#include "{INCLUDE / "starter_playback_scope.h"}"\n' + r'''
 #include <assert.h>
 #define STARTER_TIRTC_AI 2
 static starter_playback_scope_t s_playback_scope={.lock=ATOMIC_FLAG_INIT};

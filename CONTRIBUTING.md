@@ -127,7 +127,7 @@ flowchart TB
 
 `tools/build.py` 是跨平台构建入口。一次编译选一块板和一个变体，`--release` 选择配置。打包沿用同一产品、变体、输出和配置，不增加构建号。按[本地产物规则](docs/development/release-policy.md#本地固件产物)交付。
 
-传统完整烧录包的打包脚本目前只支持 `lckfb-esp32s3`、`lckfb-bk7258`、`mgkfb-bk7258`。显式指定 `--board`。两块 BK 的发布构建加 `--beken-build-profile release` 打包。
+传统完整烧录包的打包脚本目前只支持 `lckfb-bk7258`、`mgkfb-bk7258`。显式指定 `--board`。两块 BK 的发布构建加 `--beken-build-profile release` 打包。
 
 完整烧录包和应用验证包各有用途。省略 `--board` 会使预检失败。按构建选项保留原生文件、配置和身份，缺件时重新编译。
 
@@ -235,7 +235,7 @@ python3 -m unittest discover -s tools/tests -v
 | 版本迁移 | `docs/migration/2.x-to-3.0.md` |
 | 常用术语 | `docs/glossary.md` |
 | 开发板总览 | `docs/boards/README.md` |
-| 立创 ESP32-S3 | `docs/boards/lckfb-esp32s3/README.md` |
+| 立创 ESP32-S3 | `docs/boards/lckfb-szpi-esp32s3/README.md` |
 | 立创 BK7258 | `docs/boards/lckfb-bk7258/README.md` |
 | 微雪 ESP32-P4 | `docs/boards/waveshare-esp32p4-touch-lcd-43c-v10/README.md` |
 | M5Stack CoreS3-Lite | `docs/boards/m5stack-cores3-lite/README.md` |

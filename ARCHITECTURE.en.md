@@ -55,7 +55,7 @@ flowchart TB
 
 [Common services](common/) provide events, logging and storage. The [composition root](assembly/live_start.c) wires modules together. ESP-IDF, Beken and Linux keep separate projects in `firmware/esp-idf/app/`, `firmware/beken/app/` and `firmware/linux/app/`. Product policy stays outside them.
 
-For 2.x, see the [runtime](product/README.md), [platform interfaces](platforms/common/README.md) and [S3 project](firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/ARCHITECTURE.md) in Chinese. Check build references before moving [shared assets](product/assets/) or platform dependencies still used by 3.0.
+For 2.x, see the [runtime](product/README.md), [platform interfaces](platforms/common/README.md) and [S3 archive](docs/boards/lckfb-esp32s3/README.md) in Chinese. Check build references before moving [shared assets](product/assets/) or platform dependencies still used by 3.0.
 
 ## Session and media lifecycle
 

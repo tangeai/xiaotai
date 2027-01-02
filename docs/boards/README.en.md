@@ -6,7 +6,7 @@ Check the model, display and printed circuit board (PCB) revision before opening
 
 [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) (Latest) covers ten boards. Use the 3.0 board ID to [download the file and check SHA-256](../downloads.en.md#sha-256). Stop on a mismatch.
 
-The LCKFB S3 has two projects for one board. Use [`lckfb-esp32s3`](lckfb-esp32s3/README.en.md) for 2.x or [`lckfb-szpi-esp32s3`](lckfb-szpi-esp32s3/README.en.md) for 3.0. The 10 models in the table below have 11 manifests.
+Build the LCKFB S3 with [`lckfb-szpi-esp32s3`](lckfb-szpi-esp32s3/README.en.md). The [2.x archive](lckfb-esp32s3/README.en.md) documents older images.
 
 | Model and guide | Hardware | 2.x archive | 3.0 board ID | v3.0.0 installation |
 |---|---|---|---|---|

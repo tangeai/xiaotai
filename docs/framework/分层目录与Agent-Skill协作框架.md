@@ -36,7 +36,7 @@ xiaotai/（3.0 分支）
 ### 定位现有实现
 
 - ESP-IDF、Beken、Linux 分别从 [firmware/esp-idf/app/](../../firmware/esp-idf/app/)、[firmware/beken/app/](../../firmware/beken/app/) 和 [firmware/linux/app/](../../firmware/linux/app/) 进入。各平台按板卡清单选择配置。[BR28 最小工程](../../firmware/byle/app/README.md)用于启动验证，尚未注册板卡。
-- [assembly/live_start.c](../../assembly/live_start.c) 通过公开接口连接模块。原厂工程只保留启动、板表和工程配置。维护 2.x 时先核对[独立 S3 工程](../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/ARCHITECTURE.md)和板卡 ID。
+- [assembly/live_start.c](../../assembly/live_start.c) 通过公开接口连接模块。原厂工程只保留启动、板表和工程配置。维护 2.x 时先核对[S3 历史说明](../boards/lckfb-esp32s3/README.md)和板卡 ID。
 - 迁移前查实际构建引用。例如，[媒体管线](../../core/media/CMakeLists.txt)仍嵌入 [product/assets/ 下的铃声](../../product/assets/audio/rings/embed.cmake)，[Linux 工程](../../firmware/linux/app/CMakeLists.txt)仍引用 `platforms/common/include/`。
 - `app/contract/` 和 `docs/framework/ui-contract/` 是预留的受保护路径。当前[界面契约](../../common/framework/include/xiaotai/ui_contract.h)和[资源租约](../../common/framework/include/xiaotai/resource_lease.h)位于公共框架。④b 仍在 `core/media/` 和 `core/media_plugins/`，独立媒体目录是规划目标。
 

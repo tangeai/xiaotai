@@ -7,9 +7,9 @@ trap 'rm -rf "$test_dir"' EXIT
 test_binary="$test_dir/jpeg-collector-test"
 
 cc -std=c11 -Wall -Wextra -Werror \
-    -I"${project_root}/components/starter_media/src" \
-    "${project_root}/components/starter_media/src/starter_jpeg_collector.c" \
-    "${project_root}/components/starter_media/test/test_jpeg_collector.c" \
+    -I"${project_root}/components/starter_media_s3" \
+    "${project_root}/components/starter_media_s3/starter_jpeg_collector.c" \
+    "${project_root}/tools/test_jpeg_collector.c" \
     -o "${test_binary}"
 
 "${test_binary}"

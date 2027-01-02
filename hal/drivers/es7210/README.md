@@ -20,7 +20,7 @@ TDM I2S 四槽共用 SDOUT1，SCLK 1.024 MHz，顺序为 MIC1/3/2/4。
   MIC3 为 0 dB 电气回采。板级资料与现有驱动可交叉核对，未在此探测实物。
 - [SZPI V1.0.1](../../../boards/lckfb/szpi-esp32s3/README.md)
   及 hal/adapters/audio_es8311.c 使用 0x41、四槽、MIC1/2 为 24 dB、
-  MIC3 回采。旧版 boards/lckfb/esp32s3/board_adapter.c 的地址 0x82 同样
+  MIC3 回采。2.x 实战派 S3 适配器 的地址 0x82 同样
   对应 0x41。现有板级配置不等于每块实物的装配证据。
 
 调用者独占端点并维持电源与时钟，输入参数在调用期间保持不变。

@@ -42,9 +42,9 @@ class RepositoryLayoutTests(unittest.TestCase):
 
     def test_lckfb_board_ids_and_project_paths_use_public_names(self):
         expected = {
-            "lckfb-esp32s3": (
-                "boards/lckfb/esp32s3/board.json",
-                "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai",
+            "lckfb-szpi-esp32s3": (
+                "boards/lckfb/szpi-esp32s3/board.json",
+                "firmware/esp-idf/app",
             ),
             "lckfb-bk7258": (
                 "boards/lckfb/bk7258/board.json",
@@ -88,28 +88,6 @@ class RepositoryLayoutTests(unittest.TestCase):
         ):
             self.assertNotIn(obsolete_id, public_index, obsolete_id)
 
-        esp32s3_project = ROOT / expected["lckfb-esp32s3"][1]
-        cmake = (esp32s3_project / "CMakeLists.txt").read_text(encoding="utf-8")
-        project_readme = (esp32s3_project / "README.md").read_text(
-            encoding="utf-8"
-        )
-        hardware_ir = json.loads(
-            (esp32s3_project / "hardware-ir.json").read_text(encoding="utf-8")
-        )
-        self.assertIn("project(lckfb_esp32s3_xiaotai)", cmake)
-        self.assertIn("# lckfb_esp32s3_xiaotai", project_readme)
-        self.assertEqual(hardware_ir["board"]["id"], "lckfb_esp32s3")
-        artifacts = hardware_ir["build_evidence"]["artifacts"]
-        names = {Path(artifact["path"]).name for artifact in artifacts}
-        self.assertTrue({"lckfb_esp32s3_xiaotai.bin",
-                         "lckfb_esp32s3_xiaotai.elf"}.issubset(names))
-        self.assertTrue(names.issubset({"lckfb_esp32s3_xiaotai.bin",
-                                       "lckfb_esp32s3_xiaotai.elf",
-                                       "bootloader.bin", "partition-table.bin"}))
-        for artifact in artifacts:
-            path = Path(artifact["path"])
-            self.assertIn(path.parts[0], ("build", "artifacts"))
-            self.assertNotIn("..", path.parts)
 
     def test_legacy_document_buckets_are_absent(self):
         for relative in (
@@ -414,7 +392,7 @@ class RepositoryLayoutTests(unittest.TestCase):
         self.assertIn("PCB V1.0.1", text)
 
         hardware_ir = json.loads((
-            ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/hardware-ir.json"
+            ROOT / "docs/boards/lckfb-esp32s3/hardware-ir.json"
         ).read_text(encoding="utf-8"))
         self.assertEqual(
             hardware_ir["soc"]["module"], "ESP32-S3-WROOM-1-N16R8"

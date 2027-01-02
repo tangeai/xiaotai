@@ -214,24 +214,16 @@ class ValidationPackagingTests(unittest.TestCase):
     def test_default_packages_use_versioned_board_directories(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            bk_project = 'firmware/beken/bk7258/lckfb-bk7258-xiaotai'
-            esp_project = 'firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai'
-            boards = [
-                Board(root / 'bk.json', {
-                    'id': 'lckfb-bk7258', 'project_dir': bk_project, 'platform': 'beken',
-                    'target': 'bk7258', 'variants': [{'name': 'default', 'default': True}],
-                }),
-                Board(root / 'esp.json', {
-                    'id': 'lckfb-esp32s3', 'project_dir': esp_project, 'platform': 'esp-idf',
-                }),
-            ]
-            for project, name, version in (
-                (bk_project, 'VERSION.md', '`2.0.0`\n'),
-                (esp_project, 'CMakeLists.txt', 'set(PROJECT_VER "2.1.0")\n'),
-            ):
-                source = root / project / name
+            boards = []
+            for board_id, version in (("lckfb-bk7258", "2.0.0"), ("mgkfb-bk7258", "2.1.0")):
+                project = f"firmware/beken/bk7258/{board_id}-xiaotai"
+                boards.append(Board(root / f"{board_id}.json", {
+                    "id": board_id, "project_dir": project, "platform": "beken",
+                    "target": "bk7258", "variants": [{"name": "default", "default": True}],
+                }))
+                source = root / project / "VERSION.md"
                 source.parent.mkdir(parents=True)
-                source.write_text(version)
+                source.write_text(f"`{version}`\n")
 
             def write_package(_root, _project, output, *_args, **_kwargs):
                 archive = output / 'test-validation.zip'
@@ -239,17 +231,10 @@ class ValidationPackagingTests(unittest.TestCase):
                     bundle.writestr('MANIFEST.json', '{}')
                 return archive
 
-            def merge_package(archive):
-                image = archive.with_name('test-merged.bin')
-                image.write_bytes(b'merged')
-                return image
-
             with mock.patch.object(sys, 'argv', ['package_validation_firmware.py']), \
                  mock.patch.object(packaging, '__file__', str(root / 'tools/package_validation_firmware.py')), \
                  mock.patch.object(packaging, 'load_boards', return_value=boards), \
-                 mock.patch.object(packaging, 'package_beken', side_effect=write_package), \
-                 mock.patch.object(packaging, 'package_board', side_effect=write_package), \
-                 mock.patch.object(packaging, 'merge_package', side_effect=merge_package):
+                 mock.patch.object(packaging, 'package_beken', side_effect=write_package):
                 self.assertEqual(packaging.main(), 0)
 
             for version, board in zip(('2.0.0', '2.1.0'), boards):

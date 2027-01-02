@@ -57,7 +57,7 @@ Try an AI conversation, then open browser live view and two-way audio. With cont
 
 To change networks or bind again, open **设备设置 → 重置设备** (Device settings → Reset device), confirm, then repeat setup and binding. Serial `wifi-clear` and `tirtc-clear` remain available for development/support; do not erase all Flash.
 
-See the [firmware project guide (Chinese)](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/README.md) for diagnostic commands.
+See the [firmware project guide (Chinese)](../../development/SERIAL_COMMANDS.md) for diagnostic commands.
 
 ### AI audio recognition
 
@@ -123,7 +123,7 @@ Microphone and speaker-reference capture enter acoustic echo cancellation (AEC) 
 | ESP-IDF | `v6.1.1`, commit `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [Official repository](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) | — |
 | C/C++ compiler | `xtensa-esp-elf-gcc 15.2.0`, build `esp-15.2.0_20251204` | [ESP-IDF tools manifest](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | Installer verifies downloads against the manifest |
 | TiRTC | 2.6.3, `libTiRTC.a` | — | `d6c6176aa845df1153e02ff043d4f640e8e73e823e15b267631e14e639d35fe9` |
-| ESP-IDF components | ESP-SR 2.4.7, LVGL 8.3.11, `esp_codec_dev` 1.6.2, `esp32-camera` 2.1.7, `esp_jpeg` 1.3.2 | [Dependency lockfile](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/dependencies.lock) | — |
+| ESP-IDF components | ESP-SR 2.4.7, LVGL 8.3.11, `esp_codec_dev` 1.6.2, `esp32-camera` 2.1.7, `esp_jpeg` 1.3.2 | [v2.1.6 source](https://github.com/tangeai/xiaotai/tree/v2.1.6) | — |
 | Board components | ES7210, ES8311, touch and display components | — | — |
 
 The dependency lockfile and TiRTC component manifest define the complete resolved versions.
@@ -143,86 +143,16 @@ Schematic revisions and sources for hardware findings are recorded in the projec
 
 ## Development
 
-### Directory structure
-
-Paths from the repository root:
-
-```text
-xiaotai/
-├── boards/lckfb/esp32s3/              # Board identity, pins, display, buttons, buses
-├── product/                                # Shared business state, protocols, tests
-├── platforms/esp-idf/
-│   ├── main/app_main.c                     # Shared ESP32-S3 startup
-│   ├── components/                         # Runtime, UI, network, voice, TiRTC
-│   └── third_party/tirtc/esp32s3/           # Shared S3 SDK
-└── firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/
-    ├── main/                               # Select shared entry and configure project
-    ├── components/starter_media/           # GC2145, audio, JPEG adapters
-    ├── components/starter_voice/           # Wake model and board voice settings
-    ├── components/starter_product/         # UI and product resources
-    ├── tools/                               # Project host-test entry points
-    └── hardware-ir.json                    # Hardware facts and evidence grades
-```
-
-`build/` is generated output, not a source entry point. Update dependencies through `idf_component.yml` and the lockfile; do not edit downloaded `managed_components/` copies directly.
-
-### Find code by task
-
-| Task | Start here | Boundary |
-| --- | --- | --- |
-| Model, pins, buses, buttons, display initialization | `boards/lckfb/esp32s3/` | This board's hardware facts only |
-| Startup and component composition | `platforms/esp-idf/main/app_main.c`, project `main/` | The manifest selects the adapter for the common entry point |
-| H5, AI, device/WeChat state and priority | `product/src/`, `platforms/esp-idf/components/starter_runtime/` | Session rules remain host-testable |
-| UI state, contacts, feedback | `platforms/esp-idf/components/starter_product/`, `product/interaction/` | Emit intents; do not independently own business state |
-| Microphone, speaker, AEC, GC2145, JPEG | Project `components/starter_media/`, `platforms/esp-idf/components/starter_media_common/` | Pins and peripheral timing remain board-specific |
-| Offline wake detection and models | Project `components/starter_voice/`, `platforms/esp-idf/components/starter_voice/` | Separate model files from runtime logic |
-| Setup, binding, MQTT, configuration, serial commands | Relevant `platforms/esp-idf/components/` component | Board projects select/configure shared components |
-| TiRTC, stream IDs, media transport | `platforms/esp-idf/components/starter_tirtc/`, `platforms/esp-idf/components/tirtc_sdk/` | Keep H5, device, and WeChat stream settings distinct |
-| Regressions and build constraints | `product/tests/`, project `tools/`, `tools/tests/` | Add a failing case before changing behavior |
-
-### Recommended workflow
-
-1. Read root [`AGENTS.md` (Chinese)](../../../AGENTS.md), [`ARCHITECTURE.md`](../../../ARCHITECTURE.en.md), and [Testing](../../../tests/README.en.md) to identify the correct layer.
-2. Before UI, button, or voice-interaction changes, read [Interaction profiles (Chinese)](../../product/PRODUCT_INTERACTION_PROFILES.md).
-3. For hardware changes, check `hardware-ir.json` and the [Media contract (Chinese)](../../product/MEDIA_CONTRACT.md); do not infer exact parts or pins from similar boards.
-4. Complete public interfaces and host tests, integrate board code, then validate on hardware as described below.
+This is a 2.x archive. For the current build and test commands, see the [shared S3 guide](../lckfb-szpi-esp32s3/README.en.md).
+Use the [v2.1.6 tag](https://github.com/tangeai/xiaotai/tree/v2.1.6) to reproduce an older build.
 
 ## Building
 
-```bash
-bash tools/setup_esp_idf.sh esp32s3
-. tools/activate_esp_idf.sh
-python3 tools/build.py --board lckfb-esp32s3
-```
-
-The project is `firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/`. Use its default `build/`; do not reuse a CMake cache copied from another path.
-
-### Other flashing methods
-
-#### Build and flash from source
-
-Obtain the repository using [Building from source](../../../README.en.md#build-from-source) and install the required ESP-IDF. From the root:
-
-```bash
-. tools/activate_esp_idf.sh
-python3 tools/build.py --board lckfb-esp32s3
-cd firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai
-idf.py -p <serial-port> flash monitor
-```
-
-Replace `<serial-port>` with the actual serial port. `idf.py` uses the project's manifest and addresses. Do not run `erase-flash` for ordinary upgrades. The command screenshot is an example, not evidence of execution on the current board:
-
-![LCKFB ESP32-S3 build and flash commands](../../images/flashing/project-lckfb-esp32s3.png)
+On 3.1, run `python3 tools/build.py --board lckfb-szpi-esp32s3` for the shared project. Use the SDK and dependencies from the matching release to reproduce a 2.x image.
 
 ## Testing
 
-```bash
-bash tools/check.sh
-bash firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/tools/run_host_tests.sh
-python3 tools/build.py --board lckfb-esp32s3
-```
-
-On hardware, check display, touch, GC2145 camera, H5, AI, device calls, and WeChat VoIP. Audio checks include single-talk and double-talk, with AEC input, playback reference, first uplink packet, and resource release after sessions recorded.
+Run `bash tools/run_host_tests.sh` on 3.1 for the retained components. For a 2.x device, verify its project name over serial before testing provisioning, binding and calls.
 
 ## Troubleshooting
 
@@ -242,7 +172,7 @@ If the [XiaoTai Web Flasher](https://xiaotai.chat/web-flasher/) cannot connect t
 
 Historical record: the user confirmed build.23 worked on hardware. This does not validate later versions. Its complete BIN SHA-256 is `14f5fdab44c30478efd4ef462026a7b863b427f76314b358c5b3a14616c3aa4b`. TODO: add itemized startup/media logs, single-talk/double-talk AEC metrics, and photos showing PCB revision clearly.
 
-Board configuration and adapter are in `boards/lckfb/esp32s3/`; Hardware IR defines precise hardware facts.
+See [Hardware IR](hardware-ir.json) for the original hardware evidence.
 
 ### WeChat calls
 

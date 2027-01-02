@@ -425,13 +425,9 @@ int main(void) {
 """)
 
     def test_stock_boards_use_fixed_lcd_drivers(self):
-        board, driver = "lckfb/esp32s3", "st7789"
-        source = (ROOT / "boards" / board / "board_display.c").read_text()
-        start = function(source, "display_start")
-        self.assertIn(f"esp_lcd_new_panel_{driver}(", start)
-        self.assertIn(".miso_io_num = GPIO_NUM_NC", start)
-        self.assertNotIn("spi_device_polling_transmit", source)
-        self.assertNotIn("esp_lcd_panel_io_rx_param", source)
+        board = json.loads((ROOT / "boards/lckfb/szpi-esp32s3/board.json").read_text())
+        self.assertEqual(board["wiring"]["devices"]["display"]["driver"], "st7789")
+        self.assertNotIn("miso_pin", board["wiring"]["buses"]["spi"])
         board = json.loads((ROOT / "boards/m5stack/cores3-lite/board.json").read_text())
         self.assertEqual(board["wiring"]["devices"]["display"]["driver"], "ili9342c")
         self.assertNotIn("miso_pin", board["wiring"]["buses"]["spi"])

@@ -93,8 +93,6 @@ int main(void) {
         self.assertIn('starter_recognition_set_local_enabled(!starter_recognition_local_enabled())', source)
         self.assertIn('lv_obj_add_event_cb(s_recognition_icon, on_recognition_switch, LV_EVENT_CLICKED, NULL)', source)
         self.assertIn('starter_recognition_effective_enabled()', source)
-        lckfb=(ROOT/'firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/components/starter_product/CMakeLists.txt').read_text()
-        self.assertIn('XIAOTAI_RECOGNITION_HOME_SWITCH=1',lckfb)
 
     def test_home_icon_uses_ai_and_cooldown_background(self):
         source=(ROOT/'platforms/esp-idf/components/starter_product/src/starter_product.c').read_text()

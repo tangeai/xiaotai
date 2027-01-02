@@ -59,7 +59,7 @@ Linux 用 `sha256sum "实际BIN路径"`，macOS 用 `shasum -a 256 "实际BIN路
 
 需要更换网络或重新绑定时，进入“设备设置 → 重置设备”，确认后重新配网并绑定。
 研发/售后串口仍保留 `wifi-clear` 和 `tirtc-clear`；不要擦除整片 Flash。完整诊断
-命令见[固件工程说明](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/README.md)。
+命令见[固件工程说明](../../development/SERIAL_COMMANDS.md)。
 
 ### AI 音频识别
 
@@ -130,10 +130,10 @@ AEC 输出的 16 kHz PCM；H5 和语音呼叫仍降采样到 8 kHz，AI 下行�
 | ESP-IDF | `v6.1.1`，提交 `051e4c4eb20346e043cdd47bc388fde75ff8af63` | [Espressif 官方仓库](https://github.com/espressif/esp-idf/tree/051e4c4eb20346e043cdd47bc388fde75ff8af63) | 无 |
 | C/C++ 编译器 | `xtensa-esp-elf-gcc 15.2.0`，构建标识 `esp-15.2.0_20251204` | [ESP-IDF 工具清单](https://github.com/espressif/esp-idf/blob/051e4c4eb20346e043cdd47bc388fde75ff8af63/tools/tools.json) | 无，安装器按工具清单校验下载文件 |
 | TiRTC | 2.6.3，`libTiRTC.a` | 无 | `d6c6176aa845df1153e02ff043d4f640e8e73e823e15b267631e14e639d35fe9` |
-| ESP-IDF 组件 | ESP-SR 2.4.7、LVGL 8.3.11、`esp_codec_dev` 1.6.2、`esp32-camera` 2.1.7、`esp_jpeg` 1.3.2 | [工程依赖锁定文件](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/dependencies.lock) | 无 |
+| ESP-IDF 组件 | ESP-SR 2.4.7、LVGL 8.3.11、`esp_codec_dev` 1.6.2、`esp32-camera` 2.1.7、`esp_jpeg` 1.3.2 | [v2.1.6 源码](https://github.com/tangeai/xiaotai/tree/v2.1.6) | 无 |
 | 板级组件 | ES7210、ES8311、触摸与屏幕组件 | 无 | 无 |
 
-组件的完整解析版本以工程依赖锁定文件和 TiRTC 组件 manifest（依赖清单）为准。
+组件的完整解析版本以 v2.1.6 源码和 TiRTC 组件 manifest（依赖清单）为准。
 
 ## 原理图与硬件资料
 
@@ -150,92 +150,15 @@ AEC 输出的 16 kHz PCM；H5 和语音呼叫仍降采样到 8 kHz，AI 下行�
 
 ## 开发
 
-### 目录结构
-
-从仓库根目录看，这块板相关的代码分布如下：
-
-```text
-xiaotai/
-├── boards/lckfb/esp32s3/              # 板卡身份、引脚、显示、按键和总线适配
-├── product/                                # 跨芯片复用的业务状态、协议与测试
-├── platforms/esp-idf/
-│   ├── main/app_main.c                     # ESP32-S3 公共启动入口
-│   ├── components/                         # 公共运行时、页面、联网、语音和 TiRTC 组件
-│   └── third_party/tirtc/esp32s3/           # 两个 S3 板共用的 SDK
-└── firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/
-    ├── main/                               # 选择公共入口并配置本工程
-    ├── components/starter_media/           # GC2145、音频和 JPEG 媒体适配
-    ├── components/starter_voice/           # 唤醒模型和板级语音配置
-    ├── components/starter_product/         # 本板使用的页面资源和产品资源
-    ├── tools/                               # 本工程主机测试入口
-    └── hardware-ir.json                    # 硬件事实和证据等级
-```
-
-`build/` 是构建生成目录，不是源码入口。依赖组件通过 `idf_component.yml` 和锁定文件
-更新，不要直接修改 `managed_components/` 中的下载副本。
-
-### 按任务查找代码
-
-| 要修改的内容 | 首先查看 | 边界说明 |
-| --- | --- | --- |
-| 板卡型号、引脚、总线、按键和显示初始化 | `boards/lckfb/esp32s3/` | 只放这块板特有的硬件事实 |
-| 启动顺序和组件装配 | `platforms/esp-idf/main/app_main.c`、工程 `main/` | 公共入口由板卡清单选择具体适配 |
-| H5、AI、设备呼叫和微信 VoIP 的状态与优先级 | `product/src/`、`platforms/esp-idf/components/starter_runtime/` | 产品会话规则必须保持可做主机测试 |
-| 页面状态、联系人和交互反馈 | `platforms/esp-idf/components/starter_product/`、`product/interaction/` | 交互层发送意图，不自行维护业务状态 |
-| 麦克风、扬声器、AEC、GC2145 和 JPEG | 工程 `components/starter_media/`、`platforms/esp-idf/components/starter_media_common/` | 引脚和外设时序留在板级适配 |
-| 离线唤醒和语音模型 | 工程 `components/starter_voice/`、`platforms/esp-idf/components/starter_voice/` | 模型文件和运行逻辑分开维护 |
-| 配网、绑定、MQTT、配置和串口命令 | `platforms/esp-idf/components/` 下对应组件 | 板级工程只选择和配置公共组件 |
-| TiRTC 连接、流编号和媒体收发 | `platforms/esp-idf/components/starter_tirtc/`、`platforms/esp-idf/components/tirtc_sdk/` | 不把 H5、设备呼叫和微信流配置混用 |
-| 回归测试和构建约束 | `product/tests/`、工程 `tools/`、`tools/tests/` | 修改行为时先补失败用例，再改实现 |
-
-### 推荐修改顺序
-
-1. 先读根目录 [`AGENTS.md`](../../../AGENTS.md)、[`ARCHITECTURE.md`](../../../ARCHITECTURE.md)
-   和[测试说明](../../../tests/README.md)，确认改动属于产品、平台还是板级代码。
-2. 修改页面、按键或语音交互前，再读[产品交互规范](../../product/PRODUCT_INTERACTION_PROFILES.md)。
-3. 涉及硬件时核对 `hardware-ir.json` 和[媒体合同](../../product/MEDIA_CONTRACT.md)；准确器件与引脚不能从相似板卡推断。
-4. 先完成公共接口和主机测试，再接入板级实现，最后按本页“测试”章节做实板验证。
+本页存档 2.x 固件。当前编译与测试步骤见[共享工程指南](../lckfb-szpi-esp32s3/README.md)。复现旧版构建请使用 [v2.1.6 源码](https://github.com/tangeai/xiaotai/tree/v2.1.6)。
 
 ## 编译
 
-```bash
-bash tools/setup_esp_idf.sh esp32s3
-. tools/activate_esp_idf.sh
-python3 tools/build.py --board lckfb-esp32s3
-```
-
-工程目录为 `firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/`。日常构建使用工程默认 `build/`，
-不要复用从其他路径复制来的 CMake cache。
-
-### 其他烧录方式
-
-#### 从源码编译后烧录
-
-按[源码获取说明](../../../README.md#从源码编译)准备仓库，并安装本板要求的 ESP-IDF。
-在仓库根目录执行：
-
-```bash
-. tools/activate_esp_idf.sh
-python3 tools/build.py --board lckfb-esp32s3
-cd firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai
-idf.py -p <串口> flash monitor
-```
-
-`<串口>` 换成本机实际端口；`idf.py` 会使用工程烧录清单和正确地址。
-普通升级不执行 `erase-flash`。示例命令截图不代表已在当前硬件执行：
-
-![立创·实战派 ESP32-S3 工程编译及烧录命令](../../images/flashing/project-lckfb-esp32s3.png)
+在 3.1 分支运行 `python3 tools/build.py --board lckfb-szpi-esp32s3` 可编译同一块板的共享工程。复现 2.x 镜像时按对应版本的工程说明选择 SDK 和依赖。
 
 ## 测试
 
-```bash
-bash tools/check.sh
-bash firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/tools/run_host_tests.sh
-python3 tools/build.py --board lckfb-esp32s3
-```
-
-实板依次验证显示、触摸、GC2145 摄像头、H5、AI、设备呼叫和微信 VoIP。音频测试要
-覆盖单讲与双讲，并记录 AEC 输入、播放参考、上行首包和会话结束后的资源释放。
+在 3.1 分支运行 `bash tools/run_host_tests.sh` 验证保留的共享组件，详见[测试对照](../lckfb-szpi-esp32s3/legacy-tools.md)。验证旧镜像时先核对串口项目名，再按上文检查配网、绑定与通话。
 
 ## 排查
 
@@ -257,7 +180,7 @@ python3 tools/build.py --board lckfb-esp32s3
 `14f5fdab44c30478efd4ef462026a7b863b427f76314b358c5b3a14616c3aa4b`。
 TODO：补充逐项启动与媒体日志、AEC 单讲/双讲指标及可辨认 PCB 版本的照片。
 
-板级配置和 adapter 位于 `boards/lckfb/esp32s3/`；准确硬件事实以 Hardware IR 为准。
+原板级证据见 [Hardware IR](hardware-ir.json)。
 
 ### 微信通话
 

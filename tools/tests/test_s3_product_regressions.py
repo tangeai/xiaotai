@@ -6,8 +6,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-MEDIA = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/components/starter_media/src/starter_media.c"
-BOARD = ROOT / "boards/lckfb/esp32s3/board_adapter.c"
+MEDIA = ROOT / "platforms/esp-idf/components/starter_media_s3/starter_media.c"
 
 def function(source, name):
     match = re.search(r"(?:static\s+)?[\w *]+\b" + name + r"\([^;]*?\)\s*\{", source)
@@ -189,8 +188,7 @@ int main(void) {
 }
 ''')
 
-    def test_microphone_sensitivity_changes_only_near_end_gain(self):
-        board = function(BOARD.read_text(), "audio_adapter_set_capture_gain")
+    def test_microphone_sensitivity_commits_only_after_adapter_success(self):
         media = function(MEDIA.read_text(), "starter_media_set_microphone_sensitivity")
         run_c(r'''
 #include <assert.h>
@@ -204,18 +202,12 @@ typedef int esp_err_t;
 #define ESP_ERR_INVALID_ARG 1
 #define ESP_ERR_INVALID_STATE 2
 #define ESP_ERR_NOT_SUPPORTED 3
-#define ESP_CODEC_DEV_OK 0
-#define ESP_CODEC_DEV_MAKE_CHANNEL_MASK(n) (1U << (n))
 #define ESP_LOGI(...) ((void)0)
-#define ESP_LOGD(...) ((void)0)
-static void *s_microphone_dev = (void *)1;
-static float gain;
-static unsigned mask, calls;
+static unsigned gain, calls;
 static int error;
-static int esp_codec_dev_set_in_channel_gain(void *dev, unsigned channel, float db) {
-    assert(dev == s_microphone_dev); gain=db; mask=channel; calls++; return error;
+static int audio_adapter_set_capture_gain(void *ctx, unsigned db) {
+    assert(ctx != NULL); gain=db; calls++; return error;
 }
-''' + board + r'''
 static bool ready(void *ctx) { return ctx != NULL; }
 static struct {void *context; bool (*ready)(void *); int (*set_capture_gain)(void *, unsigned);} adapter = {
     (void *)1, ready, audio_adapter_set_capture_gain
@@ -231,7 +223,7 @@ int main(void) {
     assert(calls == 0);
     for (unsigned i=1;i<=5;i++) {
         assert(starter_media_set_microphone_sensitivity(i)==ESP_OK);
-        assert(gain==expected[i-1] && mask==1U);
+        assert(gain==expected[i-1]);
         assert(atomic_load(&s_microphone_sensitivity)==i);
     }
     error=-1;

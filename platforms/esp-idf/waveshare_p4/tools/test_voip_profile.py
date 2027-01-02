@@ -25,25 +25,18 @@ def decode(text, version="", board_model="", peripherals=None):
         payload = payload.replace("%s", dimensions, 1)
     return json.loads(payload)
 p4_manifest = json.loads((repo_root / "boards/waveshare/esp32p4-touch-lcd-43c/board.json").read_text())
-s3_manifest = json.loads((repo_root / "boards/lckfb/esp32s3/board.json").read_text())
-def project_version(project_dir):
-    match = re.search(r'set\(PROJECT_VER\s+"([^"]+)"\)',
-                      (project_dir / "CMakeLists.txt").read_text())
-    assert match is not None
-    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",
-                        match.group(1))
-    return match.group(1)
-s3_peripherals = next(variant["peripherals"] for variant in s3_manifest["variants"] if variant["default"])
-p4_version = (repo_root / "VERSION").read_text(encoding="utf-8").strip()
+s3_manifest = json.loads((repo_root / "boards/lckfb/szpi-esp32s3/board.json").read_text())
+s3_peripherals = s3_manifest["peripherals"]
+repo_version = (repo_root / "VERSION").read_text(encoding="utf-8").strip()
 assert p4_manifest["schema_version"] == 2
 assert p4_manifest["project_dir"] == "firmware/esp-idf/app"
-p4 = decode(profiles[0], p4_version, "waveshare-p4-4.3")
-s3 = decode(profiles[1], project_version(repo_root / s3_manifest["project_dir"]), "lckfb-esp32s3", s3_peripherals)
+p4 = decode(profiles[0], repo_version, "waveshare-p4-4.3")
+s3 = decode(profiles[1], repo_version, s3_manifest["profile_model"], s3_peripherals)
 assert p4["hardware"] == {
     "chip_model": "ESP32-P4",
     "board_model": "waveshare-p4-4.3",
 }
-assert p4["firmware_version"] == p4_version
+assert p4["firmware_version"] == repo_version
 assert set(p4["profiles"]) == {"stream", "call", "voip"}
 stream, call, voip = (p4["profiles"][name] for name in ("stream", "call", "voip"))
 assert (stream["up_audio_streamid"], stream["up_video_streamid"]) == (10, 11)
@@ -71,7 +64,7 @@ assert s3["hardware"] == {
     "chip_model": "ESP32-S3",
     "board_model": "lckfb-esp32s3",
 }
-assert s3["firmware_version"] == project_version(repo_root / s3_manifest["project_dir"])
+assert s3["firmware_version"] == repo_version
 assert set(s3["profiles"]) == {"stream", "call", "voip"}
 s3_stream = s3["profiles"]["stream"]
 assert all("no_video" not in scene for scene in s3["profiles"].values())

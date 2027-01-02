@@ -31,7 +31,7 @@ For [v3.0.0-rc.5](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0-rc.5), 
 
 ## Downloads
 
-**Package all 10 boards for each full 3.0 stable release or candidate.** Run `python3 tools/build.py --list-boards` at the repository root. Of 11 IDs, `lckfb-esp32s3` is the standalone 2.x project. The same hardware uses `lckfb-szpi-esp32s3` in 3.0. Exclude sample manifests. Reconcile registry changes explicitly.
+**Package all 10 boards for each full 3.0 stable release or candidate.** Run `python3 tools/build.py --list-boards` at the repository root. The former 2.x board `lckfb-esp32s3` uses `lckfb-szpi-esp32s3` in 3.0. Exclude sample manifests. Reconcile registry changes explicitly.
 
 Append each suffix to `v<version>_<board-id>`. For multiple variants insert `_<variant>` after the board ID. The sole default variant may omit it. Expect **11 deliverables plus `v<version>_SHA256SUMS.txt`**. Count GitHub-generated source archives separately.
 
