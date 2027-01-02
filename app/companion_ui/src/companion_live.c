@@ -7,6 +7,7 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/ui_live.h"
 
 /* One owner polls the combined input. Only the renderer consumes pointer
  * samples and paints. Video clear fences the renderer before reuse. */
@@ -31,9 +32,21 @@ static atomic_bool cancel_touch;
 static atomic_uint s_flush_strips, s_flush_us_sum;
 #endif
 
+companion_binding_t companion_binding;
+
 bool companion_live_installed(void)
 {
     return live.display.present != NULL;
+}
+
+xiaotai_err_t xiaotai_live_ui_companion_video_presenter_install(
+    xiaotai_live_video_present_fn_t present_video_rect, void *ctx)
+{
+    if (!present_video_rect && ctx) return XIAOTAI_ERR_INVALID_ARG;
+    if (xiaotai_framework_active() || companion_binding == COMPANION_UNBOUND || !companion_live_installed())
+        return XIAOTAI_ERR_INVALID_STATE;
+    /* The UI registry rejects initialized engines before touching the slot. */
+    return xiaotai_ui_video_presenter_register(live.display_index, present_video_rect, ctx);
 }
 
 #if COMPANION_VIDEO

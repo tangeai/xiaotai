@@ -122,7 +122,13 @@ static xiaotai_err_t select_companion(void)
     if (err) return err;
     s_cleanup = provider.cleanup;
     if (!s_cleanup || !provider.options.ui_app) return XIAOTAI_ERR_INVALID_ARG;
-    return select_options(&provider.options);
+    err = select_options(&provider.options);
+    if (err) return err;
+
+    const xiaotai_hal_live_video_presenter_t presenter = xiaotai_hal_live_video_presenter();
+    if (!presenter.present_video_rect) return XIAOTAI_OK;
+    /* On failure release_assembly drains the provider before returning the loan. */
+    return xiaotai_live_ui_companion_video_presenter_install(presenter.present_video_rect, presenter.ctx);
 }
 #endif
 
