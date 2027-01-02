@@ -70,6 +70,27 @@ xiaotai_err_t xiaotai_cloud_media_bridge_bind_audio_profile(
     xiaotai_media_audio_pair_t formats,
     xiaotai_frame_sink_t *out_uplink);
 
+/* 在与绑定相同的工作线程串行查询本代首选的双向 16 kHz 音频组合。
+ * 只读、非阻塞，可重复查询，不占用绑定机会，不改变已绑定格式或开启任何方向。
+ * 仅以当前会话、本代实际进入 READY 时发布的有效能力快照为准。
+ * 终止批次补发的 READY / CONNECTED 仅保留事件顺序，不能据此重新准入。
+ *
+ * 成功按值写入 out_formats。同代结果固定，优先 opus_16k_duplex 对应的
+ * UP_OPUS_16K / DOWN_OPUS_16K_PACKET，否则仅在明确支持
+ * alaw_16k_up_opus_16k_down 时返回 UP_ALAW_16K / DOWN_OPUS_16K。
+ * 调用方须对同代媒体准备、绑定和协商使用一致的组合。成功不代表已连接、
+ * 已协商或获准上行，不延长会话生命周期。
+ *
+ * s 或 out_formats 为空、generation 为零返回 INVALID_ARG。非当前会话或代次、
+ * 未启动、已取消、已终止或正在排空返回 INVALID_STATE，优先于就绪判断。
+ * 本代仍在启动或能力快照尚未就绪返回 BUSY。有效快照对两种组合均不支持时
+ * 返回 NOT_SUPPORTED，不得降级。失败时清零可写的 out_formats，不能将
+ * 该零值当作选中了默认 PCMA。 */
+xiaotai_err_t xiaotai_cloud_media_bridge_query_audio_profile(
+    xiaotai_cloud_service_session *s,
+    uint64_t generation,
+    xiaotai_media_audio_pair_t *out_formats);
+
 #ifdef __cplusplus
 }
 #endif
