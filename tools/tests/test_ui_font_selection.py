@@ -36,8 +36,8 @@ class FontSelection(unittest.TestCase):
         for board in ("boards/lckfb/szpi-esp32s3/board.json", "boards/m5stack/cores3-lite/board.json"):
             with self.subTest(board=board):
                 files = gen.render(ROOT, ROOT / board, ROOT / "products/companion/product.json")
-                self.assertRegex(files[gen.HEADER_NAME].decode(),
-                                 r'(?m)^#define XIAOTAI_PRODUCT_LAYOUT\s+"compact"$')
+                self.assertIn(b"XIAOTAI_LAYOUT_COMPACT,", files[gen.POLICY_NAME])
+                self.assertNotIn(b"XIAOTAI_PRODUCT_LAYOUT", files[gen.HEADER_NAME])
 
     def test_layout_selects_declared_font_or_none(self):
         layouts = json.loads((ROOT / 'product/interaction/profiles.json').read_text())['layouts']
