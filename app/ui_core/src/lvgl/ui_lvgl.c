@@ -29,6 +29,9 @@ typedef struct {
     void (*release)(void);
     uint32_t generation, due;
     bool polled, placed, present_busy;
+    enum { VIDEO_IDLE, VIDEO_PENDING, VIDEO_ATTEMPTED, VIDEO_PRESENTED } poll;
+    bool direct, restoring, received;
+    xiaotai_ui_surface_rect_t destination;
     uint8_t draw_deferrals;
     lv_area_t retry;
     lv_area_t picture, around;   /* where the picture stands, and the region it was placed in */
@@ -234,6 +237,8 @@ void ui_lvgl_close(ui_display_t *display)
     ui_lvgl_t *backend = display->lvgl;
     ui_coast_stop(&backend->input.coast);
     if (backend->pointer) lv_indev_delete(backend->pointer);
+    backend->direct = false;
+    display->video.query = NULL;
     display->closed_video_release = backend->release;
     ui_lvgl_draw_drop(display);
     ui_lvgl_port_close(display, backend->root);
@@ -283,6 +288,102 @@ static bool area_of(const lv_obj_t *widget, xiaotai_ui_surface_rect_t *area)
                                .width = (uint16_t)lv_area_get_width(&bounds),
                                .height = (uint16_t)lv_area_get_height(&bounds)};
     return true;
+}
+
+static bool same_rect(const xiaotai_ui_surface_rect_t *a, const xiaotai_ui_surface_rect_t *b)
+{
+    return a->x == b->x && a->y == b->y && a->width == b->width && a->height == b->height;
+}
+
+/* A pending callback holds the reader fence, never video_lock. The owner
+ * can publish a retirement or a new layer while the surface drains. */
+static bool eligible(ui_display_t *d, xiaotai_ui_surface_rect_t *area)
+{
+    ui_lvgl_t *b = d->lvgl;
+    if (!d->video.present || !d->video.query || !d->power.awake || d->refresh_holder ||
+        d->surface.mode != XIAOTAI_UI_SURFACE_PARTIAL ||
+        d->surface.pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565 ||
+        !d->scene.page.present || !(d->scene.page.view.flags & XIAOTAI_VIEW_VIDEO) ||
+        d->scene.overlay.present || d->scene.toast.present || !b->source.pending ||
+        b->restoring || b->present_busy || atomic_load(&b->changed) ||
+        !area_of(b->region, area) || !lv_obj_is_visible(b->region) ||
+        area->x + area->width > d->surface.width || area->y + area->height > d->surface.height ||
+        lv_display_get_screen_prev(b->root) || b->root->rendering_in_progress) return false;
+
+    xiaotai_ui_surface_rect_t declared = {0};
+    if (!d->video.query(d->theme_state, &declared) || !same_rect(area, &declared)) return false;
+    (void)xiaotai_mutex_lock(&g_ui.lock, XIAOTAI_WAIT_FOREVER);
+    /* A status or button update for the same page is harmless until the
+     * next render, when we check the resulting widget bounds again. */
+    const ui_slot_t *page = &d->slots[XIAOTAI_LAYER_PAGE];
+    bool current = d->state == UI_DISPLAY_READY && !d->driver.stop && !d->power.request &&
+                   !d->power.force_frame && !d->slots[XIAOTAI_LAYER_OVERLAY].pending &&
+                   !d->slots[XIAOTAI_LAYER_TOAST].pending &&
+                   (!page->pending || (!page->identity_changed && page->staged->present &&
+                                       (page->staged->view.flags & XIAOTAI_VIEW_VIDEO)));
+#if XIAOTAI_UI_CAPTURE
+    current = current && !d->capture_request && !b->capture;
+#endif
+    xiaotai_mutex_unlock(&g_ui.lock);
+    return current && !atomic_load(&b->changed);
+}
+
+static void restore(ui_lvgl_t *b)
+{
+    b->direct = b->placed = false;
+    b->restoring = true;
+    lv_obj_invalidate(lv_display_get_screen_active(b->root));
+}
+
+static void check_direct(ui_display_t *d)
+{
+    ui_lvgl_t *b = d->lvgl;
+    xiaotai_ui_surface_rect_t area;
+    if (b->direct && ((d->scene.page.changed & XIAOTAI_CHANGED_IDENTITY) ||
+                      !eligible(d, &area) || !same_rect(&b->destination, &area))) restore(b);
+}
+
+static bool video_dirty(const lv_display_t *root, const xiaotai_ui_surface_rect_t *area)
+{
+    const lv_area_t dst = {area->x, area->y, area->x + area->width - 1, area->y + area->height - 1};
+    for (uint32_t i = 0; i < root->inv_p; ++i) {
+        if (lv_area_is_on(&root->inv_areas[i], &dst)) return true;
+    }
+    return false;
+}
+
+static xiaotai_err_t try_direct(ui_display_t *d, const xiaotai_live_video_frame_t *src, uint16_t bg)
+{
+    ui_lvgl_t *b = d->lvgl;
+    if (b->poll != VIDEO_PENDING || atomic_load(&b->changed)) return XIAOTAI_ERR_INVALID_STATE;
+    b->poll = VIDEO_ATTEMPTED; /* Reject recursion from the query, fence and presenter alike. */
+    xiaotai_ui_surface_rect_t before, after;
+    lv_obj_t *widget = b->region;
+    if (!eligible(d, &before)) {
+        if (b->direct) restore(b);
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    }
+    xiaotai_err_t err = ui_lvgl_port_drain(b->root);
+    if (!err && (!eligible(d, &after) || widget != b->region || !same_rect(&before, &after) ||
+                 b->root->flushing || video_dirty(b->root, &after))) err = XIAOTAI_ERR_BUSY;
+    if (!err) err = d->video.present(d->video.ctx, src, &after, bg);
+    if (err) {
+        restore(b);
+    } else {
+        b->destination = after;
+        b->placed = false;
+        b->direct = true;
+        b->poll = VIDEO_PRESENTED;
+    }
+    return err;
+}
+
+xiaotai_err_t ui_lvgl_try_present(uint8_t index, const xiaotai_live_video_frame_t *src, uint16_t bg)
+{
+    ui_display_t *d = ui_display_at(index);
+    if (!d || atomic_load(&callback_owner) != d || !ui_driver_context(d) || !d->lvgl)
+        return XIAOTAI_ERR_INVALID_STATE;
+    return try_direct(d, src, bg);
 }
 
 /* A retired source cannot start another callback. The owner waits only
@@ -339,6 +440,7 @@ static void deleted_region(lv_event_t *event)
 {
     ui_lvgl_t *backend = lv_event_get_user_data(event);
     if (backend && lv_event_get_target_obj(event) == backend->region) {
+        if (backend->direct) restore(backend);
         backend->region = NULL;
         atomic_store(&backend->has_region, false);
         backend->polled = backend->placed = false;
@@ -390,6 +492,7 @@ xiaotai_err_t xiaotai_ui_host_video_region(const xiaotai_ui_host_t *host, void *
         (void)xiaotai_ui_host_painter(host, backend->region, NULL, NULL);
         lv_obj_invalidate(backend->region);
     }
+    if (backend->direct) restore(backend);
     backend->region = widget;
     atomic_store(&backend->has_region, widget != NULL);
     backend->polled = backend->placed = false;
@@ -408,6 +511,10 @@ static void source_state(ui_display_t *display, bool active)
 {
     ui_lvgl_t *backend = display->lvgl;
     backend->polled = backend->placed = false;
+    if (backend->direct) restore(backend);
+    backend->received = false;
+    /* A theme with a region query may show its placeholder until READY. */
+    if (backend->region && display->video.query) lv_obj_send_event(backend->region, LV_EVENT_CANCEL, NULL);
     display->scene.video = active;
     if (backend->region) lv_obj_invalidate(backend->region);
     (void)xiaotai_mutex_lock(&g_ui.lock, XIAOTAI_WAIT_FOREVER);
@@ -506,11 +613,25 @@ static void poll_video(ui_display_t *display, uint32_t now)
     backend->polled = true;
     backend->due = now + XIAOTAI_UI_VIDEO_POLL_MS;
     if (!video_begin(backend)) return;
+    backend->poll = VIDEO_PENDING;
     const bool pending = backend->source.pending(backend->source.ctx);
+    const bool shown = backend->poll == VIDEO_PRESENTED;
+    backend->poll = VIDEO_IDLE;
+    if (shown || (display->video.present && atomic_load(&backend->changed))) {
+        video_end(backend);
+        if (backend->direct && (!pending || atomic_load(&backend->changed))) restore(backend);
+        return;
+    }
+    if (pending && backend->direct) restore(backend);
     const bool placed_picture = pending && backend->source.placement &&
         backend->source.placement(backend->source.ctx, area.x, area.y, area.width, area.height, &picture);
     video_end(backend);
-    if (!pending) return;
+    if (!pending || !backend->region) return;
+    if (!backend->received && display->video.query) {
+        backend->received = true;
+        lv_obj_send_event(backend->region, LV_EVENT_READY, NULL);
+        if (!backend->region) return;
+    }
     if (placed_picture && picture.width && picture.height) {
         const lv_area_t placed = {.x1 = picture.x, .y1 = picture.y,
                                    .x2 = (int32_t)picture.x + picture.width - 1,
@@ -614,6 +735,7 @@ void ui_lvgl_step(ui_display_t *display, uint32_t now)
             ui_lvgl_input_feed(&backend->input, contact, now);
         }
     }
+    check_direct(display);
     if (!display->power.awake) return;
     ui_coast_step(&backend->input, now);
     poll_video(display, now);
@@ -627,6 +749,7 @@ void ui_lvgl_step(ui_display_t *display, uint32_t now)
         lv_display_set_default(backend->root);
     }
     display->lvgl_delay = lv_timer_get_time_until_next();
+    check_direct(display);
     if (display->power.awake && !display->refresh_holder && ui_lvgl_port_ready(backend->root)) {
         bool ready = draw_headroom(backend->root);
         if (!ready && !backend->draw_deferrals) {
@@ -647,7 +770,12 @@ void ui_lvgl_step(ui_display_t *display, uint32_t now)
         display->lvgl_delay = UI_DRAW_RETRY_MS;
     /* What runs between steps (a direct painter, power, a capture) finds the panel idle,
      * and any async present task reports BUSY before deferred strips are re-invalidated. */
-    ui_lvgl_port_settle(backend->root);
+    const xiaotai_err_t settled = ui_lvgl_port_settle(backend->root);
+    if (backend->direct && settled) restore(backend);
+    if (backend->restoring && !display->refresh_holder && !backend->root->inv_p) {
+        if (settled || backend->present_busy) restore(backend);
+        else backend->restoring = false;
+    }
     /* LVGL clears invalidations during refresh. Requeue only afterwards,
      * coalescing all skipped strips into one redraw of the latest scene. */
     if (backend->present_busy) {
@@ -791,6 +919,7 @@ xiaotai_err_t ui_lvgl_capture(ui_display_t *display, const xiaotai_ui_capture_ar
 {
     ui_lvgl_t *backend = display->lvgl;
     if (!backend || display->surface.pixel_format != XIAOTAI_UI_SURFACE_PIXEL_RGB565) return XIAOTAI_ERR_NOT_SUPPORTED;
+    if (backend->direct) restore(backend);
     if (area) return capture_part(display, area, out);
     const uint16_t width = display->surface.width, height = display->surface.height;
     if (!width || !height || (uint64_t)width * height * 2U > UINT32_MAX ||

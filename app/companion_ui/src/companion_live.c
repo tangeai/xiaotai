@@ -7,6 +7,7 @@
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/log.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/ui_live.h"
 
 /* One owner polls the combined input. Only the renderer consumes pointer
  * samples and paints. Video clear fences the renderer before reuse. */
@@ -31,9 +32,21 @@ static atomic_bool cancel_touch;
 static atomic_uint s_flush_strips, s_flush_us_sum;
 #endif
 
+companion_binding_t companion_binding;
+
 bool companion_live_installed(void)
 {
     return live.display.present != NULL;
+}
+
+xiaotai_err_t xiaotai_live_ui_companion_video_presenter_install(
+    xiaotai_live_video_present_fn_t present_video_rect, void *ctx)
+{
+    if (!present_video_rect && ctx) return XIAOTAI_ERR_INVALID_ARG;
+    if (xiaotai_framework_active() || companion_binding == COMPANION_UNBOUND || !companion_live_installed())
+        return XIAOTAI_ERR_INVALID_STATE;
+    /* The UI registry rejects initialized engines before touching the slot. */
+    return xiaotai_ui_video_presenter_register(live.display_index, present_video_rect, ctx);
 }
 
 #if COMPANION_VIDEO
@@ -123,9 +136,13 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
     };
 #if COMPANION_VIDEO
     companion_video_t canvas = {.width = d->width, .height = d->height};
+    if (d->width >= 800 && d->height >= 480 && d->width > d->height) {
+        canvas.width -= 160;
+        canvas.background = 0x10a3; /* #101418 in RGB565 */
+    }
     if (video && video->acquire) {
         enum { VIDEO_CANVAS_ALIGN = 128U };
-        const uint64_t raw_bytes = 2ULL * d->width * d->height;
+        const uint64_t raw_bytes = 2ULL * canvas.width * canvas.height;
         const uint64_t aligned = (raw_bytes + VIDEO_CANVAS_ALIGN - 1U) & ~(uint64_t)(VIDEO_CANVAS_ALIGN - 1U);
         if (aligned > UINT32_MAX || aligned > SIZE_MAX - VIDEO_CANVAS_ALIGN) return XIAOTAI_ERR_INVALID_SIZE;
         const size_t aligned_bytes = (size_t)aligned;
@@ -161,6 +178,7 @@ xiaotai_err_t companion_live_install(const xiaotai_live_display_t *d,
     live.display.strip_rows = rows;
     live.touch = touch;
 #if COMPANION_VIDEO
+    canvas.display = live.display_index;
     live.video = canvas;
 #endif
     live.foreground = true;
@@ -183,12 +201,15 @@ static void clear_video(void)
     xiaotai_ui_video_clear(live.display_index, live.epoch);
     live.session = 0;
     live.video.valid = false;
+    live.video.original = (xiaotai_live_video_frame_t){0};
     live.video.borders_cleared = false;
     live.video.last_used_sw = false;
     live.video.pic_x = live.video.pic_y = live.video.pic_w = live.video.pic_h = 0U;
     live.video.sequence = 0;
     live.video.stat_window_us = 0;
     live.video.stat_frames = 0U;
+    live.video.stat_direct_frames = 0U;
+    live.video.stat_direct_us_sum = 0U;
     live.video.stat_hw_frames = 0U;
     live.video.stat_sw_frames = 0U;
     live.video.stat_hw_us_sum = 0ULL;

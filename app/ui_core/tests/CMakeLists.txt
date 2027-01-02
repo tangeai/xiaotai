@@ -12,6 +12,14 @@ target_include_directories(ui_pixels PRIVATE "../src")
 
 if(_xt_have_lvgl9)
     xiaotai_host_test(lcd480_strips SOURCES lcd480_strips_test.c INCLUDE ../src LINK xiaotai_ui_core)
+    xiaotai_host_test(lcd480_strips_async SOURCES lcd480_strips_test.c ../src/lvgl/ui_lvgl_port.c
+                      INCLUDE ../src LINK xiaotai_ui_core pthread)
+    target_compile_definitions(lcd480_strips_async PRIVATE CONFIG_XIAOTAI_UI_PRESENT_TASK=1 TEST_FLUSH_AFFINITY=1)
+    target_link_options(lcd480_strips_async PRIVATE LINKER:--wrap=xiaotai_task_create)
+    if(APPLE)
+        # Use the host's Darwin wrapper even when LVGL brings in C++.
+        set_target_properties(lcd480_strips_async PROPERTIES LINKER_LANGUAGE C)
+    endif()
     xiaotai_host_test(lcd480_replay SOURCES lcd480_replay_test.c
                       INCLUDE ../src LINK xiaotai_theme_lcd480)
     xiaotai_host_test(ui_lvgl_step SOURCES ui_lvgl_step_test.c ../src/lvgl/ui_lvgl.c LINK xiaotai_ui_core)
@@ -92,4 +100,11 @@ if(UNIX AND NOT CMAKE_CROSSCOMPILING)
             set_target_properties(ui_external PROPERTIES LINKER_LANGUAGE C)
         endif()
     endif()
+endif()
+
+if(_xt_have_lvgl9)
+    xiaotai_host_test(ui_video_direct SOURCES ui_video_direct_test.c INCLUDE ../src LINK xiaotai_ui_core)
+    xiaotai_host_test(ui_video_direct_async SOURCES ui_video_direct_test.c ../src/lvgl/ui_lvgl_port.c
+                      INCLUDE ../src LINK xiaotai_ui_core pthread)
+    target_compile_definitions(ui_video_direct_async PRIVATE CONFIG_XIAOTAI_UI_PRESENT_TASK=1)
 endif()

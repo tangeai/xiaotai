@@ -1696,33 +1696,35 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
         assert(atomic_load(&releases) == 1);
         xiaotai_companion_ui_uninstall(); /* active framework retains ownership */
         check_video_quadrant(false);
-        xiaotai_ui_control_t controls[24];
-        size_t count;
-        assert(xiaotai_ui_controls(0, controls, 24, &count, 5000) == XIAOTAI_OK);
-        for (size_t i = 0; i < count && i < 24; ++i)
-            assert(strcmp(controls[i].intent, "companion.call.rotate"));
-        /* Inject rotation at the contract boundary to keep the frame replay
-         * independent of the intentionally hidden WeChat control. */
-        assert(xiaotai_ui_post(&(xiaotai_ui_request_t){
-            .version = XIAOTAI_UI_CONTRACT_VERSION, .size = sizeof(xiaotai_ui_request_t),
-            .action = XIAOTAI_UI_CALL_VIDEO_ROTATE, .generation = snapshot().call.generation,
-        }) == XIAOTAI_OK);
-        owner_settle();
-        sync_and_fence(&surf, lvgl_theme, "call.active");
-        for (unsigned i = 0; i < 100 && atomic_load(&releases) < 2; ++i) xiaotai_delay_ms(10);
-        assert(atomic_load(&releases) == 2);
-        check_video_quadrant(true);
+        assert(snapshot().call_is_wechat && snapshot().call_video_rotation == 0);
+        for (unsigned turn = 1; turn <= 4; ++turn) {
+            xiaotai_ui_control_t controls[24];
+            size_t count = 0;
+            assert(xiaotai_ui_controls(0, controls, 24, &count, 5000) == XIAOTAI_OK);
+            size_t i = 0;
+            while (i < count && i < 24 && strcmp(controls[i].intent, "companion.call.rotate")) ++i;
+            assert(i < count && i < 24 && !strcmp(controls[i].text, "旋转画面"));
+            const xiaotai_ui_control_t *c = &controls[i];
+            assert(xiaotai_ui_tap(0, c->x + c->width / 2, c->y + c->height / 2) == XIAOTAI_OK);
+            for (unsigned n = 0; n < 100 && snapshot().call_video_rotation != (turn & 3U); ++n)
+                xiaotai_delay_ms(10);
+            assert(snapshot().call_video_rotation == (turn & 3U));
+            sync_and_fence(&surf, lvgl_theme, "call.active");
+            for (unsigned n = 0; n < 100 && atomic_load(&releases) < turn + 1; ++n) xiaotai_delay_ms(10);
+            assert(atomic_load(&releases) == turn + 1);
+            check_video_quadrant(turn == 1 || turn == 2);
+        }
     }
     /* Verify mic button wording "麦克风已开" -> toggle -> "麦克风已关" on LVGL themes. */
     if (lvgl_theme) {
         xiaotai_ui_control_t ctls[24];
         size_t cnt = 0U;
         assert(xiaotai_ui_controls(0U, ctls, 24U, &cnt, 5000U) == XIAOTAI_OK);
-        bool found_open = false;
+        bool found_open = false, found_rotate = false;
         int16_t mic_x = -1, mic_y = -1;
         for (size_t i = 0U; i < cnt && i < 24U; ++i) {
             assert(strcmp(ctls[i].intent, "companion.call.cam_toggle"));
-            assert(strcmp(ctls[i].intent, "companion.call.rotate"));
+            if (!strcmp(ctls[i].intent, "companion.call.rotate")) found_rotate = true;
             if (strcmp(ctls[i].intent, "companion.call.mic_toggle") == 0) {
                 assert(strcmp(ctls[i].text, "麦克风已开") == 0);
                 found_open = true;
@@ -1730,7 +1732,7 @@ static void verify_7_page_groups_on_resolution(uint16_t width, uint16_t height,
                 mic_y = ctls[i].y + ctls[i].height / 2;
             }
         }
-        assert(found_open);
+        assert(found_open && found_rotate == (!use_panel || !no_video));
         if (use_panel && width == 320) {
             assert(xiaotai_ui_tap(0, mic_x, mic_y) == XIAOTAI_OK);
             xiaotai_delay_ms(240);
