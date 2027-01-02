@@ -43,7 +43,8 @@ CHECK_TYPE(*((xiaotai_live_cloud_ops_t *)0)->try_commit_voip_camera, commit_came
     CHECK_OFFSET(offsetof(type, member) == offsetof(type, previous) + sizeof(((type *)0)->previous), \
                  #type "." #member " follows " #previous)
 FOLLOWS(xiaotai_live_cloud_ops_t, try_commit_voip_camera, online_generation);
-FOLLOWS(xiaotai_live_cloud_ops_t, ops_version, try_commit_voip_camera);
+FOLLOWS(xiaotai_live_cloud_ops_t, rtc_query_audio_profile, try_commit_voip_camera);
+FOLLOWS(xiaotai_live_cloud_ops_t, ops_version, rtc_query_audio_profile);
 FOLLOWS(xiaotai_live_media_ops_t, bind_camera_permit, get_preferred_video_mode);
 FOLLOWS(xiaotai_live_media_ops_t, camera_stop_confirmed, bind_camera_permit);
 FOLLOWS(xiaotai_live_media_ops_t, ops_version, camera_stop_confirmed);
