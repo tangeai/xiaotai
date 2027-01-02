@@ -29,6 +29,7 @@
 #include "xiaotai/port/touch.h"
 #include "xiaotai/rtc_backend.h"
 #include "xiaotai/ui.h"
+#include "xiaotai/ui_live.h"
 #include "xiaotai/ui_surface.h"
 #include "xiaotai/ui_theme.h"
 
@@ -309,12 +310,17 @@ typedef xiaotai_err_t (*present_fn)(void *, const xiaotai_live_video_frame_t *,
                                     const xiaotai_ui_surface_rect_t *, uint16_t);
 typedef bool (*exclusive_fn)(void *, xiaotai_ui_surface_rect_t *);
 #ifdef __cplusplus
+/* Type checks alone do not enforce C linkage. */
+extern "C" xiaotai_err_t xiaotai_live_ui_companion_video_presenter_install(
+    xiaotai_live_video_present_fn_t, void *);
 #define SIGNATURE(expr, type) CHECK((std::is_same_v<decltype(expr), type>))
 #else
 #define SIGNATURE(expr, type) CHECK(_Generic((expr), type: 1, default: 0))
 #endif
 SIGNATURE(&xiaotai_hal_live_video_presenter, xiaotai_hal_live_video_presenter_t (*)(void));
 SIGNATURE(((xiaotai_hal_live_video_presenter_t *)0)->present_video_rect, present_fn);
+SIGNATURE(((xiaotai_hal_live_video_presenter_t *)0)->present_video_rect, xiaotai_live_video_present_fn_t);
+SIGNATURE(&xiaotai_live_ui_companion_video_presenter_install, xiaotai_err_t (*)(present_fn, void *));
 SIGNATURE(&xiaotai_ui_video_presenter_register, xiaotai_err_t (*)(uint8_t, present_fn, void *));
 SIGNATURE(&xiaotai_ui_host_exclusive_video_rect, xiaotai_err_t (*)(const xiaotai_ui_host_t *, exclusive_fn));
 SIGNATURE(&xiaotai_ui_video_try_present, xiaotai_err_t (*)(uint8_t, const xiaotai_live_video_frame_t *, uint16_t));

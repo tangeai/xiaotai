@@ -93,6 +93,44 @@ bool xiaotai_live_video_ui_installed(xiaotai_live_video_source_t *out);
 xiaotai_err_t xiaotai_live_ui_companion_bind(
     const xiaotai_ui_surface_accel_t *accel, void *accel_ctx, xiaotai_live_ui_provider_t *out);
 
+/* [renderer] At most one bounded, synchronous call per frame on a single
+ * rendering task, serialized with strip presentation and shared hardware.
+ * Never call from an ISR or reenter the renderer.
+ *
+ * Borrow the RGB565 frame read-only. Rotate clockwise by src->rotation_deg
+ * (0/90/180/270), then fit the entire picture inside logical dst, centred
+ * with its aspect ratio preserved. Fill the margins with the numeric RGB565
+ * colour bg_rgb565. Never modify src or its pixels, or write outside dst.
+ *
+ * Only XIAOTAI_OK confirms synchronous submission of every pixel in dst.
+ * On any error, including XIAOTAI_ERR_NOT_SUPPORTED, XIAOTAI_ERR_BUSY or
+ * XIAOTAI_ERR_TIMEOUT, the caller falls back to normal LVGL drawing for
+ * the same frame.
+ * Every return ends all access to caller data. Allow immediate frame release
+ * and redraw without late writes, even on contention or timeout. */
+typedef xiaotai_err_t (*xiaotai_live_video_present_fn_t)(void *ctx, const xiaotai_live_video_frame_t *src,
+                                                         const xiaotai_ui_surface_rect_t *dst, uint16_t bg_rgb565);
+
+/* [glue] On the installing task after companion bind, before UI engine
+ * initialization and framework start. No ISR, reentry or concurrent calls.
+ *
+ * Check in order.
+ * 1. Return XIAOTAI_ERR_INVALID_ARG for NULL present_video_rect with
+ *    non-NULL ctx.
+ * 2. Return XIAOTAI_ERR_INVALID_STATE if the framework is active, the UI
+ *    engine is initialized or the companion is unbound.
+ *
+ * A successful install replaces the presenter and optional ctx on the
+ * bound display and returns XIAOTAI_OK. Passing (NULL, NULL) clears the
+ * presenter and returns XIAOTAI_OK even if already clear. Propagate
+ * registration errors. Every error leaves the previous binding unchanged.
+ *
+ * The UI borrows the callback and ctx until replacement, clearing or
+ * companion cleanup. Drain and reset the UI before releasing provider
+ * resources, including on partial startup failure. */
+xiaotai_err_t xiaotai_live_ui_companion_video_presenter_install(
+    xiaotai_live_video_present_fn_t present_video_rect, void *ctx);
+
 /* [glue] On the installing task, after quiescing callers, framework shutdown
  * and any companion cleanup or surface uninstall. Also after partial startup
  * failure. Clear shared display/input and video bindings and fallback view
