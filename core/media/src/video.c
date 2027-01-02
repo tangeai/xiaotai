@@ -972,6 +972,8 @@ static void publish_video_locked(media_session_t *s, const xiaotai_media_frame_t
 enum {
     MEDIA_MJPEG_DUPLEX_INTERVAL_US = 125000, /* 8 fps: duplex video or paired YUV420 downscale */
     MEDIA_MJPEG_VIEW_HZ = 12,
+    MEDIA_MJPEG_FAST_PERIOD_US = 100000,    /* Live rates above 10 fps. */
+    MEDIA_MJPEG_FAST_HEAVY_GAP_US = 24000,
     MEDIA_MJPEG_LATE_US = 8000,             /* Rebase after excessive wakeup or camera delay. */
 #if defined(XIAOTAI_MJPEG_VIEW_FPS) && XIAOTAI_MJPEG_VIEW_FPS == 12
     MEDIA_MJPEG_LIVE_INTERVAL_US = 1000000 / MEDIA_MJPEG_VIEW_HZ,
@@ -1011,6 +1013,17 @@ static int64_t mjpeg_next_deadline_us(int64_t start_us, int64_t pace_us, int64_t
     if (next >= floor_us) return next;
     *fraction = 0;
     return floor_us > target ? floor_us : target;
+}
+
+static int64_t mjpeg_heavy_deadline_us(const media_session_t *s, int64_t pace_us, int64_t next_us,
+                                       unsigned *fraction)
+{
+    const bool fast_live = s->policy == XIAOTAI_PLAYBACK_DEFAULT && pace_us < MEDIA_MJPEG_FAST_PERIOD_US;
+    const int64_t gap_us = fast_live ? MEDIA_MJPEG_FAST_HEAVY_GAP_US : pace_us / 2;
+    const int64_t idle_until = xiaotai_time_us() + gap_us;
+    if (fast_live && next_us >= idle_until) return next_us;
+    *fraction = 0;
+    return idle_until;
 }
 
 static uint32_t complete_packet(media_session_t *s, mjpeg_window_t *w, const xiaotai_media_frame_t *packet,
@@ -1200,16 +1213,13 @@ static void stream(media_session_t *s, capture_run_t *run)
         /* Measure the minimum idle gap after both loans have returned.
          * Keep the frame period anchored to the start of encoding. */
         if (pace_us) next_us = mjpeg_next_deadline_us(start, pace_us, next_us, &fraction);
-        /* At 8 fps or higher live MJPEG rates, repeated encodes taking over
-         * half a period can keep both cores busy with encoding and transport.
-         * Publication and release can consume the entire encode gap.
-         * Reserve the other half after returning both loans, without
-         * slowing a single late frame or carrying debt into fast frames. */
+        /* Two successful encodes costing at least half a period reserve
+         * idle time after publication and release. Only fast live view
+         * shortens that gap, without advancing the normal deadline. */
         if (pace_us && pace_us <= MEDIA_MJPEG_DUPLEX_INTERVAL_US) {
             const bool heavy = good && duration >= pace_us / 2;
             if (heavy && previous_heavy) {
-                next_us = xiaotai_time_us() + pace_us / 2;
-                fraction = 0;
+                next_us = mjpeg_heavy_deadline_us(s, pace_us, next_us, &fraction);
             }
             previous_heavy = heavy;
         }

@@ -8,7 +8,7 @@
 static const uint8_t key[] = {0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 1, 0, 0, 1, 0x65, 9};
 static const uint8_t delta[] = {0, 0, 1, 0x41, 7};
 static unsigned loans, releases, opens, closes, attempts;
-enum { LATE_FRAME = 19, LOAD_FRAME = LATE_FRAME + 1005, PACED_FRAMES = LOAD_FRAME + 5 };
+enum { LATE_FRAME = 19, LOAD_FRAME = LATE_FRAME + 1005, PACED_FRAMES = LOAD_FRAME + 8 };
 static int64_t stamps[PACED_FRAMES];
 static unsigned pictures;
 
@@ -139,7 +139,8 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
     if (camera_desc.formats) {
         if (pictures < (raw->format == XIAOTAI_CAMERA_YUV422 ? PACED_FRAMES : 2U)) {
             stamps[pictures++] = xiaotai_time_us();
-            if (pictures == LOAD_FRAME + 1 || pictures == LOAD_FRAME + 2) xiaotai_delay_ms(65);
+            if (pictures > LOAD_FRAME && pictures <= LOAD_FRAME + 3) xiaotai_delay_ms(65);
+            if (pictures == LOAD_FRAME + 5 || pictures == LOAD_FRAME + 6) xiaotai_delay_ms(45);
             /* Overrun one 12 fps period on the controlled capture clock. */
             if (pictures == 13 && raw->format == XIAOTAI_CAMERA_YUV422) xiaotai_delay_ms(100);
         }
@@ -410,15 +411,18 @@ int main(void)
     assert(stamps[LATE_FRAME + 1004] - stamps[LATE_FRAME] == 83667000);
     /* Two expensive encodes must leave headroom after both loans are
      * returned. A fast frame immediately restores the live cadence. */
-    assert(stamps[LOAD_FRAME + 1] - stamps[LOAD_FRAME] >= 90000 + 8000);
-    assert(stamps[LOAD_FRAME + 2] - stamps[LOAD_FRAME + 1] == 90000 + 42000);
-    assert(stamps[LOAD_FRAME + 3] - stamps[LOAD_FRAME + 2] == 83000);
+    assert(stamps[LOAD_FRAME + 1] - stamps[LOAD_FRAME] == 90000 + 8000);
+    assert(stamps[LOAD_FRAME + 2] - stamps[LOAD_FRAME + 1] == 90000 + 24000);
+    assert(stamps[LOAD_FRAME + 3] - stamps[LOAD_FRAME + 2] == 65000 + 24000);
+    assert(stamps[LOAD_FRAME + 4] - stamps[LOAD_FRAME + 3] == 84000);
+    /* Two 45 ms encodes qualify as heavy, but the normal deadline is later. */
+    assert(stamps[LOAD_FRAME + 6] - stamps[LOAD_FRAME + 4] == 166000);
 #else
     for (unsigned i = 1; i < PACED_FRAMES; ++i) {
-        if (i == LOAD_FRAME + 2) {
+        if (i == LOAD_FRAME + 2 || i == LOAD_FRAME + 3) {
             /* Consecutive heavy encodes at 8 fps must also reserve half a period
              * after both loans return instead of starving UI/touch on Core 1. */
-            assert(stamps[i] - stamps[i - 1] == 90000 + 63000);
+            assert(stamps[i] - stamps[i - 1] == (i == LOAD_FRAME + 2 ? 90000 : 65000) + 63000);
         } else {
             assert(stamps[i] - stamps[i - 1] == 125000 + (i == 16 ? 178000 : i == LATE_FRAME ? 20000 : 0));
         }

@@ -32,6 +32,7 @@ static bool g_enc_cap_aligned_16;
 static uint8_t g_enc_cap_frame[640U * 480U * 3U / 2U];
 static int64_t g_enc_stamps[4];
 static unsigned g_enc_stamp_count;
+static unsigned g_encode_delay_ms;
 
 static unsigned g_dec_opens;
 static unsigned g_dec_closes;
@@ -101,6 +102,7 @@ xiaotai_err_t xiaotai_hal_video_encoder_encode(xiaotai_hal_video_encoder_t *enco
         memcpy(g_enc_cap_frame, frame->data, frame->size);
     }
     if (g_enc_stamp_count < 4U) g_enc_stamps[g_enc_stamp_count++] = xiaotai_time_us();
+    if (g_encode_delay_ms) xiaotai_delay_ms(g_encode_delay_ms);
     atomic_fetch_add(&g_enc_calls, 1U);
     const bool is_h264 = (cfg->codec == XIAOTAI_CODEC_H264);
     *packet = (xiaotai_hal_video_packet_t){
@@ -219,6 +221,7 @@ static void reset_mock_hw(void)
     g_enc_cap_size = 0U;
     g_enc_cap_aligned_16 = false;
     g_enc_stamp_count = 0U;
+    g_encode_delay_ms = 0U;
     g_mock_enc_fail_nomem = 0;
     g_dec_opens = 0U;
     g_dec_closes = 0U;
@@ -488,6 +491,7 @@ static void test_yuv420_paired_mjpeg_reuse_and_duplex(void)
     assert(g_enc_opens == 1U && g_enc_closes == 1U);
 
     reset_mock_hw();
+    g_encode_delay_ms = 65U;
     const xiaotai_media_config_t yuv422_duplex_cfg = {
         .video = XIAOTAI_VIDEO_MJPEG, .down_video = XIAOTAI_VIDEO_MJPEG, .decode_audio = true,
     };
@@ -495,13 +499,16 @@ static void test_yuv420_paired_mjpeg_reuse_and_duplex(void)
     assert(xiaotai_media_start(11) == XIAOTAI_MEDIA_OK);
     assert(poll_video(11, accept_mjpeg_duplex) == XIAOTAI_FRAME_OK);
     assert(poll_video(11, accept_mjpeg_duplex) == XIAOTAI_FRAME_OK);
+    assert(poll_video(11, accept_mjpeg_duplex) == XIAOTAI_FRAME_OK);
     assert(xiaotai_media_stop(11, 0) == XIAOTAI_MEDIA_OK);
     use_camera_clock = false;
-    assert(g_enc_stamp_count >= 2U && g_enc_stamps[1] - g_enc_stamps[0] == 125000LL);
+    assert(g_enc_stamp_count >= 3U && g_enc_stamps[1] - g_enc_stamps[0] == 125000LL);
+    assert(g_enc_stamps[2] - g_enc_stamps[1] == 65000 + 63000);
     assert(g_enc_opens == 1U && g_enc_closes == 1U && g_dec_opens == 1U && g_dec_closes == 1U);
 
     /* A call that falls back to transmit-only video keeps the call budget. */
     reset_mock_hw();
+    g_encode_delay_ms = 65U;
     g_mock_dec_avail = false;
     xiaotai_media_config_t call = yuv422_duplex_cfg;
     call.playback = true;
@@ -509,9 +516,11 @@ static void test_yuv420_paired_mjpeg_reuse_and_duplex(void)
     assert(!xiaotai_media_prepare_profile(12, &call, XIAOTAI_PLAYBACK_CONTINUOUS, XIAOTAI_H264_LIVE));
     assert(!xiaotai_media_start(12));
     assert(!poll_video(12, accept_mjpeg_duplex) && !poll_video(12, accept_mjpeg_duplex));
+    assert(poll_video(12, accept_mjpeg_duplex) == XIAOTAI_FRAME_OK);
     assert(!xiaotai_media_stop(12, 0));
     use_camera_clock = false;
-    assert(!g_dec_opens && g_enc_stamp_count >= 2U && g_enc_stamps[1] - g_enc_stamps[0] == 125000LL);
+    assert(!g_dec_opens && g_enc_stamp_count >= 3U && g_enc_stamps[1] - g_enc_stamps[0] == 125000LL);
+    assert(g_enc_stamps[2] - g_enc_stamps[1] == 65000 + 63000);
 
     camera_desc = (xiaotai_camera_desc_t){
         .formats = XIAOTAI_CAMERA_JPEG | XIAOTAI_CAMERA_YUV422,
