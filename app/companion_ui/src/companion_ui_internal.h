@@ -342,6 +342,11 @@ xiaotai_err_t companion_ui_install(const xiaotai_live_display_t *display,
 xiaotai_err_t companion_live_install(const xiaotai_live_display_t *display,
                                      const xiaotai_live_video_source_t *video, bool touch,
                                      const xiaotai_ui_surface_accel_t *accel, void *accel_ctx);
+/* Serialized with panel install and framework startup on the glue task.
+ * Standalone companion displays have no live provider binding. */
+typedef enum { COMPANION_UNBOUND, COMPANION_BOUND, COMPANION_FACTORY_CALLED } companion_binding_t;
+extern companion_binding_t companion_binding;
+
 bool companion_live_installed(void);
 bool companion_video_available(void);
 void companion_live_start(void);
