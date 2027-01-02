@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "pcm_device.h"
+#include "fpu_runner.h"
 #include "streams_idf.h"
 #include "xiaotai/port/os.h"
 #include "esp_attr.h"
@@ -156,8 +157,14 @@ int pcm_hw_validate(const xiaotai_pcm_duplex_config_t *c)
     return 0;
 }
 
+#if XT_S3_FPU_ISOLATE
+static __attribute__((noinline)) int pcm_open_worker(void *arg)
+{
+    const xiaotai_pcm_duplex_config_t *c = arg;
+#else
 int pcm_hw_open(const xiaotai_pcm_duplex_config_t *c)
 {
+#endif
     pcm_config = c;
     rx_overruns = tx_underruns = 0;
     i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(c->controller, I2S_ROLE_MASTER);
@@ -186,6 +193,13 @@ int pcm_hw_open(const xiaotai_pcm_duplex_config_t *c)
     if (!err) err = i2s_channel_register_event_callback(tx.handle, &t, &tx_underruns);
     return err ? mapped(err) : enable(&tx);
 }
+
+#if XT_S3_FPU_ISOLATE
+int pcm_hw_open(const xiaotai_pcm_duplex_config_t *c)
+{
+    return xt_fpu_run(pcm_open_worker, (void *)c);
+}
+#endif
 
 int pcm_hw_capture(bool first)
 {
@@ -259,6 +273,21 @@ static int drain_rx(int64_t deadline_us)
 }
 #endif
 
+#if XT_S3_FPU_ISOLATE
+static __attribute__((noinline)) int pcm_close_worker(void *unused)
+{
+    (void)unused;
+#else
+static int close_duplex(void)
+{
+#endif
+    int err = pcm_device_stop();
+    if (!err) err = retire(&rx);
+    if (!err) err = retire(&tx);
+    if (!err) pcm_config = NULL;
+    return err;
+}
+
 int pcm_hw_close(bool input, bool duplex, int64_t deadline_us)
 {
     if (!duplex) return disable(input ? &basic_rx : &basic_tx);
@@ -271,9 +300,12 @@ int pcm_hw_close(bool input, bool duplex, int64_t deadline_us)
 #endif
         return err;
     }
-    int err = pcm_device_stop();
-    if (!err) err = retire(&rx);
-    if (!err) err = retire(&tx);
-    if (!err) pcm_config = NULL;
-    return err;
+#if XT_S3_FPU_ISOLATE
+    /* The common rollback path also calls here when dispatch itself
+     * failed, before the worker acquired any hardware. */
+    if (!pcm_config) return 0;
+    return xt_fpu_run(pcm_close_worker, NULL);
+#else
+    return close_duplex();
+#endif
 }

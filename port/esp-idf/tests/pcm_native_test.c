@@ -11,7 +11,9 @@
 #include <stdatomic.h>
 #include "bus_host.h"
 #include "streams_idf.h"
+#undef NDEBUG
 #include <assert.h>
+#include "fpu_mock.h"
 #include <string.h>
 #define AMP XIAOTAI_PCM_EXTERNAL_AMP
 #define ADC XIAOTAI_PCM_EXTERNAL_ADC
@@ -389,23 +391,32 @@ static int set_fs(const audio_codec_if_t *h, esp_codec_dev_sample_info_t *fs)
 }
 static int gain(const audio_codec_if_t *h, int mask, float value)
 {
+    EXPECT_WORKER();
     assert(h);
     if (mask == ES7210_SEL_MIC3) assert(value == 0);
     else assert(mask == (ES7210_SEL_MIC1 | ES7210_SEL_MIC2) && (value == 27 || value == 24));
     ++gains;
     return fail_gain;
 }
-static int volume(const audio_codec_if_t *h, float value) { assert(h); db = value; return 0; }
+static int volume(const audio_codec_if_t *h, float value)
+{
+    EXPECT_WORKER();
+    assert(h);
+    db = value;
+    return 0;
+}
 static const audio_codec_if_t dac = {mute, enable, set_fs, gain, volume};
 static const audio_codec_if_t mic = {mute, enable, set_fs, gain, volume};
 
 const audio_codec_if_t *es7210_codec_new(es7210_codec_cfg_t *cfg)
 {
+    EXPECT_WORKER();
     assert(cfg->mic_selected == 15 && cfg->mclk_src == ES7210_MCLK_FROM_PAD && cfg->mclk_div == 256);
     return &mic;
 }
 const audio_codec_if_t *aw88298_codec_new(aw88298_codec_cfg_t *cfg)
 {
+    EXPECT_WORKER();
     const audio_codec_ctrl_if_t *ctrl = cfg->ctrl_if;
     audio_codec_ctrl_info_t info;
     assert(ctrl->is_open(ctrl) && !ctrl->get_info(ctrl, &info) && info.i2c.addr == 108);
@@ -469,9 +480,23 @@ static void devices(void)
     assert(!p->status(out, &st) && st.mic_gain_db == 27);
     assert(!p->set_gain(out, 25) && !p->status(out, &st) && st.mic_gain_db == 24);
 #ifdef CONFIG_CODEC_AW88298_SUPPORT
+#ifdef TEST_FPU_RUNNER
+    unsigned prior_gains = gains;
+    fpu_mode = NO_TASK;
+    assert(p->set_gain(out, 27) == XIAOTAI_ERR_NO_MEM && gains == prior_gains);
+    assert(p->base.set_volume(out, 71) == XIAOTAI_ERR_NO_MEM && db == 0);
+    finish_worker();
+    fpu_mode = EARLY;
+#endif
     assert(!p->base.set_volume(out, 0) && db == -96);
     assert(!p->base.set_volume(out, 71) && db == -14.5f);
+#ifdef TEST_FPU_RUNNER
+    unsigned submitted = tasks;
+#endif
     assert(!p->set_amp(out, 1, 0) && !muted);
+#ifdef TEST_FPU_RUNNER
+    assert(tasks == submitted);
+#endif
     unsigned before = mutes;
     assert(!p->set_amp(out, 1, 0) && mutes == before);
     fail_mute = ESP_CODEC_DEV_WRITE_FAIL;
@@ -531,6 +556,15 @@ int main(void)
     assert(cap && cap->minor >= 2 && (cap->features & XIAOTAI_PCM_DUPLEX));
     p = cap->ops;
     io = &p->base.stream;
+#ifdef TEST_FPU_RUNNER
+    for (fpu_mode = NO_JOB; fpu_mode <= SUSPENDED; ++fpu_mode) {
+        int expected = fpu_mode >= ISR ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_ERR_NO_MEM;
+        assert(p->open_duplex(&c, &out, &align) == expected);
+        assert(!out && !tx.live && !rx.live && !tasks);
+        finish_worker();
+    }
+    fpu_mode = EARLY;
+#endif
     channels();
     restart_during_playback();
     invalid_before_allocation();
@@ -549,6 +583,29 @@ int main(void)
     devices();
 #ifdef CONFIG_CODEC_AW88298_SUPPORT
     partial_teardown();
+#ifdef TEST_FPU_RUNNER
+    assert(!p->open_duplex(&c, &out, &align));
+    static const xiaotai_i2c_ops_t ops = {.transfer = transfer};
+    xiaotai_pcm_device_t d = {sizeof(d), AMP, 0, 54, 100000, 15, (xiaotai_i2c_t *)&ops, &ops};
+    assert(!p->bind_device(out, &d));
+    fpu_mode = NO_JOB;
+    assert(p->start_device(out, AMP) == XIAOTAI_ERR_NO_MEM);
+    finish_worker();
+    fpu_mode = EARLY;
+    assert(!io->close(out, 1));
+
+    for (int i = 0; i < 100; ++i) {
+        fpu_mode = RACE;
+        assert(!p->open_duplex(&c, &out, &align));
+        finish_worker();
+        fpu_mode = NO_TASK;
+        assert(io->close(out, 1) == XIAOTAI_ERR_NO_MEM && tx.live && rx.live);
+        finish_worker();
+        fpu_mode = EARLY;
+        assert(!io->close(out, 1) && !tx.live && !rx.live);
+    }
+    finish_worker();
+#endif
 #endif
 #else
     assert(!(cap->features & (ADC | XIAOTAI_PCM_TDM4)));

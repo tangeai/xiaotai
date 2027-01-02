@@ -225,7 +225,7 @@ xiaotai_host_test(port_pcm_idf SOURCES pcm_native_test.c pcm_channels.c
                   INCLUDE_ONLY xiaotai_port INCLUDE ../include ../../common LINK pcm_idf_port pcm_native_usage pthread)
 target_compile_definitions(port_pcm_idf PRIVATE ${pcm_clock})
 
-foreach(target port_pcm_idf_std port_pcm_idf_adc)
+foreach(target port_pcm_idf_std port_pcm_idf_adc port_pcm_s3 port_pcm_s3_unicore)
     xiaotai_host_test(${target} SOURCES pcm_native_test.c pcm_channels.c ../pcm_idf.c ../pcm_device.c
                       ../../common/pcm_stream.c ../../common/chip.c
                       INCLUDE pcm_idf ../../tests/idf_mock ../include ../../common LINK xiaotai_port pthread)
@@ -233,3 +233,17 @@ foreach(target port_pcm_idf_std port_pcm_idf_adc)
 endforeach()
 target_compile_definitions(port_pcm_idf_adc PRIVATE SOC_I2S_SUPPORTS_TDM=1 PCM_CODEC_DEV=1
                            CONFIG_CODEC_ES7210_SUPPORT=1)
+
+foreach(target port_pcm_s3 port_pcm_s3_unicore)
+    target_compile_definitions(${target} PRIVATE CONFIG_IDF_TARGET_ESP32S3=1 PCM_CODEC_DEV=1 ${pcm_devices})
+endforeach()
+target_compile_definitions(port_pcm_s3 PRIVATE CONFIG_ESP_IPC_ENABLE=1)
+target_compile_definitions(port_pcm_s3_unicore PRIVATE CONFIG_FREERTOS_UNICORE=1)
+
+foreach(target port_pcm_s3 port_aec_quad port_aec_octal)
+    target_compile_definitions(${target} PRIVATE TEST_FPU_RUNNER=1 CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=1)
+    target_sources(${target} PRIVATE fpu_mock.c ../fpu_runner.c)
+    target_include_directories(${target} PRIVATE pcm_idf codec_aec_idf)
+endforeach()
+target_link_libraries(port_aec_quad PRIVATE pthread)
+target_link_libraries(port_aec_octal PRIVATE pthread)

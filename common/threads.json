@@ -523,6 +523,26 @@
       "condition": "在核零打开显示"
     },
     {
+      "source": "port/esp-idf/fpu_runner.c",
+      "layer": "7",
+      "api": "xTaskCreatePinnedToCoreWithCaps",
+      "name": "xt_fpu",
+      "entry": "fpu_task",
+      "stack_bytes": 8192,
+      "priority": "priority",
+      "condition": "双核 ESP32-S3 允许外部任务栈时，继承调用方优先级，在核 1 同步执行音频配置或关闭，完成后自删"
+    },
+    {
+      "source": "port/esp-idf/fpu_runner.c",
+      "layer": "7",
+      "api": "xTaskCreatePinnedToCore",
+      "name": "xt_fpu",
+      "entry": "fpu_task",
+      "stack_bytes": 8192,
+      "priority": "priority",
+      "condition": "双核 ESP32-S3 未允许外部任务栈时，继承调用方优先级，在核 1 同步执行音频配置或关闭，完成后自删"
+    },
+    {
       "source": "port/esp-idf/kv_ro_idf.c",
       "layer": "7",
       "api": "xiaotai_task_create",
