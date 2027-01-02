@@ -306,7 +306,7 @@ void companion_project_call(companion_ui_state_t *st, bool as_overlay)
                     .state = snap->call_camera_off ? (uint8_t)XIAOTAI_STATE_CHECKED : 0U,
                 };
             }
-            if (!snap->call_is_wechat && downlink &&
+            if (downlink &&
                 (snap->actions & (UINT64_C(1) << XIAOTAI_UI_CALL_VIDEO_ROTATE)) != 0U) {
                 actions[n_act++] = (xiaotai_view_action_t){
                     .label = "旋转画面",

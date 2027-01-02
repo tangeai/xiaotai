@@ -140,6 +140,17 @@ lcd_pages_t *lcd_pages_open(lcd_state_t *s, lcd_layer_t *layer, xiaotai_view_kin
 
     lv_obj_t *root = layer->content;
     const bool call = kind == XIAOTAI_VIEW_CALL;
+    if (layer->sidebar) {
+        p->title = label(p, root, NULL, 0xffffff, true);
+        p->status = label(p, root, NULL, 0x9aa5b1, true);
+        p->timer = label(p, root, NULL, 0xe6edf3, true);
+        if (!p->title || !p->status || !p->timer) goto failed;
+        const int h = lcd_line_height(s);
+        lcd_place(p->title, (lcd_box_t){8, 12, 144, h});
+        lcd_place(p->status, (lcd_box_t){8, 48, 144, h > 22 ? h : 44});
+        lcd_place(p->timer, (lcd_box_t){8, 94, 144, h});
+        return p;
+    }
     if (call) {
         p->shade = lcd_panel(root, (lcd_box_t){0}, LCD_BACKGROUND, LV_OPA_60, 0);
         lcd_visible(p->shade, false);
@@ -852,6 +863,54 @@ static void first_character(const char *name, char out[8])
     out[i] = '\0';
 }
 
+/* Keep the original action indices (including their tickets). Only the
+ * back action is anchored, so changing capabilities leaves no holes. */
+static void sidebar(lcd_pages_t *p, const xiaotai_ui_layer_t *layer)
+{
+    const xiaotai_view_t *v = &layer->view;
+    const bool large = lcd_line_height(p->owner) > 22;
+    int y = 132;
+    bool microphone = false;
+    for (size_t i = 0; i < XIAOTAI_VIEW_ACTIONS_MAX; ++i) {
+        if (i >= v->action_count || !action_visible(p, &v->actions[i])) {
+            lcd_visible(p->layer->action[i].obj, false);
+            continue;
+        }
+        const xiaotai_view_action_t *a = &v->actions[i];
+        const bool back = a->role == XIAOTAI_ROLE_BACK;
+        const bool off = text_is(a->icon, XIAOTAI_ICON_MIC_OFF) || text_is(a->icon, XIAOTAI_ICON_CAMERA_OFF);
+        microphone |= text_is(a->icon, XIAOTAI_ICON_MIC) || text_is(a->icon, XIAOTAI_ICON_MIC_OFF);
+        lcd_control_t *c = bind_action(p, v, i);
+        if (!c->obj) continue;
+        const lcd_tone_t tone = back ? LCD_TONE_DESTRUCTIVE : off ? LCD_TONE_ACCENT : LCD_TONE_NEUTRAL;
+        const lcd_box_t slot = {8, back ? p->layer->canvas.height - 96 : y, 144, back ? 84 : large ? 66 : 68};
+        lcd_control_update(c, slot, a->label, NULL, true, action_enabled(a), tone);
+        lv_obj_set_style_radius(c->obj, 14, 0);
+        lv_obj_set_height(c->label, lcd_line_height(p->owner));
+        const char *symbol = action_icon(a);
+        if (!large && symbol) {
+            if (!c->icon) c->icon = lcd_label(c->obj, p->owner->m.icons, LCD_TEXT);
+            if (c->icon) {
+                lcd_visible(c->icon, true);
+                lv_obj_set_style_text_color(c->icon, lv_obj_get_style_text_color(c->label, 0), 0);
+                lcd_text(c->icon, symbol);
+                lv_obj_align(c->icon, LV_ALIGN_CENTER, 0, -12);
+                lv_obj_align(c->label, LV_ALIGN_CENTER, 0, 12);
+            }
+        }
+        if (!back) y += large ? 74 : 78;
+    }
+    /* A call supplies the peer in subtitle and mode in title. A viewer
+     * without a microphone action uses the ordinary title/status pair. */
+    lcd_text(p->title, microphone ? (text_some(v->subtitle) ? v->subtitle : "对方") : v->title);
+    lcd_text(p->status, microphone ? v->title : v->status);
+    char value[20] = "";
+    const bool timed = microphone && v->timer_mode == XIAOTAI_TIMER_ELAPSED;
+    lcd_visible(p->timer, timed);
+    if (timed) timer_text(value, sizeof(value), layer->timer_s);
+    lcd_text(p->timer, value);
+}
+
 /* The state of a call, and its timer beside it once it runs, centred as a pair. */
 static void call_state(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, int y, int h)
 {
@@ -1092,6 +1151,10 @@ void lcd_pages_update(lcd_pages_t *p, const xiaotai_ui_layer_t *layer, uint32_t 
             timer_text(value, sizeof(value), layer->timer_s);
             lcd_text(p->timer, value);
         }
+        return;
+    }
+    if (p->layer->sidebar) {
+        sidebar(p, layer);
         return;
     }
     layout_t a;

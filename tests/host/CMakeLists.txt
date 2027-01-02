@@ -25,6 +25,35 @@ add_compile_options(${XIAOTAI_HOST_COMPILE_OPTIONS})
 add_link_options(${XIAOTAI_HOST_LINK_OPTIONS})
 xiaotai_host_components(selected)
 xiaotai_host_require(${selected})
+if(XIAOTAI_HOST_TESTS)
+    # The cloud lifecycle fixture also builds the companion root with fake providers.
+    target_sources(assembly_companion_lifecycle PRIVATE assembly_presenter_test.c)
+    target_include_directories(assembly_companion_lifecycle PRIVATE "${XIAOTAI_ROOT}/app/status_panel/include")
+    foreach(mode IN ITEMS companion panel headless)
+        set(target assembly_presenter_${mode})
+        add_executable(${target} assembly_presenter_test.c "${XIAOTAI_ROOT}/assembly/live_start.c")
+        target_compile_definitions(${target} PRIVATE TEST_PRESENTER_START=1
+            XIAOTAI_LIVE_COMPANION=$<STREQUAL:${mode},companion>
+            TEST_HEADLESS=$<STREQUAL:${mode},headless>)
+        target_include_directories(${target} PRIVATE "${XIAOTAI_ROOT}/app/status_panel/include"
+            "${XIAOTAI_ROOT}/app/desk_console/include" "${XIAOTAI_ROOT}/hal/include"
+            "${XIAOTAI_ROOT}/net/include" $<TARGET_PROPERTY:xiaotai_live_start,INTERFACE_INCLUDE_DIRECTORIES>)
+        add_test(NAME ${target} COMMAND ${target})
+        set_tests_properties(${target} PROPERTIES LABELS assembly TIMEOUT 10)
+    endforeach()
+    if(TARGET lvgl::lvgl AND (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+        add_executable(companion_presenter
+            "${XIAOTAI_ROOT}/app/ui_core/tests/companion_presenter_test.c"
+            "${XIAOTAI_ROOT}/app/companion_ui/src/companion_start.c")
+        target_include_directories(companion_presenter PRIVATE "${XIAOTAI_ROOT}/app/ui_core/src")
+        target_link_libraries(companion_presenter PRIVATE
+            xiaotai_companion_ui xiaotai_theme_lcd320 xiaotai_theme_lcd480)
+        target_link_options(companion_presenter PRIVATE LINKER:--wrap=xiaotai_framework_active)
+        set_target_properties(companion_presenter PROPERTIES LINKER_LANGUAGE C)
+        add_test(NAME companion_presenter COMMAND companion_presenter)
+        set_tests_properties(companion_presenter PROPERTIES LABELS "ui_core;companion_ui" TIMEOUT 10)
+    endif()
+endif()
 if(XIAOTAI_HOST_TESTS AND EXISTS "${XIAOTAI_ROOT}/app/ui_themes/tests/CMakeLists.txt")
     add_subdirectory("${XIAOTAI_ROOT}/app/ui_themes/tests" "${CMAKE_BINARY_DIR}/components/app/ui_themes/tests")
 endif()

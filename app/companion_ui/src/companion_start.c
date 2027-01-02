@@ -28,23 +28,20 @@
 #include "xiaotai/theme_lcd480.h"
 #endif
 
-/* Serialized with panel install and framework startup on the glue task. */
-static enum { UNBOUND, BOUND, FACTORY_CALLED } binding;
-
 static xiaotai_err_t companion_app(xiaotai_application_t *out)
 {
     if (!out) return XIAOTAI_ERR_INVALID_ARG;
-    if (binding != BOUND || !companion_live_installed() || xiaotai_framework_active())
+    if (companion_binding != COMPANION_BOUND || !companion_live_installed() || xiaotai_framework_active())
         return XIAOTAI_ERR_INVALID_STATE;
-    binding = FACTORY_CALLED;
+    companion_binding = COMPANION_FACTORY_CALLED;
     return xiaotai_companion_ui_app(out);
 }
 
 static void cleanup(void)
 {
-    if (binding == UNBOUND || xiaotai_framework_active()) return;
+    if (companion_binding == COMPANION_UNBOUND || xiaotai_framework_active()) return;
     xiaotai_companion_ui_uninstall();
-    binding = UNBOUND;
+    companion_binding = COMPANION_UNBOUND;
 }
 
 #if XIAOTAI_UI_LVGL && XIAOTAI_UI_THEME_DUAL_EYE
@@ -148,7 +145,7 @@ xiaotai_err_t xiaotai_live_ui_companion_bind(
 {
     if (!out || (accel_ctx && (!accel || (!accel->fill && !accel->blit)))) return XIAOTAI_ERR_INVALID_ARG;
     xiaotai_live_display_t display;
-    if (xiaotai_framework_active() || binding != UNBOUND || companion_live_installed() ||
+    if (xiaotai_framework_active() || companion_binding != COMPANION_UNBOUND || companion_live_installed() ||
         !xiaotai_live_ui_installed(&display)) return XIAOTAI_ERR_INVALID_STATE;
     if (!display.present) return XIAOTAI_ERR_NOT_SUPPORTED;
 #if COMPANION_VIDEO
@@ -165,7 +162,7 @@ xiaotai_err_t xiaotai_live_ui_companion_bind(
     };
     static const xiaotai_module_t theme = {.name = "lcd_themes", .init = theme_init};
     static const xiaotai_module_t *const modules[] = {&engine, &theme};
-    binding = BOUND;
+    companion_binding = COMPANION_BOUND;
     *out = (xiaotai_live_ui_provider_t){
         .options = {
             .version = XIAOTAI_LIVE_OPTIONS_VERSION, .size = sizeof(out->options),
