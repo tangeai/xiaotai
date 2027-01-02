@@ -335,7 +335,14 @@ static xiaotai_err_t finish(xiaotai_stream_t *stream, uint32_t timeout_ms)
 #else
 #define AUDIO_OPEN NULL
 #endif
-#define JPEG_BITS (XIAOTAI_CODEC_JPEG_ENCODE | XIAOTAI_CODEC_JPEG_QUALITY)
+/* Only the ESP-IDF software backend binds BUS_CODEC_JPEG to full-frame
+ * jpeg_enc_process with task_enable=false. Host and other ports opt out. */
+#if defined(ESP_PLATFORM) && defined(BUS_CODEC_JPEG)
+#define JPEG_INPUT_DONE XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT
+#else
+#define JPEG_INPUT_DONE 0U
+#endif
+#define JPEG_BITS (XIAOTAI_CODEC_JPEG_ENCODE | XIAOTAI_CODEC_JPEG_QUALITY | JPEG_INPUT_DONE)
 #define H264_BITS (XIAOTAI_CODEC_H264_ENCODE | XIAOTAI_CODEC_H264_CONFIG)
 #define H264_OPS(entry, jpeg) { .base = {.base = {.stream = STREAM_OPS(entry), .open_jpeg = jpeg}, \
     .open_aec = AUDIO_OPEN}, .open_h264 = open_h264, .submit_h264 = submit_h264 }

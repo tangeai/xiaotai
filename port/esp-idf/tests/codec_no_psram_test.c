@@ -2,6 +2,7 @@
 #include "codec_internal.h"
 #include "codec_jpeg_internal.h"
 #include "xiaotai_mem_host.h"
+#undef NDEBUG
 #include <assert.h>
 
 static bool external;
@@ -53,7 +54,11 @@ int main(void)
     assert(s == (void *)&cfg && align == 77);
 
     external = true;
-    const xiaotai_codec_aec_ops_t *both = codec_query()->ops;
+    const xiaotai_chip_cap_t *video = codec_query();
+    assert(video->major == 1 && video->minor >= 5);
+    assert(video->features & XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT);
+    assert(!(video->features & XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT));
+    const xiaotai_codec_aec_ops_t *both = video->ops;
     assert(both->base.open_jpeg && both->open_aec);
     assert(audio->base.stream.open(&cfg, &s, &align) == XIAOTAI_ERR_NOT_SUPPORTED);
     external = false;
