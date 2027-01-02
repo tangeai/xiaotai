@@ -1577,6 +1577,20 @@ xiaotai_err_t cloud_signal(void *ctx, presence_source_t source, const char *data
     char type[32] = {0};
     if (!signal_field(&doc, 0, "type", type, sizeof type))
         return size > XIAOTAI_PRESENCE_FRAME_MAX ? XIAOTAI_ERR_NOT_FOUND : XIAOTAI_OK;
+#if XIAOTAI_FEATURE_LIVE_VIEW
+    if (xiaotai_json_equals(&doc, member(&doc, 0, "type"), "watch_revoke")) {
+        if (source != PRESENCE_CMD) return XIAOTAI_OK;
+        const int reason = member(&doc, 0, "reason");
+        const int at = member(&doc, 0, "revoked_at");
+        int64_t timestamp;
+        if (at != -1 && (xiaotai_json_int(&doc, at, &timestamp) || timestamp < 0))
+            return XIAOTAI_OK;
+        if (xiaotai_json_equals(&doc, reason, "share_revoked") || xiaotai_json_equals(&doc, reason, "share_left") ||
+            xiaotai_json_equals(&doc, reason, "unbound") || xiaotai_json_equals(&doc, reason, "account_disabled"))
+            cloud_rtc_request_view_stop(s);
+        return XIAOTAI_OK;
+    }
+#endif
 #if CLOUD_CONTACTS
     if (!strcmp(type, "callers_update")) {
         if (source != PRESENCE_NOTIFY || !event.online_generation || !atomic_load(&s->receiving))

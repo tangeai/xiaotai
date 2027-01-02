@@ -101,6 +101,9 @@ typedef struct CloudRtc {
     xiaotai_signal_t wake, control_done, pins_drained;
     xiaotai_critical_t lock;
     bool owner_ready;
+#if XIAOTAI_FEATURE_LIVE_VIEW
+    bool view_stop_pending; /* MQTT -> RTC owner, under lock until queued or this run ends. */
+#endif
     enum { NOT_CANCELLED, CANCEL_OTHER, CANCEL_CONNECTED } cancel;
     bool done;
     xiaotai_rtc_end_t end_reason;

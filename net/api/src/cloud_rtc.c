@@ -1147,6 +1147,21 @@ static xiaotai_err_t emit(Run *r, State state)
     return mapped(xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC, NULL, &event, sizeof event));
 }
 
+#if XIAOTAI_FEATURE_LIVE_VIEW
+/* Keep retrying on queue pressure. A replacement run never inherits this request. */
+static void deliver_view_stop(Run *r)
+{
+    xiaotai_critical_enter(&r->lock);
+    const bool pending = r->view_stop_pending;
+    xiaotai_critical_exit(&r->lock);
+    if (pending && !xiaotai_event_emit("cloud.service.view_stop", NULL, &r->generation, sizeof r->generation)) {
+        xiaotai_critical_enter(&r->lock);
+        r->view_stop_pending = false;
+        xiaotai_critical_exit(&r->lock);
+    }
+}
+#endif
+
 static void drive(Run *r, xiaotai_rtc_backend_t b)
 {
     int detail = 0;
@@ -1226,6 +1241,9 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             break;
         }
         if (run_phase_get(r) == CONNECTED) {
+#if XIAOTAI_FEATURE_LIVE_VIEW
+            if (r->mode == RTC(LISTEN)) deliver_view_stop(r);
+#endif
             flush_early(r, false);
             if (!r->delivery_failed)
                 execute(r, b);

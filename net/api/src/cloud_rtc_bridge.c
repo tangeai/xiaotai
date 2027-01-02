@@ -203,6 +203,24 @@ bool cloud_rtc_live_is_owner_thread(void)
     return is_owner;
 }
 
+#if XIAOTAI_FEATURE_LIVE_VIEW
+/* LISTEN also serves device calls. Only the business owner can identify a
+ * view. Pin this session's connected run without taking the BUSINESS slot. */
+void cloud_rtc_request_view_stop(Session *s)
+{
+    Run *r = cloud_rtc_pin_live();
+    if (!r) return;
+    if (r->session == s && r->mode == RTC(LISTEN)) {
+        xiaotai_critical_enter(&r->lock);
+        const bool connected = r->phase == CONNECTED && !r->cancel && r->bridge_state != BRIDGE_CLOSED;
+        if (connected) r->view_stop_pending = true;
+        xiaotai_critical_exit(&r->lock);
+        if (connected) wake(r);
+    }
+    cloud_rtc_unpin_live();
+}
+#endif
+
 bool cloud_rtc_live_is_connected(uint64_t generation)
 {
     if (!generation)

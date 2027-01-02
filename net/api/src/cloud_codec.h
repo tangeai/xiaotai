@@ -126,7 +126,10 @@ static bool scene(xiaotai_json_writer_t *w, const char *name, xiaotai_cloud_serv
     if (replace && !strcmp(name, "stream")) {
         xiaotai_json_put_int(w, "up_audio_streamid", 10);
         xiaotai_json_put_int(w, "down_audio_streamid", 14);
-        if (value.up_video > CODEC(NONE)) xiaotai_json_put_int(w, "up_video_streamid", 11);
+        if (value.up_video > CODEC(NONE)) {
+            xiaotai_json_put_int(w, "up_video_streamid", 11);
+            xiaotai_json_put_bool(w, "watch_revoke_v1", true);
+        }
     }
 #endif
     if (replace && value.up_video > CODEC(NONE) && layout.has_video_layout && !video_layout(w, layout))

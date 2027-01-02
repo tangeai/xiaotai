@@ -4082,6 +4082,7 @@ static void test_failed_handoff_signal(xiaotai_cloud_service_signal_kind kind)
 #endif
 
 #include "live_nodes.inc"
+#include "view_stop.inc"
 
 int main(int argc, char **argv)
 {
@@ -4319,6 +4320,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "wx_0x1105")) test_wechat_video_pull_and_voip_profile();
     if (!only || !strcmp(only, "duplex_mjpeg")) test_device_call_video_profiles();
     if (only && !strcmp(only, "nodes")) test_live_nodes();
+    if (only && !strcmp(only, "view_stop")) test_view_stop();
     if (!only || !strcmp(only, "room_members")) test_room_member_storage();
     if (!only) {
         assert(atomic_load(&s_live_ai_io_task_creates) > 0U);

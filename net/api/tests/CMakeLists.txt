@@ -283,4 +283,17 @@ if(XIAOTAI_HOST_SANITIZE)
         LINKER:--wrap=xiaotai_clock_unix_ms LINKER:--wrap=xiaotai_random)
     add_test(NAME net_room_nodes COMMAND net_ai_nodes room)
     set_tests_properties(net_room_nodes PROPERTIES LABELS xiaotai_api TIMEOUT 15)
+
+    xiaotai_host_test(net_watch_revoke SOURCES watch_revoke_test.c ${rtc_sources} LINK xiaotai_api
+        INCLUDE ../../rtc/include ../../rtc/tirtc/include TIMEOUT 20)
+    target_compile_definitions(net_watch_revoke PRIVATE XIAOTAI_CLOUD_TIRTC=1)
+    xiaotai_host_test(net_watch_revoke_disabled SOURCES watch_revoke_test.c LINK net_api_features_111100_lib
+        INCLUDE ../../rtc/include ../../rtc/tirtc/include TIMEOUT 10)
+    target_compile_definitions(net_watch_revoke_disabled PRIVATE TEST_VIEW_DISABLED=1)
+    foreach(target net_watch_revoke net_watch_revoke_disabled)
+        target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_mqtt_create
+            LINKER:--wrap=xiaotai_event_emit LINKER:--wrap=xiaotai_clock_synced)
+    endforeach()
+    add_test(NAME net_watch_revoke_profile COMMAND net_watch_revoke profile)
+    set_tests_properties(net_watch_revoke_profile PROPERTIES LABELS api TIMEOUT 10)
 endif()
