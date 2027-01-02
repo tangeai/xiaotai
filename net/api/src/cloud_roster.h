@@ -142,6 +142,20 @@ static bool decode_members(Roster *book, const xiaotai_json_doc_t *doc, int meth
     return true;
 }
 
+/* A roster refresh, a change of order or a listener joining must not
+ * rearm the first packet. Only a new speaking edge does so. */
+static bool new_speaker(const Members *before, const Members *next, const char *self)
+{
+    for (unsigned i = 0; i < next->count; ++i) {
+        const Participant *p = &next->items[i];
+        if (!p->speaking || !strcmp(p->id, self)) continue;
+        unsigned j = 0;
+        while (j < before->count && strcmp(p->id, before->items[j].id)) ++j;
+        if (j == before->count || !before->items[j].speaking) return true;
+    }
+    return false;
+}
+
 static bool update_roster(Run *r, const xiaotai_json_doc_t *doc, int method, int params)
 {
     Roster *book = r->roster;
@@ -155,6 +169,7 @@ static bool update_roster(Run *r, const xiaotai_json_doc_t *doc, int method, int
     const Members *before = &book->slots[current];
     Members *next = &book->slots[slot];
     if (!decode_members(book, doc, method, params, before, next)) return false;
+    if (new_speaker(before, next, r->session->data->device)) r->nodes.rx_seen = false;
     xiaotai_critical_enter(&r->lock);
     r->roster_published = slot;
     pinned = r->roster_pinned;

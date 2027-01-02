@@ -573,6 +573,36 @@ xiaotai_err_t xiaotai_live_set_ai_state(uint8_t phase, uint8_t speaker, uint8_t 
     return XIAOTAI_OK;
 }
 
+#if XIAOTAI_FEATURE_ROOM
+/* The RTC owner posts cumulative values inline, without a heap payload.
+ * Validate all three numbers before taking the projection lock. */
+void live_view_room_audio(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    if (event->size) return;
+    const char *p = event->args.text, *end = p + sizeof event->args.text;
+    uint64_t values[3] = {0};
+    for (unsigned i = 0; i < 3; ++i) {
+        const uint64_t limit = i ? UINT32_MAX : UINT64_MAX;
+        if (p == end || *p < '0' || *p > '9') return;
+        do {
+            const unsigned digit = (unsigned)(*p++ - '0');
+            if (values[i] > (limit - digit) / 10) return;
+            values[i] = values[i] * 10 + digit;
+        } while (p < end && *p >= '0' && *p <= '9');
+        if (p == end || *p++ != (i == 2 ? '\0' : ' ')) return;
+    }
+    live_lock_acquire();
+    if (g_live.registered && !g_live.ai.io_stopping && g_live.room.phase == ROOM_ACTIVE &&
+        values[0] && values[0] == g_live.fg_rtc_gen) {
+        s_view.snap.room_up = (uint32_t)values[1];
+        s_view.snap.room_down = (uint32_t)values[2];
+        advance_revision_locked();
+    }
+    live_lock_release();
+}
+#endif
+
 xiaotai_err_t xiaotai_live_set_room_metrics(uint64_t room_generation, uint16_t members, const char *talker,
                                             uint32_t up, uint32_t down, uint32_t signal)
 {
@@ -1098,6 +1128,10 @@ bool live_view_room_step_locked(live_room_event_t event)
         [ROOM_LEAVING] = XIAOTAI_UI_SESSION_ACTIVE,
     };
     if (!live_room_step(&g_live.room.phase, event)) return false;
+    if (event == ROOM_EXIT || event == ROOM_START) {
+        s_view.snap.room_up = 0;
+        s_view.snap.room_down = 0;
+    }
     s_view.snap.room.state = projection[g_live.room.phase];
     return true;
 }

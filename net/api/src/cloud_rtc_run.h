@@ -4,6 +4,7 @@
 #include "cloud_internal.h"
 #include "xiaotai/port/log.h"
 #include "cloud_audio.h"
+#include "cloud_audio_nodes.h"
 #include "cloud_audio_ring.h"
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
 #include "cloud_turn.h"
@@ -140,6 +141,7 @@ typedef struct CloudRtc {
     bool remote_audio_sub_seen, remote_audio_subscribed, remote_audio_mismatch_warned;
     uint8_t remote_audio_stream;
     CloudAudioTxStats audio_tx;
+    CloudAudioNodes nodes;
     int64_t next_send_warning, next_video_warning;
     unsigned count;
     enum { FIRST_DIAL = 1, SECOND_DIAL, RETIRING_DIAL } attempt;

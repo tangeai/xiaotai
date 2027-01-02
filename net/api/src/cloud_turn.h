@@ -13,7 +13,7 @@
  * This is staging before the bridge, not a second playout queue. */
 enum { TURN_PACKETS = 256, TURN_BYTES = 128 * 1024, TURN_PACKET = 1500, TURN_BATCH = 8 };
 
-typedef enum { TURN_OTHER, TURN_BEGIN, TURN_CUT, TURN_END } TurnMethod;
+typedef enum { TURN_OTHER, TURN_BEGIN, TURN_CUT, TURN_END, TURN_ROUND_END } TurnMethod;
 
 typedef struct {
     unsigned head, count, offset, used;
@@ -43,6 +43,7 @@ static inline TurnMethod turn_method(uint32_t word, const uint8_t *data, size_t 
         return TURN_OTHER;
     if (xiaotai_json_view_equals(&method, "interrupt")) return TURN_CUT;
     if (xiaotai_json_view_equals(&method, "round_start")) return TURN_BEGIN;
+    if (xiaotai_json_view_equals(&method, "round_end")) return TURN_ROUND_END;
     if (xiaotai_json_view_equals(&method, "end_session")) return TURN_END;
     return TURN_OTHER;
 }
@@ -58,12 +59,12 @@ static inline void turn_discard(CloudTurn *q)
 
 /* Serialize a terminal control behind the last accepted packet. Any
  * notification received after it belongs to a retired transport. */
-static inline bool turn_note(CloudTurn *q, uint32_t word, const uint8_t *data, size_t size, bool *fence)
+static inline bool turn_apply(CloudTurn *q, TurnMethod method, uint32_t word, const uint8_t *data, size_t size, bool *fence)
 {
     *fence = false;
     if (q->closed) return false;
     if (!size || !data || size > sizeof q->end_data) return true; /* normal validation path */
-    switch (turn_method(word, data, size)) {
+    switch (method) {
     case TURN_END:
         q->closed = true;
         q->end_word = word;
@@ -81,6 +82,11 @@ static inline bool turn_note(CloudTurn *q, uint32_t word, const uint8_t *data, s
         break;
     }
     return true;
+}
+
+static inline bool turn_note(CloudTurn *q, uint32_t word, const uint8_t *data, size_t size, bool *fence)
+{
+    return turn_apply(q, turn_method(word, data, size), word, data, size, fence);
 }
 
 static inline void turn_hold(CloudTurn *q, const xiaotai_media_frame_t *f, uint8_t stream, uint8_t codec)

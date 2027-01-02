@@ -384,6 +384,7 @@ typedef struct {
 
 typedef struct {
     int64_t start_us;
+    int64_t release_start_us;
     live_lease_t media_lease;
     xiaotai_video_mode_t video_mode;
     bool playback_disabled;
@@ -524,6 +525,7 @@ const xiaotai_live_media_ops_t *live_media_ops(void);
 void live_session_dispatch_request(const xiaotai_ui_request_t *req, bool external);
 void live_session_on_call_signal(const xiaotai_cloud_service_call_signal *sig);
 void live_session_on_rtc_event(const xiaotai_cloud_service_rtc_event *ev);
+void live_view_room_audio(const xiaotai_event_t *event, void *ctx);
 void live_session_on_rtc_signal(const xiaotai_event_t *event, void *ctx);
 void live_session_on_rtc_command(const xiaotai_cloud_service_rtc_command_event *ev);
 void live_session_on_handover_complete(uint64_t generation, xiaotai_err_t result);

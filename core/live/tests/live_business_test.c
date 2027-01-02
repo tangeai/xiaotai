@@ -7,6 +7,7 @@
  * book-generation 64B device lookup, 48B provisioning persistence states,
  * A0 callback slots, and #144 playback failure rollback with independent
  * cleanup error retention. */
+#define _POSIX_C_SOURCE 200809L
 #undef NDEBUG
 #include <assert.h>
 #include <pthread.h>
@@ -4080,8 +4081,11 @@ static void test_failed_handoff_signal(xiaotai_cloud_service_signal_kind kind)
 #include "policy_ai_ring.inc"
 #endif
 
+#include "live_nodes.inc"
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "nodes")) unsetenv("XIAOTAI_HOST_LOG_QUIET");
     assert(xiaotai_cloud_ai_submit(&ai_submit) == XIAOTAI_OK);
     assert(xiaotai_cloud_ai_end(&ai_end) == XIAOTAI_OK);
 #ifdef CONFIG_XIAOTAI_DESK_CONTACTS_MAX
@@ -4314,6 +4318,7 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "v3_contract")) test_v3_contract_actions_and_subviews();
     if (!only || !strcmp(only, "wx_0x1105")) test_wechat_video_pull_and_voip_profile();
     if (!only || !strcmp(only, "duplex_mjpeg")) test_device_call_video_profiles();
+    if (only && !strcmp(only, "nodes")) test_live_nodes();
     if (!only || !strcmp(only, "room_members")) test_room_member_storage();
     if (!only) {
         assert(atomic_load(&s_live_ai_io_task_creates) > 0U);

@@ -4,7 +4,16 @@
  * generation arbitration counters. */
 #include "live_state.h"
 
+#include "xiaotai/port/log.h"
 #include <string.h>
+
+void live_diag_ai_interrupt(uint64_t rtc, const char *source, int64_t trigger, xiaotai_media_status_t status)
+{
+    const int64_t done = xiaotai_time_us();
+    XIAOTAI_LOGI("live_session", "ai interrupt rtc_gen=%llu source=%s t_interrupt=%lld t_done=%lld elapsed_us=%lld media=%d",
+                 (unsigned long long)rtc, source, (long long)trigger, (long long)done,
+                 (long long)(done - trigger), (int)status);
+}
 
 static xiaotai_live_diagnostics_t s_diag;
 

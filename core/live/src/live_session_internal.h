@@ -290,6 +290,8 @@ void live_sess_schedule_passive_view_reconcile(void);
 void live_sess_reconcile_passive_view_owner(void);
 void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_err);
 void live_sess_begin_view_teardown_owner(void);
+xiaotai_err_t live_view_subscription(const xiaotai_live_cloud_ops_t *ops, xiaotai_cloud_service_session *cs,
+                                     uint64_t rtc, bool on);
 void live_sess_flush_pending_view_io_owner(void);
 /* Called with live_lock held and releases it on every path. */
 void live_promote_passive_inbound_locked(uint64_t rtc_gen);

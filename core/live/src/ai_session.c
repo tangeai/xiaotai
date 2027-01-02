@@ -456,6 +456,8 @@ void live_sess_start_ai_owner(void)
         return;
     }
     const uint64_t gen = live_alloc_gen_locked();
+    /* Include lease wait. Activation replaces this with the UI elapsed origin. */
+    g_live.ai.start_us = xiaotai_time_us();
     live_lock_release();
 
     const uint32_t mask = XIAOTAI_RESOURCE_AUDIO_IN | XIAOTAI_RESOURCE_AUDIO_OUT | XIAOTAI_RESOURCE_LINK;
@@ -520,6 +522,7 @@ bool live_sess_ai_can_interrupt_locked(void)
 #if XIAOTAI_FEATURE_AI_TALK
 void live_sess_ai_interrupt_action_owner(uint64_t generation)
 {
+    const int64_t trigger = xiaotai_time_us();
     live_ai_io_op_t op = {.kind = LIVE_AI_IO_INTERRUPT, .biz_gen = generation};
     live_lock_acquire();
     const bool valid = generation && live_snap_locked()->ai.generation == generation &&
@@ -539,7 +542,9 @@ void live_sess_ai_interrupt_action_owner(uint64_t generation)
     live_lock_release();
     if (valid) {
         const xiaotai_live_media_ops_t *media = live_media_ops();
-        if (media->flush_playback) (void)media->flush_playback(op.rtc_gen);
+        const xiaotai_media_status_t status = media->flush_playback
+            ? media->flush_playback(op.rtc_gen) : XIAOTAI_MEDIA_UNSUPPORTED;
+        live_diag_ai_interrupt(op.rtc_gen, "button", trigger, status);
         if (!ending && !live_opening_owner(op.rtc_gen, OPEN_CUT)) {
             xiaotai_live_wipe(&op, sizeof op);
             return;

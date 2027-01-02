@@ -174,7 +174,6 @@ static void record_view_diag_locked(uint64_t biz_gen, xiaotai_media_status_t ori
 void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_err)
 {
 #if CORE_PASSIVE_LISTEN
-    (void)drain_err;
     bool retry_answer = false;
     bool check_sys = false;
     bool need_backoff = false;
@@ -208,6 +207,8 @@ void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_e
     live_view_set_view_video_locked(0U);
     live_view_set_view_talkback_locked(0U);
     g_live.view.start_us = 0;
+    const int64_t release_start = g_live.view.release_start_us;
+    g_live.view.release_start_us = 0;
     if (had_visible_view) live_publish_locked();
     retry_answer = !g_live.ai.io_stopping && g_live.call.lease_retry;
     check_sys = !g_live.ai.io_stopping && g_live.sys_pending != SYS_IDLE;
@@ -216,6 +217,12 @@ void live_sess_complete_view_drain_owner(uint64_t rtc_gen, xiaotai_err_t drain_e
     /* Step ⑤: explicitly confirm return (or recovery if reclaimed) LAST. */
     live_sess_lease_release_owner(&g_live.view.media_lease);
     live_sess_lease_release_owner(&g_live.fg_lease);
+    if (had_visible_view) {
+        const int64_t done = xiaotai_time_us();
+        XIAOTAI_LOGI(LIVE_TAG, "view release rtc_gen=%llu rtc_err=%d t_release=%lld t_done=%lld elapsed_us=%lld",
+                     (unsigned long long)rtc_gen, (int)drain_err, (long long)release_start, (long long)done,
+                     (long long)(done - release_start));
+    }
 
     if (need_backoff) {
         live_lock_acquire();
@@ -327,6 +334,7 @@ void live_sess_begin_view_teardown_owner(void)
         return;
     }
     const bool was_closing = g_live.view.close != VIEW_OPEN;
+    if (!was_closing) g_live.view.release_start_us = xiaotai_time_us();
     const bool was_visible = live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE;
     if (!view_is_standby(g_live.view.role) || g_live.view.video_mode != XIAOTAI_VIDEO_OFF)
         live_sess_hold_final_audio_locked(g_live.fg_rtc_gen);
@@ -409,7 +417,7 @@ void live_sess_begin_view_teardown_owner(void)
         g_live.view.audio = VIEW_PLAYBACK;
         live_lock_release();
         if (cs && cops.rtc_subscribe_audio && rtc_gen != 0U) {
-            (void)cops.rtc_subscribe_audio(cs, rtc_gen, LIVE_AUDIO_STREAM_VIEW_DOWN, false);
+            (void)live_view_subscription(&cops, cs, rtc_gen, false);
         }
         finish_view_teardown_owner();
         return;
