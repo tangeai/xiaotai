@@ -276,6 +276,24 @@ class MetricsTest(MetricsRepo):
         self.write("tools/3_0_policy.json", "[]")
         self.assertIn("ERROR R3 hal/src/a.c weak", self.cli("--diff", "HEAD", expected=1))
 
+    def test_layout_owner_issues(self):
+        path = "tools/firmware_layout_allowlist.txt"
+        self.write("gh", '#!/bin/sh\ncase "$2" in */42) echo open ;; *) echo closed ;; esac\n')
+        (self.root / "gh").chmod(0o755)
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"]):
+            for content, count in (("", 0), ("  #99\n\n", 0), ("  #99\nfirmware/demo\t#42  \n", 1)):
+                self.write(path, content)
+                with self.subTest(content=content):
+                    out = self.cli("--check-orphan-issues")
+                    self.assertIn(f"Checked {path}", out)
+                    self.assertIn(f"Verified {count} open issues", out)
+            self.write(path, "# ignored\nfirmware/demo  #99\n")
+            out = self.cli("--check-orphan-issues", expected=1)
+            self.assertIn(f"{path} line 2 (firmware/demo): #99 closed", out)
+            for ref in ("", "#0", "#42bad"):
+                self.write(path, f"firmware/demo  {ref}")
+                self.cli("--check-orphan-issues", expected=1)
+
     def test_orphan_gate(self):
         self.write("tools/3_0_product_policy.json", '[{"path":"core/b.c","issue":977}]')
         self.write("tools/3_0_policy.json", '[{"id":"grant","issue":1}]')

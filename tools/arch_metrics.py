@@ -31,6 +31,7 @@ from check_3_0_boundaries import (
 from github_guardrails import is_protected_path
 
 TABLE = "tools/3_0_header_layers.json"
+LAYOUT = "tools/firmware_layout_allowlist.txt"
 POLICY = "tools/3_0_policy.json"
 DUAL = "tools/3_0_dual_track_ledger.json"
 EXCEPTIONS = "tools/3_0_boundary_exceptions.json"
@@ -110,7 +111,7 @@ def git(*args, data=None):
 def relevant(path):
     if re.search(r"/(?:shards/\w+_font_\w+\.inc|ui_font_cn_\d+\.c)$", path):
         return False
-    return (path in (TABLE, POLICY, PRODUCT_LEDGER, DUAL, EXCEPTIONS)
+    return (path in (TABLE, POLICY, PRODUCT_LEDGER, DUAL, EXCEPTIONS, LAYOUT)
             or path.lower().endswith(C_FILES + (".py",))
             or path.endswith(BUILD + (".lua", ".sh"))
             or path.startswith("products/") and path.endswith("/product.json"))
@@ -864,9 +865,21 @@ def issue_numbers(value):
             yield from issue_numbers(item)
 
 
+def layout_issues(files):
+    for index, raw in enumerate(files.get(LAYOUT, "").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.fullmatch(r"([^#\s]+)\s+#([1-9][0-9]*)", line)
+        if not match:
+            raise ValueError(f"{LAYOUT} line {index}: expected path #<issue>")
+        yield index, match[1], int(match[2])
+
+
 def issue_states(files):
     numbers = {n for path in (POLICY, PRODUCT_LEDGER, EXCEPTIONS, DUAL)
                for n in issue_numbers(json.loads(files.get(path, "[]")))}
+    numbers.update(number for _, _, number in layout_issues(files))
     states = {}
     for number in sorted(numbers):
         try:
@@ -891,11 +904,16 @@ def check_orphan_issues(files):
             if states[number] != "open":
                 label = row.get("id") or row.get("path") or index
                 print(f"{path} entry {index} ({label}): #{number} {states[number]}")
+    for index, path, number in layout_issues(files):
+        if states[number] != "open":
+            print(f"{LAYOUT} line {index} ({path}): #{number} {states[number]}")
     if any(state in ("closed", "pull_request") for state in states.values()):
         return 1
     if "unknown" in states.values():
         print("Issue lookup failed. Check GitHub access or rate limits and retry.")
         return 2
+    if LAYOUT in files:
+        print(f"Checked {LAYOUT}")
     print(f"Verified {len(states)} open issues")
     return 0
 
