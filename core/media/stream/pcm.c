@@ -185,6 +185,7 @@ static bool send_block(Stream *io, const int16_t *samples, unsigned count, unsig
         if (++*errors >= 8) stream_fail(io, -EIO);
         return false;
     }
+    if (samples) media_playback_written(io->owner, out, count);
     *errors = 0;
     return true;
 }
@@ -198,7 +199,7 @@ void xt_pcm_playback(void *ctx)
     xiaotai_media_up2_t up = {0};
     xiaotai_audio_buffer_t gate;
     xiaotai_audio_pause_t pause = {0};
-    unsigned turn = 0, volume = UINT32_MAX, errors = 0;
+    unsigned playback_turn = 0, turn = 0, volume = UINT32_MAX, errors = 0;
     unsigned limit = owner->speaker ? owner->speaker->info.max_write_frames : PCM_COUNT;
     if (!limit || limit > PCM_COUNT) limit = PCM_COUNT;
     int16_t pcm[XIAOTAI_OPUS_16K_PACKET_MAX_SAMPLES];
@@ -223,6 +224,7 @@ void xt_pcm_playback(void *ctx)
             s->priming = continuous;
             atomic_store(&s->dac_tail_ms, tail);
             media_lock();
+            owner->playback_started = false;
             atomic_store(&s->applied, round);
             media_wake(MEDIA_CONTROL);
             media_unlock();
@@ -246,9 +248,11 @@ void xt_pcm_playback(void *ctx)
         if (s->priming && b && (queued >= 320 || now - b->stamp >= 320 || ended)) s->priming = false;
         bool ready = b && !s->priming;
         if (burst) {
+            unsigned before = gate.underruns;
             bool release = xiaotai_audio_buffer_ready(&gate, now, queued, b ? b->stamp : 0, tail, ended,
                                                       queued >= s->rx.limit / 16u ||
                                                           audio_pending(&s->rx) + 1 >= s->rx.slots);
+            owner->playback_underruns += gate.underruns - before;
             ready = ready && release;
         }
         if (!ready) {
@@ -283,6 +287,10 @@ void xt_pcm_playback(void *ctx)
         /* Packet timestamps are sender time. Only packet Opus has omitted
          * pauses. Expiry and the hardware tail use local monotonic time. */
         unsigned quiet = 0;
+        if (burst && playback_turn != b->turn) {
+            owner->playback_started = false;
+            playback_turn = b->turn;
+        }
         if (burst && volume && samples && b->format == OPUS) {
             if (turn != b->turn) {
                 xiaotai_audio_pause_reset(&pause);
@@ -325,5 +333,6 @@ void xt_pcm_playback(void *ctx)
         if (atomic_load(&s->draining)) media_wake(MEDIA_CONTROL);
     }
     if (b) audio_release(&s->rx, b);
+    if (burst) owner->playback_overflows = atomic_load(&s->rx.rejected);
     memset(pcm, 0, sizeof(pcm));
 }

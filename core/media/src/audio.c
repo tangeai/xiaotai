@@ -607,6 +607,7 @@ static size_t write_samples(media_session_t *s, const int16_t *samples, size_t n
             if (!samples) pace_output(s, xiaotai_time_us() + 1000);
             return written;
         }
+        if (decoded) media_playback_written(s, s->output, slots);
         written += block;
         if (!(p->info.flags & XIAOTAI_AUDIO_OUTPUT_PACED)) {
             int64_t until = xiaotai_time_us() + (int64_t)block * 1000000 / XIAOTAI_MEDIA_BOARD_RATE;
@@ -644,6 +645,10 @@ static void wait_playout_locked(media_session_t *s, bool continuous)
         if (left <= 0) return;
         if ((uint32_t)left < wait) wait = (uint32_t)left;
     }
+    /* A timed wait is still part of the current burst. Only rearm
+     * after the last partial frame and the concealment budget drain. */
+    if (s->policy == XIAOTAI_PLAYBACK_BURST && wait == XIAOTAI_WAIT_FOREVER)
+        s->playback_started = false;
     media_wait_locked(MEDIA_OUTPUT, wait);
 }
 
@@ -698,6 +703,7 @@ static void playback(void *arg)
             fade_pos = 0;
             burst_tail_us = 0;
 #endif
+            s->playback_started = false;
             s->flush_pending = false;
             media_wake(MEDIA_CONTROL);
         }
@@ -732,6 +738,10 @@ static void playback(void *arg)
                     if (left > 0) {
                         wait = (uint32_t)((left + 999) / 1000);
                     } else {
+                        /* Count the transition once, after the DMA tail and grace,
+                         * never an empty poll or initial priming wait. */
+                        if (burst_tail_us) ++s->playback_underruns;
+                        s->playback_started = false;
                         memset(bridge.up.history, 0, sizeof bridge.up.history);
                         primed = false;
                         s->prime_deadline = 0;
@@ -791,6 +801,7 @@ static void playback(void *arg)
         }
         if (ticks++ % 250 == 0) log_playout(s);
         const bool decoded = result == XT_JITTER_PLAY;
+        if (!decoded) ++s->playback_underruns;
 #else
         const bool decoded = true;
         if (!packet.size) {

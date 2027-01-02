@@ -763,14 +763,75 @@ static bool reopen_locked(media_session_t *s, capture_run_t *run, xiaotai_err_t 
     return false;
 }
 
-static void publish_video_locked(media_session_t *s, const xiaotai_media_frame_t *packet)
+/* Only the camera worker owns the window. The polling task returns the
+ * sink result through the pinned lane, never retaining the camera loan. */
+enum { MJPEG_WINDOW_US = 2000000 };
+typedef struct {
+    int64_t start, last;
+    uint64_t bytes, encode_us;
+    size_t peak;
+    uint32_t encoded, sent, drop_invalid, drop_encode, drop_queue, drop_send;
+} mjpeg_window_t;
+
+static void mjpeg_tick(mjpeg_window_t *w, int64_t now)
 {
-    if (s->phase != RUNNING || s->video_off) return;
+    if (now < w->last) *w = (mjpeg_window_t){.start = now};
+    w->last = now;
+    const uint64_t span = (uint64_t)now - (uint64_t)w->start;
+    if (span < MJPEG_WINDOW_US) return;
+    if (w->encoded || w->sent || w->drop_invalid || w->drop_encode || w->drop_queue || w->drop_send) {
+        const uint64_t enc = w->encoded * 10000000ULL / span;
+        const uint64_t tx = w->sent * 10000000ULL / span;
+        XIAOTAI_LOGI("media",
+                     "uplink_mjpeg enc_fps=%lu.%lu tx_fps=%lu.%lu bitrate_kbps=%lu avg_bytes=%lu peak_bytes=%lu "
+                     "encode_avg_us=%lu drop_invalid=%lu drop_encode=%lu drop_queue=%lu drop_send=%lu",
+                     (unsigned long)(enc / 10), (unsigned long)(enc % 10),
+                     (unsigned long)(tx / 10), (unsigned long)(tx % 10),
+                     (unsigned long)(w->bytes * 8000ULL / span), (unsigned long)(w->sent ? w->bytes / w->sent : 0),
+                     (unsigned long)w->peak, (unsigned long)(w->encoded ? w->encode_us / w->encoded : 0),
+                     (unsigned long)w->drop_invalid, (unsigned long)w->drop_encode,
+                     (unsigned long)w->drop_queue, (unsigned long)w->drop_send);
+    }
+    *w = (mjpeg_window_t){.start = now, .last = now};
+}
+
+static void publish_video_locked(media_session_t *s, const xiaotai_media_frame_t *packet, mjpeg_window_t *w)
+{
+    if (s->phase != RUNNING || s->video_off) {
+        if (w) ++w->drop_queue;
+        return;
+    }
     media_lane_t *lane = &s->lanes[XIAOTAI_FRAME_VIDEO];
     lane->frame = *packet;
     lane->ready = true;
-    while ((lane->ready && s->phase == RUNNING && !s->video_off) || lane->busy)
-        media_wait_locked(MEDIA_CAMERA, XIAOTAI_WAIT_FOREVER);
+    while ((lane->ready && s->phase == RUNNING && !s->video_off) || lane->busy) {
+        /* A stalled sink must not hide an entire window. Once reported,
+         * an empty window can sleep until retirement or cancellation. */
+        uint32_t wait = XIAOTAI_WAIT_FOREVER;
+        if (w && w->encoded) {
+            const int64_t now = xiaotai_time_us();
+            const uint64_t span = (uint64_t)now - (uint64_t)w->start;
+            if (span >= MJPEG_WINDOW_US || now < w->last) {
+                media_unlock();
+                mjpeg_tick(w, now);
+                media_lock();
+                continue;
+            }
+            wait = (uint32_t)((MJPEG_WINDOW_US - span + 999) / 1000);
+        }
+        media_wait_locked(MEDIA_CAMERA, wait);
+    }
+    if (w) {
+        /* An unclaimed slot or full sink is backpressure. Other callback
+         * failures are delivery errors. Frame sizes describe accepted bytes. */
+        if (lane->ready || lane->delivery == XIAOTAI_FRAME_AGAIN) ++w->drop_queue;
+        else if (lane->delivery != XIAOTAI_FRAME_OK) ++w->drop_send;
+        else {
+            ++w->sent;
+            w->bytes += packet->size;
+            if (packet->size > w->peak) w->peak = packet->size;
+        }
+    }
     lane->ready = false;
 }
 
@@ -818,10 +879,38 @@ static int64_t mjpeg_next_deadline_us(int64_t start_us, int64_t pace_us, int64_t
     return floor_us > target ? floor_us : target;
 }
 
+static void complete_packet(media_session_t *s, mjpeg_window_t *w, const xiaotai_media_frame_t *packet,
+                            bool loan, uint32_t duration, bool good, bool encode_failed)
+{
+    if (w) {
+        if (good) {
+            ++w->encoded;
+            w->encode_us += duration;
+        } else if (encode_failed) ++w->drop_encode;
+        else ++w->drop_invalid;
+    }
+    media_lock();
+    if (loan) s->diag.encode_us = duration;
+    if (good) publish_video_locked(s, packet, w);
+    else media_add(&s->diag.video_drops, 1);
+    media_unlock();
+}
+
+static bool flat_frame(const xiaotai_camera_frame_t *raw)
+{
+    const uint8_t *bytes = raw->data;
+    for (size_t i = 1; bytes && i < raw->size; ++i)
+        if (bytes[i] != bytes[0]) return false;
+    return true;
+}
+
 static void stream(media_session_t *s, capture_run_t *run)
 {
     const xiaotai_camera_t *c = s->camera;
     const int64_t pace_us = mjpeg_pace_us(s);
+    mjpeg_window_t window;
+    mjpeg_window_t *w = s->cfg.video == XIAOTAI_VIDEO_MJPEG ? &window : NULL;
+    if (w) *w = (mjpeg_window_t){.start = xiaotai_time_us()};
     bool previous_heavy = false;
     const bool h264_throttle = s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
     const bool native_h264 = !s->ops && s->cfg.video == XIAOTAI_VIDEO_H264;
@@ -837,6 +926,7 @@ static void stream(media_session_t *s, capture_run_t *run)
     while (s->phase == RUNNING && !s->video_off) {
         if (capture_error) {
             if (!reopen_locked(s, run, capture_error)) break;
+            if (w) *w = (mjpeg_window_t){.start = xiaotai_time_us()};
             capture_error = XIAOTAI_OK;
             next_us = 0;
             previous_heavy = false;
@@ -865,6 +955,7 @@ static void stream(media_session_t *s, capture_run_t *run)
         xiaotai_err_t err = c->borrow(c->self, &raw);
         uint32_t wait = elapsed(start);
         if (err) {
+            if (w) mjpeg_tick(w, xiaotai_time_us());
             if (err == XIAOTAI_ERR_NOT_FOUND || err == XIAOTAI_ERR_TIMEOUT || err == XIAOTAI_ERR_BUSY) {
                 media_lock();
                 if (s->phase == RUNNING && !s->video_off)
@@ -877,14 +968,7 @@ static void stream(media_session_t *s, capture_run_t *run)
             media_lock();
             continue;
         }
-        const uint8_t *bytes = raw.data;
-        bool invalid = true;
-        for (size_t i = 1; bytes && i < raw.size; i++) {
-            if (bytes[i] != bytes[0]) {
-                invalid = false;
-                break;
-            }
-        }
+        const bool invalid = flat_frame(&raw);
         const int64_t stamp_us = raw.captured_us > 0 ? raw.captured_us : xiaotai_time_us();
         const int64_t h264_min_interval_us =
             (s->profile == XIAOTAI_H264_VOIP) ? MEDIA_H264_VOIP_MIN_INTERVAL_US : MEDIA_H264_MIN_INTERVAL_US;
@@ -926,7 +1010,8 @@ static void stream(media_session_t *s, capture_run_t *run)
         };
         uint32_t duration = 0;
         bool loan = false;
-        if (!raw.data || !raw.size || raw.format != s->mode.format)
+        const bool bad_input = !raw.data || !raw.size || raw.format != s->mode.format;
+        if (bad_input)
             err = XIAOTAI_ERR_INVALID_ARG;
         else if (s->ops) {
             start = xiaotai_time_us();
@@ -947,13 +1032,10 @@ static void stream(media_session_t *s, capture_run_t *run)
             last_h264_us = stamp_us;
             has_last_h264_us = true;
         }
-        media_lock();
-        if (loan) d->encode_us = duration;
-        if (!good) media_add(&d->video_drops, 1);
-        if (good) publish_video_locked(s, &packet);
-        media_unlock();
+        complete_packet(s, w, &packet, loan, duration, good, !bad_input && err);
         const bool failed = loan && s->ops->release(s->encoder, &packet);
         capture_error = c->release(c->self, &raw);
+        if (w) mjpeg_tick(w, xiaotai_time_us());
         /* Measure the minimum idle gap after both loans have returned.
          * Keep the frame period anchored to the start of encoding. */
         if (pace_us) next_us = mjpeg_next_deadline_us(start, pace_us, next_us, &fraction);

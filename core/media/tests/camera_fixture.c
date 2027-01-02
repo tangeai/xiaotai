@@ -33,7 +33,9 @@ void __wrap_xiaotai_delay_ms(uint32_t ms)
 bool __real_xiaotai_signal_take(xiaotai_signal_t *, uint32_t);
 bool __wrap_xiaotai_signal_take(xiaotai_signal_t *signal, uint32_t ms)
 {
-    if (!camera_us || !ms || ms == XIAOTAI_WAIT_FOREVER)
+    /* Only advance scheduled capture sleeps. With a loan outstanding,
+     * a timed publication wait still needs the real polling task to run. */
+    if (!camera_us || !ms || ms == XIAOTAI_WAIT_FOREVER || borrowed != returned)
         return __real_xiaotai_signal_take(signal, ms);
     if (__real_xiaotai_signal_take(signal, 0)) return true;
     camera_us += (int64_t)ms * 1000;
