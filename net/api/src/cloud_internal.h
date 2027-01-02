@@ -64,7 +64,7 @@ typedef struct {
 enum { CLOUD_WECHAT_CACHE_CAP = 64 };
 typedef struct {
     xiaotai_cloud_service_voip_contact contact;
-    bool video_capable;
+    bool video_capable, offer_absent;
     xiaotai_cloud_service_peer_video peer_video;
 } WechatCacheEntry;
 typedef struct {

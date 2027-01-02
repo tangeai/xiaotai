@@ -21,7 +21,7 @@ uint8_t cloud_notice_video(const xiaotai_json_doc_t *doc, int obj, bool video, x
     if (wx) {
         bool outgoing = wx->attempt != 0;
         uint8_t requested = state->outgoing.video_dir;
-        if (!outgoing && peer_offer_absent(view)) {
+        if (peer_offer_absent(view)) {
             wx->bridge_up = state->bridge_up;
             wx->bridge_down = state->bridge_down;
             send = wx->bridge_up == CLOUD(CODEC_H264) || wx->bridge_up == CLOUD(CODEC_MJPEG);

@@ -2357,6 +2357,85 @@ static void domain_room_cases(Session *s)
     domain_room = false;
 }
 
+static void outgoing_bridge_cases(Session *s)
+{
+    response = "{\"code\":200,\"data\":{\"contacts\":["
+               "{\"type\":\"voip\",\"device_id\":\"openid_secret_bridge\"},"
+               "{\"type\":\"voip\",\"device_id\":\"audio\",\"video_capable\":false},"
+               "{\"type\":\"voip\",\"device_id\":\"empty\",\"profiles\":{\"voip\":{}}},"
+               "{\"type\":\"voip\",\"device_id\":\"none\",\"profiles\":{\"voip\":{"
+               "\"up_video_mt\":\"none\",\"down_video_mt\":\"none\"}}},"
+               "{\"type\":\"voip\",\"device_id\":\"bad\",\"down_video_mt\":null},"
+               "{\"type\":\"voip\",\"device_id\":\"peer\",\"up_video_mt\":\"mjpeg\"}]}}";
+    CS(contact) items[6];
+    CS(contact_stats) stats;
+    ASSERT_HOST(!CS(contacts)(s, items, 6, &stats) && stats.wechat == 6);
+    CS(wechat_entry) route;
+    CS(profile_fields) profile = {.version = "3.1.0", .chip = "model", .board = "board"};
+    const uint8_t profiles[][2] = {
+        {CODEC(MJPEG), CODEC(NONE)}, {CODEC(NONE), CODEC(MJPEG)}, {CODEC(H264), CODEC(MJPEG)},
+    };
+    response = "{\"code\":200}";
+    expected_profiles = "\"voip\":";
+    for (size_t i = 0; i < sizeof profiles / sizeof *profiles; ++i) {
+        profile.voip = (CS(profile_scene)){.op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,
+                                           .up_video = profiles[i][0], .down_video = profiles[i][1]};
+        ASSERT_HOST(!CS(profile)(s, &profile));
+        ASSERT_HOST(!CS(wechat_contact_get)(s, 0, &route));
+        ASSERT_HOST(route.bridge_up == profiles[i][0] && route.bridge_down == profiles[i][1]);
+        ASSERT_HOST(!route.peer_video.up_video && !route.peer_video.down_video);
+        for (unsigned j = 1; j < 6; ++j) {
+            CS(wechat_entry) other;
+            ASSERT_HOST(!CS(wechat_contact_get)(s, j, &other));
+            ASSERT_HOST(!other.bridge_up && !other.bridge_down);
+            if (j == 5) ASSERT_HOST(other.peer_video.up_video == CODEC(MJPEG));
+        }
+    }
+
+    /* A duplex gateway cannot widen a send-only request or override camera privacy. */
+    enum { CAMERA_OFF, EMPTY_OFFER, REPLACE, CLEAR };
+    const char *fields[] = {
+        [CAMERA_OFF] = "\"wx_caller_camera_status\":1,", [EMPTY_OFFER] = "\"profiles\":{\"voip\":{}},",
+        [REPLACE] = "", [CLEAR] = "",
+    };
+    for (unsigned i = 0; i < sizeof fields / sizeof *fields; ++i) {
+        char reply[96], frame[320];
+        snprintf(reply, sizeof reply, "{\"code\":200,\"data\":{\"call_id\":\"bridge-%u\"}}", i);
+        response = reply;
+        ASSERT_HOST(!CS(voip_call_by_ref)(s, route.ref, VOIP(SENDONLY), 300 + i));
+        unsigned before = wx_count;
+        snprintf(frame, sizeof frame, "{\"channel\":\"wx\",\"type\":\"callee_answered\",\"payload\":{%s"
+                 "\"wx_call_id\":\"bridge-%u\",\"wx_room_id\":\"room-%u\",\"wx_room_type\":\"video\","
+                 "\"peer_id\":\"agent\",\"token\":\"access\"}}", fields[i], i, i);
+        message(online_client, false, frame);
+        wait_count(&wx_count, before + 1);
+        ASSERT_HOST(wx.kind == VOIP(ANSWERED) && wx.attempt == 300 + i && wx.video);
+        if (i == CAMERA_OFF || i == EMPTY_OFFER) {
+            ASSERT_HOST(wx.video_dir == VOIP(AUDIO));
+            if (i == EMPTY_OFFER) ASSERT_HOST(!wx.bridge_up && !wx.bridge_down);
+        } else {
+            ASSERT_HOST(wx.video_dir == VOIP(SENDONLY));
+            ASSERT_HOST(wx.bridge_up == (i == REPLACE ? CODEC(H264) : CODEC(MJPEG)));
+            Access access;
+            ASSERT_HOST(!CS(voip_access)(s, wx.ref, &access));
+            response = "{\"code\":200}";
+            if (i == REPLACE) profile.voip.up_video = CODEC(MJPEG);
+            else profile.voip = (CS(profile_scene)){.op = XIAOTAI_CLOUD_SERVICE_PROFILE_CLEAR};
+            ASSERT_HOST(!CS(profile)(s, &profile));
+            ASSERT_HOST(CS(voip_access)(s, wx.ref, &access) == XIAOTAI_ERR_INVALID_STATE);
+            ASSERT_HOST(!CS(wechat_contact_get)(s, 0, &route));
+            ASSERT_HOST(route.bridge_up == (i == REPLACE ? CODEC(MJPEG) : 0));
+            ASSERT_HOST(route.bridge_down == (i == REPLACE ? CODEC(MJPEG) : 0));
+        }
+        ASSERT_HOST(!CS(voip_cancel)(s, 300 + i));
+    }
+    profile.voip = (CS(profile_scene)){.op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,
+                                       .up_video = CODEC(MJPEG), .down_video = CODEC(NONE)};
+    ASSERT_HOST(!CS(profile)(s, &profile));
+    ASSERT_HOST(!CS(wechat_contact_get)(s, 0, &route) && route.bridge_up == CODEC(MJPEG));
+    expected_profiles = response = NULL;
+}
+
 static void incoming_bridge_cases(Session *s, unsigned *arrivals)
 {
     static const struct {
@@ -4586,9 +4665,13 @@ void cloud_extension_test(const char *only)
     assert(CS(room_join)(s, "654321", "123") == XIAOTAI_ERR_INVALID_ARG);
     assert(CS(room_join)(s, "654321", "12a4") == XIAOTAI_ERR_INVALID_ARG);
 
+    outgoing_bridge_cases(s);
+    ASSERT_HOST(!CS(wechat_contact_get)(s, 1, &we1));
+
     /* Re-login invalidates previous opaque wechat_ref. */
     response = NULL;
     assert(!CS(online_stop)(s));
+    ASSERT_HOST(!CS(wechat_contact_get)(s, 0, &we0) && !we0.bridge_up && !we0.bridge_down);
     const char stopped_frame[] = "{\"type\":\"callers_update\"}";
     assert(!cloud_signal(s, PRESENCE_NOTIFY, stopped_frame, sizeof stopped_frame - 1));
     assert(updates == 5);
