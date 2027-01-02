@@ -72,6 +72,71 @@ static xiaotai_err_t bind_bridge(Run *r, const Options *opt, xiaotai_media_audio
 }
 
 #if CLOUD_VIDEO
+/* One published run. Producers count admission failures under the existing
+ * lane lock. Only the RTC owner touches the window and writes the log. */
+typedef struct {
+    uint32_t again, invalid, failed;
+} VideoRejects;
+
+static VideoRejects rejected;
+static struct {
+    int64_t start_us, last_us;
+    uint64_t bytes;
+    uint32_t frames, busy, timeout, send_error;
+    VideoRejects drops;
+    bool active;
+} tx;
+
+static void video_tx_result(xiaotai_err_t err, size_t size)
+{
+    if (!tx.active) return;
+    if (!err) {
+        ++tx.frames;
+        tx.bytes += size;
+    } else if (err == XIAOTAI_ERR_BUSY) ++tx.busy;
+    else if (err == XIAOTAI_ERR_TIMEOUT) ++tx.timeout;
+    else ++tx.send_error;
+}
+
+static void video_tx_tick(bool pending, VideoRejects drops)
+{
+    const bool activity = pending || drops.again || drops.invalid || drops.failed;
+    if (!tx.active && !activity) return;
+    const int64_t now = xiaotai_time_us();
+    if (now < 0 || now < tx.last_us) memset(&tx, 0, sizeof tx);
+    if (now < 0) return;
+    if (!tx.active) {
+        if (!activity) return;
+        tx.active = true;
+        tx.start_us = now;
+    }
+    tx.last_us = now;
+    tx.drops.again += drops.again;
+    tx.drops.invalid += drops.invalid;
+    tx.drops.failed += drops.failed;
+    const uint64_t us = (uint64_t)(now - tx.start_us);
+    if (us < 2000000ULL) return;
+    const uint32_t lost = tx.drops.again + tx.drops.invalid + tx.drops.failed +
+                          tx.busy + tx.timeout + tx.send_error;
+    if (tx.frames || lost) {
+        const uint64_t fps10 = tx.frames * 10000000ULL / us;
+        XIAOTAI_LOGI("rtc", "uplink_h264: tx_fps=%lu.%lu bitrate_kbps=%llu frames=%lu bytes=%llu "
+                     "drop=%lu drop_again=%lu drop_invalid=%lu drop_failed=%lu "
+                     "drop_busy=%lu drop_timeout=%lu drop_send=%lu",
+                     (unsigned long)(fps10 / 10), (unsigned long)(fps10 % 10),
+                     (unsigned long long)(tx.bytes * 8000ULL / us), (unsigned long)tx.frames,
+                     (unsigned long long)tx.bytes, (unsigned long)lost, (unsigned long)tx.drops.again,
+                     (unsigned long)tx.drops.invalid, (unsigned long)tx.drops.failed,
+                     (unsigned long)tx.busy, (unsigned long)tx.timeout, (unsigned long)tx.send_error);
+    }
+    /* Count the pending send in the next half-open window. Empty windows
+     * disarm the clock until the next H.264 admission or rejection. */
+    const bool active = pending || tx.frames || lost;
+    memset(&tx, 0, sizeof tx);
+    tx.active = active;
+    tx.start_us = tx.last_us = now;
+}
+
 static bool lane_is_full(Run *r, const Lane *lane)
 {
     xiaotai_critical_enter(&r->lock);
@@ -87,14 +152,14 @@ static void lane_set_full(Run *r, Lane *lane, bool full)
     xiaotai_critical_exit(&r->lock);
 }
 
-static bool lane_try_produce(Run *r, Lane *lane)
+static bool lane_try_produce(Run *r, Lane *lane, const Frame *f)
 {
     bool ok = false;
     xiaotai_critical_enter(&r->lock);
     if (!lane->producing) {
         lane->producing = true;
         ok = true;
-    }
+    } else if (f->format == XIAOTAI_FRAME_H264) ++rejected.again;
     xiaotai_critical_exit(&r->lock);
     return ok;
 }
@@ -411,13 +476,18 @@ static Result uplink(uint64_t generation, const Frame *f)
                 if (result == XIAOTAI_FRAME_OK) wake(r);
             }
 #if CLOUD_VIDEO
-        } else if (!lane_try_produce(r, &r->video)) {
+        } else if (!lane_try_produce(r, &r->video, f)) {
             result = XIAOTAI_FRAME_AGAIN;
         } else {
             result = enqueue_video(r, &r->video, f);
             /* Publish the prediction state and payload together. The owner
              * can now rearm a dropped IDR without waiting for a producer. */
             xiaotai_critical_enter(&r->lock);
+            if (f->format == XIAOTAI_FRAME_H264) {
+                if (result == XIAOTAI_FRAME_AGAIN) ++rejected.again;
+                else if (result == XIAOTAI_FRAME_INVALID) ++rejected.invalid;
+                else if (result == XIAOTAI_FRAME_FAILED) ++rejected.failed;
+            }
             video_result(&r->video.need_key, f, result);
             if (result == XIAOTAI_FRAME_OK) r->video.full = true;
             r->video.producing = false;
@@ -729,6 +799,7 @@ static void transmit_frame(Run *r, xiaotai_rtc_backend_t b, const uint64_t *audi
     /* Subscription may lag connection. Drop this frame without stalling the next one. */
     const bool transient = err == XIAOTAI_ERR_BUSY || err == XIAOTAI_ERR_TIMEOUT;
 #if CLOUD_VIDEO
+    if (!audio && frame->codec == XIAOTAI_RTC_VIDEO_H264) video_tx_result(err, size);
     if (!audio && ((transient && frame->codec == XIAOTAI_RTC_VIDEO_H264) || (!err && frame->key)))
         video_send_result(r, err, detail);
 #endif
@@ -766,7 +837,13 @@ static void transmit_audio(Run *r, xiaotai_rtc_backend_t b)
 #if CLOUD_VIDEO
 static void transmit_video(Run *r, xiaotai_rtc_backend_t b, Lane *lane)
 {
-    if (!lane_is_full(r, lane) || !current(r, r->conn)) return;
+    xiaotai_critical_enter(&r->lock);
+    const bool full = lane->full;
+    const VideoRejects drops = rejected;
+    rejected = (VideoRejects){0};
+    xiaotai_critical_exit(&r->lock);
+    video_tx_tick(full && lane->frame.codec == XIAOTAI_RTC_VIDEO_H264, drops);
+    if (!full || !current(r, r->conn)) return;
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
     if (r->turn && r->turn->closed) {
         discard(r, lane);
@@ -809,6 +886,10 @@ bool cloud_rtc_pending_tx(Run *r)
 
 void cloud_rtc_frame_publish(Run *r)
 {
+#if CLOUD_VIDEO
+    rejected = (VideoRejects){0};
+    memset(&tx, 0, sizeof tx);
+#endif
     run_gate_publish(&frames, &g_lock, r, &r->pins_drained);
 }
 
