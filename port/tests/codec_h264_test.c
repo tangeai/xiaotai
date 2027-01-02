@@ -2,6 +2,7 @@
 #include "bus_host.h"
 #include "xiaotai/port/codec.h"
 #include "xiaotai_mem_host.h"
+#undef NDEBUG
 #include <assert.h>
 #include <string.h>
 
@@ -56,6 +57,8 @@ int main(void)
     const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_CODEC);
     const uint32_t bits = XIAOTAI_CODEC_H264_ENCODE | XIAOTAI_CODEC_H264_CONFIG;
     assert(cap && cap->minor >= 4 && (cap->features & bits) == bits && cap->ops_size >= sizeof(*ops));
+    assert(!(cap->features & XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT));
+    assert(!(cap->features & XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT));
     assert(cap->limit >= 1920U * 2032 * 3 / 2);
     ops = cap->ops;
     io = &ops->base.base.stream;

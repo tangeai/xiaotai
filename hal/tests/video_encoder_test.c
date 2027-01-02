@@ -3,6 +3,7 @@
 #include "xiaotai/board_ops.h"
 #ifdef XIAOTAI_VIDEO_CAMERA
 #include "encoder_internal.h"
+#include "xiaotai_mem_host.h"
 #include "xiaotai/port/codec.h"
 static xiaotai_chip_cap_t cap;
 const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
@@ -15,6 +16,7 @@ const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
 #include "video_encoder_internal.h"
 #endif
 #include "xiaotai/hal_video_encoder.h"
+#undef NDEBUG
 #include <assert.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -103,7 +105,10 @@ xiaotai_err_t xiaotai_h264_finish(xiaotai_h264_encoder_t *e)
 #ifndef XIAOTAI_VIDEO_ENCODER_JPEG_HW
 static int jdev;
 static unsigned cancels;
-static bool waiting, stuck;
+static bool waiting, stuck, direct, reject, overwrite;
+static const uint8_t *loan;
+static uint8_t *destination;
+static uint32_t jpeg_capacity = 1024;
 static unsigned close_failures;
 static xiaotai_err_t open_quality(const xiaotai_stream_config_t *c, uint32_t q, xiaotai_stream_t **out,
                                    uint32_t *align)
@@ -126,9 +131,12 @@ static xiaotai_err_t submit(xiaotai_stream_t *s, const uint8_t *data, const xiao
                              const uint8_t *ref, uint8_t *out, uint32_t capacity, xiaotai_job_t **job)
 {
     assert(!waiting && (void *)s == &jdev && !ref && !((uintptr_t)data % 16) && !((uintptr_t)out % 16));
-    assert(b->stride == 640 && b->bytes == 153600 && b->capacity == b->bytes && capacity == 1024);
+    assert(b->stride == 640 && b->bytes == 153600 && b->capacity == b->bytes && capacity == jpeg_capacity);
     assert(!memcmp(data, frame.data, b->bytes));
-    if (stuck) assert(data != frame.data);
+    assert((data == frame.data) == direct);
+    if (reject) return XIAOTAI_ERR_BUSY;
+    loan = direct ? NULL : data;
+    destination = out;
     memcpy(out, jpeg, sizeof jpeg);
     *job = (void *)&jdev;
     waiting = true;
@@ -138,6 +146,11 @@ static xiaotai_err_t collect(xiaotai_job_t *job, uint32_t ms, xiaotai_err_t *res
 {
     (void)ms;
     assert(waiting && (void *)job == &jdev);
+    if (overwrite) {
+        raw[0] = 13;
+        overwrite = false;
+    }
+    assert(destination[0] == jpeg[0]);
     if (error == XIAOTAI_ERR_TIMEOUT) return error;
     waiting = false;
     *size = error ? 0 : sizeof jpeg;
@@ -157,13 +170,67 @@ static xiaotai_err_t cancel(xiaotai_job_t *job, uint32_t ms)
 static xiaotai_err_t finish(xiaotai_stream_t *s, uint32_t ms)
 {
     (void)ms;
-    assert(!waiting && (void *)s == &jdev);
+    assert((void *)s == &jdev);
+    if (waiting) return XIAOTAI_ERR_BUSY;
     if (close_failures) {
         --close_failures;
         return XIAOTAI_FAIL;
     }
     ++closes;
     return XIAOTAI_OK;
+}
+
+static void jpeg_input(uint32_t minor, uint32_t feature, bool borrow)
+{
+    const xiaotai_jpeg_config_t config = {320, 240, 60};
+    const int64_t base = xiaotai_mem_host_outstanding();
+    cap.minor = minor;
+    cap.features = XIAOTAI_CODEC_JPEG_ENCODE | XIAOTAI_CODEC_JPEG_QUALITY | feature;
+    xiaotai_jpeg_encoder_t *e;
+    xiaotai_jpeg_packet_t p;
+    jpeg_capacity = borrow ? frame.size : 1024;
+    assert(!xiaotai_jpeg_open_reserved(&config, jpeg_capacity, &e));
+    assert(xiaotai_mem_host_outstanding() == base + (borrow ? 2 : 3));
+    cap.features ^= XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT; /* Snapshot belongs to this open. */
+    direct = borrow;
+    raw[0] = 42;
+    reject = true;
+    assert(xiaotai_jpeg_encode(e, &frame, &p) == XIAOTAI_ERR_BUSY && !waiting && !p.data);
+    reject = false;
+    overwrite = true;
+    assert(!xiaotai_jpeg_encode(e, &frame, &p) && p.data == destination);
+    assert(raw[0] == 13 && (borrow || loan[0] == 42));
+    if (borrow) {
+        direct = false;
+        frame.data = raw + 1;
+        xiaotai_mem_host_fail_nth(1);
+        assert(xiaotai_jpeg_encode(e, &frame, &p) == XIAOTAI_ERR_NO_MEM && !waiting);
+        assert(!xiaotai_jpeg_encode(e, &frame, &p));
+        assert(xiaotai_mem_host_outstanding() == base + 3);
+        frame.data = (const uint8_t *)(UINTPTR_MAX - 15U);
+        assert(xiaotai_jpeg_encode(e, &frame, &p) == XIAOTAI_ERR_INVALID_SIZE && !waiting);
+        frame.data = destination; /* Valid full-size storage but aliases the output. */
+        memset(destination, 42, frame.size);
+        assert(!xiaotai_jpeg_encode(e, &frame, &p) && loan[0] == 42);
+        frame.data = raw;
+        ++frame.size; /* Device tail is not part of the packed image. */
+        assert(!xiaotai_jpeg_encode(e, &frame, &p));
+        --frame.size;
+        assert(xiaotai_mem_host_outstanding() == base + 3);
+        direct = true;
+    }
+    raw[0] = 42;
+    error = XIAOTAI_ERR_TIMEOUT;
+    stuck = overwrite = true;
+    cancels = 0;
+    assert(xiaotai_jpeg_encode(e, &frame, &p) == error && waiting && !p.data);
+    assert(xiaotai_jpeg_encode(e, &frame, &p) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_jpeg_finish(e) == XIAOTAI_ERR_BUSY && waiting);
+    assert(raw[0] == 13 && (borrow || loan[0] == 42) && destination[0] == 255);
+    stuck = false;
+    error = 0;
+    assert(!xiaotai_jpeg_open_reserved(&config, jpeg_capacity, &e) && !waiting);
+    assert(!xiaotai_jpeg_finish(e) && xiaotai_mem_host_outstanding() == base);
 }
 #endif
 #endif
@@ -371,6 +438,9 @@ int main(void)
     assert(xiaotai_hal_video_encoder_open(&c, &handle) == error && !handle);
     error = 0;
     assert(xiaotai_hal_video_encoder_open(&c, &handle) == XIAOTAI_ERR_INVALID_STATE && !handle);
+    jpeg_input(4, XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT, false);
+    jpeg_input(5, XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT, false);
+    jpeg_input(5, XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT, true);
 #else
     /* Hardware JPEG encoder HAL bridge suite (XIAOTAI_VIDEO_ENCODER_JPEG_HW=1). */
     assert(xiaotai_hal_video_encoder_query(XIAOTAI_CODEC_JPEG, &caps) == XIAOTAI_OK);

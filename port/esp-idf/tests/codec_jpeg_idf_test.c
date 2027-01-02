@@ -121,7 +121,11 @@ int main(void)
     xiaotai_err_t res = XIAOTAI_FAIL;
     uint32_t produced = 0;
     CHECK(ops->stream.submit(stream, aligned_input, &packed, NULL, output, sizeof output, &job) == XIAOTAI_OK && job);
+    memset(aligned_input, 0, sizeof aligned_input);
+    packed.bytes = 0;
     CHECK(ops->stream.wait(job, 0, &res, &produced) == XIAOTAI_OK && res == XIAOTAI_OK && produced == 4U);
+    packed.bytes = sizeof aligned_input;
+    for (unsigned i = 0; i < sizeof aligned_input; ++i) aligned_input[i] = (uint8_t)i;
     assert(allocated && alloc_count == 1U && last_process_input == aligned_input);
 
     /* An aligned base still needs packing when rows contain padding. */

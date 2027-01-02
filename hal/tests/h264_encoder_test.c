@@ -3,6 +3,7 @@
 #include "bus_host.h"
 #include "xiaotai/port/codec.h"
 #include "xiaotai_mem_host.h"
+#undef NDEBUG
 #include <assert.h>
 #include <string.h>
 
@@ -14,7 +15,8 @@ static const uint8_t *loan;
 static uint8_t *buffer;
 static bool live, pending, stall, broken, null_stream;
 static unsigned closes, force, wait_timeouts, cancel_timeouts;
-static bool oversized;
+static bool oversized, direct, reject, overwrite;
+static const uint8_t *source = pixels;
 static xiaotai_err_t close_err, open_err, result;
 static uint32_t size;
 static xiaotai_stream_t *const stream = (void *)&live;
@@ -42,12 +44,14 @@ static xiaotai_err_t start(const xiaotai_stream_config_t *c, const xiaotai_codec
 static xiaotai_err_t submit(xiaotai_stream_t *s, const uint8_t *input, const xiaotai_buffer_t *b,
                             uint32_t idr, uint8_t *output, uint32_t capacity, xiaotai_job_t **job)
 {
-    assert(s == stream && live && !pending && input != pixels && !((uintptr_t)input % 32));
+    assert(s == stream && live && !pending && (input == source) == direct && !((uintptr_t)input % 32));
     assert(b->width == config.width && b->height == config.height && b->timestamp_us == 123456);
     assert(b->stride == b->width * 3 / 2 && b->bytes == b->stride * config.rows && b->capacity == b->bytes);
-    assert(!memcmp(input, pixels, b->bytes) && capacity == b->width * config.rows / 4);
+    assert(!memcmp(input, source, b->bytes));
+    assert(capacity == (config.output_capacity ? config.output_capacity : b->width * config.rows / 4));
     assert(!((uintptr_t)output % 128));
-    loan = input;
+    if (reject) return XIAOTAI_ERR_BUSY;
+    loan = direct ? NULL : input;
     buffer = output;
     force = idr;
     size = idr ? sizeof key : sizeof delta;
@@ -65,7 +69,7 @@ static xiaotai_err_t ordinary(xiaotai_stream_t *s, const uint8_t *input, const x
 }
 static xiaotai_err_t cancel(xiaotai_job_t *job, uint32_t ms)
 {
-    assert(job == (void *)&pending && pending && ms < UINT32_MAX && loan[0] == 42);
+    assert(job == (void *)&pending && pending && ms < UINT32_MAX && (!loan || loan[0] == 42));
     if (cancel_timeouts) {
         --cancel_timeouts;
         return XIAOTAI_ERR_TIMEOUT;
@@ -76,11 +80,15 @@ static xiaotai_err_t cancel(xiaotai_job_t *job, uint32_t ms)
 }
 static xiaotai_err_t collect(xiaotai_job_t *job, uint32_t ms, xiaotai_err_t *status, uint32_t *n)
 {
+    if (overwrite) {
+        pixels[0] = 13;
+        overwrite = false;
+    }
     if (wait_timeouts) {
         --wait_timeouts;
         return XIAOTAI_ERR_TIMEOUT;
     }
-    assert(job == (void *)&pending && pending && ms < UINT32_MAX && loan[0] == 42);
+    assert(job == (void *)&pending && pending && ms < UINT32_MAX && (!loan || loan[0] == 42));
     if (stall) return XIAOTAI_ERR_TIMEOUT;
     pending = false;
     *status = result;
@@ -107,6 +115,65 @@ const xiaotai_chip_cap_t *xiaotai_chip_query(uint32_t id)
 {
     assert(id == XIAOTAI_CHIP_DISCOVERY || id == XIAOTAI_CHIP_CODEC);
     return id == XIAOTAI_CHIP_DISCOVERY ? &api : &cap;
+}
+
+static void h264_input(uint32_t minor, uint32_t feature, bool borrow)
+{
+    config.width = 640;
+    config.height = config.rows = 480;
+    config.output_capacity = borrow ? 460800 : 0;
+    cap.minor = minor;
+    cap.features = XIAOTAI_CODEC_H264_ENCODE | XIAOTAI_CODEC_H264_CONFIG | feature;
+    xiaotai_h264_encoder_t *e;
+    assert(!xiaotai_h264_open(&config, &e));
+    assert(xiaotai_mem_host_outstanding() == (borrow ? 2 : 3));
+    cap.features ^= XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT;
+    xiaotai_camera_frame_t f = {.width = 640, .height = 480, .rows = 480,
+        .format = XIAOTAI_CAMERA_YUV420_PAIRED, .captured_us = 123456, .data = pixels, .size = 460800};
+    xiaotai_h264_packet_t p;
+    direct = borrow;
+    pixels[0] = 42;
+    reject = true;
+    assert(xiaotai_h264_encode(e, &f, true, &p) == XIAOTAI_ERR_BUSY && !pending && !p.data);
+    reject = false;
+    overwrite = true;
+    assert(!xiaotai_h264_encode(e, &f, true, &p) && p.key && p.data == buffer);
+    assert(pixels[0] == 13 && (borrow || loan[0] == 42));
+    pixels[0] = 42;
+    if (borrow) {
+        direct = false;
+        f.data = source = pixels + 1;
+        pixels[1] = 42;
+        xiaotai_mem_host_fail_nth(1);
+        assert(xiaotai_h264_encode(e, &f, false, &p) == XIAOTAI_ERR_NO_MEM && !pending);
+        assert(!xiaotai_h264_encode(e, &f, false, &p) && !p.key);
+        f.data = (const uint8_t *)(UINTPTR_MAX - 31U);
+        assert(xiaotai_h264_encode(e, &f, false, &p) == XIAOTAI_ERR_INVALID_SIZE && !pending);
+        f.data = source = buffer;
+        memset(buffer, 42, f.size);
+        assert(!xiaotai_h264_encode(e, &f, false, &p) && loan[0] == 42);
+        f.data = source = pixels;
+        ++f.size;
+        assert(!xiaotai_h264_encode(e, &f, false, &p) && !p.key);
+        --f.size;
+        assert(xiaotai_mem_host_outstanding() == 3);
+        direct = true;
+    }
+    broken = true;
+    assert(xiaotai_h264_encode(e, &f, true, &p) == XIAOTAI_FAIL && !p.data);
+    broken = false;
+    assert(!xiaotai_h264_encode(e, &f, false, &p) && force && p.key);
+    wait_timeouts = cancel_timeouts = 1;
+    assert(xiaotai_h264_encode(e, &f, false, &p) == XIAOTAI_ERR_TIMEOUT && !pending);
+    assert(!xiaotai_h264_encode(e, &f, false, &p) && force && p.key);
+    stall = overwrite = true;
+    assert(xiaotai_h264_encode(e, &f, true, &p) == XIAOTAI_ERR_TIMEOUT && pending && !p.data);
+    assert(xiaotai_h264_encode(e, &f, false, &p) == XIAOTAI_ERR_INVALID_STATE);
+    assert(xiaotai_h264_finish(e) == XIAOTAI_ERR_BUSY && pending);
+    assert(pixels[0] == 13 && (borrow || loan[0] == 42) && buffer[4] == 0x67);
+    stall = false;
+    assert(!xiaotai_h264_open(&config, &e) && !pending);
+    assert(!xiaotai_h264_finish(e) && !xiaotai_mem_host_outstanding());
 }
 
 int main(void)
@@ -185,5 +252,8 @@ int main(void)
         xiaotai_h264_close(e);
         assert(!live && !xiaotai_mem_host_outstanding());
     }
+    h264_input(4, XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT, false);
+    h264_input(5, XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT, false);
+    h264_input(5, XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT, true);
     return 0;
 }

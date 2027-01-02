@@ -18,9 +18,10 @@ struct xiaotai_jpeg_encoder {
     xiaotai_buffer_t info;
     uint8_t *output, *staging;
     uint32_t capacity, alignment;
+    bool borrow;
 };
 
-static xiaotai_err_t discover(const xiaotai_codec_jpeg_ops_t **ops, uint32_t *limit)
+static xiaotai_err_t discover(const xiaotai_codec_jpeg_ops_t **ops, const xiaotai_chip_cap_t **descriptor)
 {
     const xiaotai_chip_cap_t *api = xiaotai_chip_query(XIAOTAI_CHIP_DISCOVERY);
     if (!api || api->struct_size < sizeof(*api) || api->id != XIAOTAI_CHIP_DISCOVERY ||
@@ -37,15 +38,14 @@ static xiaotai_err_t discover(const xiaotai_codec_jpeg_ops_t **ops, uint32_t *li
     if (!s->open || !s->submit || !s->wait || !s->cancel || !s->close || !table->open_jpeg)
         return XIAOTAI_ERR_NOT_SUPPORTED;
     *ops = table;
-    *limit = cap->limit;
+    if (descriptor) *descriptor = cap;
     return XIAOTAI_OK;
 }
 
 bool xiaotai_jpeg_available(void)
 {
     const xiaotai_codec_jpeg_ops_t *ops;
-    uint32_t limit;
-    return discover(&ops, &limit) == XIAOTAI_OK;
+    return discover(&ops, NULL) == XIAOTAI_OK;
 }
 
 /* HAL close consumes the public handle even on error. Keep failed streams
@@ -93,6 +93,13 @@ static xiaotai_err_t retry_deferred(void)
     return err;
 }
 
+static bool reserve_input(xiaotai_jpeg_encoder_t *e)
+{
+    size_t align = e->alignment < sizeof(void *) ? sizeof(void *) : e->alignment;
+    e->staging = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, align, e->info.bytes);
+    return e->staging != NULL;
+}
+
 xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *c, size_t capacity,
                                          xiaotai_jpeg_encoder_t **out)
 {
@@ -100,9 +107,10 @@ xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *c, size_t 
     *out = NULL;
     if (retry_deferred()) return XIAOTAI_ERR_BUSY;
     const xiaotai_codec_jpeg_ops_t *ops;
-    uint32_t limit;
-    xiaotai_err_t err = discover(&ops, &limit);
+    const xiaotai_chip_cap_t *cap;
+    xiaotai_err_t err = discover(&ops, &cap);
     if (err) return err;
+    const uint32_t limit = cap->limit;
     if (!c || !c->width || !c->height || c->width % 2 || !c->quality || c->quality > 100)
         return XIAOTAI_ERR_INVALID_ARG;
     if (c->width > limit / 2 / c->height || capacity > limit) return XIAOTAI_ERR_INVALID_SIZE;
@@ -110,6 +118,7 @@ xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *c, size_t 
     xiaotai_jpeg_encoder_t *e = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*e));
     if (!e) return XIAOTAI_ERR_NO_MEM;
     e->ops = &ops->stream;
+    e->borrow = cap->minor >= 5 && (cap->features & XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT);
     e->capacity = capacity ? (uint32_t)capacity : bytes / 2;
     e->info = (xiaotai_buffer_t){.struct_size = sizeof(e->info), .bytes = bytes, .capacity = bytes,
                                  .stride = 2U * c->width, .width = c->width, .height = c->height};
@@ -120,8 +129,7 @@ xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *c, size_t 
     if (!err) {
         size_t align = e->alignment < sizeof(void *) ? sizeof(void *) : e->alignment;
         e->output = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, align, e->capacity);
-        e->staging = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, align, bytes);
-        if (!e->output || !e->staging) err = XIAOTAI_ERR_NO_MEM;
+        if (!e->output || (!e->borrow && !reserve_input(e))) err = XIAOTAI_ERR_NO_MEM;
     }
     if (err) return xiaotai_jpeg_finish(e) ? XIAOTAI_ERR_INVALID_STATE : err;
     *out = e;
@@ -135,14 +143,24 @@ xiaotai_err_t xiaotai_jpeg_encode(xiaotai_jpeg_encoder_t *e, const xiaotai_camer
     *packet = (xiaotai_jpeg_packet_t){0};
     if (f->format != XIAOTAI_CAMERA_YUV422 || f->width != e->info.width || f->height != e->info.height ||
         f->size < e->info.bytes) return XIAOTAI_ERR_INVALID_ARG;
-    /* A failed wait and cancel can outlive this call. Never lend the
-     * caller's camera frame, even when its address is already aligned. */
     if (e->pending) return XIAOTAI_ERR_INVALID_STATE;
-    memcpy(e->staging, f->data, e->info.bytes);
+    /* The camera contract fixes the packed stride. Extra bytes may be a
+     * device tail, never infer a larger stride from them. */
+    const uintptr_t src = (uintptr_t)f->data, dst = (uintptr_t)e->output;
+    if (src > UINTPTR_MAX - f->size || dst > UINTPTR_MAX - e->capacity)
+        return XIAOTAI_ERR_INVALID_SIZE;
+    const uint8_t *input = f->data;
+    const bool packed = f->rows == e->info.height && f->size == e->info.bytes;
+    if (!e->borrow || !packed || src % e->alignment ||
+        (src < dst + e->capacity && dst < src + e->info.bytes)) {
+        if (!e->staging && !reserve_input(e)) return XIAOTAI_ERR_NO_MEM;
+        memcpy(e->staging, input, e->info.bytes);
+        input = e->staging;
+    }
     const int64_t start = xiaotai_time_us();
     e->info.timestamp_us = f->captured_us > 0 ? f->captured_us : start;
     xiaotai_job_t *job = NULL;
-    xiaotai_err_t err = e->ops->submit(e->stream, e->staging, &e->info, NULL, e->output, e->capacity, &job);
+    xiaotai_err_t err = e->ops->submit(e->stream, input, &e->info, NULL, e->output, e->capacity, &job);
     if (err) return err;
     if (!job) return XIAOTAI_FAIL;
     xiaotai_err_t result;

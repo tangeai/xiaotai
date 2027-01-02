@@ -14,13 +14,13 @@ struct xiaotai_h264_encoder {
     xiaotai_job_t *pending;
     xiaotai_h264_encoder_t *next;
     xiaotai_buffer_t info;
-    uint8_t *input, *output;
-    uint32_t rows, capacity;
-    bool recover;
+    uint8_t *staging, *output;
+    uint32_t rows, capacity, alignment;
+    bool recover, borrow;
     xiaotai_h264_stats_t stats;
 };
 
-static xiaotai_err_t discover(const xiaotai_codec_h264_ops_t **ops, uint32_t *limit)
+static xiaotai_err_t discover(const xiaotai_codec_h264_ops_t **ops, const xiaotai_chip_cap_t **descriptor)
 {
     const xiaotai_chip_cap_t *api = xiaotai_chip_query(XIAOTAI_CHIP_DISCOVERY);
     if (!api) return XIAOTAI_ERR_NOT_SUPPORTED;
@@ -40,15 +40,14 @@ static xiaotai_err_t discover(const xiaotai_codec_h264_ops_t **ops, uint32_t *li
     if (!io->open || !io->submit || !io->wait || !io->cancel || !io->close ||
         !table->open_h264 || !table->submit_h264) return XIAOTAI_ERR_NOT_SUPPORTED;
     *ops = table;
-    *limit = cap->limit;
+    if (descriptor) *descriptor = cap;
     return XIAOTAI_OK;
 }
 
 bool xiaotai_h264_available(void)
 {
     const xiaotai_codec_h264_ops_t *ops;
-    uint32_t limit;
-    return discover(&ops, &limit) == XIAOTAI_OK;
+    return discover(&ops, NULL) == XIAOTAI_OK;
 }
 
 enum { WAIT_MS = 100 };
@@ -81,7 +80,7 @@ xiaotai_err_t xiaotai_h264_finish(xiaotai_h264_encoder_t *e)
             return err;
         }
     }
-    xiaotai_mem_free(e->input);
+    xiaotai_mem_free(e->staging);
     xiaotai_mem_free(e->output);
     xiaotai_mem_free(e);
     return XIAOTAI_OK;
@@ -99,6 +98,13 @@ static xiaotai_err_t retry_deferred(void)
     return err;
 }
 
+static bool reserve_input(xiaotai_h264_encoder_t *e)
+{
+    size_t align = e->alignment < sizeof(void *) ? sizeof(void *) : e->alignment;
+    e->staging = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, align, e->info.bytes);
+    return e->staging != NULL;
+}
+
 static xiaotai_err_t reserve(xiaotai_h264_encoder_t *e, const xiaotai_h264_config_t *c,
                               uint32_t in, uint32_t out, uint32_t limit)
 {
@@ -111,9 +117,10 @@ static xiaotai_err_t reserve(xiaotai_h264_encoder_t *e, const xiaotai_h264_confi
     }
     if (!capacity || capacity > limit || capacity % out) return XIAOTAI_ERR_INVALID_SIZE;
     e->capacity = (uint32_t)capacity;
-    e->input = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, in < sizeof(void *) ? sizeof(void *) : in, e->info.bytes);
+    e->alignment = in;
+    if (!e->borrow && !reserve_input(e)) return XIAOTAI_ERR_NO_MEM;
     e->output = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, out < sizeof(void *) ? sizeof(void *) : out, capacity);
-    return e->input && e->output ? XIAOTAI_OK : XIAOTAI_ERR_NO_MEM;
+    return e->output ? XIAOTAI_OK : XIAOTAI_ERR_NO_MEM;
 }
 
 xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *c, xiaotai_h264_encoder_t **encoder)
@@ -122,9 +129,10 @@ xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *c, xiaotai_h264_enc
     *encoder = NULL;
     if (retry_deferred()) return XIAOTAI_ERR_BUSY;
     const xiaotai_codec_h264_ops_t *ops;
-    uint32_t limit;
-    xiaotai_err_t err = discover(&ops, &limit);
+    const xiaotai_chip_cap_t *cap;
+    xiaotai_err_t err = discover(&ops, &cap);
     if (err) return err;
+    const uint32_t limit = cap->limit;
     if (!c || !c->width || !c->height || c->width % 2 || c->height % 2 ||
         c->rows < c->height || c->rows % 2) return XIAOTAI_ERR_INVALID_ARG;
     const uint32_t stride = c->width / 2U * 3U;
@@ -132,6 +140,7 @@ xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *c, xiaotai_h264_enc
     xiaotai_h264_encoder_t *e = xiaotai_mem_calloc(XIAOTAI_MEM_INTERNAL, 1, sizeof(*e));
     if (!e) return XIAOTAI_ERR_NO_MEM;
     e->ops = ops;
+    e->borrow = cap->minor >= 5 && (cap->features & XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT);
     e->rows = c->rows;
     e->info = (xiaotai_buffer_t){.struct_size = sizeof(e->info), .bytes = stride * c->rows,
         .capacity = stride * c->rows, .stride = stride, .width = c->width, .height = c->height};
@@ -154,14 +163,24 @@ static xiaotai_err_t encode(xiaotai_h264_encoder_t *e, const xiaotai_camera_fram
     if (!f->data || f->format != XIAOTAI_CAMERA_YUV420_PAIRED || f->width != e->info.width ||
         f->height != e->info.height || f->rows != e->rows || f->size < e->info.bytes)
         return XIAOTAI_ERR_INVALID_SIZE;
-    /* The camera may reclaim its frame as soon as this call returns, even
-     * if wait and cancel both time out. Only lend encoder-owned storage. */
-    memcpy(e->input, f->data, e->info.bytes);
+    /* The camera contract fixes the packed stride. Extra bytes may be a
+     * device tail, never infer a larger stride from them. */
+    const uintptr_t src = (uintptr_t)f->data, dst = (uintptr_t)e->output;
+    if (src > UINTPTR_MAX - f->size || dst > UINTPTR_MAX - e->capacity)
+        return XIAOTAI_ERR_INVALID_SIZE;
+    const uint8_t *input = f->data;
+    const bool packed = f->size == e->info.bytes;
+    if (!e->borrow || !packed || src % e->alignment ||
+        (src < dst + e->capacity && dst < src + e->info.bytes)) {
+        if (!e->staging && !reserve_input(e)) return XIAOTAI_ERR_NO_MEM;
+        memcpy(e->staging, input, e->info.bytes);
+        input = e->staging;
+    }
     e->info.timestamp_us = f->captured_us > 0 ? (uint64_t)f->captured_us : 0;
     const int64_t start = xiaotai_time_us();
     xiaotai_job_t *job = NULL;
     force = force || e->recover;
-    xiaotai_err_t err = e->ops->submit_h264(e->stream, e->input, &e->info, force, e->output, e->capacity, &job);
+    xiaotai_err_t err = e->ops->submit_h264(e->stream, input, &e->info, force, e->output, e->capacity, &job);
     if (err) return err;
     if (!job) return XIAOTAI_FAIL;
     xiaotai_err_t result;
