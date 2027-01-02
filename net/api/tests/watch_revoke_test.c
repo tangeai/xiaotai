@@ -68,8 +68,7 @@ static void respond(void *ctx, const xiaotai_http_host_request_t *q, xiaotai_htt
         CHECK((stream >= 0) == (profile != OMIT));
         if (profile == CLEAR) CHECK(tokens[stream].children == 0);
         if (profile == AUDIO) CHECK(xiaotai_json_get(&doc, stream, "up_audio_streamid") >= 0);
-        int flag = xiaotai_json_get(&doc, stream, "watch_revoke_v1");
-        CHECK(profile == VIDEO ? flag >= 0 && tokens[flag].type == XIAOTAI_JSON_TRUE : flag < 0);
+        CHECK(xiaotai_json_get(&doc, stream, "watch_revoke_v1") < 0);
         CHECK(xiaotai_json_get(&doc, xiaotai_json_get(&doc, profiles, "call"), "watch_revoke_v1") < 0);
     }
     r->status = 200;
