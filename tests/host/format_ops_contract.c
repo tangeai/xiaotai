@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/format.h"
 #include "xiaotai/board_ops.h"
+#include "xiaotai/hal_live.h"
 #include "xiaotai/live_provider.h"
 #include "xiaotai/media_frame.h"
 #include "xiaotai/net_driver.h"
@@ -29,6 +30,7 @@
 #include "xiaotai/rtc_backend.h"
 #include "xiaotai/ui.h"
 #include "xiaotai/ui_surface.h"
+#include "xiaotai/ui_theme.h"
 
 #ifdef __cplusplus
 #include <type_traits>
@@ -296,6 +298,27 @@ FIELD(ui_surface, accel, 92, 128);
 FIELD(ui_surface, ctx, 100, 144);
 CHECK(sizeof(xiaotai_ui_surface_t) == ABI(104, 152));
 
+/* Optional direct video must not extend any table read from legacy callers. */
+CHECK(sizeof(xiaotai_live_display_t) == ABI(24, 32));
+CHECK(sizeof(xiaotai_hal_live_accel_t) == ABI(12, 24));
+CHECK(sizeof(xiaotai_theme_t) == ABI(56, 112));
+CHECK(sizeof(xiaotai_ui_video_source_t) == ABI(16, 32));
+
+/* Assembly passes the present operation through without a cast or adapter. */
+typedef xiaotai_err_t (*present_fn)(void *, const xiaotai_live_video_frame_t *,
+                                    const xiaotai_ui_surface_rect_t *, uint16_t);
+typedef bool (*exclusive_fn)(void *, xiaotai_ui_surface_rect_t *);
+#ifdef __cplusplus
+#define SIGNATURE(expr, type) CHECK((std::is_same_v<decltype(expr), type>))
+#else
+#define SIGNATURE(expr, type) CHECK(_Generic((expr), type: 1, default: 0))
+#endif
+SIGNATURE(&xiaotai_hal_live_video_presenter, xiaotai_hal_live_video_presenter_t (*)(void));
+SIGNATURE(((xiaotai_hal_live_video_presenter_t *)0)->present_video_rect, present_fn);
+SIGNATURE(&xiaotai_ui_video_presenter_register, xiaotai_err_t (*)(uint8_t, present_fn, void *));
+SIGNATURE(&xiaotai_ui_host_exclusive_video_rect, xiaotai_err_t (*)(const xiaotai_ui_host_t *, exclusive_fn));
+SIGNATURE(&xiaotai_ui_video_try_present, xiaotai_err_t (*)(uint8_t, const xiaotai_live_video_frame_t *, uint16_t));
+
 FIELD(live_cloud_ops, ai_access, 0, 0);
 FIELD(live_cloud_ops, ai_role_id, 4, 8);
 FIELD(live_cloud_ops, room_join, 8, 16);
@@ -357,6 +380,8 @@ TAIL(live_media_ops, 68 + MEDIA_PREFIX * 4, 136 + MEDIA_PREFIX * 8);
 
 int main(void)
 {
+    const xiaotai_hal_live_video_presenter_t presenter = ZERO;
+    if (presenter.present_video_rect || presenter.ctx) return 1;
     const xiaotai_board_ops_t legacy = ZERO;
     const xiaotai_ops_version_t current = {1, 0, sizeof(xiaotai_board_ops_t)};
 #ifndef __cplusplus
