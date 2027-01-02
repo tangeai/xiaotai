@@ -56,7 +56,8 @@ xiaotai_enable_video_camera(core_media_wire)
 xiaotai_host_test(core_media_h264_downscale SOURCES h264_downscale_test.c
                   ../../../hal/src/video_encoder.c LINK xiaotai_media xiaotai_hal)
 xiaotai_enable_video_camera(core_media_h264_downscale)
-target_link_options(core_media_h264_downscale PRIVATE "LINKER:--wrap=xiaotai_mem_alloc")
+target_link_options(core_media_h264_downscale PRIVATE "LINKER:--wrap=xiaotai_mem_alloc"
+                    "LINKER:--wrap=xiaotai_mem_has_external" "LINKER:--wrap=xiaotai_time_us")
 xiaotai_host_test(core_media_video_decoder SOURCES video_decoder_pipeline_test.c
                   ../src/video.c ../../../hal/src/video_decoder.c
                   LINK xiaotai_media xiaotai_hal xiaotai_framework INCLUDE ../src ../../../port/esp-idf)
