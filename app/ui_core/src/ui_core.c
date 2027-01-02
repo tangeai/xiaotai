@@ -47,11 +47,18 @@ static atomic_int s_tz_offset_min;
  * admission without losing a reader between its lookup and its increment.
  * Only the bound task touches busy, including inside nested callbacks. */
 #define UI_CLOSING (UINT_MAX / 2U + 1U)
+typedef enum {
+    UI_BARRIER_IDLE = 0,
+    UI_BARRIER_ARMED,
+    UI_BARRIER_WAITING,
+    UI_BARRIER_DONE,
+} ui_barrier_state_t;
+
 static atomic_uint accesses;
 static struct {
     xiaotai_task_t task;
     bool registered, busy;
-    bool barrier;
+    atomic_uint barrier;
     xiaotai_signal_t drained;
 } external;
 
@@ -90,13 +97,23 @@ void ui_external_leave(void) { external.busy = false; }
 static void owner_barrier(void *ctx)
 {
     (void)ctx;
-    if (atomic_load(&accesses) & UI_CLOSING) {
+    if (atomic_load_explicit(&accesses, memory_order_acquire) & UI_CLOSING) {
         xiaotai_view_set_sink(NULL, NULL);
-        ui_access_end(); /* Release the owner pin reserved by close. */
+        if (atomic_exchange_explicit(&external.barrier, UI_BARRIER_DONE, memory_order_acq_rel) ==
+            UI_BARRIER_WAITING) {
+            ui_access_end(); /* Release the owner pin reserved by close. */
+        }
         return;
     }
     uint32_t id;
-    (void)xiaotai_timer_start(XIAOTAI_UI_VIDEO_POLL_MS, owner_barrier, NULL, &id);
+    if (xiaotai_timer_start(XIAOTAI_UI_VIDEO_POLL_MS, owner_barrier, NULL, &id) == XIAOTAI_OK) return;
+    /* Re-arm failed: detach the sink now while still on the owner task so
+     * close never waits on a timer that will not fire again. */
+    xiaotai_view_set_sink(NULL, NULL);
+    if (atomic_exchange_explicit(&external.barrier, UI_BARRIER_IDLE, memory_order_acq_rel) ==
+        UI_BARRIER_WAITING) {
+        ui_access_end();
+    }
 }
 
 void xiaotai_ui_set_tz_offset_min(int16_t minutes)
@@ -170,6 +187,7 @@ xiaotai_err_t xiaotai_ui_external_register(const xiaotai_ui_surface_t *surface,
         return err;
     }
     external.task = task;
+    atomic_store_explicit(&external.barrier, UI_BARRIER_IDLE, memory_order_relaxed);
     external.registered = true;
     return XIAOTAI_OK;
 #else
@@ -639,8 +657,13 @@ xiaotai_err_t xiaotai_engine_ui_init(void)
         if (err == XIAOTAI_OK) err = ui_commands_init();
         if (!err && external.registered) {
             uint32_t id;
+            atomic_store_explicit(&external.barrier, UI_BARRIER_ARMED, memory_order_release);
             err = xiaotai_timer_start(XIAOTAI_UI_VIDEO_POLL_MS, owner_barrier, NULL, &id);
-            external.barrier = !err;
+            if (err != XIAOTAI_OK &&
+                atomic_exchange_explicit(&external.barrier, UI_BARRIER_IDLE, memory_order_acq_rel) ==
+                    UI_BARRIER_WAITING) {
+                ui_access_end();
+            }
         }
         if (err != XIAOTAI_OK) {
             engine_free();
@@ -862,8 +885,20 @@ xiaotai_err_t xiaotai_ui_external_close(void)
     }
     ui_display_t *d = ui_display_at(0);
     /* The reserved timer drops one reference after detaching the sink.
-     * Reset and close are serialized, so a stopped owner needs no fence. */
-    if (external.barrier && xiaotai_framework_active()) atomic_fetch_add(&accesses, 1U);
+     * Claim the active barrier atomically before exposing UI_CLOSING, and
+     * release its pin if the framework stops before the timer can run. */
+    bool wait_barrier = false;
+    if (atomic_load_explicit(&external.barrier, memory_order_acquire) == UI_BARRIER_ARMED &&
+        xiaotai_framework_active()) {
+        atomic_fetch_add(&accesses, 1U);
+        unsigned expected = UI_BARRIER_ARMED;
+        if (atomic_compare_exchange_strong_explicit(&external.barrier, &expected, UI_BARRIER_WAITING,
+                                                    memory_order_acq_rel, memory_order_acquire)) {
+            wait_barrier = true;
+        } else {
+            atomic_fetch_sub(&accesses, 1U);
+        }
+    }
     if (d) lock();
     atomic_fetch_or(&accesses, UI_CLOSING);
     if (d) {
@@ -874,12 +909,29 @@ xiaotai_err_t xiaotai_ui_external_close(void)
         ui_diag_shutdown(d);
     }
     ui_access_end();
-    (void)xiaotai_signal_take(&external.drained, XIAOTAI_WAIT_FOREVER);
+    for (;;) {
+        if (wait_barrier &&
+            atomic_load_explicit(&external.barrier, memory_order_acquire) != UI_BARRIER_WAITING) {
+            wait_barrier = false;
+        }
+        if (wait_barrier && !xiaotai_framework_active()) {
+            unsigned expected = UI_BARRIER_WAITING;
+            if (atomic_compare_exchange_strong_explicit(&external.barrier, &expected, UI_BARRIER_DONE,
+                                                        memory_order_acq_rel, memory_order_acquire)) {
+                ui_access_end();
+            }
+            wait_barrier = false;
+        }
+        if (xiaotai_signal_take(&external.drained,
+                                wait_barrier ? XIAOTAI_UI_VIDEO_POLL_MS : XIAOTAI_WAIT_FOREVER)) {
+            break;
+        }
+    }
     xiaotai_signal_deinit(&external.drained);
     reset_ui(NULL);
     external.registered = false;
     external.task = (xiaotai_task_t){0};
-    external.barrier = false;
+    atomic_store_explicit(&external.barrier, UI_BARRIER_IDLE, memory_order_release);
     ui_external_leave();
     atomic_store(&accesses, 0);
     return XIAOTAI_OK;

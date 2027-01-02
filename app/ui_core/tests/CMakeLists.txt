@@ -95,7 +95,9 @@ endif()
 if(UNIX AND NOT CMAKE_CROSSCOMPILING)
     xiaotai_host_test(ui_external SOURCES ui_external_test.c INCLUDE ../src LINK xiaotai_ui_core pthread)
     if(_xt_have_lvgl9)
-        target_link_options(ui_external PRIVATE LINKER:--wrap=xiaotai_task_borrow_current)
+        target_link_options(ui_external PRIVATE
+                            LINKER:--wrap=xiaotai_task_borrow_current
+                            LINKER:--wrap=xiaotai_timer_start)
         if(APPLE)
             set_target_properties(ui_external PROPERTIES LINKER_LANGUAGE C)
         endif()

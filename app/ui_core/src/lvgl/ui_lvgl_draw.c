@@ -305,9 +305,11 @@ static bool shows_alone(const ui_display_t *d, lv_obj_t *widget, const lv_area_t
 /* One area, in as many pieces as the strip needs. */
 static bool paint_now(ui_display_t *d, const painter_t *entry, uint8_t *strip, const lv_area_t *coords, const lv_area_t *area)
 {
+    if (area->x2 < area->x1 || area->y2 < area->y1) return false;
     const xiaotai_ui_surface_t *desc = &d->surface;
     const size_t row = (size_t)lv_area_get_width(area) * 2U;
-    const int32_t rows = (int32_t)(strip_bytes(desc) / row);
+    const int32_t rows = row ? (int32_t)(strip_bytes(desc) / row) : 0;
+    if (rows <= 0) return false;
     for (int32_t y = area->y1; y <= area->y2; y += rows) {
         lv_area_t piece = {area->x1, y, area->x2, y + rows - 1};
         if (piece.y2 > area->y2) piece.y2 = area->y2;
@@ -322,7 +324,7 @@ static bool paint_now(ui_display_t *d, const painter_t *entry, uint8_t *strip, c
 uint32_t xiaotai_ui_host_paint(const xiaotai_ui_host_t *host, void *widget, const xiaotai_ui_surface_rect_t *areas, size_t count)
 {
     ui_display_t *d = host ? ui_display_at(host->index) : NULL;
-    if (!d || host != &d->host || !widget || !d->drawing || !ui_driver_context(d) || d->refresh_holder) return 0;
+    if (!d || host != &d->host || !widget || !count || !areas || !d->drawing || !ui_driver_context(d) || d->refresh_holder) return 0;
     const xiaotai_ui_surface_t *desc = &d->surface;
     painters_t *list = d->drawing;
     const painter_t *entry = find(d, widget);
@@ -338,10 +340,12 @@ uint32_t xiaotai_ui_host_paint(const xiaotai_ui_host_t *host, void *widget, cons
     lv_obj_get_coords(widget, &coords);
     uint32_t shown = 0;
     for (size_t i = 0; i < count && i < 32U; ++i) {
+        if (!areas[i].width || !areas[i].height) continue;
         lv_area_t area = {areas[i].x, areas[i].y, (int32_t)areas[i].x + areas[i].width - 1, (int32_t)areas[i].y + areas[i].height - 1};
         /* What the panel asks of an area, as for a refresh. */
         (void)lv_display_send_event(d->host.root, LV_EVENT_INVALIDATE_AREA, &area);
-        if (!lv_area_is_in(&area, &coords, 0) || !lv_area_is_in(&area, &screen, 0) ||
+        if (area.x2 < area.x1 || area.y2 < area.y1 ||
+            !lv_area_is_in(&area, &coords, 0) || !lv_area_is_in(&area, &screen, 0) ||
             (size_t)lv_area_get_width(&area) * 2U > strip_bytes(desc) || !shows_alone(d, widget, &area)) continue;
         if (paint_now(d, entry, list->strip, &coords, &area)) shown |= UINT32_C(1) << i;
     }

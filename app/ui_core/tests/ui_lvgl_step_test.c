@@ -543,6 +543,142 @@ static void landscape_replay(bool external, bool fail)
     assert(xiaotai_mem_host_outstanding() == outstanding);
 }
 
+static unsigned direct_paints;
+static int invert_axis; /* 0: none, 1: invert x, 2: invert y */
+
+static int direct_paint_present(void *ctx, const xiaotai_ui_surface_rect_t *area,
+                                const xiaotai_ui_surface_buffer_t *src)
+{
+    (void)ctx;
+    (void)src;
+    assert(area && area->width > 0U && area->height > 0U);
+    assert(area->x + area->width <= 64U && area->y + area->height <= 64U);
+    ++direct_paints;
+    return XIAOTAI_UI_SURFACE_OK;
+}
+
+static void invert_area_cb(lv_event_t *event)
+{
+    lv_area_t *area = lv_event_get_param(event);
+    if (!area) return;
+    if (invert_axis == 1) area->x2 = area->x1 - 1;
+    else if (invert_axis == 2) area->y2 = area->y1 - 1;
+}
+
+static void direct_paint_guards(uint32_t flags)
+{
+    const int64_t outstanding = xiaotai_mem_host_outstanding();
+    direct_paints = 0;
+    invert_axis = 0;
+    memset(panels, 0, sizeof(panels));
+    const xiaotai_ui_surface_t desc = {
+        .version = XIAOTAI_UI_SURFACE_VERSION, .size = sizeof(desc),
+        .width = 64, .height = 64, .phys_width = 64, .phys_height = 64,
+        .pixel_format = XIAOTAI_UI_SURFACE_PIXEL_RGB565, .strip_rows = 32,
+        .mode = XIAOTAI_UI_SURFACE_PARTIAL, .flags = flags,
+        .ops.present = direct_paint_present, .ctx = &panels[0],
+    };
+    uint8_t index = 0xffU;
+    assert(xiaotai_ui_surface_register(&desc, NULL, &index) == XIAOTAI_OK && index == 0U);
+    assert(xiaotai_engine_ui_init() == XIAOTAI_OK);
+    assert(register_theme() == XIAOTAI_OK);
+    xiaotai_engine_ui_start();
+    panel_t *a = &panels[0];
+    lv_obj_t *image = lv_image_create(a->screen);
+    lv_obj_set_size(image, 64, 64);
+    lv_obj_update_layout(image);
+    assert(xiaotai_ui_host_painter(a->host, image, fill, NULL) == XIAOTAI_OK);
+    ui_driver_step(ui_display_at(0), ui_now_ms());
+    const unsigned base_paints = direct_paints;
+
+    /* NULL areas with non-zero count must return 0 without dereferencing NULL. */
+    assert(xiaotai_ui_host_paint(a->host, image, NULL, 1) == 0U);
+    assert(xiaotai_ui_host_paint(a->host, image, NULL, 0) == 0U);
+    assert(direct_paints == base_paints);
+
+    /* Zero-width (both even and odd x) and zero-height rects must be skipped without
+     * div-by-zero or falsely setting shown bits. */
+    const xiaotai_ui_surface_rect_t degenerate[] = {
+        {.x = 4, .y = 4, .width = 0, .height = 10},
+        {.x = 3, .y = 4, .width = 0, .height = 10},
+        {.x = 4, .y = 4, .width = 10, .height = 0},
+        {.x = 4, .y = 3, .width = 10, .height = 0},
+    };
+    assert(xiaotai_ui_host_paint(a->host, image, degenerate, 4) == 0U);
+    assert(direct_paints == base_paints);
+
+    /* Mixed batch: valid areas at indices 1 and 3 succeed; empty areas at 0 and 2 stay 0. */
+    const xiaotai_ui_surface_rect_t mixed[] = {
+        {.x = 4, .y = 4, .width = 0, .height = 8},
+        {.x = 4, .y = 4, .width = 8, .height = 8},
+        {.x = 20, .y = 20, .width = 8, .height = 0},
+        {.x = 20, .y = 20, .width = 8, .height = 8},
+    };
+    assert(xiaotai_ui_host_paint(a->host, image, mixed, 4) == ((UINT32_C(1) << 1) | (UINT32_C(1) << 3)));
+    assert(direct_paints == base_paints + 2U);
+
+    /* An LV_EVENT_INVALIDATE_AREA listener that inverts area bounds must be rejected. */
+    const xiaotai_ui_surface_rect_t valid = {.x = 8, .y = 8, .width = 8, .height = 8};
+    lv_display_add_event_cb(a->host->root, invert_area_cb, LV_EVENT_INVALIDATE_AREA, NULL);
+    invert_axis = 1;
+    assert(xiaotai_ui_host_paint(a->host, image, &valid, 1) == 0U);
+    invert_axis = 2;
+    assert(xiaotai_ui_host_paint(a->host, image, &valid, 1) == 0U);
+    invert_axis = 0;
+    assert(direct_paints == base_paints + 2U);
+
+    xiaotai_ui_reset();
+    assert(xiaotai_mem_host_outstanding() == outstanding);
+}
+
+#if XIAOTAI_UI_CAPTURE
+static void capture_part_overflow(void)
+{
+    const int64_t outstanding = xiaotai_mem_host_outstanding();
+    register_panels(1);
+    assert(xiaotai_engine_ui_init() == XIAOTAI_OK);
+    assert(register_theme() == XIAOTAI_OK);
+    xiaotai_engine_ui_start();
+    ui_display_t *display = ui_display_at(0);
+    const uint16_t orig_w = display->surface.width;
+    const uint16_t orig_h = display->surface.height;
+
+    /* Overflowing partial capture sizes must fail with INVALID_SIZE before allocating. */
+    display->surface.width = UINT16_MAX;
+    display->surface.height = UINT16_MAX;
+    xiaotai_ui_capture_t cap = {0};
+    const xiaotai_ui_capture_area_t overflow_row = {.x = 0, .y = 0, .width = UINT16_MAX, .height = 32769U, .step = 1U};
+    xiaotai_mem_host_fail_nth(1);
+    assert(ui_lvgl_capture(display, &overflow_row, &cap) == XIAOTAI_ERR_INVALID_SIZE);
+    assert(!cap.pixels && xiaotai_mem_host_fail_pending());
+
+    const xiaotai_ui_capture_area_t overflow_sq = {.x = 0, .y = 0, .width = 46342U, .height = 46342U, .step = 1U};
+    assert(ui_lvgl_capture(display, &overflow_sq, &cap) == XIAOTAI_ERR_INVALID_SIZE);
+    assert(!cap.pixels && xiaotai_mem_host_fail_pending());
+
+    /* Just inside UINT32_MAX passes the overflow check and hits the allocator. */
+    const xiaotai_ui_capture_area_t in_range = {.x = 0, .y = 0, .width = UINT16_MAX, .height = 32768U, .step = 1U};
+    assert(ui_lvgl_capture(display, &in_range, &cap) == XIAOTAI_ERR_NO_MEM);
+    assert(!cap.pixels && !xiaotai_mem_host_fail_pending());
+
+    const xiaotai_ui_capture_area_t step2_ok = {.x = 0, .y = 0, .width = 65534U, .height = 65534U, .step = 2U};
+    xiaotai_mem_host_fail_nth(1);
+    assert(ui_lvgl_capture(display, &step2_ok, &cap) == XIAOTAI_ERR_NO_MEM);
+    assert(!cap.pixels && !xiaotai_mem_host_fail_pending());
+    xiaotai_mem_host_fail_nth(0);
+
+    /* Normal partial capture on the real 64x64 surface still succeeds cleanly. */
+    display->surface.width = orig_w;
+    display->surface.height = orig_h;
+    const xiaotai_ui_capture_area_t normal = {.x = 8, .y = 8, .width = 16, .height = 16, .step = 2U};
+    assert(ui_lvgl_capture(display, &normal, &cap) == XIAOTAI_OK);
+    assert(cap.pixels && cap.width == 8U && cap.height == 8U && cap.size == 8U * 8U * 2U);
+    xiaotai_ui_capture_free(&cap);
+    xiaotai_ui_reset();
+    assert(xiaotai_mem_host_outstanding() == outstanding);
+}
+#endif
+
 static void arguments(void)
 {
     const xiaotai_ui_host_t *host = panels[0].host;
@@ -566,6 +702,11 @@ int main(void)
 {
     framework_replay();
     partial_replay();
+    direct_paint_guards(0U);
+    direct_paint_guards(XIAOTAI_UI_SURFACE_EVEN_COLS | XIAOTAI_UI_SURFACE_EVEN_ROWS);
+#if XIAOTAI_UI_CAPTURE
+    capture_part_overflow();
+#endif
     error_replay();
     partial_error_replay(false, true);
     partial_error_replay(false, false);

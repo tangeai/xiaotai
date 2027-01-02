@@ -7,10 +7,19 @@
 
 #include "xiaotai/port/log.h"
 
+enum {
+    LOG_SEQLOCK_RETRIES = 4U,
+};
+
 typedef struct {
-    /* name[XIAOTAI_LOG_MODULE_NAME_MAX] stays zero, so a reader racing with a
-     * rewrite never runs past the slot. */
-    char name[XIAOTAI_LOG_MODULE_NAME_MAX + 1U];
+    /* Even: stable snapshot; odd: writer rewriting this slot's name/level. */
+    atomic_uint seq;
+    /* Stored as atomic bytes so lock-free xiaotai_log_enabled() readers never
+     * race with a rewrite (C11 UB). name[XIAOTAI_LOG_MODULE_NAME_MAX] stays zero. */
+    atomic_uchar name[XIAOTAI_LOG_MODULE_NAME_MAX + 1U];
+    /* Plain NUL-terminated copy for minimal xiaotai_log_module_at() without
+     * casting away _Atomic. */
+    char text[XIAOTAI_LOG_MODULE_NAME_MAX + 1U];
     atomic_uchar level;                  /* XIAOTAI_LOG_LEVEL_INHERIT: the slot is free */
 } log_module_t;
 
@@ -20,12 +29,36 @@ static log_module_t s_modules[XIAOTAI_LOG_MODULES_MAX];
  * what keeps the common path to one load. */
 static atomic_uint s_used;
 
+static bool slot_name_equals(const log_module_t *slot, const char *tag)
+{
+    for (size_t k = 0; k <= XIAOTAI_LOG_MODULE_NAME_MAX; ++k) {
+        const unsigned char c = atomic_load_explicit(&slot->name[k], memory_order_acquire);
+        if (c != (unsigned char)tag[k]) return false;
+        if (c == '\0') return true;
+    }
+    return false;
+}
+
 bool xiaotai_log_enabled(uint8_t level, const char *tag)
 {
     const unsigned used = atomic_load_explicit(&s_used, memory_order_acquire);
-    for (unsigned i = 0; tag && i < used; ++i) {
-        const uint8_t own = atomic_load_explicit(&s_modules[i].level, memory_order_acquire);
-        if (own != XIAOTAI_LOG_LEVEL_INHERIT && strcmp(s_modules[i].name, tag) == 0) return level <= own;
+    if (tag && tag[0]) {
+        for (unsigned i = 0; i < used; ++i) {
+            const log_module_t *slot = &s_modules[i];
+            for (unsigned attempt = 0; attempt < LOG_SEQLOCK_RETRIES; ++attempt) {
+                const unsigned seq1 = atomic_load_explicit(&slot->seq, memory_order_acquire);
+                if (seq1 & 1U) continue;
+                const uint8_t own = atomic_load_explicit(&slot->level, memory_order_acquire);
+                if (own == XIAOTAI_LOG_LEVEL_INHERIT) {
+                    if (atomic_load_explicit(&slot->seq, memory_order_acquire) == seq1) break;
+                    continue;
+                }
+                const bool matched = slot_name_equals(slot, tag);
+                if (atomic_load_explicit(&slot->seq, memory_order_acquire) != seq1) continue;
+                if (matched) return level <= own;
+                break;
+            }
+        }
     }
     return level <= atomic_load_explicit(&s_level, memory_order_relaxed);
 }
@@ -52,19 +85,21 @@ static bool name_valid(const char *tag)
 }
 
 /* Writers are the console task only, so they need no lock among themselves;
- * readers are every task that logs. A free slot's name is rewritten while its
- * level says "free", and the level is published last. */
+ * readers are every task that logs. A free slot's name and level are published
+ * under its per-slot seqlock with atomic byte writes, so concurrent
+ * xiaotai_log_enabled() readers never observe torn matches or data races. */
 xiaotai_err_t xiaotai_log_set_module_level(const char *tag, uint8_t level)
 {
     if (!name_valid(tag) || (level > XIAOTAI_LOG_LEVEL_DEBUG && level != XIAOTAI_LOG_LEVEL_INHERIT)) {
         return XIAOTAI_ERR_INVALID_ARG;
     }
-    const unsigned used = atomic_load(&s_used);
+    const unsigned used = atomic_load_explicit(&s_used, memory_order_acquire);
     log_module_t *slot = NULL;
     for (unsigned i = 0; i < used; ++i) {
-        const bool taken = atomic_load(&s_modules[i].level) != XIAOTAI_LOG_LEVEL_INHERIT;
-        if (taken && strcmp(s_modules[i].name, tag) == 0) {
-            atomic_store(&s_modules[i].level, level);
+        const bool taken =
+            atomic_load_explicit(&s_modules[i].level, memory_order_acquire) != XIAOTAI_LOG_LEVEL_INHERIT;
+        if (taken && slot_name_equals(&s_modules[i], tag)) {
+            atomic_store_explicit(&s_modules[i].level, level, memory_order_release);
             return XIAOTAI_OK;
         }
         if (!taken && !slot) slot = &s_modules[i];
@@ -74,23 +109,33 @@ xiaotai_err_t xiaotai_log_set_module_level(const char *tag, uint8_t level)
     if (fresh) {
         if (used >= XIAOTAI_LOG_MODULES_MAX) return XIAOTAI_ERR_NO_MEM;
         slot = &s_modules[used];
-        atomic_store(&slot->level, XIAOTAI_LOG_LEVEL_INHERIT);
     }
-    memset(slot->name, 0, sizeof(slot->name));
-    memcpy(slot->name, tag, strlen(tag));
+    const unsigned seq = atomic_load_explicit(&slot->seq, memory_order_relaxed);
+    atomic_store_explicit(&slot->seq, seq + 1U, memory_order_release);
+    const size_t len = strlen(tag);
+    for (size_t k = 0; k <= XIAOTAI_LOG_MODULE_NAME_MAX; ++k) {
+        const unsigned char c = k < len ? (unsigned char)tag[k] : 0U;
+        atomic_store_explicit(&slot->name[k], c, memory_order_release);
+        slot->text[k] = (char)c;
+    }
     atomic_store_explicit(&slot->level, level, memory_order_release);
+    atomic_store_explicit(&slot->seq, seq + 2U, memory_order_release);
     if (fresh) atomic_store_explicit(&s_used, used + 1U, memory_order_release);
     return XIAOTAI_OK;
 }
 
+/* Minimal enumeration returning a direct pointer to the slot's plain text copy.
+ * Does not claim lock-free concurrency against xiaotai_log_set_module_level();
+ * contract evolution for xiaotai_log_module_at() is deferred to a dedicated
+ * interface-change PR for port/include/xiaotai/port/log.h. */
 bool xiaotai_log_module_at(size_t index, const char **tag, uint8_t *level)
 {
-    const unsigned used = atomic_load(&s_used);
+    const unsigned used = atomic_load_explicit(&s_used, memory_order_acquire);
     for (unsigned i = 0; i < used; ++i) {
-        const uint8_t own = atomic_load(&s_modules[i].level);
+        const uint8_t own = atomic_load_explicit(&s_modules[i].level, memory_order_acquire);
         if (own == XIAOTAI_LOG_LEVEL_INHERIT) continue;
         if (index--) continue;
-        if (tag) *tag = s_modules[i].name;
+        if (tag) *tag = s_modules[i].text;
         if (level) *level = own;
         return true;
     }
