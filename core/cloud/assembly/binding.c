@@ -74,13 +74,17 @@ static void owner_retry_bind_receipt(void *ctx)
     (void)ctx;
     cloud_coord_lock();
     const uint64_t gen = cloud_binding.pending_retry_gen;
-    cloud_binding.pending_retry_gen = 0U;
     cloud_coord_unlock();
     if (gen == 0U) return;
     const xiaotai_err_t err = xiaotai_live_binding_action(XIAOTAI_UI_BIND_RETRY, gen, false);
     if (err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY) {
         (void)xiaotai_live_binding_close_bound();
     }
+    /* Clear pending_retry_gen only after BIND_RETRY has armed s_bind.busy (or closed),
+     * so concurrent BUSY login retries never close the guest session before retry starts. */
+    cloud_coord_lock();
+    if (cloud_binding.pending_retry_gen == gen) cloud_binding.pending_retry_gen = 0U;
+    cloud_coord_unlock();
 }
 
 void cloud_handle_bound_receipt_busy(void)
@@ -95,16 +99,24 @@ void cloud_handle_bound_receipt_busy(void)
     if (b.state != XIAOTAI_UI_BOUND || b.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED) return;
     if (xiaotai_live_binding_wait_idle(0U) != XIAOTAI_OK) return;
 
+    bool retry_in_flight = false;
+    bool schedule_retry = false;
     cloud_coord_lock();
-    const bool already_retried = cloud_binding.auto_retried;
-    if (!already_retried && b.delivery == XIAOTAI_UI_DELIVERY_NOT_SENT && b.generation != 0U) {
+    retry_in_flight = cloud_binding.pending_retry_gen != 0U;
+    if (!retry_in_flight && !cloud_binding.auto_retried &&
+        b.delivery == XIAOTAI_UI_DELIVERY_NOT_SENT && b.generation != 0U) {
         cloud_binding.auto_retried = true;
         cloud_binding.pending_retry_gen = b.generation;
+        schedule_retry = true;
     }
     cloud_coord_unlock();
 
-    if (!already_retried && b.delivery == XIAOTAI_UI_DELIVERY_NOT_SENT && b.generation != 0U) {
+    if (retry_in_flight) return;
+    if (schedule_retry) {
         if (xiaotai_run(owner_retry_bind_receipt, NULL) != XIAOTAI_OK) {
+            cloud_coord_lock();
+            if (cloud_binding.pending_retry_gen == b.generation) cloud_binding.pending_retry_gen = 0U;
+            cloud_coord_unlock();
             (void)xiaotai_live_binding_close_bound();
         }
     } else {
@@ -207,10 +219,16 @@ void cloud_live_bind_state_bridge(const xiaotai_ui_binding_t *binding, void *ctx
         }
         cloud_binding.rebind_gen = 0U;
         cloud_binding.started = false;
-        cloud_link.next_retry_us = 0;
-        cloud_link.retry_net_gen = 0U;
+        /* When an auto-retry is already queued behind this BOUND(NOT_SENT) notice,
+         * keep login backoff intact until owner_retry_bind_receipt runs. */
+        const bool wait_retry = cloud_binding.pending_retry_gen != 0U &&
+                                binding->delivery != XIAOTAI_UI_DELIVERY_CONFIRMED;
+        if (!wait_retry) {
+            cloud_link.next_retry_us = 0;
+            cloud_link.retry_net_gen = 0U;
+        }
         cloud_coord_unlock();
-        cloud_wake_worker();
+        if (!wait_retry) cloud_wake_worker();
     } else if (binding->state == XIAOTAI_UI_BIND_WAITING) {
         cloud_coord_lock();
         if (binding->code[0] != '\0' && cloud_binding.code_us == 0) cloud_binding.code_us = xiaotai_time_us();

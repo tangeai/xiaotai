@@ -63,12 +63,15 @@ target_link_options(cloud_live_start PRIVATE
     LINKER:--wrap=xiaotai_media_prompt_start LINKER:--wrap=xiaotai_media_prompt_cancel
     LINKER:--wrap=xiaotai_event_emit LINKER:--wrap=xiaotai_cloud_ai_tool_reply
     LINKER:--wrap=live_contacts_commit LINKER:--wrap=xiaotai_live_set_resident
-    LINKER:--wrap=xiaotai_cloud_service_wechat_contact_get
+    LINKER:--wrap=xiaotai_cloud_service_contacts LINKER:--wrap=xiaotai_cloud_service_wechat_contact_get
     LINKER:--wrap=xiaotai_hal_live_prepare LINKER:--wrap=xiaotai_net_live_pump_get
     LINKER:--wrap=xiaotai_live_business_install LINKER:--wrap=xiaotai_framework_start
     LINKER:--wrap=xiaotai_mqtt_create LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_subscribe
     LINKER:--wrap=xiaotai_mqtt_publish LINKER:--wrap=xiaotai_presence_publish
     LINKER:--wrap=xiaotai_cloud_service_online_start LINKER:--wrap=xiaotai_cloud_service_online_stop
+    LINKER:--wrap=xiaotai_clock_sync
+    LINKER:--wrap=xiaotai_cloud_service_online_generation LINKER:--wrap=xiaotai_cloud_service_online_snapshot
+    LINKER:--wrap=xiaotai_cloud_service_session_login_with_client_id LINKER:--wrap=cloud_login_step LINKER:--wrap=xiaotai_cloud_service_bind_receive
     LINKER:--wrap=xiaotai_cloud_service_session_destroy LINKER:--wrap=first_identity_install
     LINKER:--wrap=xiaotai_live_set_binding
     LINKER:--wrap=xiaotai_mem_free LINKER:--wrap=xiaotai_live_wipe LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_restart
@@ -125,7 +128,7 @@ target_compile_definitions(cloud_policy PRIVATE TEST_PRODUCT_POLICY=1 TEST_CLOCK
     LIVE_CONTACT_TEST=1 LIVE_BIND_VOICE_TEST=1 ${core_feature_definitions})
 target_link_options(cloud_policy PRIVATE "$<TARGET_PROPERTY:cloud_live_start,LINK_OPTIONS>"
     LINKER:--wrap=xiaotai_live_binding_configure LINKER:--wrap=xiaotai_live_set_system_hooks
-    LINKER:--wrap=xiaotai_clock_init LINKER:--wrap=xiaotai_clock_sync)
+    LINKER:--wrap=xiaotai_clock_init)
 if(TEST cloud_policy)
     include("../assembly/local_guide.cmake")
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/guide/xiaotai_product_config.h"
@@ -222,6 +225,9 @@ target_link_options(cloud_live_start_board_id PRIVATE
     LINKER:--wrap=xiaotai_mqtt_create LINKER:--wrap=xiaotai_mqtt_create_with_options LINKER:--wrap=xiaotai_mqtt_subscribe
     LINKER:--wrap=xiaotai_mqtt_publish LINKER:--wrap=xiaotai_presence_publish
     LINKER:--wrap=xiaotai_cloud_service_online_start LINKER:--wrap=xiaotai_cloud_service_online_stop
+    LINKER:--wrap=xiaotai_clock_sync
+    LINKER:--wrap=xiaotai_cloud_service_online_generation LINKER:--wrap=xiaotai_cloud_service_online_snapshot
+    LINKER:--wrap=xiaotai_cloud_service_session_login_with_client_id LINKER:--wrap=cloud_login_step LINKER:--wrap=xiaotai_cloud_service_bind_receive
     LINKER:--wrap=xiaotai_cloud_service_session_destroy LINKER:--wrap=first_identity_install
     LINKER:--wrap=xiaotai_mem_free LINKER:--wrap=xiaotai_live_wipe LINKER:--wrap=xiaotai_run LINKER:--wrap=xiaotai_restart
     LINKER:--wrap=xiaotai_intent_post LINKER:--wrap=xiaotai_task_exit
@@ -278,7 +284,7 @@ target_compile_definitions(cloud_live_start_board_id PRIVATE TEST_CLOCK_OVERRIDE
 foreach(variant profile_model board_id)
     set(target cloud_live_start_${variant})
     target_compile_definitions(${target} PRIVATE TEST_CLOCK_CONFIG=1)
-    target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_clock_init LINKER:--wrap=xiaotai_clock_sync)
+    target_link_options(${target} PRIVATE LINKER:--wrap=xiaotai_clock_init)
     add_test(NAME cloud_live_start_${variant}_clock COMMAND ${target} p0_4)
     set_tests_properties(cloud_live_start_${variant}_clock PROPERTIES LABELS cloud TIMEOUT 30)
 endforeach()

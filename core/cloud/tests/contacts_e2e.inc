@@ -18,6 +18,8 @@ xiaotai_err_t __real_xiaotai_event_emit(const char *, const xiaotai_args_t *, co
 xiaotai_err_t __wrap_xiaotai_event_emit(const char *name, const xiaotai_args_t *args, const void *data, size_t size)
 {
     const xiaotai_err_t err = __real_xiaotai_event_emit(name, args, data, size);
+    if (!err && name && !strcmp(name, XIAOTAI_EVENT_PRESENCE_CHANGED) && args && args->value)
+        ++presence_events;
     if (name && !strcmp(name, XIAOTAI_EVENT_CLOUD_SERVICE_CONTACTS_UPDATED)) {
         ++notices;
         if (err == XIAOTAI_ERR_NO_MEM) ++lost_notices;

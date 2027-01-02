@@ -84,6 +84,20 @@ static atomic_int g_spy_load_mode;
 static atomic_bool g_spy_load_block;
 static atomic_uint g_spy_login_calls;
 static atomic_bool g_spy_login_block, g_spy_login_fake_ok;
+static atomic_uint g_confirm_calls;
+static atomic_int g_confirm_busy_left;
+
+static xiaotai_err_t spy_confirm_busy(first_session_t *s, first_ref_t ref, uint32_t ms,
+                                      first_delivery_t *out, first_reason_t *reason)
+{
+    atomic_fetch_add(&g_confirm_calls, 1U);
+    if (atomic_load(&g_confirm_busy_left) > 0 && atomic_fetch_sub(&g_confirm_busy_left, 1) > 0) {
+        if (out) *out = XIAOTAI_CLOUD_SERVICE_NOT_SENT;
+        if (reason) *reason = XIAOTAI_CLOUD_SERVICE_BIND_REASON_NONE;
+        return XIAOTAI_ERR_BUSY;
+    }
+    return first_service_production()->confirm(s, ref, ms, out, reason);
+}
 static const char k_grant[] =
     "{\"type\":\"auth_grant\",\"payload\":{\"device_id\":\"live-dev-01\",\"device_key\":\"live-secret-01\"}}";
 
@@ -1776,6 +1790,53 @@ static void test_item8_cancel_before_first_bind_start_skips_network(void)
     puts("  [pass] live_binding item8_cancel_before_first_bind_start_skips_network");
 }
 
+static void test_confirm_transient_busy_retries_and_confirms(void)
+{
+    Session *s = NULL;
+    atomic_store(&g_opens, 0U);
+    atomic_store(&g_reports, 0U);
+    atomic_store(&g_publishes, 0U);
+    atomic_store(&g_send_grant, true);
+    atomic_store(&g_drop_puback, false);
+    atomic_store(&g_reject_commit, false);
+    atomic_store(&g_bad_readback, false);
+    atomic_store(&g_publish_err, 0);
+    atomic_store(&g_confirm_calls, 0U);
+    atomic_store(&g_confirm_busy_left, 2);
+
+    boot(true, false, false, &s);
+    first_service_t svc = *first_service_production();
+    svc.confirm = spy_confirm_busy;
+    xiaotai_live_binding_env_t env = xiaotai_live_binding_env_production(
+        s, "AA:BB:CC:DD:EE:FF", 400U, 5000U,
+        identity_binding_fixture.read, identity_binding_fixture.install,
+        identity_binding_fixture.hold, identity_binding_fixture.release,
+        observe_bind_state, NULL);
+    env.service = &svc;
+    assert(xiaotai_live_binding_configure(&env) == XIAOTAI_OK);
+
+    uint64_t g1 = 130U;
+    assert(run_on_owner(start_cb, &g1) == XIAOTAI_OK);
+    assert(xiaotai_live_binding_wait_idle(5000U) == XIAOTAI_OK);
+    settle();
+
+    xiaotai_ui_binding_t b = {0};
+    assert(xiaotai_live_binding_state(&b) == XIAOTAI_OK);
+    assert(atomic_load(&g_confirm_calls) == 3U);
+    assert(b.state == XIAOTAI_UI_BOUND && b.delivery == XIAOTAI_UI_DELIVERY_CONFIRMED);
+    assert(!xiaotai_live_binding_close_pending());
+
+    /* Guest binding session must be closed so subsequent cloud login succeeds. */
+    xiaotai_cloud_service_login_fields login = {.fingerprint = "AA:BB:CC:DD:EE:FF"};
+    assert(identity_binding_fixture.read(login.identity.device_id, sizeof login.identity.device_id,
+                                         login.identity.device_key, sizeof login.identity.device_key) == XIAOTAI_OK);
+    assert(xiaotai_cloud_service_session_login(s, &login, 500U) == XIAOTAI_OK);
+
+    xiaotai_live_binding_reset();
+    assert(xiaotai_cloud_service_session_destroy(&s) == XIAOTAI_OK);
+    puts("  [pass] live_binding confirm_transient_busy_retries_and_confirms");
+}
+
 int main(int argc, char **argv)
 {
     assert(xiaotai_signal_init(&g_settled) == XIAOTAI_OK);
@@ -1803,6 +1864,7 @@ int main(int argc, char **argv)
         else if (strcmp(only, "item6") == 0) test_item6_close_bound_backoff_clears_receipt_retryable();
         else if (strcmp(only, "item7") == 0) test_item7_publish_normal_state_resets_stale_bind_reason();
         else if (strcmp(only, "item8") == 0) test_item8_cancel_before_first_bind_start_skips_network();
+        else if (strcmp(only, "confirm_busy") == 0) test_confirm_transient_busy_retries_and_confirms();
         else {
             fprintf(stderr, "unknown test case: %s\n", only);
             return 2;
@@ -1840,6 +1902,7 @@ int main(int argc, char **argv)
     test_item6_close_bound_backoff_clears_receipt_retryable();
     test_item7_publish_normal_state_resets_stale_bind_reason();
     test_item8_cancel_before_first_bind_start_skips_network();
+    test_confirm_transient_busy_retries_and_confirms();
     assert(atomic_load(&g_live_bind_task_creates) > 0U);
     assert(atomic_load(&g_live_bind_noext_creates) > 0U);
     assert(atomic_load(&g_live_bind_ext_creates) > 0U);
