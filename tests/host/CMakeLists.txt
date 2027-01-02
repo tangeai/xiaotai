@@ -135,7 +135,7 @@ message(STATUS "XiaoTai 3.0 host build: ${built}, ${header_count} public headers
 if(XIAOTAI_HOST_TESTS)
     configure_file(format_ops_contract.c format_ops_contract.cpp COPYONLY)
     set(format_headers xiaotai_port xiaotai_framework xiaotai_hal xiaotai_net xiaotai_rtc xiaotai_media
-                       xiaotai_ui_core xiaotai_desk)
+                       xiaotai_ui_core xiaotai_status_panel xiaotai_desk)
     # The packet audio build has two additional leading live media callbacks.
     foreach(prefix format_ops format_ops_packet)
         xiaotai_host_test(${prefix}_c11 SOURCES format_ops_contract.c INCLUDE_ONLY ${format_headers})

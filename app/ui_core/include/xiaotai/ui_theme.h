@@ -223,6 +223,19 @@ uint32_t xiaotai_ui_host_paint(const xiaotai_ui_host_t *host, void *widget, cons
  * they build a view with XIAOTAI_VIEW_VIDEO. */
 xiaotai_err_t xiaotai_ui_host_video_region(const xiaotai_ui_host_t *host, void *widget);
 
+/* [ui] During theme start, optionally bind a query for this host until
+ * theme stop or failed start. After render and before each direct attempt
+ * the core asks with the theme's state and a non-NULL output. True declares
+ * the exact logical bounds of the visible video widget for this attempt
+ * only. No other control, mask or drawing may overlap it. Return false on
+ * uncertainty, toast, popup, touch overlay or transition (output ignored).
+ * The query must not change the scene or retain the output pointer.
+ * NULL or no registration means no exclusive region. INVALID_ARG for NULL
+ * host, INVALID_STATE outside start, NOT_SUPPORTED without LVGL. */
+typedef bool (*xiaotai_ui_exclusive_video_rect_fn_t)(void *state, xiaotai_ui_surface_rect_t *out);
+xiaotai_err_t xiaotai_ui_host_exclusive_video_rect(const xiaotai_ui_host_t *host,
+                                                   xiaotai_ui_exclusive_video_rect_fn_t query);
+
 /* ------------------------------------------------------------------- theme */
 
 typedef struct xiaotai_theme {
