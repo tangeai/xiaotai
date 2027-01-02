@@ -9,7 +9,7 @@ static live_waiting_call_t live_call_take_waiting_locked(unsigned slot)
     const live_waiting_call_t item = q[slot];
     --g_sess.waiting_count;
     memmove(q + slot, q + slot + 1, (g_sess.waiting_count - slot) * sizeof *q);
-    q[g_sess.waiting_count] = (live_waiting_call_t){0};
+    q[g_sess.waiting_count] = (live_waiting_call_t){.timer = 0};
     return item;
 }
 
@@ -92,7 +92,7 @@ static void show_ring_locked(const live_waiting_call_t *item)
     /* Selecting swaps two rings. Promotion after a terminal event starts a new one. */
     if (live_snap_locked()->call.state != XIAOTAI_UI_CALL_RINGING && !live_view_call_step_locked(CALL_RING)) return;
     live_view_set_call_locked(&item->call);
-    g_sess.outgoing = (live_sess_voip_attempt_t){0};
+    g_sess.outgoing = (live_sess_voip_attempt_t){.session = NULL};
     live_view_set_call_is_wechat_locked(item->wechat);
     g_live.call.ring_deadline_us = item->deadline;
     g_live.call.ring_timer_id = item->timer;
@@ -132,6 +132,7 @@ typedef struct {
     unsigned count;
     live_sess_voip_rejection_t voip[LIVE_WAITING_CALLS];
 } waiting_rejections_t;
+#define EMPTY_WAITING_REJECTIONS {.count = 0}
 
 static void decline_locked(waiting_rejections_t *out, unsigned slot)
 {
@@ -154,7 +155,7 @@ bool live_call_expire_waiting_locked(uint64_t gen, live_sess_voip_rejection_t *o
     const unsigned slot = live_waiting_index_locked(gen);
     if (slot == LIVE_WAITING_CALLS) return false;
     const live_waiting_call_t item = live_call_take_waiting_locked(slot);
-    *out = item.wechat ? item.voip : (live_sess_voip_rejection_t){0};
+    *out = item.wechat ? item.voip : (live_sess_voip_rejection_t){.session = NULL};
     live_publish_locked();
     return true;
 }
@@ -203,6 +204,7 @@ static bool promote_waiting_locked(waiting_rejections_t *out, xiaotai_ui_call_re
 }
 #else
 typedef uint8_t waiting_rejections_t;
+#define EMPTY_WAITING_REJECTIONS {0}
 static inline void send_declines_owner(const waiting_rejections_t *list) { (void)list; }
 static inline void decline_all_locked(waiting_rejections_t *out) { (void)out; }
 static inline bool select_answer_locked(uint64_t gen) { (void)gen; return true; }
