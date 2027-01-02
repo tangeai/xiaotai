@@ -1,0 +1,305 @@
+name: Release firmware
+
+'on':
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Firmware VERSION without v (e.g. 3.1.0-rc.1)'
+        type: string
+        required: true
+      prerelease:
+        description: Mark the draft as a prerelease
+        type: boolean
+        default: true
+      dry_run:
+        description: Stop after verification and archival
+        type: boolean
+        default: true
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      dry_run: ${{ steps.plan.outputs.dry_run }}
+      esp_idf: ${{ steps.plan.outputs.esp_idf }}
+      beken: ${{ steps.plan.outputs.beken }}
+      rv1106: ${{ steps.plan.outputs.rv1106 }}
+      boards: ${{ steps.plan.outputs.boards }}
+      expected_assets: ${{ steps.plan.outputs.expected_assets }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          REF_NAME: ${{ github.ref_name }}
+          XIAOTAI_BK7258_BUILDER_IMAGE: ${{ vars.XIAOTAI_BK7258_BUILDER_IMAGE }}
+          XIAOTAI_RV1106_BUILDER_IMAGE: ${{ vars.XIAOTAI_RV1106_BUILDER_IMAGE }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF_TYPE" == tag && "$REF_NAME" == v* ]]
+            VERSION="${REF_NAME#v}"
+            DRY_RUN=false
+            PRERELEASE=false
+            if [[ "$VERSION" == *-* ]]; then PRERELEASE=true; fi
+          fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]{0,2})?$ ]] || {
+            echo "::error::Expected X.Y.Z or X.Y.Z-rc.N per firmware VERSION policy"
+            exit 1
+          }
+          export TAG="v$VERSION" VERSION DRY_RUN PRERELEASE
+          if [[ "$GITHUB_EVENT_NAME" == push ]] || {
+            [[ "$DRY_RUN" == false ]] && git show-ref --verify --quiet "refs/tags/$TAG"
+          }; then
+            [[ "$(git cat-file -t "refs/tags/$TAG")" == tag &&
+               "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$(git rev-parse HEAD)" ]] || {
+              echo "::error::Expected an annotated version tag on the selected commit"
+              exit 1
+            }
+          fi
+          python3 tools/firmware/release_verify.py matrix --version "$VERSION" --json > "$RUNNER_TEMP/plan.json"
+          python3 tools/firmware/release_ci.py plan "$RUNNER_TEMP/plan.json"
+
+  build-esp-idf:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.esp_idf) }}
+    env:
+      IMAGE: espressif/idf:v6.1.1
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: /tmp/ccache
+          key: release-idf-6.1.1-${{ matrix.board_id }}-${{ github.sha }}
+          restore-keys: release-idf-6.1.1-${{ matrix.board_id }}-
+      - &build
+        name: Build in isolated workspace and encrypt symbols
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BOARD: ${{ matrix.board_id }}
+          ROW: ${{ toJSON(matrix) }}
+          RECIPIENT: ${{ vars.XIAOTAI_SYMBOLS_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          [[ "$RECIPIENT" == age1* ]] || {
+            echo "::error::Set XIAOTAI_SYMBOLS_AGE_RECIPIENT to the maintainers' age public key"
+            exit 1
+          }
+          sudo apt-get update -qq
+          sudo apt-get install -y age
+          docker run --rm --platform linux/amd64 -v "$GITHUB_WORKSPACE:/src" -w /src \
+            -v /tmp/ccache:/tmp/ccache -e IDF_CCACHE_ENABLE=1 -e CCACHE_DIR=/tmp/ccache \
+            -e CCACHE_MAXSIZE=300M -e VERSION -e ROW -e IMAGE \
+            "$IMAGE" bash -ec 'git config --global --add safe.directory /src
+            python3 tools/firmware/release_build.py'
+          tar -czf - -C symbols . | age -r "$RECIPIENT" -o "$BOARD.tar.gz.age"
+      - &public
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-public-${{ matrix.board_id }}
+          path: public/
+          if-no-files-found: error
+          retention-days: 7
+      - &symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-symbols-${{ matrix.board_id }}
+          path: '*.tar.gz.age'
+          if-no-files-found: error
+          retention-days: 7
+
+  build-beken:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions: &pull
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.beken) }}
+    env:
+      IMAGE_VAR: XIAOTAI_BK7258_BUILDER_IMAGE
+      IMAGE: ${{ vars.XIAOTAI_BK7258_BUILDER_IMAGE }}
+    steps:
+      - *checkout
+      - &validate
+        name: Require immutable private builder before authentication
+        run: python3 tools/firmware/release_ci.py image
+      - &login
+        name: Pull private builder
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_PULL_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker pull --platform linux/amd64 "$IMAGE"
+      - *build
+      - *public
+      - *symbols
+
+  build-rv1106:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions: *pull
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.rv1106) }}
+    env:
+      IMAGE_VAR: XIAOTAI_RV1106_BUILDER_IMAGE
+      IMAGE: ${{ vars.XIAOTAI_RV1106_BUILDER_IMAGE }}
+    steps:
+      - *checkout
+      - *validate
+      - *login
+      - *build
+      - *public
+      - *symbols
+
+  verify:
+    needs: [prepare, build-esp-idf, build-beken, build-rv1106]
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require every matrix job
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS" || {
+            echo "::error::Incomplete builds. Check all boards and XIAOTAI_BK7258_BUILDER_IMAGE / XIAOTAI_RV1106_BUILDER_IMAGE digest pins."
+            exit 1
+          }
+      - *checkout
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: incoming
+          merge-multiple: false
+      - name: Check each board, then verify the full public inventory
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          BOARDS: ${{ needs.prepare.outputs.boards }}
+        run: |
+          set -euo pipefail
+          python3 tools/firmware/release_ci.py collect
+          python3 tools/firmware/release_verify.py checksums --version "$VERSION" --assets-dir public
+          python3 tools/firmware/release_ci.py notes > notes.md
+          python3 tools/firmware/release_verify.py verify --assets-dir public --version "$VERSION" \
+            --tag "$TAG" --release-title "$TAG" --notes-file notes.md --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          (cd public && shasum -a 256 -c "${TAG}_SHA256SUMS.txt")
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-symbols
+          path: encrypted/
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-notes
+          path: notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-public
+          path: public/
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, verify]
+    if: needs.verify.result == 'success' && needs.prepare.outputs.dry_run == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    concurrency:
+      group: firmware-draft-${{ needs.prepare.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: verified-public
+          path: public
+      - uses: actions/download-artifact@v8
+        with:
+          name: verified-notes
+      - name: Create or refresh only a draft, then read back its assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          EXPECTED: ${{ needs.prepare.outputs.expected_assets }}
+        run: |
+          set -euo pipefail
+          [[ "$(ls -A1 public | LC_ALL=C sort)" == "$(jq -r '.[]' <<< "$EXPECTED")" ]]
+          (cd public && shasum -a 256 -c "${TAG}_SHA256SUMS.txt")
+          endpoint="repos/$GH_REPO/releases"
+          existing=$(gh api --paginate --slurp "$endpoint?per_page=100" |
+            jq -c --arg tag "$TAG" 'add | map(select(.tag_name == $tag))')
+          flags=(--draft --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA")
+          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+          if [[ "$existing" == '[]' ]]; then
+            gh release create "$TAG" "${flags[@]}"
+          else
+            jq -e --argjson names "$EXPECTED" 'length == 1 and .[0].draft and
+              (([.[0].assets[].name] - $names) | length == 0)' <<< "$existing" || {
+              echo "::error::Refusing a published release, ambiguous draft or unexpected assets"
+              exit 1
+            }
+            if [[ "$PRERELEASE" == false ]]; then flags+=(--prerelease=false); fi
+            gh release edit "$TAG" "${flags[@]}"
+          fi
+          # Retry reads only. A new draft or its digests can take time to appear.
+          retry_read() {
+            local delay
+            for delay in 1 2 4 8; do
+              if "$@"; then return 0; fi
+              sleep "$delay"
+            done
+            "$@"
+          }
+          confirm_draft() {
+            gh release view "$TAG" --json isDraft,tagName --jq '.isDraft' | grep -Fx true
+          }
+          verify_assets() {
+            gh release view "$TAG" --json isDraft,name,tagName,isPrerelease,assets > release.json &&
+            jq -e --arg tag "$TAG" --argjson names "$EXPECTED" --argjson pre "$PRERELEASE" '
+              .isDraft and .tagName == $tag and .name == .tagName and .isPrerelease == $pre and
+              (.assets | length == 12) and ([.assets[].name] | sort) == $names and
+              all(.assets[]; .state == "uploaded" and ((.digest // "") | test("^sha256:[0-9a-f]{64}$")))
+              ' release.json &&
+            jq -r '.assets[] | (.digest | sub("^sha256:"; "")) + "  " + .name' release.json > remote.sha256 &&
+            (cd public && shasum -a 256 -c ../remote.sha256)
+          }
+          retry_read confirm_draft
+          gh release upload "$TAG" public/* --clobber
+          retry_read verify_assets
