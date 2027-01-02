@@ -22,7 +22,7 @@ ID 永不复用。未知或未实现返回 NULL。每项描述及其 ops 为进�
 | 17 | spi，1.1 可选面板事务位 | 一次基础事务最大总字节，双工只计时钟字节 |
 | 18 | gpio，按 ISR、任务分发、虚拟桥置位 | 最大虚拟绑定引脚数，未支持为 0 |
 | 19 | pwm | 最大频率 Hz |
-| 32–35 | pcm、display、camera、codec，区分打开模式与可选控制位 | 单缓冲最大字节 |
+| 32–35 | pcm、display、camera、codec，区分打开模式、可选控制位与输入借用保证位 | 单缓冲最大字节 |
 | 38 | touch，独立单点输入 | 端点数量 |
 | 39 | tensor，单输入定形字节张量，features 为 0 | 最大并发实例数 |
 | 48 | ota，按回滚、备用槽容量查询能力分别置位 | 最大块字节 |
@@ -405,7 +405,7 @@ NOT_SUPPORTED 处理，不读取不存在的尾项。原 open 的默认行为不
 - 成功时端口已复制配置并预留所需暂存区，返回唯一流及地址对齐要求。调用方自备
   输入和输出，按下文的流规则在同一实例上串行提交、回收和关闭，禁止与关闭竞争。
   reference 为空，输出不足时作业结果为 INVALID_SIZE，produced 为零。即使同步编码，
-  也须 wait 或 cancel 成功后才归还缓冲区，超时仍持有借用，有未收回作业时关闭返回 BUSY。
+  也须 wait 或 cancel 成功后才归还输出及仍在借用的输入，有未收回作业时关闭返回 BUSY。
 
 ### 可选的全双工回声消除配置
 
@@ -474,9 +474,35 @@ open_jpeg、open_aec 槽留空。末两项 open_h264、submit_h264 均必需。
   容量越界或未对齐、计算溢出或超出 limit 返回 INVALID_SIZE。未初始化或停机后接单
   返回 INVALID_STATE。输出装不下时作业结果为 INVALID_SIZE，硬件故障、应输出 IDR
   却未输出或 IDR 缺少参数集时作业结果为 XIAOTAI_FAIL。作业失败时 produced 为零。
-  仅 wait 或 cancel 成功才归还缓冲，超时返回 TIMEOUT 并保留作业与借用。
+  仅 wait 或 cancel 成功才归还输出及仍在借用的输入，超时返回 TIMEOUT 并保留作业与借用。
   close 先停收，有未回收作业时返回 BUSY。
   任何关闭失败都保留句柄和未归还的缓冲，只允许回收作业与重试关闭，成功后才销毁。
+
+### 编码提交返回时结束输入借用
+
+codec 1.5.0 沿用 ID 35 和原操作表。以下两位独立、默认均为 0，仅供
+`xiaotai_chip_cap_t.features` 上报。不得传入 mode，混入未知位或非模式位仍按原规则拒绝。
+
+| 保证位 | 须同时声明的能力 | 提交入口 |
+|---|---|---|
+| `XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT`（bit 10） | `XIAOTAI_CODEC_JPEG_ENCODE` | `submit` |
+| `XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT`（bit 11） | `XIAOTAI_CODEC_H264_ENCODE` 和 `XIAOTAI_CODEC_H264_CONFIG` | `submit_h264` |
+
+端口声明相应位后，必须在对应入口的每一条返回路径上（包括成功和失败），于返回前
+彻底结束 CPU、DMA、ISR 和回调对 `input` 与 `info` 的全部访问。
+调用方在 `submit` 或 `submit_h264` 返回后即可复用或释放 `input` 与 `info`。
+
+调用方先按原规则检查编码能力和操作表。仅当查询到的描述满足 `major == 1`、
+`minor >= 5` 且对应位置位，并确认输入对齐、行距紧排、长度符合要求且与输出不重叠时，
+才可直借原始输入。否则沿用暂存拷贝和原异步借用规则。
+仅版本升级不会启用直借。未声明新位的端口无需改动。
+
+声明保证位的端口不得因输入缓冲所在内存域不同而拒绝提交或改变语义。
+若硬件或 DMA 对内存域或缓存有特殊要求，端口须在 `submit` 或 `submit_h264`
+返回前自行完成所需的暂存或缓存同步。
+
+保证只涉及 `input` 和 `info`，不表示编码完成。提交成功后，只有 `wait` 或 `cancel`
+自身返回 OK 才消费 `job` 并归还 `output`。超时或其他失败仍须保留作业和输出，不得复用或释放。
 
 ### 可选的 CSI 采集队列
 
@@ -774,6 +800,7 @@ touch 1.0 独立于显示。每个端点由单个消费者非阻塞轮询，原�
 2. 其余类只需 open/submit/wait/cancel/close。submit 同步复制 info，成功才借入
    input、可选 reference 和变换用 output，返回独立 job。播放及显示传 NULL 和 0 作为输出，
    非 AEC 的 reference 传 NULL。队列满立即 BUSY，无借用。按提交次序处理。
+   编码流可按 codec 1.5 的对应保证位提前归还输入。
 3. 即使硬件同步完成也必须收回 job。wait 自身 OK 才消费 job 并归还全部内存，
    result 表示作业结果，成功时 produced 为实际输出字节，无输出或失败为零。
    输出不足作业报 INVALID_SIZE，不越界写。cancel 成功同样消费并归还，可与硬件完成竞争，

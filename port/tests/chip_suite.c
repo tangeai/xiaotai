@@ -196,6 +196,10 @@ xiaotai_err_t chip_check_cap(const xiaotai_chip_cap_t *cap, uint32_t id, uint32_
         NEED(ops->open && ops->close);
         if (capture) NEED(ops->acquire && ops->release);
         if (submit) NEED(ops->submit && ops->wait && ops->cancel);
+        if (id == XIAOTAI_CHIP_CODEC && (bits & XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT))
+            NEED(cap->minor >= 5U && (bits & XIAOTAI_CODEC_JPEG_ENCODE));
+        if (id == XIAOTAI_CHIP_CODEC && (bits & XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT))
+            NEED(cap->minor >= 5U && (bits & XIAOTAI_CODEC_H264_CONFIG));
         if (id == XIAOTAI_CHIP_CODEC && (bits & XIAOTAI_CODEC_H264_CONFIG)) {
             NEED(cap->minor >= 4U && (bits & XIAOTAI_CODEC_H264_ENCODE));
             LOAD(xiaotai_codec_h264_ops_t);
