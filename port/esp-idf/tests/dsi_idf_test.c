@@ -617,13 +617,25 @@ static void check_vertical_bands(const xiaotai_display_ops_t *disp, xiaotai_stre
         assert(invalidated_begin + invalidated_size == (((q.y + q.height) * 960U + 127U) & ~127U));
         assert(s_dsi_mock.draw_calls == start + 4);
     }
+    /* One packed video job, followed by a narrow CPU band. */
+    static _Alignas(128) uint16_t video[480 * 640];
+    const xiaotai_buffer_t v = {.struct_size = sizeof(v), .width = 480, .height = 640,
+                                 .y = 80, .stride = 960, .capacity = sizeof(video), .bytes = sizeof(video)};
+    const unsigned start = s_dsi_mock.draw_calls;
+    assert(!disp->submit(stream, (uint8_t *)video, &v, NULL, NULL, 0, &job));
+    assert(!disp->wait(job, 1000, &result, &produced) && !result);
+    assert(s_dsi_mock.draw_calls == start + 1 && s_dsi_mock.last_color_data == video);
+    assert(s_dsi_mock.last_y0 == 80 && s_dsi_mock.last_y1 == 720 && s_dsi_mock.last_x1 == 480);
+    assert(!disp->submit(stream, (uint8_t *)pixels, &b, NULL, NULL, 0, &job));
+    assert(!disp->wait(job, 0, &result, &produced) && !result);
+    assert(invalidated_begin == 80 * 960 && invalidated_size == sizeof(video));
     fail_sync = true;
     assert(disp->submit(stream, (uint8_t *)pixels, &b, NULL, NULL, 0, &job) == XIAOTAI_OK);
     assert(disp->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_FAIL);
     fail_sync = false;
     assert(disp->submit(stream, (uint8_t *)pixels, &b, NULL, NULL, 0, &job) == XIAOTAI_OK);
     assert(disp->wait(job, 0, &result, &produced) == XIAOTAI_OK && result == XIAOTAI_OK);
-    assert(s_dsi_mock.draw_calls == draws + 12 + 2); /* recovery via IDF */
+    assert(s_dsi_mock.draw_calls == draws + 12 + 1 + 2); /* recovery via IDF */
 }
 
 static void test_dsi_and_ldo3(void)

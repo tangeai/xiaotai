@@ -17,6 +17,10 @@ typedef struct hal_display_strip_provider {
      * and may override descriptor fields. Only the provider can unregister. */
     const xiaotai_display_t *display;
     xiaotai_err_t (*acquire)(void *self, size_t bytes, hal_display_strip_t *out);
+    /* Optional packed native RGB565 loan. Success fences every older
+     * display job. Submit once through display->present with the same
+     * area and pointer. A failed transform needs no display submission. */
+    xiaotai_err_t (*acquire_video)(void *self, const xiaotai_rect_t *area, hal_display_strip_t *out);
     struct hal_display_strip_provider *next;
 } hal_display_strip_provider_t;
 
