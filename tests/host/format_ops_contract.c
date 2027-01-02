@@ -355,15 +355,11 @@ FIELD(live_cloud_ops, rtc_send, 100, 200);
 FIELD(live_cloud_ops, room_member_read, 104, 208);
 FIELD(live_cloud_ops, online_generation, 108, 216);
 FIELD(live_cloud_ops, try_commit_voip_camera, 112, 224);
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
 typedef xiaotai_err_t (*query_audio_fn)(xiaotai_cloud_service_session *, uint64_t, xiaotai_media_audio_pair_t *);
 SIGNATURE(&xiaotai_cloud_media_bridge_query_audio_profile, query_audio_fn);
 SIGNATURE(((xiaotai_live_cloud_ops_t *)0)->rtc_query_audio_profile, query_audio_fn);
 FIELD(live_cloud_ops, rtc_query_audio_profile, 116, 232);
 TAIL(live_cloud_ops, 120, 240);
-#else
-TAIL(live_cloud_ops, 116, 232);
-#endif
 
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
 FIELD(live_media_ops, prepare_audio, 0, 0);
@@ -405,16 +401,12 @@ int main(void)
     const xiaotai_ui_surface_ops_t surface = {.present = NULL};
     const xiaotai_live_cloud_ops_t cloud = {.ai_access = NULL};
     const xiaotai_live_media_ops_t media = {.prepare_profile = NULL};
-    if (pointer.ops_version.struct_size || surface.struct_size ||
-        cloud.ops_version.struct_size || media.ops_version.struct_size)
+    if (pointer.ops_version.struct_size || surface.struct_size || media.ops_version.struct_size)
         return 1;
 #else
     const xiaotai_live_cloud_ops_t cloud = ZERO;
-    if (cloud.ops_version.struct_size) return 1;
 #endif
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
-    if (cloud.rtc_query_audio_profile) return 1;
-#endif
+    if (cloud.rtc_query_audio_profile || cloud.ops_version.struct_size) return 1;
     return (legacy.ops_version.major | legacy.ops_version.minor | legacy.ops_version.struct_size) != 0 ||
            current.struct_size != sizeof(legacy);
 }

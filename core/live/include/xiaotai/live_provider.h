@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-/* Cloud service call table (all types from frozen cloud_service.h). */
+/* Cloud service call table. */
 typedef struct {
     xiaotai_err_t (*ai_access)(xiaotai_cloud_service_session *s, xiaotai_cloud_service_access *out);
     xiaotai_err_t (*ai_role_id)(xiaotai_cloud_service_session *s, xiaotai_cloud_service_access_ref ref,
@@ -77,7 +77,6 @@ typedef struct {
     xiaotai_err_t (*try_commit_voip_camera)(
         xiaotai_cloud_service_session *s,
         xiaotai_cloud_service_voip_ref invitation, uint64_t rtc_generation, uint32_t *permit);
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
     /* 可选，NULL 保持既有选型。与 xiaotai_cloud_media_bridge_query_audio_profile 同约定，
      * 在绑定工作线程串行、只读、非阻塞查询，不占用绑定机会，不开启上行。
      * 只取当前会话本代实际 READY 时发布的有效快照。终止批次补发的 READY /
@@ -85,11 +84,10 @@ typedef struct {
      * 空指针或零代次返回 INVALID_ARG。非当前会话或代次、未启动、已取消、
      * 已终止或排空中返回 INVALID_STATE，优先于未就绪的 BUSY。快照对两种
      * 候选均不支持时返回 NOT_SUPPORTED，不得降级。失败清零可写输出。
-     * 开启包音频时 ops_version 后移，提供方、消费方、测试替身和静态库须用
-     * 相同配置同步清洁重编，不可混用新旧二进制。 */
+     * 各配置均保留此指针以维持共享状态布局一致。ops_version 后移，提供方、
+     * 消费方、测试替身和静态库须同步清洁重编，不可混用新旧二进制。 */
     xiaotai_err_t (*rtc_query_audio_profile)(xiaotai_cloud_service_session *s, uint64_t generation,
                                              xiaotai_media_audio_pair_t *out_formats);
-#endif
     xiaotai_ops_version_t ops_version;
 } xiaotai_live_cloud_ops_t;
 
