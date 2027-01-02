@@ -4,7 +4,7 @@
  * local-only room password projection, strict request validation with local
  * vs external origin separation, and A0 callback-slot injection. */
 #include "live_policy.h"
-#include "live_session_internal.h"
+#include "live_local_runtime.h"
 #include "call_video.h"
 #include "../../internal/rtc_generation.h"
 #include "live_ota.h"
@@ -619,6 +619,28 @@ xiaotai_err_t xiaotai_ui_post_wifi_local(const xiaotai_ui_request_t *request,
     return HAS_LOCAL_UI ? post_impl(request, false, profile) : XIAOTAI_ERR_NOT_SUPPORTED;
 }
 
+#if XIAOTAI_FEATURE_LIVE_VIEW
+/* The RTC owner queues this after CONNECTED and supplies only its generation.
+ * The same transport can also serve a call or a control-only listener. */
+static void view_stop(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    uint64_t rtc;
+    if (!event || !event->data || event->size != sizeof rtc) return;
+    memcpy(&rtc, event->data, sizeof rtc);
+    if (!rtc || !live_sess_enter_operation()) return;
+    live_lock_acquire();
+    /* Inbound video can still be waiting for local capture to release the camera. */
+    const bool deferred = g_live.view.role == VIEW_STANDBY && g_live.view.video_mode != XIAOTAI_VIDEO_OFF &&
+                          live_watch_owned_locked();
+    const bool match = g_live.fg_rtc_gen == rtc && g_live.view.close == VIEW_OPEN &&
+                       (deferred || live_snap_locked()->view.state != XIAOTAI_UI_SESSION_IDLE);
+    live_lock_release();
+    if (match) live_sess_begin_view_teardown_owner();
+    live_sess_leave_operation();
+}
+#endif
+
 #if CORE_DEVICE_CALL
 /* Detail is optional. Cache only an explicit peer close for the current
  * device call. The ordinary terminal event still owns teardown. */
@@ -655,6 +677,10 @@ xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
         sub_err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, live_session_on_rtc_signal, NULL);
 #endif
 
+#if XIAOTAI_FEATURE_LIVE_VIEW
+    if (!sub_err)
+        sub_err = XIAOTAI_EVENT_SUBSCRIBE_CONST("cloud.service.view_stop", view_stop, NULL);
+#endif
 #if XIAOTAI_FEATURE_ROOM
     if (!sub_err)
         sub_err = XIAOTAI_EVENT_SUBSCRIBE_CONST("cloud.service.room_audio", live_view_room_audio, NULL);

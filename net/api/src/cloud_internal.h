@@ -250,6 +250,9 @@ static inline bool cloud_collect_room(Session *s)
     return true;
 }
 #endif
+#if XIAOTAI_FEATURE_LIVE_VIEW
+void cloud_rtc_request_view_stop(Session *s);
+#endif
 bool cloud_rtc_drain(Session *s);
 void cloud_rtc_collect(Session *s);
 static inline uint64_t online_generation(const Session *s)

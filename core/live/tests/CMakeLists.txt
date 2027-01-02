@@ -55,6 +55,8 @@ list(APPEND live_business_wraps LINKER:--wrap=live_sess_revoke_owner
     LINKER:--wrap=cloud_rtc_live_is_stopping LINKER:--wrap=cloud_rtc_live_set_notify LINKER:--wrap=cloud_rtc_live_bind)
 xiaotai_host_test(desk_live_business SOURCES ${live_business_sources} LINK xiaotai_desk xiaotai_hal INCLUDE ../src)
 if(TEST desk_live_business)
+    add_test(NAME live_view_stop COMMAND desk_live_business view_stop)
+    set_tests_properties(live_view_stop PROPERTIES LABELS live TIMEOUT 20)
     add_test(NAME live_nodes COMMAND desk_live_business nodes)
     set_tests_properties(live_nodes PROPERTIES LABELS live TIMEOUT 15)
     add_test(NAME live_binding_countdown COMMAND desk_live_business v3_contract)
