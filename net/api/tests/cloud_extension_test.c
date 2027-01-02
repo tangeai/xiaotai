@@ -1746,7 +1746,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         .stream = {2, 2, 2, 3, 0},
         .call = {2, 2, 2, 4, 4},
         .voip = {2, 2, 2, 3, 4},
-        .stream_layout = {.up_width = 1280, .up_height = 720, .camera_rotation_deg = 270,
+        .stream_layout = {.up_width = 1280, .up_height = 960, .camera_rotation_deg = 270,
                           .has_video_layout = true, .has_mirror = true, .hor_mirror = false, .vert_mirror = false},
         .call_layout = {.up_width = 1280, .up_height = 960, .camera_rotation_deg = 270,
                         .has_video_layout = true, .has_mirror = true, .hor_mirror = false, .vert_mirror = false,
@@ -1798,8 +1798,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
                                "profiles.voip.aspect_ratio"};
         for (unsigned i = 0; i < 3; ++i) {
             int ratio = xiaotai_json_find(&doc, 0, paths[i]);
-            const char *expected = angle % 180 ? (i ? "0.75" : "0.5625")
-                                               : (i ? "1.3333333333" : "1.7777777778");
+            const char *expected = angle % 180 ? "0.75" : "1.3333333333";
             PROFILE_CHECK(ratio >= 0 && tokens[ratio].end - tokens[ratio].start == strlen(expected) &&
                           !memcmp(doc.text + tokens[ratio].start, expected, strlen(expected)));
         }

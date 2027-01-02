@@ -672,12 +672,7 @@ xiaotai_media_status_t media_video_prepare(media_session_t *s)
     }
     if (s->ops) {
         media_encoder_t *encoder = NULL;
-        xiaotai_camera_mode_t target = s->mode;
-        /* A send-only call, including decoder fallback, still uses the call layout. */
-        if (s->policy == XIAOTAI_PLAYBACK_DEFAULT && s->cfg.video == XIAOTAI_VIDEO_H264 &&
-            s->cfg.down_video == XIAOTAI_VIDEO_OFF && media_live_sensor(&s->mode, s->profile))
-            target.height = MEDIA_H264_CROP_HEIGHT;
-        xiaotai_err_t err = s->ops->open(&target, &c->desc, s->profile, &encoder);
+        xiaotai_err_t err = s->ops->open(&s->mode, &c->desc, s->profile, &encoder);
         if (err) return media_error(err);
         if (!encoder) return XIAOTAI_MEDIA_IO;
         s->encoder = encoder;
@@ -817,20 +812,20 @@ static size_t video_stage_bytes(const media_session_t *s)
 /* The single camera worker owns the staging area for one stream, even
  * when the encoder stays open across camera OFF/ON. */
 static struct {
-    bool private_input, staging_attempted;
+    bool scaled, staging_attempted;
     uint32_t scale_us;
     uint8_t *staging;
 } encode_stage;
 
 static void begin_encode(void)
 {
-    encode_stage.private_input = false;
+    encode_stage.scaled = false;
     encode_stage.scale_us = 0;
 }
 
 void media_video_scaled(uint32_t us)
 {
-    encode_stage.private_input = true;
+    encode_stage.scaled = true;
     encode_stage.scale_us = us;
 }
 
@@ -916,32 +911,10 @@ static void mjpeg_tick(mjpeg_window_t *w, int64_t now)
     *w = (mjpeg_window_t){.start = now, .last = now};
 }
 
-/* A crop aliases the camera loan. Even on synchronous hardware, the HAL
- * contract keeps that input alive until packet release. A private scaled
- * input, in contrast, never pins the original frame. */
-typedef struct {
-    xiaotai_camera_frame_t *camera;
-    bool packet, failed;
-    xiaotai_err_t capture_error;
-} video_loans_t;
-
-static void retire_video(media_session_t *s, video_loans_t *loans, const xiaotai_media_frame_t *packet)
-{
-    if (loans->packet) {
-        loans->failed = s->ops->release(s->encoder, packet) != XIAOTAI_OK;
-        loans->packet = false;
-    }
-    if (loans->camera) {
-        loans->capture_error = s->camera->release(s->camera->self, loans->camera);
-        loans->camera = NULL;
-    }
-}
-
 /* One external copy can overlap delivery with the next capture and encode.
  * The worker owns writes, and always drains a pinned reader before reuse,
  * reopen or exit. Oversize packets use the original synchronous loan. */
-static void publish_video_locked(media_session_t *s, const xiaotai_media_frame_t *packet, mjpeg_window_t *w,
-                                 video_loans_t *loans)
+static void publish_video_locked(media_session_t *s, const xiaotai_media_frame_t *packet, mjpeg_window_t *w)
 {
     if (encode_stage.staging) drain_video_locked(s);
     if (s->phase != RUNNING || s->video_off) {
@@ -955,16 +928,14 @@ static void publish_video_locked(media_session_t *s, const xiaotai_media_frame_t
         return;
     }
     const bool copy = encode_stage.staging && packet->size <= video_stage_bytes(s);
-    xiaotai_media_frame_t delivery = *packet;
     if (copy) {
         media_unlock();
         memcpy(encode_stage.staging, packet->data, packet->size);
-        delivery.data = encode_stage.staging;
-        retire_video(s, loans, packet);
         media_lock();
         if (s->phase != RUNNING || s->video_off) return;
     }
-    lane->frame = delivery;
+    lane->frame = *packet;
+    if (copy) lane->frame.data = encode_stage.staging;
     lane->ready = true;
     if (copy) return;
     while ((lane->ready && s->phase == RUNNING && !s->video_off) || lane->busy) {
@@ -1056,17 +1027,15 @@ static int64_t mjpeg_heavy_deadline_us(const media_session_t *s, int64_t pace_us
 }
 
 static uint32_t complete_packet(media_session_t *s, mjpeg_window_t *w, const xiaotai_media_frame_t *packet,
-                                video_loans_t *loans, uint32_t duration, bool good, bool encode_failed)
+                                bool loan, uint32_t duration, bool good, bool encode_failed)
 {
-    const bool loan = loans->packet;
     if (w) {
         if (good) {
             ++w->encoded;
             w->encode_us += duration;
         } else if (encode_failed) ++w->drop_encode;
         else ++w->drop_invalid;
-    } else if (good && loan && !encode_stage.staging_attempted &&
-               (encode_stage.private_input || media_live_sensor(&s->mode, s->profile))) {
+    } else if (good && loan && encode_stage.scaled && !encode_stage.staging_attempted) {
         /* Try once per stream outside the lock. A failed allocation leaves
          * synchronous delivery in place until the next camera start. */
         encode_stage.staging_attempted = true;
@@ -1078,7 +1047,7 @@ static uint32_t complete_packet(media_session_t *s, mjpeg_window_t *w, const xia
     if (!good) media_add(&s->diag.video_drops, 1);
     const bool timed = !w && loan && good;
     const int64_t start = timed ? xiaotai_time_us() : 0;
-    if (good) publish_video_locked(s, packet, w, loans);
+    if (good) publish_video_locked(s, packet, w);
     media_unlock();
     return timed ? elapsed(start) : 0;
 }
@@ -1221,11 +1190,10 @@ static void stream(media_session_t *s, capture_run_t *run)
         } else {
             packet.timestamp_ms = (uint32_t)(stamp_us / 1000);
         }
-        video_loans_t loans = {.camera = &raw, .packet = loan};
-        if (h264_throttle && encode_stage.private_input) {
-            loans.capture_error = c->release(c->self, &raw);
-            loans.camera = NULL;
-        }
+        /* Only the private scale buffer was lent to HAL. The original
+         * camera buffer can already be recycled, even if the sink stalls. */
+        const bool early_return = h264_throttle && encode_stage.scaled;
+        if (early_return) capture_error = c->release(c->self, &raw);
         const bool frame_valid = !err && valid(s->cfg.video, &packet);
         const bool awaiting_key = native_h264 && frame_valid && wait_keyframe && !packet.key;
         const bool good = frame_valid && !awaiting_key && (!force || packet.key);
@@ -1234,10 +1202,9 @@ static void stream(media_session_t *s, capture_run_t *run)
             has_key_req_us = false;
         }
         if (good && h264_throttle) h264_commit(&pacer, stamp_us);
-        const uint32_t publish_us = complete_packet(s, w, &packet, &loans, duration, good, !bad_input && err);
-        retire_video(s, &loans, &packet);
-        const bool failed = loans.failed;
-        capture_error = loans.capture_error;
+        const uint32_t publish_us = complete_packet(s, w, &packet, loan, duration, good, !bad_input && err);
+        const bool failed = loan && s->ops->release(s->encoder, &packet);
+        if (!early_return) capture_error = c->release(c->self, &raw);
         if (h264_throttle) {
             if (loan) uplink_frame(&stats, wait, duration, publish_us);
             uplink_tick(&stats, xiaotai_time_us());

@@ -31,7 +31,7 @@ enum {
 struct media_encoder {
     xiaotai_hal_video_encoder_t *handle;
     xiaotai_hal_video_packet_t packet;
-    xiaotai_camera_frame_t view;
+    xiaotai_camera_frame_t scaled;
     xiaotai_frame_format_t format;
     uint8_t *scale_alloc;
     uint8_t *scale_buf;
@@ -210,7 +210,7 @@ static void box_ouyy_evyy_4x(const uint8_t *restrict src, uint16_t src_w, uint8_
 
 static void fill_h264_config(xiaotai_hal_video_encoder_config_t *cfg, const xiaotai_camera_mode_t *mode,
                              const xiaotai_camera_desc_t *desc, xiaotai_h264_profile_t profile, uint8_t scale,
-                             bool crop, bool fallback)
+                             bool fallback)
 {
     const uint16_t enc_w = (uint16_t)(mode->width / scale);
     const uint16_t enc_h = (uint16_t)(mode->height / scale);
@@ -229,14 +229,7 @@ static void fill_h264_config(xiaotai_hal_video_encoder_config_t *cfg, const xiao
         .full_range = (desc->flags & XIAOTAI_CAMERA_FULL_RANGE) != 0,
         .key_interval = 30U,
     };
-    if (crop) {
-        cfg->input.height = cfg->rows = MEDIA_H264_CROP_HEIGHT;
-        if (!cfg->input.fps || cfg->input.fps > 20U) cfg->input.fps = 20U;
-        cfg->bitrate_bps = 2000000U;
-        cfg->min_qp = 24U;
-        cfg->max_qp = 42U;
-        cfg->key_interval = 40U;
-    } else if (profile == XIAOTAI_H264_SELF_TEST) {
+    if (profile == XIAOTAI_H264_SELF_TEST) {
         if (!cfg->input.fps) cfg->input.fps = 30U;
         cfg->bitrate_bps = 2000000U;
         cfg->min_qp = 20U;
@@ -367,27 +360,22 @@ static xiaotai_err_t finish_open(const xiaotai_camera_mode_t *mode, xiaotai_hal_
     return XIAOTAI_OK;
 }
 
-static xiaotai_err_t open_h264(const xiaotai_camera_mode_t *target, const xiaotai_camera_desc_t *desc,
+static xiaotai_err_t open_h264(const xiaotai_camera_mode_t *mode, const xiaotai_camera_desc_t *desc,
                                xiaotai_h264_profile_t profile, media_encoder_t **out)
 {
-    if (target->format != XIAOTAI_CAMERA_YUV420_PAIRED) return XIAOTAI_ERR_NOT_SUPPORTED;
-    xiaotai_camera_mode_t source = *target;
-    source.height = desc->max_height;
-    bool crop = target->height == MEDIA_H264_CROP_HEIGHT && media_live_sensor(&source, profile);
-    const xiaotai_camera_mode_t *mode = crop ? &source : target;
-    const bool live_sensor = media_live_sensor(mode, profile);
-    uint8_t scale = crop ? 1U : select_initial_h264_scale(mode->width, mode->height, profile);
+    if (mode->format != XIAOTAI_CAMERA_YUV420_PAIRED) return XIAOTAI_ERR_NOT_SUPPORTED;
+    uint8_t scale = select_initial_h264_scale(mode->width, mode->height, profile);
     bool fallback = false;
     for (;;) {
         /* Each HAL open queries and validates the actual target, never the
          * previous tier. Only the final tier uses the low-rate preset. */
         xiaotai_hal_video_encoder_config_t cfg;
-        fill_h264_config(&cfg, mode, desc, profile, scale, crop, fallback);
+        fill_h264_config(&cfg, mode, desc, profile, scale, fallback);
         xiaotai_hal_video_encoder_t *handle = NULL;
         xiaotai_err_t err = xiaotai_hal_video_encoder_open(&cfg, &handle);
         const bool opened = !err;
         if (opened) err = finish_open(mode, cfg, handle, scale, out);
-        if (err != XIAOTAI_ERR_NO_MEM || fallback || (opened && !live_sensor) ||
+        if (err != XIAOTAI_ERR_NO_MEM || fallback || (opened && profile != XIAOTAI_H264_LIVE) ||
             (cfg.input.width <= MEDIA_H264_FALLBACK_WIDTH && cfg.input.height <= MEDIA_H264_FALLBACK_HEIGHT))
             return err;
         const uint8_t next = (uint8_t)(scale * 2U);
@@ -395,8 +383,7 @@ static xiaotai_err_t open_h264(const xiaotai_camera_mode_t *target, const xiaota
         XIAOTAI_LOGW("media", "H.264 %ux%u %s NO_MEM, retry %ux%u", (unsigned)cfg.input.width,
                      (unsigned)cfg.input.height, opened ? "prescale" : "open",
                      (unsigned)mode->width / next, (unsigned)mode->height / next);
-        fallback = !crop;
-        crop = false;
+        fallback = true;
         scale = next;
     }
 }
@@ -446,26 +433,12 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
     xiaotai_hal_video_packet_t *p = &e->packet;
     const xiaotai_camera_frame_t *input = raw;
 
-    const bool crop = e->scale == 1U && e->src_h != e->enc_h;
-    if (crop || e->scale > 1U) {
+    if (e->scale > 1U) {
         if (!raw || !raw->data || raw->format != XIAOTAI_CAMERA_YUV420_PAIRED || raw->width != e->src_w ||
             raw->height != e->src_h || raw->rows < raw->height)
             return XIAOTAI_ERR_INVALID_ARG;
         const size_t min_src = ((size_t)raw->width * (size_t)raw->height * 3U) / 2U;
-        if (raw->size < min_src) return XIAOTAI_ERR_INVALID_ARG;
-    }
-    if (crop) {
-        /* Paired chroma starts on an even row. Rows 120..839 form a
-         * macroblock-aligned view with the original packed stride. */
-        const size_t stride = (size_t)e->src_w * 3U / 2U;
-        const unsigned top = (e->src_h - e->enc_h) / 2U;
-        e->view = *raw;
-        e->view.data = raw->data + top * stride;
-        e->view.size = e->enc_rows * stride;
-        e->view.height = e->view.rows = e->enc_h;
-        input = &e->view;
-    } else if (e->scale > 1U) {
-        if (!e->scale_buf) return XIAOTAI_ERR_INVALID_ARG;
+        if (raw->size < min_src || !e->scale_buf) return XIAOTAI_ERR_INVALID_ARG;
         if (e->format == XIAOTAI_FRAME_MJPEG) {
             if (e->scale == 2U)
                 box_ouyy_evyy_2x(raw->data, raw->width, e->scale_buf, e->enc_w, e->enc_h, e->enc_rows);
@@ -480,13 +453,13 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
             const int64_t end = xiaotai_time_us();
             media_video_scaled(end > begin ? (uint32_t)(end - begin) : 0);
         }
-        e->view = *raw;
-        e->view.data = e->scale_buf;
-        e->view.size = e->scale_size;
-        e->view.width = e->enc_w;
-        e->view.height = e->enc_h;
-        e->view.rows = e->enc_rows;
-        input = &e->view;
+        e->scaled = *raw;
+        e->scaled.data = e->scale_buf;
+        e->scaled.size = e->scale_size;
+        e->scaled.width = e->enc_w;
+        e->scaled.height = e->enc_h;
+        e->scaled.rows = e->enc_rows;
+        input = &e->scaled;
     }
 
     xiaotai_err_t err = xiaotai_hal_video_encoder_encode(e->handle, input, force, p);

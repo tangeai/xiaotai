@@ -3468,7 +3468,7 @@ static void test_profile_directions(void)
         xiaotai_media_video_capabilities_t rotated = full_caps;
         rotated.up_rotation_deg = rotation;
         live_profile_scenes(&full_profile, rotated);
-        BIND_CHECK(full_profile.stream_layout.up_width == 1280 && full_profile.stream_layout.up_height == 720);
+        BIND_CHECK(full_profile.stream_layout.up_width == 1280 && full_profile.stream_layout.up_height == 960);
         BIND_CHECK(full_profile.call_layout.up_width == 1280 && full_profile.call_layout.up_height == 960);
         BIND_CHECK(full_profile.voip_layout.up_width == 1280 && full_profile.voip_layout.up_height == 960);
         BIND_CHECK(full_profile.stream_layout.camera_rotation_deg == rotation &&
@@ -3777,7 +3777,7 @@ static void panel_http_responder(void *ctx, const xiaotai_http_host_request_t *q
     assert(extract_json_object(g_last_profile_json, "\"voip\":", voip, sizeof voip));
     assert(extract_json_object(g_last_profile_json, "\"call\":", call, sizeof call));
     assert(strstr(stream, "\"up_video_mt\":[\"h264\"]"));
-    BIND_CHECK(strstr(stream, "\"aspect_ratio\":0.5625,"));
+    BIND_CHECK(strstr(stream, "\"aspect_ratio\":0.75,"));
     assert(strstr(call, "\"aspect_ratio\":0.75,"));
     BIND_CHECK(strstr(voip, "\"aspect_ratio\":0.75,"));
     BIND_CHECK(!strstr(stream, "watch_revoke_v1"));
