@@ -4,6 +4,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "sdkconfig.h"
+#include "fpu_runner.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/port/os.h"
 #include <stdint.h>
@@ -119,9 +120,15 @@ static xt_aec_device_t *create_device(aec_config_t *cfg, xiaotai_mem_kind_t kind
     return device;
 }
 
+#if XT_S3_FPU_ISOLATE
+static __attribute__((noinline)) int aec_create_worker(void *arg)
+{
+    xt_aec_device_t **out = arg;
+#else
 xiaotai_err_t xt_aec_create(xt_aec_device_t **out)
 {
     *out = NULL;
+#endif
     const bool external = xiaotai_mem_has_external();
     aec_config_t cfg = {
         .mic_num = 1, .ref_num = 1, .out_num = 1,
@@ -187,6 +194,14 @@ xiaotai_err_t xt_aec_create(xt_aec_device_t **out)
     *out = device;
     return XIAOTAI_OK;
 }
+
+#if XT_S3_FPU_ISOLATE
+xiaotai_err_t xt_aec_create(xt_aec_device_t **out)
+{
+    *out = NULL;
+    return xt_fpu_run(aec_create_worker, out);
+}
+#endif
 
 xiaotai_err_t xt_aec_run(xt_aec_device_t *device, const int16_t *mic, const int16_t *ref, int16_t *clean)
 {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "pcm_device.h"
+#include "fpu_runner.h"
 #if defined(PCM_HAS_ADC) || defined(PCM_HAS_AMP)
 #include "esp_codec_dev_defaults.h"
 #ifdef PCM_HAS_ADC
@@ -91,24 +92,75 @@ static int gain(uint32_t slots, int db)
 }
 #endif
 
+#ifdef PCM_HAS_AMP
+/* Integer-only fast path. Keep the original in-place mute on targets
+ * without isolation, where outlining this adds code even at -Os. */
+static inline __attribute__((always_inline)) int mute_amp(int value)
+{
+    int err = result(&amp, amp.codec->mute(amp.codec, value != 0));
+    amp.muted = !err && value;
+    return err;
+}
+#endif
+
+#if XT_S3_FPU_ISOLATE
+typedef struct {
+    uint32_t role;
+    int value;
+} control_args_t;
+
+static __attribute__((noinline)) int pcm_control_worker(void *arg)
+{
+    const control_args_t *control = arg;
+    uint32_t role = control->role;
+    int value = control->value;
+#else
 int pcm_hw_control(uint32_t role, int value)
 {
+#endif
 #ifdef PCM_HAS_ADC
     if (role == PCM_ADC) return gain(pcm_config->mic_mask, value);
 #endif
 #ifdef PCM_HAS_AMP
     if (role == XIAOTAI_PCM_VOLUME) return result(&amp, amp.codec->set_vol(amp.codec, value * 0.5f));
-    if (role == PCM_AMP) {
-        int err = result(&amp, amp.codec->mute(amp.codec, value != 0));
-        amp.muted = !err && value;
-        return err;
-    }
+#if !XT_S3_FPU_ISOLATE
+    if (role == PCM_AMP) return mute_amp(value);
+#endif
 #endif
     return XIAOTAI_ERR_NOT_SUPPORTED;
 }
 
+#if XT_S3_FPU_ISOLATE
+int pcm_hw_control(uint32_t role, int value)
+{
+#ifdef PCM_HAS_AMP
+    if (role == PCM_AMP) return mute_amp(value);
+#endif
+    control_args_t control = {role, value};
+    return xt_fpu_run(pcm_control_worker, &control);
+}
+#endif
+
+/* Construction and teardown already run on the isolated task. */
+static inline int mute_output(void)
+{
+#if !XT_S3_FPU_ISOLATE
+    return pcm_hw_control(PCM_AMP, 1);
+#elif defined(PCM_HAS_AMP)
+    return mute_amp(1);
+#else
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+#endif
+}
+
+#if XT_S3_FPU_ISOLATE
+static __attribute__((noinline)) int pcm_start_worker(void *arg)
+{
+    const xiaotai_pcm_device_t *device = arg;
+#else
 int pcm_hw_start(const xiaotai_pcm_device_t *device)
 {
+#endif
     const bool output = device->role == PCM_AMP;
     device_t *d = output ? &amp : &adc;
     if (device->controller > UINT8_MAX) return XIAOTAI_ERR_NOT_FOUND;
@@ -139,7 +191,7 @@ int pcm_hw_start(const xiaotai_pcm_device_t *device)
     int err = result(d, d->codec ? 0 : XIAOTAI_ERR_NO_MEM);
     if (err) return err;
     if (output) {
-        err = pcm_hw_control(PCM_AMP, 1);
+        err = mute_output();
         if (err) return err;
         d->gated = false;
     }
@@ -158,6 +210,13 @@ int pcm_hw_start(const xiaotai_pcm_device_t *device)
 #endif
     return err;
 }
+
+#if XT_S3_FPU_ISOLATE
+int pcm_hw_start(const xiaotai_pcm_device_t *device)
+{
+    return xt_fpu_run(pcm_start_worker, (void *)device);
+}
+#endif
 
 int pcm_device_clock(void)
 {
@@ -191,7 +250,7 @@ static int destroy(device_t *d)
 int pcm_device_stop(void)
 {
     /* A failed mute needs the live amp and clock for retry, not the ADC. */
-    int mute_err = amp.stop && !amp.muted ? pcm_hw_control(PCM_AMP, 1) : 0;
+    int mute_err = amp.stop && !amp.muted ? mute_output() : 0;
     int adc_err = stop(&adc);
     int amp_err = mute_err ? 0 : stop(&amp);
     int adc_delete = adc.stop ? 0 : destroy(&adc);

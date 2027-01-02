@@ -5,6 +5,7 @@
 #include "xiaotai/port/mem.h"
 #undef NDEBUG
 #include <assert.h>
+#include "fpu_mock.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,6 +63,7 @@ const char *aec_get_nlp_string(int level)
 }
 aec_handle_t *aec_create_from_config(aec_config_t *cfg)
 {
+    EXPECT_WORKER();
     last_nlp_level = cfg->nlp_level;
     assert(cfg->filter_length == 4 && cfg->mode == AEC_MODE_FD_LOW_COST);
     assert(cfg->nlp_level == AEC_NLP_LEVEL_NORMAL);
@@ -305,6 +307,19 @@ static void test_hpf_fullscale_saturation_and_reset(size_t budget)
 int main(void)
 {
     const size_t budget = 148 * 1024;
+#ifdef TEST_FPU_RUNNER
+    for (fpu_mode = NO_JOB; fpu_mode <= SUSPENDED; ++fpu_mode) {
+        xt_aec_device_t *failed = (void *)&handle;
+        int expected = fpu_mode >= ISR ? XIAOTAI_ERR_INVALID_STATE : XIAOTAI_ERR_NO_MEM;
+        assert(xt_aec_create(&failed) == expected);
+        assert(!failed && !tasks && !allocations && !filters && last_nlp_level == -1);
+        finish_worker();
+    }
+    fpu_mode = WAIT_FIRST;
+    check(budget, 53248, "fallback_reason=ok");
+    finish_worker();
+    fpu_mode = EARLY;
+#endif
     check(93783, 53248, "fallback_reason=low_before");
     check(budget - 1, 53248, "fallback_reason=low_before");
     check(budget, 16383, "fallback_reason=fragmented");
@@ -360,5 +375,8 @@ int main(void)
     test_hpf_dc_and_50hz(budget);
     test_hpf_1khz_passband_and_phase_match(budget);
     test_hpf_fullscale_saturation_and_reset(budget);
+#ifdef TEST_FPU_RUNNER
+    finish_worker();
+#endif
     return 0;
 }
