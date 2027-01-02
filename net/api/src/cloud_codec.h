@@ -214,13 +214,15 @@ static xiaotai_err_t submit_profile(const xiaotai_api_t *api, const char *base, 
 typedef xiaotai_cloud_service_contact Contact;
 typedef xiaotai_cloud_service_contact_stats ContactStats;
 
-static bool contact(const xiaotai_json_doc_t *doc, int item, Contact *c)
+static bool contact(const xiaotai_json_doc_t *doc, int item, Contact *c, bool *offer_absent)
 {
     const xiaotai_json_token_t *token = &doc->tokens[item];
     xiaotai_json_view_t view;
-    return token->type == XIAOTAI_JSON_OBJECT &&
-           !xiaotai_json_view_parse(doc->text + token->start, token->end - token->start, NULL, &view) &&
-           cloud_contact_entry(view, c);
+    if (token->type != XIAOTAI_JSON_OBJECT ||
+        xiaotai_json_view_parse(doc->text + token->start, token->end - token->start, NULL, &view))
+        return false;
+    if (offer_absent) *offer_absent = peer_offer_absent(view);
+    return cloud_contact_entry(view, c);
 }
 
 #if XIAOTAI_FEATURE_WECHAT
@@ -258,7 +260,7 @@ static xiaotai_err_t read_contacts_full(const xiaotai_json_doc_t *doc, Contact *
         if (item < 0)
             break;
         Contact c = {.id = ""};
-        bool valid = contact(doc, item, &c);
+        bool valid = contact(doc, item, &c, NULL);
         for (size_t j = 0; valid && j < stats->count; j++)
             if (c.source == items[j].source && !strcmp(c.id, items[j].id))
                 valid = false;

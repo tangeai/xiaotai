@@ -152,10 +152,11 @@ typedef struct {
     xiaotai_cloud_service_wechat_ref opaque_ref;
     char id[65];
     char display_name[65];
-    bool legacy_first; /* Only the original first row may use first_wechat. */
-    bool has_opaque_ref;
+    bool legacy_first : 1; /* Only the original first row may use first_wechat. */
+    bool has_opaque_ref : 1;
+    bool video_capable : 1;
     xiaotai_cloud_service_peer_video peer_video;
-    bool video_capable;
+    uint8_t bridge_up, bridge_down;
 } live_wechat_entry_t;
 
 typedef struct {

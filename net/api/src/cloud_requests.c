@@ -35,8 +35,8 @@ static void publish_bridge(Session *s, xiaotai_cloud_service_profile_scene scene
     Signals *state = &s->data->signals;
     /* A replacement starts a new offer even with identical codecs. Leave the
      * routing data intact for cancellation or rejection, but revoke access. */
-    Invitation *slots[] = {&state->incoming, &state->secondary};
-    for (unsigned i = 0; i < 2; ++i) {
+    Invitation *slots[] = {&state->incoming, &state->secondary, &state->outgoing};
+    for (size_t i = 0; i < sizeof slots / sizeof *slots; ++i) {
         Invitation *v = slots[i];
         if (!v->video_dir || !v->data) continue;
         if (s->voip_access_id == v->id) invalidate_access(s);
@@ -659,6 +659,14 @@ xiaotai_err_t xiaotai_cloud_service_wechat_contact_get(Session *s, uint16_t inde
         out->name[sizeof out->name - 1U] = '\0';
         out->video_capable = entry->video_capable;
         out->peer_video = entry->peer_video;
+        if (entry->offer_absent && entry->video_capable) {
+            signal_lock(s);
+            if (s->online_ready) {
+                out->bridge_up = s->data->signals.bridge_up;
+                out->bridge_down = s->data->signals.bridge_down;
+            }
+            signal_unlock(s);
+        }
     }
     return cloud_leave(s, BUSINESS, e);
 #else
@@ -780,7 +788,7 @@ static uint8_t signal_video(const xiaotai_json_doc_t *doc, int obj, bool video, 
     if (wx) {
         bool outgoing = wx->attempt != 0;
         uint8_t requested = state->outgoing.video_dir;
-        if (!outgoing && peer_offer_absent(view)) {
+        if (peer_offer_absent(view)) {
             wx->bridge_up = state->bridge_up;
             wx->bridge_down = state->bridge_down;
             send = wx->bridge_up == CLOUD(CODEC_H264) || wx->bridge_up == CLOUD(CODEC_MJPEG);

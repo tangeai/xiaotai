@@ -113,10 +113,111 @@ static void test_device_codec_intersection(void)
     VIDEO_CHECK(device.video_dir == XIAOTAI_UI_CALL_VIDEO_SENDONLY);
     VIDEO_CHECK(wechat.reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX] == XIAOTAI_UI_CALL_VIDEO_NONE);
 }
+
+static void check_bridge_camera_and_voice_dial(uint64_t generation)
+{
+    xiaotai_live_media_ops_t media = k_fake_media_ops;
+    media.get_video_capabilities = query_caps;
+    media.set_inputs = record_gate;
+    xiaotai_live_set_media(&media);
+    gate_result = XIAOTAI_MEDIA_OK;
+    const xiaotai_ui_request_t toggle = make_req(XIAOTAI_UI_CALL_CAMERA_TOGGLE, generation);
+    VIDEO_CHECK(!xiaotai_ui_post(&toggle));
+    settle();
+    VIDEO_CHECK(snap_now().call_camera_off && last_gate == XIAOTAI_MEDIA_CAMERA_OFF);
+    VIDEO_CHECK(!xiaotai_ui_post(&toggle));
+    settle();
+    VIDEO_CHECK(!snap_now().call_camera_off && last_gate == XIAOTAI_MEDIA_CAMERA_LIVE);
+    closed_event(g_cloud.last_rtc_gen);
+    g_cloud.auto_ai_handshake = true;
+    feed_ai(ai313_start_active_ai(),
+            "{\"jsonrpc\":\"2.0\",\"id\":\"bridge\",\"method\":\"device_action\","
+            "\"params\":{\"name\":\"call_wechat\",\"arguments\":{\"contact_name\":\"Friend\","
+            "\"call_type\":\"video\"}}}");
+    settle();
+    VIDEO_CHECK(s_v3_voip_by_ref_calls == 2 && s_v3_last_wx_dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY);
+    view_post(XIAOTAI_UI_HANGUP, snap_now().call.generation);
+}
+
+static void test_wechat_bridge_dial(void)
+{
+    const xiaotai_live_pump_t pump = {.start = asm_pump_start_cb, .stop = asm_pump_stop_cb};
+    const uint8_t jpeg = XIAOTAI_CLOUD_SERVICE_CODEC_MJPEG, h264 = XIAOTAI_CLOUD_SERVICE_CODEC_H264;
+    const uint8_t m = XIAOTAI_VIDEO_MJPEG, h = XIAOTAI_VIDEO_H264;
+    const struct {
+        uint8_t up, down, bridge_up, bridge_down, direction, request;
+    } cases[] = {
+        {m, 0, jpeg, 0, XIAOTAI_UI_CALL_VIDEO_SENDONLY, XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY},
+        {h, m, h264, jpeg, XIAOTAI_UI_CALL_VIDEO_SENDRECV, XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV},
+        {0, m, 0, jpeg, XIAOTAI_UI_CALL_VIDEO_RECVONLY, XIAOTAI_CLOUD_SERVICE_VOIP_RECVONLY},
+        {0, 0, h264, jpeg, 0, 0},
+        {h, m, 0, 0, 0, 0},
+        {m, 0, h264, 0, 0, 0},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        boot_with_pump(1000, 1000, &pump);
+        const uint8_t up = cases[i].up, down = cases[i].down;
+        test_caps = (xiaotai_media_video_capabilities_t){
+            .up_mask = up ? 1U << up : 0, .down_mask = down ? 1U << down : 0,
+            .duplex_mask = 2, .screen_width = 320, .screen_height = 240};
+        install_extensions(&g_cloud);
+        xiaotai_live_cloud_ops_t ops = k_fake_cloud_ops;
+        ops.voip_call_by_ref = v3_voip_call_by_ref;
+        ops.voip_access = wx_access;
+        ops.voip_cancel = wx_cancel;
+        ops.rtc_subscribe_video = video_sub;
+        xiaotai_live_set_cloud((xiaotai_cloud_service_session *)&g_cloud, &ops);
+        s_v3_voip_by_ref_calls = 0;
+        xiaotai_cloud_service_wechat_entry row = {.ref = {{1, 9}}, .name = "Friend",
+            .bridge_up = h264, .bridge_down = jpeg};
+        xiaotai_ui_wechat_contact_t contact;
+        VIDEO_CHECK(!xiaotai_live_set_wechat_entries(&row, 1));
+        VIDEO_CHECK(!xiaotai_ui_wechat_contact(snap_now().wechat_contacts_revision, 0, &contact));
+        VIDEO_CHECK(!contact.reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX]);
+        row.video_capable = true;
+        row.bridge_up = row.bridge_down = 0;
+        VIDEO_CHECK(!xiaotai_live_set_wechat_entries(&row, 1));
+        const uint64_t previous = snap_now().contacts_generation;
+        row.bridge_up = cases[i].bridge_up;
+        row.bridge_down = cases[i].bridge_down;
+        VIDEO_CHECK(!xiaotai_live_set_wechat_entries(&row, 1));
+        const xiaotai_ui_snapshot_t book = snap_now();
+        VIDEO_CHECK(!xiaotai_ui_wechat_contact(book.wechat_contacts_revision, 0, &contact));
+        VIDEO_CHECK(contact.reserved[XIAOTAI_UI_WECHAT_VIDEO_DIR_INDEX] == cases[i].direction);
+        VIDEO_CHECK((book.contacts_generation != previous) == (row.bridge_up || row.bridge_down));
+        const xiaotai_ui_request_t dial = make_req(XIAOTAI_UI_WECHAT_VIDEO_DIAL, book.contacts_generation);
+        if (!cases[i].direction) {
+            VIDEO_CHECK(xiaotai_ui_post(&dial) != XIAOTAI_OK);
+            VIDEO_CHECK(!s_v3_voip_by_ref_calls && call_idle());
+            continue;
+        }
+        VIDEO_CHECK(!xiaotai_ui_post(&dial));
+        settle();
+        VIDEO_CHECK(s_v3_voip_by_ref_calls == 1 && s_v3_last_wx_dir == cases[i].request);
+        VIDEO_CHECK(!!(call_resources & XIAOTAI_RESOURCE_CAMERA) == !!up);
+        VIDEO_CHECK(!!(call_resources & XIAOTAI_RESOURCE_SCREEN) == !!down);
+        valid_invite = 101 + i;
+        xiaotai_cloud_service_voip_signal answer = {
+            .online_gen = 1, .kind = XIAOTAI_CLOUD_SERVICE_VOIP_ANSWERED, .attempt = wx_attempt,
+            .ref = {{1, valid_invite}}, .video = true, .video_dir = cases[i].request,
+            .bridge_up = row.bridge_up, .bridge_down = row.bridge_down};
+        VIDEO_CHECK(!xiaotai_run(wx_job, &answer));
+        settle();
+        feed_signal(g_cloud.last_rtc_gen, XIAOTAI_CLOUD_SERVICE_RTC_CALL_CONFIRMED, 0, XIAOTAI_OK, "");
+        const xiaotai_ui_snapshot_t talk = snap_now();
+        VIDEO_CHECK(talk.call.state == XIAOTAI_UI_CALL_TALKING && talk.call.video);
+        VIDEO_CHECK(talk.call_video_dir == cases[i].direction && sub_video == !!down);
+        VIDEO_CHECK(g_media.prepared == up && g_media.down == down);
+        VIDEO_CHECK(!g_live_asm.last_audio_stream && g_live_asm.last_video_stream == 1);
+        if (up && !down) check_bridge_camera_and_voice_dial(talk.call.generation);
+        else closed_event(g_cloud.last_rtc_gen);
+    }
+}
 #undef VIDEO_CHECK
 
 static void test_contact_video_directions(void)
 {
+    test_wechat_bridge_dial();
     test_device_codec_intersection();
     test_call_profile_projection();
     boot_env(1000, 1000);
