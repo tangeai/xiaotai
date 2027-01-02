@@ -2562,6 +2562,13 @@ class ByleGenerationTests(unittest.TestCase):
 
 
 class RepositoryTargets(unittest.TestCase):
+    def test_product_config_omits_unused_plugins_macro(self):
+        for name, board, product, _ in gen.all_jobs(REPO, check=True):
+            with self.subTest(board=name):
+                files = gen.render(REPO, board, product)
+                for output in (gen.HEADER_NAME, gen.CMAKE_NAME):
+                    self.assertNotIn(b"XIAOTAI_PRODUCT_PLUGINS", files[output], output)
+
     def test_committed_outputs_match_manifests(self):
         code, out = quiet_main(["--all", "--check"])
         self.assertEqual(code, 0, out)

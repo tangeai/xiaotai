@@ -10,11 +10,5 @@
     "path": "tools/generate_3_0_config.py",
     "match": "XIAOTAI_PRODUCT_LAYOUT",
     "issue": 1028
-  },
-  {
-    "rule": "M-PROD-2",
-    "path": "tools/generate_3_0_config.py",
-    "match": "XIAOTAI_PRODUCT_PLUGINS",
-    "issue": 1028
   }
 ]
