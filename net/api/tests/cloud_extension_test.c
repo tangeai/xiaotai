@@ -1614,7 +1614,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     profile.voip = (CS(profile_scene)){2, 2, 2, 1, 1};
     expected_profiles = "\"profiles\":{\"stream\":{\"up_audio_mt\":[\"alaw\"],\"down_audio_mt\":[\"alaw\"],"
                         "\"up_video_mt\":[\"h264\"],\"audio_rate\":8000,\"audio_channels\":1,\"up_audio_streamid\":10,"
-                        "\"down_audio_streamid\":14,\"up_video_streamid\":11,\"watch_revoke_v1\":true},"
+                        "\"down_audio_streamid\":14,\"up_video_streamid\":11},"
                         "\"call\":{\"up_audio_mt\":[\"alaw\"],"
                         "\"down_audio_mt\":[\"alaw\"],\"audio_rate\":8000,\"audio_channels\":1},"
                         "\"voip\":{\"up_audio_mt\":\"alaw\",\"down_audio_mt\":\"alaw\",\"up_video_mt\":\"none\","
