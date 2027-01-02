@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "camera_fixture.h"
+#include "video_test_check.h"
 #include "encoder_internal.h"
 #include <pthread.h>
 #include <string.h>
@@ -63,12 +64,12 @@ static void released_frame(void)
 bool xiaotai_h264_available(void) { return available; }
 bool xiaotai_jpeg_available(void) { return available; }
 
-static unsigned expected_h264_bitrate = 800000U;
+static unsigned expected_h264_bitrate = 1400000U;
 static unsigned expected_h264_fps = 20U;
 
 xiaotai_err_t xiaotai_h264_open(const xiaotai_h264_config_t *c, xiaotai_h264_encoder_t **out)
 {
-    assert(c->bitrate_bps == expected_h264_bitrate);
+    CHECK(c->bitrate_bps == expected_h264_bitrate);
     assert(c->height == 238 && c->rows == 240 && c->fps == expected_h264_fps);
     *out = (void *)&device;
     ++starts;
@@ -104,7 +105,8 @@ xiaotai_err_t xiaotai_h264_finish(xiaotai_h264_encoder_t *e)
 
 xiaotai_err_t xiaotai_jpeg_open_reserved(const xiaotai_jpeg_config_t *c, size_t capacity, xiaotai_jpeg_encoder_t **out)
 {
-    assert(c->width == 320 && c->height == 240 && capacity >= sizeof image);
+    CHECK(c->width == 320 && c->height == 240 && c->quality == 78);
+    CHECK(capacity == 320U * 240U && capacity >= sizeof image);
     *out = (void *)&device;
     ++starts;
     return XIAOTAI_OK;
@@ -317,19 +319,19 @@ int main(void)
     down_available = false;
     assert(xiaotai_media_prepare(8, &cfg) == XIAOTAI_MEDIA_UNSUPPORTED);
 
-    /* Issue #160: verify LIVE profile bitrate (800 kbps) and fps clamping (45->20, 10->10). */
+    /* Issue #160: verify LIVE profile bitrate (1.4 Mbps) and fps clamping (45->20, 10->10). */
     on_camera_borrow = NULL;
     on_camera_release = NULL;
     camera_desc = (xiaotai_camera_desc_t){.formats = XIAOTAI_CAMERA_YUV420_PAIRED,
         .max_width = 320, .max_height = 238, .row_align = 16, .max_fps = 45};
     cfg = (xiaotai_media_config_t){.video = XIAOTAI_VIDEO_H264};
-    expected_h264_bitrate = 800000U;
+    expected_h264_bitrate = 1400000U;
     expected_h264_fps = 20U;
     assert(!xiaotai_media_prepare(9, &cfg));
     assert(!xiaotai_media_stop(9, 0));
 
     camera_desc.max_fps = 10;
-    expected_h264_bitrate = 800000U;
+    expected_h264_bitrate = 1400000U;
     expected_h264_fps = 10U;
     assert(!xiaotai_media_prepare(10, &cfg));
     assert(!xiaotai_media_stop(10, 0));

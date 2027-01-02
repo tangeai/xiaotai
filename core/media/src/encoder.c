@@ -21,7 +21,7 @@ enum {
     MEDIA_MJPEG_YUV420_FALLBACK_HEIGHT = 240U,
     MEDIA_MJPEG_YUV420_QUALITY = 68U,
     MEDIA_MJPEG_YUV420_OUTPUT_CAP = 98304U, /* 96 KiB, 128-byte aligned (< 128 KiB video pool) */
-    MEDIA_MJPEG_YUV422_QUALITY = 60U,
+    MEDIA_MJPEG_YUV422_QUALITY = 78U,
     MEDIA_YUV420_ALIGN_BYTES = 16U,
 };
 
@@ -32,7 +32,6 @@ struct media_encoder {
     xiaotai_hal_video_packet_t packet;
     xiaotai_camera_frame_t scaled;
     xiaotai_frame_format_t format;
-    uint8_t *staging;
     uint8_t *scale_alloc;
     uint8_t *scale_buf;
     size_t scale_size;
@@ -246,9 +245,10 @@ static void fill_h264_config(xiaotai_hal_video_encoder_config_t *cfg, const xiao
         cfg->max_qp = 46U;
     } else {
         if (!cfg->input.fps || cfg->input.fps > 20U) cfg->input.fps = 20U;
-        cfg->bitrate_bps = 800000U;
-        cfg->min_qp = 30U;
-        cfg->max_qp = 45U;
+        cfg->bitrate_bps = 1400000U;
+        cfg->min_qp = 22U;
+        cfg->max_qp = 40U;
+        cfg->key_interval = 40U;
     }
 }
 
@@ -409,8 +409,6 @@ static xiaotai_err_t open_encoder(xiaotai_codec_t codec, const xiaotai_camera_mo
         .enc_rows = cfg.rows,
         .scale = scale,
     };
-    if (scale_buf && codec == XIAOTAI_CODEC_H264 && xiaotai_mem_has_external())
-        slot.staging = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, MEDIA_VIDEO_STAGE_BYTES);
     *out = &slot;
     return XIAOTAI_OK;
 }
@@ -451,7 +449,7 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
             else
                 downscale_ouyy_evyy_4x(raw->data, raw->width, e->scale_buf, e->enc_w, e->enc_h, e->enc_rows);
             const int64_t end = xiaotai_time_us();
-            media_video_scaled(end > begin ? (uint32_t)(end - begin) : 0, e->staging);
+            media_video_scaled(end > begin ? (uint32_t)(end - begin) : 0);
         }
         e->scaled = *raw;
         e->scaled.data = e->scale_buf;
@@ -477,7 +475,6 @@ static xiaotai_err_t close_encoder(media_encoder_t *e)
 {
     xiaotai_err_t err = xiaotai_hal_video_encoder_close(e->handle);
     if (err != XIAOTAI_ERR_BUSY) {
-        xiaotai_mem_free(e->staging);
         xiaotai_mem_free(e->scale_alloc);
         *e = (media_encoder_t){0};
     }

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 /* Issue #160 regression tests for portable O_UYY_E_VYY H.264 downscaling,
  * NO_MEM fallback (1280x960 -> 640x480 -> 320x240, 640x480 -> 320x240),
- * 16-byte BULK alignment, rollback on allocation/open failure, and 2.1 live
+ * 16-byte BULK alignment, rollback on allocation/open failure, and live
  * rate-control parameters while preserving SELF_TEST behavior. */
 #define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
 #include <unistd.h>
 #include "encoder_internal.h"
+#include "video_test_check.h"
 #include "../src/encoder.h"
 #include "xiaotai/board_ops.h"
 #include "xiaotai/media_control.h"
@@ -38,12 +39,31 @@ static const uint8_t k_delta_au[] = {0, 0, 1, 0x41, 0x80};
 void *__real_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size);
 static atomic_int g_fail_bulk_alloc_once;
 static atomic_uint g_bulk_alloc_calls;
-static bool g_no_staging, g_oversize;
+enum { STAGE_LIMIT = 64 * 1024, VOIP_LIMIT = 16 * 1024 };
+static bool g_no_staging;
+static size_t g_idr_size, g_stage_limit = VOIP_LIMIT;
+static uint8_t g_idr[STAGE_LIMIT + 1];
+static _Atomic(void *) g_stage;
+static atomic_uint g_stage_attempts;
+
+void __real_xiaotai_mem_free(void *ptr);
+void __wrap_xiaotai_mem_free(void *ptr)
+{
+    if (ptr && ptr == atomic_load(&g_stage)) atomic_store(&g_stage, NULL);
+    __real_xiaotai_mem_free(ptr);
+}
 
 void *__wrap_xiaotai_mem_alloc(xiaotai_mem_kind_t kind, size_t size)
 {
     if (kind == XIAOTAI_MEM_BULK) {
-        if (g_no_staging && size == MEDIA_VIDEO_STAGE_BYTES) return NULL;
+        if (size == g_stage_limit) {
+            ++g_stage_attempts;
+            CHECK(!atomic_load(&g_stage));
+            if (g_no_staging) return NULL;
+            void *ptr = __real_xiaotai_mem_alloc(kind, size);
+            atomic_store(&g_stage, ptr);
+            return ptr;
+        }
         atomic_fetch_add(&g_bulk_alloc_calls, 1U);
         int left = atomic_load(&g_fail_bulk_alloc_once);
         while (left > 0) {
@@ -247,11 +267,9 @@ xiaotai_err_t xiaotai_h264_encode(xiaotai_h264_encoder_t *e, const xiaotai_camer
     ++g_encode_count;
     p->data = force ? k_key_au : k_delta_au;
     p->size = force ? sizeof k_key_au : sizeof k_delta_au;
-    if (g_oversize) {
-        static uint8_t large[MEDIA_VIDEO_STAGE_BYTES + 1];
-        memcpy(large, k_key_au, sizeof k_key_au);
-        p->data = large;
-        p->size = sizeof large;
+    if (g_idr_size && force) {
+        p->data = g_idr;
+        p->size = g_idr_size;
     }
     p->encode_us = 100;
     return XIAOTAI_OK;
@@ -284,14 +302,32 @@ xiaotai_err_t xiaotai_jpeg_finish(xiaotai_jpeg_encoder_t *e)
     return XIAOTAI_OK;
 }
 
+static void wait_count(atomic_uint *count, unsigned target)
+{
+    const int64_t deadline = xiaotai_time_us() + 3000000;
+    while (atomic_load(count) < target) {
+        CHECK(xiaotai_time_us() < deadline);
+        xiaotai_delay_ms(1);
+    }
+}
+
 static xiaotai_frame_result_t accept_sink(uint64_t g, const xiaotai_media_frame_t *f)
 {
     assert(f && f->format == XIAOTAI_FRAME_H264);
     if (g < 13U) assert(f->key);
     g_last_taken_ts_ms = f->timestamp_ms;
     g_last_key = f->key;
-    if (g_oversize) assert(f->size == MEDIA_VIDEO_STAGE_BYTES + 1 && f->data[f->size - 1] == 0);
-    if (g_no_staging) assert(f->data == k_key_au);
+    if (g_idr_size) {
+        CHECK(f->key && f->size == g_idr_size);
+        if (g_external && !g_no_staging && g_idr_size <= g_stage_limit) {
+            CHECK(f->data != g_idr && f->data == atomic_load(&g_stage));
+            /* The next encode must finish while this packet is pinned. */
+            wait_count(&g_released, 2);
+        } else {
+            CHECK(f->data == g_idr && atomic_load(&g_released) == 1);
+        }
+        CHECK(!memcmp(f->data, g_idr, f->size));
+    }
     if (g_timed) atomic_fetch_add(&g_now, 400);
     return XIAOTAI_FRAME_OK;
 }
@@ -301,11 +337,11 @@ static void poll_one(uint64_t g)
     const int64_t end = xiaotai_time_us() + 3000000LL;
     xiaotai_frame_result_t r;
     do {
-        assert(xiaotai_time_us() < end);
+        CHECK(xiaotai_time_us() < end);
         r = xiaotai_media_take(g, XIAOTAI_FRAME_VIDEO, accept_sink);
         if (r == XIAOTAI_FRAME_AGAIN) xiaotai_delay_ms(1);
     } while (r == XIAOTAI_FRAME_AGAIN);
-    assert(r == XIAOTAI_FRAME_OK);
+    CHECK(r == XIAOTAI_FRAME_OK);
 }
 
 static void reset_counters(void)
@@ -456,15 +492,6 @@ static void check_native_tail(uint16_t h)
     free(src);
 }
 
-static void wait_count(atomic_uint *count, unsigned target)
-{
-    const int64_t deadline = xiaotai_time_us() + 3000000;
-    while (atomic_load(count) < target) {
-        assert(xiaotai_time_us() < deadline);
-        xiaotai_delay_ms(1);
-    }
-}
-
 static xiaotai_frame_result_t slow_sink(uint64_t g, const xiaotai_media_frame_t *f)
 {
     (void)g;
@@ -565,17 +592,52 @@ static void test_slow_consumer(void)
     wait_count(&g_released, 1);
     assert(!xiaotai_media_stop(29, 0));
     assert(g_encode_count == 1 && g_borrowed == g_returned);
-    g_external = true;
-    g_no_staging = true;
-    start_script(30, stamps, 1);
-    poll_one(30);
-    assert(!xiaotai_media_stop(30, 0));
-    g_no_staging = false;
-    g_oversize = true;
-    start_script(31, stamps, 1);
-    poll_one(31);
-    assert(!xiaotai_media_stop(31, 0) && g_borrowed == g_returned);
-    g_oversize = g_external = false;
+    g_custom_stamps_us = NULL;
+}
+
+static void test_staging(void)
+{
+    const int64_t stamps[] = {100000, 166667};
+    const xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
+    const struct { size_t bytes; bool external, fail; xiaotai_h264_profile_t profile; } cases[] = {
+        {20 * 1024, true, false, XIAOTAI_H264_LIVE},
+        {45 * 1024, true, false, XIAOTAI_H264_LIVE},
+        {STAGE_LIMIT, true, false, XIAOTAI_H264_LIVE},
+        {STAGE_LIMIT + 1, true, false, XIAOTAI_H264_LIVE},
+        {20 * 1024, false, false, XIAOTAI_H264_LIVE},
+        {45 * 1024, true, true, XIAOTAI_H264_LIVE},
+        {VOIP_LIMIT, true, false, XIAOTAI_H264_VOIP},
+        {VOIP_LIMIT + 1, true, false, XIAOTAI_H264_VOIP},
+        {VOIP_LIMIT, true, true, XIAOTAI_H264_VOIP},
+    };
+    memset(g_idr, 0x55, sizeof g_idr);
+    memcpy(g_idr, k_key_au, sizeof k_key_au);
+    g_custom_stamps_us = stamps;
+    g_custom_stamps_count = 2;
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        const uint64_t g = 40 + i;
+        reset_counters();
+        g_custom_stamps_idx = 0;
+        g_released = g_stage_attempts = 0;
+        g_external = cases[i].external;
+        g_no_staging = cases[i].fail;
+        g_idr_size = cases[i].bytes;
+        g_stage_limit = cases[i].profile == XIAOTAI_H264_LIVE ? STAGE_LIMIT : VOIP_LIMIT;
+        CHECK(!xiaotai_media_prepare_profile(g, &cfg, XIAOTAI_PLAYBACK_DEFAULT, cases[i].profile));
+        CHECK(!g_stage_attempts);
+        CHECK(!xiaotai_media_start(g));
+        poll_one(g);
+        CHECK(!xiaotai_media_set_inputs(g, false, XIAOTAI_MEDIA_CAMERA_OFF));
+        CHECK(!atomic_load(&g_stage) && g_stage_attempts == (unsigned)g_external);
+        g_custom_stamps_idx = 0;
+        g_released = 0;
+        CHECK(!xiaotai_media_set_inputs(g, false, XIAOTAI_MEDIA_CAMERA_LIVE));
+        poll_one(g);
+        CHECK(!xiaotai_media_stop(g, 0) && g_borrowed == g_returned);
+        CHECK(!atomic_load(&g_stage) && g_stage_attempts == 2U * (unsigned)g_external);
+    }
+    g_idr_size = 0;
+    g_no_staging = g_external = false;
     g_custom_stamps_us = NULL;
 }
 
@@ -682,7 +744,7 @@ int main(void)
     assert(ops->query(&edge, &desc) == XIAOTAI_ERR_NOT_SUPPORTED);
     const xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
 
-    /* 1. 1280x960 O_UYY_E_VYY LIVE -> automatic 2x downscale to 640x480 with 2.1 RC params. */
+    /* 1. 1280x960 O_UYY_E_VYY LIVE -> automatic 2x downscale to 640x480 with LIVE rate control. */
     reset_counters();
     g_src_w = 1280;
     g_src_h = 960;
@@ -700,11 +762,11 @@ int main(void)
     assert(xiaotai_media_get_video_capabilities(&vcaps) == XIAOTAI_MEDIA_OK);
     assert(vcaps.up_mask == (1U << XIAOTAI_VIDEO_H264) && vcaps.up_width == 1280U && vcaps.up_height == 960U);
     assert(xiaotai_media_get_preferred_video_mode() == XIAOTAI_VIDEO_H264);
-    assert(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_OK);
-    assert(g_open_attempts == 1U && g_open_succeeds == 1U);
-    assert(g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U && g_open_cfgs[0].rows == 480U);
-    assert(g_open_cfgs[0].fps == 20U && g_open_cfgs[0].bitrate_bps == 800000U);
-    assert(g_open_cfgs[0].min_qp == 30U && g_open_cfgs[0].max_qp == 45U && g_open_cfgs[0].key_interval == 30U);
+    CHECK(xiaotai_media_prepare(1, &cfg) == XIAOTAI_MEDIA_OK);
+    CHECK(g_open_attempts == 1U && g_open_succeeds == 1U);
+    CHECK(g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U && g_open_cfgs[0].rows == 480U);
+    CHECK(g_open_cfgs[0].fps == 20U && g_open_cfgs[0].bitrate_bps == 1400000U);
+    CHECK(g_open_cfgs[0].min_qp == 22U && g_open_cfgs[0].max_qp == 40U && g_open_cfgs[0].key_interval == 40U);
     assert(xiaotai_media_start(1) == XIAOTAI_MEDIA_OK);
     poll_one(1);
     assert(xiaotai_media_stop(1, 0) == XIAOTAI_MEDIA_OK);
@@ -714,12 +776,12 @@ int main(void)
     /* 2. 1280x960 LIVE when 640x480 hits NO_MEM -> automatic 4x downscale fallback to 320x240. */
     reset_counters();
     g_fail_open_nomem_count = 1;
-    assert(xiaotai_media_prepare(2, &cfg) == XIAOTAI_MEDIA_OK);
-    assert(g_open_attempts == 2U && g_open_succeeds == 1U);
-    assert(g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U);
-    assert(g_open_cfgs[1].width == 320U && g_open_cfgs[1].height == 240U && g_open_cfgs[1].rows == 240U);
-    assert(g_open_cfgs[1].bitrate_bps == 200000U && g_open_cfgs[1].min_qp == 30U && g_open_cfgs[1].max_qp == 46U &&
-           g_open_cfgs[1].key_interval == 30U);
+    CHECK(xiaotai_media_prepare(2, &cfg) == XIAOTAI_MEDIA_OK);
+    CHECK(g_open_attempts == 2U && g_open_succeeds == 1U);
+    CHECK(g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U);
+    CHECK(g_open_cfgs[1].width == 320U && g_open_cfgs[1].height == 240U && g_open_cfgs[1].rows == 240U);
+    CHECK(g_open_cfgs[1].fps == 20U && g_open_cfgs[1].bitrate_bps == 200000U &&
+          g_open_cfgs[1].min_qp == 30U && g_open_cfgs[1].max_qp == 46U && g_open_cfgs[1].key_interval == 30U);
     assert(xiaotai_media_start(2) == XIAOTAI_MEDIA_OK);
     poll_one(2);
     assert(xiaotai_media_stop(2, 0) == XIAOTAI_MEDIA_OK);
@@ -737,12 +799,12 @@ int main(void)
     g_cam_desc.max_height = 480;
     g_cam_desc.max_fps = 15;
     g_fail_open_nomem_count = 1;
-    assert(xiaotai_media_prepare(3, &cfg) == XIAOTAI_MEDIA_OK);
-    assert(g_open_attempts == 2U && g_open_succeeds == 1U);
-    assert(g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U && g_open_cfgs[0].fps == 15U);
-    assert(g_open_cfgs[1].width == 320U && g_open_cfgs[1].height == 240U && g_open_cfgs[1].rows == 240U);
-    assert(g_open_cfgs[1].bitrate_bps == 200000U && g_open_cfgs[1].min_qp == 30U && g_open_cfgs[1].max_qp == 46U &&
-           g_open_cfgs[1].key_interval == 30U);
+    CHECK(xiaotai_media_prepare(3, &cfg) == XIAOTAI_MEDIA_OK);
+    CHECK(g_open_attempts == 2U && g_open_succeeds == 1U);
+    CHECK(g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U && g_open_cfgs[0].fps == 15U);
+    CHECK(g_open_cfgs[1].width == 320U && g_open_cfgs[1].height == 240U && g_open_cfgs[1].rows == 240U);
+    CHECK(g_open_cfgs[1].fps == 15U && g_open_cfgs[1].bitrate_bps == 200000U &&
+          g_open_cfgs[1].min_qp == 30U && g_open_cfgs[1].max_qp == 46U && g_open_cfgs[1].key_interval == 30U);
     assert(xiaotai_media_start(3) == XIAOTAI_MEDIA_OK);
     poll_one(3);
     assert(xiaotai_media_stop(3, 0) == XIAOTAI_MEDIA_OK);
@@ -758,18 +820,18 @@ int main(void)
     g_cam_desc.max_width = 1280;
     g_cam_desc.max_height = 960;
     g_fail_open_nomem_count = 2;
-    assert(xiaotai_media_prepare(4, &cfg) == XIAOTAI_MEDIA_NO_MEMORY);
-    assert(g_open_attempts == 2U && g_open_succeeds == 0U && g_finishes == 0U);
+    CHECK(xiaotai_media_prepare(4, &cfg) == XIAOTAI_MEDIA_NO_MEMORY);
+    CHECK(g_open_attempts == 2U && g_open_succeeds == 0U && g_finishes == 0U);
 
     /* 5. Rollback when BULK downscale buffer allocation fails after encoder open succeeds. */
     reset_counters();
     atomic_store(&g_fail_bulk_alloc_once, 1);
     /* xiaotai_media_prepare uses xiaotai_mem_calloc for media_session_t (not alloc),
      * so the very first xiaotai_mem_alloc(BULK) is the encoder downscale buffer. */
-    assert(xiaotai_media_prepare(5, &cfg) == XIAOTAI_MEDIA_NO_MEMORY);
+    CHECK(xiaotai_media_prepare(5, &cfg) == XIAOTAI_MEDIA_NO_MEMORY);
     assert(g_open_succeeds == 1U && g_finishes == 1U);
 
-    /* 6. Native 640x480 LIVE (no NO_MEM) -> zero downscale, 800 kbps / qp 30..45 / gop 30. */
+    /* 6. Native 640x480 LIVE (no NO_MEM) -> zero downscale, 1.4 Mbps / qp 22..40 / gop 40. */
     reset_counters();
     g_src_w = 640;
     g_src_h = 480;
@@ -777,10 +839,10 @@ int main(void)
     g_src_frame_bytes = (size_t)g_src_w * g_src_rows * 3U / 2U;
     g_cam_desc.max_width = 640;
     g_cam_desc.max_height = 480;
-    assert(xiaotai_media_prepare(6, &cfg) == XIAOTAI_MEDIA_OK);
-    assert(g_open_attempts == 1U && g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U);
-    assert(g_open_cfgs[0].bitrate_bps == 800000U && g_open_cfgs[0].min_qp == 30U && g_open_cfgs[0].max_qp == 45U &&
-           g_open_cfgs[0].key_interval == 30U);
+    CHECK(xiaotai_media_prepare(6, &cfg) == XIAOTAI_MEDIA_OK);
+    CHECK(g_open_attempts == 1U && g_open_cfgs[0].width == 640U && g_open_cfgs[0].height == 480U);
+    CHECK(g_open_cfgs[0].bitrate_bps == 1400000U && g_open_cfgs[0].min_qp == 22U && g_open_cfgs[0].max_qp == 40U &&
+           g_open_cfgs[0].key_interval == 40U);
     assert(xiaotai_media_stop(6, 0) == XIAOTAI_MEDIA_OK);
     assert(g_finishes == 1U);
 
@@ -812,11 +874,11 @@ int main(void)
     g_cam_desc.max_width = 1280;
     g_cam_desc.max_height = 960;
     g_cam_desc.max_fps = 45;
-    assert(xiaotai_media_prepare_profile(8, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) == XIAOTAI_MEDIA_OK);
-    assert(g_open_attempts == 1U && g_open_succeeds == 1U);
-    assert(g_open_cfgs[0].width == 320U && g_open_cfgs[0].height == 240U && g_open_cfgs[0].rows == 240U);
-    assert(g_open_cfgs[0].fps == 15U && g_open_cfgs[0].bitrate_bps == 200000U);
-    assert(g_open_cfgs[0].min_qp == 30U && g_open_cfgs[0].max_qp == 46U && g_open_cfgs[0].key_interval == 30U);
+    CHECK(xiaotai_media_prepare_profile(8, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) == XIAOTAI_MEDIA_OK);
+    CHECK(g_open_attempts == 1U && g_open_succeeds == 1U);
+    CHECK(g_open_cfgs[0].width == 320U && g_open_cfgs[0].height == 240U && g_open_cfgs[0].rows == 240U);
+    CHECK(g_open_cfgs[0].fps == 15U && g_open_cfgs[0].bitrate_bps == 200000U);
+    CHECK(g_open_cfgs[0].min_qp == 30U && g_open_cfgs[0].max_qp == 46U && g_open_cfgs[0].key_interval == 30U);
     assert(xiaotai_media_start(8) == XIAOTAI_MEDIA_OK);
     poll_one(8);
     assert(xiaotai_media_stop(8, 0) == XIAOTAI_MEDIA_OK);
@@ -833,10 +895,10 @@ int main(void)
     g_cam_desc.max_width = 640;
     g_cam_desc.max_height = 480;
     g_cam_desc.max_fps = 30;
-    assert(xiaotai_media_prepare_profile(9, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) == XIAOTAI_MEDIA_OK);
-    assert(g_open_attempts == 1U && g_open_succeeds == 1U);
-    assert(g_open_cfgs[0].width == 320U && g_open_cfgs[0].height == 240U && g_open_cfgs[0].rows == 240U);
-    assert(g_open_cfgs[0].fps == 15U && g_open_cfgs[0].bitrate_bps == 200000U);
+    CHECK(xiaotai_media_prepare_profile(9, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) == XIAOTAI_MEDIA_OK);
+    CHECK(g_open_attempts == 1U && g_open_succeeds == 1U);
+    CHECK(g_open_cfgs[0].width == 320U && g_open_cfgs[0].height == 240U && g_open_cfgs[0].rows == 240U);
+    CHECK(g_open_cfgs[0].fps == 15U && g_open_cfgs[0].bitrate_bps == 200000U);
     assert(xiaotai_media_start(9) == XIAOTAI_MEDIA_OK);
     poll_one(9);
     assert(xiaotai_media_stop(9, 0) == XIAOTAI_MEDIA_OK);
@@ -853,9 +915,9 @@ int main(void)
     g_cam_desc.max_width = 320;
     g_cam_desc.max_height = 240;
     g_cam_desc.max_fps = 10;
-    assert(xiaotai_media_prepare_profile(10, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) == XIAOTAI_MEDIA_OK);
-    assert(g_open_attempts == 1U && g_open_cfgs[0].width == 320U && g_open_cfgs[0].height == 240U);
-    assert(g_open_cfgs[0].fps == 10U && g_open_cfgs[0].bitrate_bps == 200000U);
+    CHECK(xiaotai_media_prepare_profile(10, &cfg, XIAOTAI_PLAYBACK_DEFAULT, XIAOTAI_H264_VOIP) == XIAOTAI_MEDIA_OK);
+    CHECK(g_open_attempts == 1U && g_open_cfgs[0].width == 320U && g_open_cfgs[0].height == 240U);
+    CHECK(g_open_cfgs[0].fps == 10U && g_open_cfgs[0].bitrate_bps == 200000U);
     assert(xiaotai_media_stop(10, 0) == XIAOTAI_MEDIA_OK);
 
     /* 11. Invalid H.264 profile (> XIAOTAI_H264_VOIP) and non-H264 with VOIP profile are rejected. */
@@ -928,6 +990,7 @@ int main(void)
     test_slow_consumer();
     test_uplink_stats();
     test_stop_pinned();
+    test_staging();
     printf("core_media_h264_downscale: PASS\n");
     return 0;
 }

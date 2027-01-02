@@ -4,6 +4,7 @@
 #include "xiaotai/mjpeg.h"
 #include "xiaotai/port/atomic.h"
 #include "xiaotai/port/log.h"
+#include "xiaotai/port/mem.h"
 #if MEDIA_HAS_DEVICES
 #include "xiaotai/hal_video_decoder.h"
 #endif
@@ -685,14 +686,10 @@ static uint32_t elapsed(int64_t start)
     return us > UINT32_MAX ? UINT32_MAX : us > 0 ? (uint32_t)us : 0;
 }
 
-/* Target 15-20 fps ceiling for live H.264 streams (15 fps for VoIP): smooths
- * high-rate sensors (e.g. 45 fps -> 15 fps) without dropping frames from
- * cameras already running at or below the target rate. */
 #define MEDIA_H264_MIN_INTERVAL_US 50000LL
 #define MEDIA_H264_VOIP_MIN_INTERVAL_US 62000LL
-/* For fast sensors allow up to 1/8 of a VoIP period (at most half
- * a capture tick) of jitter. Carry early time forward so it cannot
- * accumulate into a higher sustained rate. Late frames accrue no credit. */
+
+/* Carry early time forward, but never bank a late frame as burst credit. */
 typedef struct {
     int64_t last, early, period, tolerance;
     bool active;
@@ -700,8 +697,16 @@ typedef struct {
 
 static h264_pacer_t h264_pacer(const media_session_t *s)
 {
-    if (s->profile != XIAOTAI_H264_VOIP) return (h264_pacer_t){.period = MEDIA_H264_MIN_INTERVAL_US};
     const unsigned fps = s->mode.fps;
+    if (s->profile != XIAOTAI_H264_VOIP) {
+        const int64_t period = MEDIA_H264_MIN_INTERVAL_US;
+        if (s->profile != XIAOTAI_H264_LIVE || fps < 40) return (h264_pacer_t){.period = period};
+        /* At 45 Hz three two-tick gaps need 16.67 ms of advance before
+         * a three-tick gap repays it. Bound jitter to one tick and 3/8 period. */
+        const int64_t tick = 1000000 / fps;
+        const int64_t limit = period * 3 / 8;
+        return (h264_pacer_t){.period = period, .tolerance = tick < limit ? tick : limit};
+    }
     if (fps < 3 * MEDIA_NATIVE_H264_VOIP_MAX_FPS)
         return (h264_pacer_t){.period = MEDIA_H264_VOIP_MIN_INTERVAL_US};
     const int64_t period = 1000000 / MEDIA_NATIVE_H264_VOIP_MAX_FPS;
@@ -797,19 +802,31 @@ static bool reopen_locked(media_session_t *s, capture_run_t *run, xiaotai_err_t 
     return false;
 }
 
-/* The single camera worker owns both this per-encode report and the
- * encoder slot. A zero duration is valid, so record detachment separately. */
+enum { MEDIA_VIDEO_STAGE_BYTES = 64 * 1024, MEDIA_VIDEO_SMALL_STAGE_BYTES = 16 * 1024 };
+
+static size_t video_stage_bytes(const media_session_t *s)
+{
+    return s->profile == XIAOTAI_H264_LIVE ? MEDIA_VIDEO_STAGE_BYTES : MEDIA_VIDEO_SMALL_STAGE_BYTES;
+}
+
+/* The single camera worker owns the staging area for one stream, even
+ * when the encoder stays open across camera OFF/ON. */
 static struct {
-    bool scaled;
+    bool scaled, staging_attempted;
     uint32_t scale_us;
     uint8_t *staging;
 } encode_stage;
 
-void media_video_scaled(uint32_t us, uint8_t *staging)
+static void begin_encode(void)
+{
+    encode_stage.scaled = false;
+    encode_stage.scale_us = 0;
+}
+
+void media_video_scaled(uint32_t us)
 {
     encode_stage.scaled = true;
     encode_stage.scale_us = us;
-    encode_stage.staging = staging;
 }
 
 static void drain_video_locked(media_session_t *s)
@@ -910,7 +927,7 @@ static void publish_video_locked(media_session_t *s, const xiaotai_media_frame_t
         media_add(&s->diag.video_drops, 1);
         return;
     }
-    const bool copy = encode_stage.staging && packet->size <= MEDIA_VIDEO_STAGE_BYTES;
+    const bool copy = encode_stage.staging && packet->size <= video_stage_bytes(s);
     if (copy) {
         media_unlock();
         memcpy(encode_stage.staging, packet->data, packet->size);
@@ -1005,6 +1022,12 @@ static uint32_t complete_packet(media_session_t *s, mjpeg_window_t *w, const xia
             w->encode_us += duration;
         } else if (encode_failed) ++w->drop_encode;
         else ++w->drop_invalid;
+    } else if (good && loan && encode_stage.scaled && !encode_stage.staging_attempted) {
+        /* Try once per stream outside the lock. A failed allocation leaves
+         * synchronous delivery in place until the next camera start. */
+        encode_stage.staging_attempted = true;
+        if (xiaotai_mem_has_external())
+            encode_stage.staging = xiaotai_mem_alloc(XIAOTAI_MEM_BULK, video_stage_bytes(s));
     }
     media_lock();
     if (loan) s->diag.encode_us = duration;
@@ -1142,7 +1165,7 @@ static void stream(media_session_t *s, capture_run_t *run)
         };
         uint32_t duration = 0;
         bool loan = false;
-        memset(&encode_stage, 0, sizeof encode_stage);
+        begin_encode();
         const bool bad_input = !raw.data || !raw.size || raw.format != s->mode.format;
         if (bad_input)
             err = XIAOTAI_ERR_INVALID_ARG;
@@ -1243,6 +1266,9 @@ void media_camera_task(void *arg)
     capture_run_t run = {.generation = s->generation, .close_due = power};
     if (!err) stream(s, &run);
     media_unlock();
+    /* stream() drained the last reader before releasing the media lock. */
+    xiaotai_mem_free(encode_stage.staging);
+    memset(&encode_stage, 0, sizeof encode_stage);
     bool teardown_err = run.release_failed;
     if (power) {
         if (run.close_due) {

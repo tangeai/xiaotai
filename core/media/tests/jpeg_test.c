@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "camera_fixture.h"
+#include "video_test_check.h"
 #include "../src/encoder.h"
 #include "xiaotai/hal_video_decoder.h"
 #include "xiaotai/hal_video_encoder.h"
@@ -470,11 +471,11 @@ static void test_yuv420_paired_mjpeg_reuse_and_duplex(void)
         .max_height = 240U,
     };
     const xiaotai_media_config_t yuv422_live_cfg = {.video = XIAOTAI_VIDEO_MJPEG, .decode_audio = true};
-    assert(xiaotai_media_prepare(10, &yuv422_live_cfg) == XIAOTAI_MEDIA_OK);
-    assert(g_enc_open_cfgs[0].codec == XIAOTAI_CODEC_JPEG &&
+    CHECK(xiaotai_media_prepare(10, &yuv422_live_cfg) == XIAOTAI_MEDIA_OK);
+    CHECK(g_enc_open_cfgs[0].codec == XIAOTAI_CODEC_JPEG &&
            g_enc_open_cfgs[0].input.format == XIAOTAI_CAMERA_YUV422 &&
            g_enc_open_cfgs[0].input.width == 320U && g_enc_open_cfgs[0].input.height == 240U &&
-           g_enc_open_cfgs[0].quality == 60U);
+           g_enc_open_cfgs[0].quality == 78U && g_enc_open_cfgs[0].output_capacity == 0U);
     assert(xiaotai_media_start(10) == XIAOTAI_MEDIA_OK);
     assert(poll_video(10, accept_mjpeg_duplex) == XIAOTAI_FRAME_OK);
     assert(poll_video(10, accept_mjpeg_duplex) == XIAOTAI_FRAME_OK);
