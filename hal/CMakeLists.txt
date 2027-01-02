@@ -23,7 +23,7 @@ if(ESP_PLATFORM)
                                 "${CMAKE_CURRENT_LIST_DIR}/src/live_display.c"
                                 "${CMAKE_CURRENT_LIST_DIR}/adapters/ota_writer.c"
                                 "${CMAKE_CURRENT_LIST_DIR}/adapters/ota_observer.c"
-                           INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include"
+                           INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}/include" "${CMAKE_CURRENT_LIST_DIR}/assembly"
                            REQUIRES xiaotai_port
                            PRIV_REQUIRES ${hal_priv_requires})
     idf_build_get_property(parts BUILD_COMPONENTS)

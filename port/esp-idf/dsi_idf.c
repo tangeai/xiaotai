@@ -8,6 +8,7 @@
 #include "xiaotai/port/display.h"
 #include "xiaotai/port/dsi.h"
 #include "xiaotai/port/os.h"
+#include "xiaotai/port/mem.h"
 
 #include <limits.h>
 #include <string.h>
@@ -22,6 +23,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_ldo_regulator.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -47,8 +49,9 @@ struct xiaotai_job {
     xiaotai_err_t draw_err;
     bool dma_pending; /* true while hardware DMA may still read caller pixels */
     bool active;
+    bool inline_done; /* task-only, set during synchronous draw_bitmap */
     int64_t start_us;
-    unsigned submit_ms;
+    int64_t submitted_us;
 };
 
 struct xiaotai_stream {
@@ -77,8 +80,10 @@ typedef struct {
 
     StaticSemaphore_t done_sem_buf;
     SemaphoreHandle_t done_sem;
-    TickType_t start_tick;
-    TickType_t done_tick; /* read only after consuming done_sem */
+    int64_t done_us; /* read only after consuming the completion */
+    const xiaotai_cache_ops_t *cache;
+    uint8_t *fb;
+    size_t line, dma_begin, dma_end;
     unsigned timeouts, slow, failures;
 
     struct xiaotai_dsi dsi_handle;
@@ -328,14 +333,29 @@ static bool IRAM_ATTR on_dpi_color_done(esp_lcd_panel_handle_t panel, esp_lcd_dp
     /* DMA2D calls from ISR. The CPU-copy fallback calls synchronously
      * inside draw_bitmap. Neither is the continuous scanout IRQ. */
     if (!slot || !slot->done_sem) return false;
+    /* Same time base as the task, without its flash-resident wrapper. */
+#if defined(CONFIG_ESP_TIMER_IN_IRAM) && CONFIG_ESP_TIMER_IN_IRAM
+    slot->done_us = esp_timer_get_time();
+#else
+    slot->done_us = 0; /* still notify the task without a timestamp */
+#endif
     if (xPortInIsrContext()) {
-        slot->done_tick = xTaskGetTickCountFromISR();
         xSemaphoreGiveFromISR(slot->done_sem, &woken);
     } else {
-        slot->done_tick = xTaskGetTickCount();
-        xSemaphoreGive(slot->done_sem);
+        /* IDF's CPU fallback completes on the submitting task itself.
+         * No waiter exists yet, and the task semaphore API is in flash. */
+        slot->job_slot.inline_done = true;
     }
     return woken == pdTRUE;
+}
+
+/* Only a synchronous callback sets inline_done. Asynchronous completion
+ * always uses the semaphore, even if the ISR beats draw_bitmap's return. */
+static bool take_color_done(dsi_slot_t *slot, TickType_t ticks)
+{
+    if (!slot->job_slot.inline_done) return xSemaphoreTake(slot->done_sem, ticks) == pdTRUE;
+    slot->job_slot.inline_done = false;
+    return true;
 }
 
 typedef struct {
@@ -409,6 +429,29 @@ static esp_err_t new_panel_dpi_on_core0(dsi_slot_t *slot,
     }
     *panel = ctx.panel;
     return ctx.err;
+}
+
+/* IDF initializes scanout to FB0. Only passing a panel-owned buffer
+ * to draw_bitmap switches it. This stream never exports one and only
+ * submits external strips, even on routes with two framebuffers. */
+static void bind_scanout(dsi_slot_t *slot)
+{
+    slot->fb = NULL;
+    slot->dma_end = 0;
+    if (!slot->dma2d_enabled) return;
+    const size_t bytes = slot->stream_handle.width * slot->stream_handle.height * 2U;
+    const xiaotai_chip_cap_t *cap = xiaotai_chip_query(XIAOTAI_CHIP_CACHE);
+    if (!cap || cap->struct_size < sizeof(*cap) || cap->id != XIAOTAI_CHIP_CACHE ||
+        cap->major != XIAOTAI_CACHE_API_VERSION_MAJOR || !(cap->features & XIAOTAI_CACHE_BULK) ||
+        !cap->ops || cap->ops_size < sizeof(xiaotai_cache_ops_t)) return;
+    const xiaotai_cache_ops_t *cache = cap->ops;
+    const size_t line = cap->limit;
+    void *fb = NULL;
+    if (!cache->clean || !cache->invalidate || !line || (line & (line - 1)) || bytes % line ||
+        esp_lcd_dpi_panel_get_frame_buffer(slot->dpi_panel, 1, &fb) != ESP_OK || !fb || (uintptr_t)fb % line) return;
+    slot->cache = cache;
+    slot->fb = fb;
+    slot->line = line;
 }
 
 static xiaotai_err_t disp_open(const xiaotai_stream_config_t *cfg, xiaotai_stream_t **out,
@@ -546,24 +589,60 @@ static xiaotai_err_t disp_open(const xiaotai_stream_config_t *cfg, xiaotai_strea
         .dma_pending = false,
         .active = false,
     };
+    bind_scanout(slot);
 
     *alignment = 4u;
     *out = &slot->stream_handle;
     return XIAOTAI_OK;
 }
 
-static void report_draw(dsi_slot_t *slot, const char *stage, xiaotai_err_t err, bool completed)
+static void report_draw(dsi_slot_t *slot, const char *stage, xiaotai_err_t err, bool completed,
+                        int64_t resumed_us)
 {
     const xiaotai_job_t *job = &slot->job_slot;
-    const unsigned total = (unsigned)((xiaotai_time_us() - job->start_us) / 1000);
-    if (err == XIAOTAI_OK && total < DSI_SLOW_MS) return;
+    if (err == XIAOTAI_OK && resumed_us - job->start_us < DSI_SLOW_MS * 1000) return;
     const unsigned count = err == XIAOTAI_ERR_TIMEOUT ? ++slot->timeouts :
                            err == XIAOTAI_OK ? ++slot->slow : ++slot->failures;
     if (count != 1 && count % 64 != 0) return;
-    ESP_LOGW(DSI_TAG, "stage=%s submit_ms=%u wait_ms=%u done_ms=%d err=%d timeouts=%u slow=%u failures=%u",
-             stage, job->submit_ms, total - job->submit_ms,
-             completed ? (int)pdTICKS_TO_MS(slot->done_tick - slot->start_tick) : -1,
+    ESP_LOGW(DSI_TAG, "stage=%s dsi_submit_ms=%u dsi_done_ms=%d wait_ms=%u err=%d timeouts=%u slow=%u failures=%u",
+             stage, (unsigned)((job->submitted_us - job->start_us) / 1000),
+             completed && slot->done_us ? (int)((slot->done_us - job->start_us) / 1000) : -1,
+             (unsigned)((resumed_us - job->submitted_us) / 1000),
              (int)err, slot->timeouts, slot->slow, slot->failures);
+}
+
+/* IDF DMA2D synchronizes a contiguous span including the gaps between
+ * rows. For tall narrow bands copy synchronously into the same scanout,
+ * writing back only touched lines. No borrowed source survives this call.
+ * The single active job excludes any competing DMA writer or teardown. */
+static xiaotai_err_t copy_band(dsi_slot_t *slot, const uint8_t *src, const xiaotai_buffer_t *b,
+                               bus_budget budget)
+{
+    const size_t mask = slot->line - 1;
+    const size_t pitch = slot->stream_handle.width * 2U;
+    /* The previous DMA may have left speculative clean reads. Invalidate
+     * their union once before the first CPU read/modify/write. */
+    if (slot->dma_end) {
+        xiaotai_err_t err = slot->cache->invalidate(slot->fb + slot->dma_begin, slot->dma_end - slot->dma_begin);
+        slot->dma_end = 0;
+        if (err != XIAOTAI_OK) {
+            slot->fb = NULL; /* keep subsequent draws on the IDF path */
+            return err;
+        }
+    }
+    for (uint32_t y = 0; y < b->height; ++y) {
+        if (expired(budget)) return XIAOTAI_ERR_TIMEOUT;
+        const size_t off = (b->y + y) * pitch + b->x * 2U;
+        const size_t begin = off & ~mask;
+        const size_t end = (off + b->width * 2U + mask) & ~mask;
+        memcpy(slot->fb + off, src + y * b->stride, b->width * 2U);
+        xiaotai_err_t err = slot->cache->clean(slot->fb + begin, end - begin);
+        if (err != XIAOTAI_OK) {
+            slot->fb = NULL; /* leave recovery to the IDF writeback path */
+            return err;
+        }
+    }
+    return XIAOTAI_OK;
 }
 
 static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
@@ -601,10 +680,25 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
         return XIAOTAI_ERR_INVALID_SIZE;
 
     const bus_budget budget = budget_start(DSI_ROW_WAIT_MS);
-    slot->start_tick = xTaskGetTickCount();
     xiaotai_err_t draw_err = XIAOTAI_OK;
     bool dma_pending = false;
-    if (stride == row_bytes) {
+    /* The synchronous callback writes inline_done during draw_bitmap. */
+    slot->job_slot.inline_done = false;
+    const uint32_t stream_w = stream->width;
+    /* Packed quarter-width strips are one DMA2D transfer. Keep the CPU
+     * path for thinner bands and tall padded sources (one draw per row). */
+    const bool band = slot->fb && info->height >= 32 &&
+                      (stride != row_bytes || info->width * 4U < stream_w);
+    if (slot->fb && !band) {
+        const size_t mask = slot->line - 1;
+        const size_t begin = ((info->y * stream_w + info->x) * 2U) & ~mask;
+        const size_t end = (((info->y + info->height - 1) * stream_w + info->x + info->width) * 2U + mask) & ~mask;
+        if (!slot->dma_end || begin < slot->dma_begin) slot->dma_begin = begin;
+        if (end > slot->dma_end) slot->dma_end = end;
+    }
+    if (band) {
+        draw_err = copy_band(slot, input, info, budget);
+    } else if (stride == row_bytes) {
         esp_err_t e = esp_lcd_panel_draw_bitmap(slot->dpi_panel,
                                                 (int)info->x, (int)info->y,
                                                 (int)(info->x + info->width),
@@ -636,7 +730,7 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
             }
             dma_pending = true;
             if (row + 1u < info->height) {
-                if (xSemaphoreTake(slot->done_sem, ms_to_ticks(remaining(budget))) != pdTRUE) {
+                if (!take_color_done(slot, ms_to_ticks(remaining(budget)))) {
                     draw_err = XIAOTAI_ERR_TIMEOUT;
                     break;
                 }
@@ -645,20 +739,19 @@ static xiaotai_err_t disp_submit(xiaotai_stream_t *stream, const uint8_t *input,
         }
     }
 
-    slot->job_slot = (struct xiaotai_job){
-        .endpoint = stream->endpoint,
-        .draw_err = draw_err,
-        .dma_pending = dma_pending,
-        .active = true,
-        .start_us = budget.start,
-        .submit_ms = (unsigned)((xiaotai_time_us() - budget.start) / 1000),
-    };
-    if (draw_err != XIAOTAI_OK) report_draw(slot, "submit", draw_err, false);
+    slot->job_slot.endpoint = stream->endpoint;
+    slot->job_slot.draw_err = draw_err;
+    slot->job_slot.dma_pending = dma_pending;
+    slot->job_slot.start_us = budget.start;
+    slot->job_slot.submitted_us = xiaotai_time_us();
+    slot->job_slot.active = true;
+    if (band || draw_err != XIAOTAI_OK)
+        report_draw(slot, band ? "copy" : "submit", draw_err, false, slot->job_slot.submitted_us);
     *job = &slot->job_slot;
     return XIAOTAI_OK;
 }
 
-/* No manual FB rotation: IDF owns scanout and copies our external strip.
+/* No manual FB rotation. Only IDF draws borrow the external strip.
  * Exactly one color-done per accepted draw, including synchronous CPU copy.
  * A timeout leaves that signal and the sole job reserved for the same loan. */
 static xiaotai_err_t finish_job(xiaotai_job_t *job, uint32_t timeout_ms, const char *stage)
@@ -667,12 +760,14 @@ static xiaotai_err_t finish_job(xiaotai_job_t *job, uint32_t timeout_ms, const c
     dsi_slot_t *slot = &s_slots[job->endpoint];
     if (!job->active || job != &slot->job_slot) return XIAOTAI_ERR_INVALID_STATE;
     if (job->dma_pending) {
-        if (xSemaphoreTake(slot->done_sem, ms_to_ticks(timeout_ms)) != pdTRUE) {
-            if (timeout_ms) report_draw(slot, stage, XIAOTAI_ERR_TIMEOUT, false);
+        const bool taken = take_color_done(slot, ms_to_ticks(timeout_ms));
+        const int64_t resumed_us = xiaotai_time_us();
+        if (!taken) {
+            if (timeout_ms) report_draw(slot, stage, XIAOTAI_ERR_TIMEOUT, false, resumed_us);
             return XIAOTAI_ERR_TIMEOUT;
         }
         job->dma_pending = false;
-        report_draw(slot, "done", XIAOTAI_OK, true);
+        report_draw(slot, "done", XIAOTAI_OK, true, resumed_us);
     }
     job->active = false;
     return XIAOTAI_OK;

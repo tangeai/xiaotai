@@ -20,6 +20,43 @@
 #ifdef XIAOTAI_VIDEO_PPA
 #include "../../port/esp-idf/ppa_internal.h"
 #endif
+#include "../assembly/hal_display_strip.h"
+
+static hal_display_strip_provider_t *s_providers;
+
+static bool same_panel(const xiaotai_display_t *entry, const xiaotai_display_t *display)
+{
+    return entry && display && entry->self && entry->present &&
+           entry->self == display->self && entry->present == display->present;
+}
+
+void hal_display_strip_register(hal_display_strip_provider_t *provider)
+{
+    if (!provider || !provider->acquire || !provider->display ||
+        !provider->display->self || !provider->display->present) return;
+    for (hal_display_strip_provider_t *p = s_providers; p; p = p->next)
+        if (p == provider || same_panel(p->display, provider->display)) return;
+    provider->next = s_providers;
+    s_providers = provider;
+}
+
+void hal_display_strip_unregister(hal_display_strip_provider_t *provider)
+{
+    for (hal_display_strip_provider_t **link = &s_providers; *link; link = &(*link)->next) {
+        if (*link != provider) continue;
+        *link = provider->next;
+        provider->next = NULL;
+        return;
+    }
+}
+
+xiaotai_err_t hal_display_strip_acquire(const xiaotai_display_t *display, size_t bytes, hal_display_strip_t *out)
+{
+    *out = (hal_display_strip_t){0};
+    for (hal_display_strip_provider_t *p = s_providers; p; p = p->next)
+        if (same_panel(p->display, display)) return p->acquire(p->display->self, bytes, out);
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
 
 #ifndef LIVE_DISPLAY_STRIP_ROWS_MAX
 #ifdef XIAOTAI_VIDEO_PPA
@@ -477,7 +514,7 @@ static void legacy_touch_sampler_task(void *arg)
 /* Serialized by s_present_active, including failed lock attempts. */
 typedef struct {
     int64_t start;
-    unsigned lock_ms, probe_ms, ppa_ms, present_ms;
+    unsigned lock_ms, probe_ms, ppa_ms, sw_ms, present_ms;
 } refresh_time_t;
 
 static unsigned duration_ms(int64_t start)
@@ -495,8 +532,8 @@ static xiaotai_err_t finish_present(const refresh_time_t *t, const char *stage, 
     if (timeout || total >= 40U) {
         const unsigned n = timeout ? ++timeouts : ++slow;
         if (n == 1U || n % 64U == 0U) {
-            XIAOTAI_LOGW("live_display", "stage=%s lock_ms=%u probe_ms=%u ppa_ms=%u present_ms=%u total_ms=%u err=%d timeouts=%u slow=%u",
-                         stage, t->lock_ms, t->probe_ms, t->ppa_ms, t->present_ms, total, (int)err, timeouts, slow);
+            XIAOTAI_LOGW("live_display", "stage=%s lock_ms=%u probe_ms=%u ppa_ms=%u sw_ms=%u present_ms=%u total_ms=%u err=%d timeouts=%u slow=%u",
+                         stage, t->lock_ms, t->probe_ms, t->ppa_ms, t->sw_ms, t->present_ms, total, (int)err, timeouts, slow);
         }
     }
     atomic_store_explicit(&s_present_active, false, memory_order_release);
@@ -547,7 +584,13 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
     }
 
     bool rotated_hw = false;
+    uint16_t *target = s_strip;
 #ifdef XIAOTAI_VIDEO_PPA
+    hal_display_strip_t slot;
+    const xiaotai_err_t slot_err = hal_display_strip_acquire(s_display, s_strip_capacity, &slot);
+    if (slot_err != XIAOTAI_OK && slot_err != XIAOTAI_ERR_NOT_SUPPORTED)
+        return finish_present(&timing, "strip", slot_err, true);
+    if (slot.data) target = (uint16_t *)*slot.data;
     if (s_ppa_ready && desc->rotation != 0U && s_strip_capacity <= UINT32_MAX) {
         const xt_ppa_srm_rgb565_t op = {
             .src = (const uint8_t *)rgb565,
@@ -559,7 +602,8 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
             .src_w = w,
             .src_h = h,
             .src_swap_bytes = false,
-            .dst = (uint8_t *)s_strip,
+            .dst = (uint8_t *)target,
+            .dst_owner = slot.data,
             .dst_capacity = (uint32_t)s_strip_capacity,
             .dst_pic_w = rect.width,
             .dst_pic_h = rect.height,
@@ -573,25 +617,184 @@ static xiaotai_err_t live_display_present(uint16_t x, uint16_t y, uint16_t w, ui
             .clear_uncovered_dst = false,
         };
         const int64_t ppa_start = xiaotai_time_us();
-        /* The backend stages both DMA windows, so even a timeout allows
-         * immediate CPU fallback without racing the old transaction. */
-        rotated_hw = (xt_ppa_srm_rgb565(&op) == XIAOTAI_OK);
+        /* On timeout the backend keeps the detached slot until its IRQ.
+         * Use the independent renderer buffer for immediate CPU fallback. */
+        rotated_hw = xt_ppa_srm_rgb565(&op) == XIAOTAI_OK;
+        if (slot.data && !*slot.data) {
+            *slot.capacity = 0;
+            target = s_strip;
+        }
         timing.ppa_ms = duration_ms(ppa_start);
     }
 #endif
     if (!rotated_hw) {
-        rotate_rgb565(desc->rotation, w, h, rgb565, s_strip);
+        const int64_t sw_start = xiaotai_time_us();
+        rotate_rgb565(desc->rotation, w, h, rgb565, target);
+        timing.sw_ms = duration_ms(sw_start);
     }
     const int64_t present_start = xiaotai_time_us();
-    const xiaotai_err_t err = s_display->present(s_display->self, &rect, s_strip);
+    const xiaotai_err_t err = s_display->present(s_display->self, &rect, target);
     timing.present_ms = duration_ms(present_start);
-    if (err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY &&
+    if (target == s_strip && err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY &&
         err != XIAOTAI_ERR_INVALID_ARG && err != XIAOTAI_ERR_INVALID_STATE) {
         s_strip_in_flight = true;
         s_strip_rect = rect;
     }
 
     return finish_present(&timing, "present", err, true);
+}
+
+#ifdef XIAOTAI_VIDEO_PPA
+typedef struct {
+    int64_t since, copy, hw, dsi, total;
+    unsigned n, errors;
+} video_stats_t;
+
+static video_stats_t s_video_stats;
+static xiaotai_critical_t s_video_stats_lock;
+
+static bool prepare_ppa(void)
+{
+    const xiaotai_err_t err = xt_ppa_prewarm();
+    if (err != XIAOTAI_OK) {
+        XIAOTAI_LOGW("live_display", "hardware PPA prewarm failed: err=%d (using SW)", (int)err);
+        return false;
+    }
+    static bool stats_initialized;
+    if (!stats_initialized) {
+        xiaotai_critical_init(&s_video_stats_lock);
+        stats_initialized = true;
+    }
+    s_video_stats = (video_stats_t){0};
+    return true;
+}
+
+static void record_video(int64_t begin, const xt_ppa_fit_t *fit, int64_t dsi, xiaotai_err_t err)
+{
+    const int64_t end = xiaotai_time_us();
+    /* BUSY can arrive from a second caller. Keep logging outside the lock. */
+    xiaotai_critical_enter(&s_video_stats_lock);
+    video_stats_t *s = &s_video_stats;
+    if (!s->n || begin < s->since) s->since = begin;
+    ++s->n;
+    s->errors += err != XIAOTAI_OK;
+    s->copy += fit->in_copy_us;
+    s->hw += fit->hw_us;
+    s->dsi += dsi;
+    s->total += end > begin ? end - begin : 0;
+    if (end - s->since < 2000000) {
+        xiaotai_critical_exit(&s_video_stats_lock);
+        return;
+    }
+    const video_stats_t sample = *s;
+    *s = (video_stats_t){0};
+    xiaotai_critical_exit(&s_video_stats_lock);
+    XIAOTAI_LOGI("live_display", "direct_video n=%u in_copy_us=%u ppa_hw_us=%u dsi_us=%u total_us=%u err=%u",
+                 sample.n, (unsigned)(sample.copy / sample.n), (unsigned)(sample.hw / sample.n),
+                 (unsigned)(sample.dsi / sample.n), (unsigned)(sample.total / sample.n), sample.errors);
+}
+
+static hal_display_strip_provider_t *video_provider(void)
+{
+    if (!s_ppa_ready || !s_display || !s_display_out.present) return NULL;
+    for (hal_display_strip_provider_t *p = s_providers; p; p = p->next)
+        if (p->acquire_video && same_panel(p->display, s_display)) return p;
+    return NULL;
+}
+
+static xiaotai_err_t video_area(const xiaotai_live_video_frame_t *src, const xiaotai_ui_surface_rect_t *dst,
+                                xiaotai_rect_t *area)
+{
+    const xiaotai_display_desc_t *desc = &s_display->desc;
+    if (!src || !src->pixels || !dst || !src->width || !src->height || !dst->width || !dst->height ||
+        src->rotation_deg > 270U || src->rotation_deg % 90U ||
+        src->stride_bytes < (uint32_t)src->width * 2U ||
+        (uint64_t)src->stride_bytes * src->height > src->size ||
+        (uint32_t)dst->x + dst->width > desc->width || (uint32_t)dst->y + dst->height > desc->height)
+        return XIAOTAI_ERR_INVALID_ARG;
+    if (desc->pixel != XIAOTAI_PIXEL_RGB565 || desc->rotation > 3U ||
+        (src->stride_bytes & 1U) || src->stride_bytes / 2U > UINT16_MAX)
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    *area = rotate_rect(desc, dst->x, dst->y, dst->width, dst->height);
+    if (((desc->flags & XIAOTAI_DISPLAY_EVEN_AREAS) && ((area->x | area->width) & 1U)) ||
+        ((desc->flags & XIAOTAI_DISPLAY_EVEN_ROWS) && ((area->y | area->height) & 1U)))
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    return XIAOTAI_OK;
+}
+
+static xiaotai_err_t submit_video(hal_display_strip_provider_t *p, const xiaotai_live_video_frame_t *src,
+                                  const xiaotai_rect_t *area, xt_ppa_fit_t *fit, int64_t *dsi_us)
+{
+    hal_display_strip_t slot = {0};
+    xiaotai_err_t err = p->acquire_video(s_display->self, area, &slot);
+    if (err != XIAOTAI_OK) return err;
+    /* Acquisition drained the previous display job. Never re-submit an
+     * old fallback strip over a newer video frame on the next UI flush. */
+    s_strip_in_flight = false;
+    if (!slot.data || !*slot.data || !slot.capacity || *slot.capacity > UINT32_MAX ||
+        (uint64_t)area->width * area->height * 2U > *slot.capacity ||
+        (((uintptr_t)*slot.data | *slot.capacity) & 127U)) return XIAOTAI_ERR_NOT_SUPPORTED;
+
+    const unsigned rotation = s_display->desc.rotation;
+    const bool swap = (s_display->desc.flags & XIAOTAI_DISPLAY_SWAP_BYTES) != 0;
+    if (swap) fit->background = (uint16_t)((fit->background >> 8) | (fit->background << 8));
+    fit->reverse_x = rotation == 2 || rotation == 3;
+    fit->reverse_y = rotation == 1 || rotation == 2;
+    const xt_ppa_srm_rgb565_t op = {
+        .src = src->pixels, .src_stride_bytes = src->stride_bytes,
+        .src_pic_w = src->stride_bytes / 2U, .src_pic_h = src->height,
+        .src_w = src->width, .src_h = src->height, .src_swap_bytes = src->swap_bytes != swap,
+        .dst = *slot.data, .dst_capacity = *slot.capacity, .dst_owner = slot.data,
+        .dst_pic_w = area->width, .dst_pic_h = area->height, .dst_w = area->width, .dst_h = area->height,
+        .ccw_qturns = (rotation + 4U - src->rotation_deg / 90U) & 3U, .fit = fit,
+    };
+    err = xt_ppa_srm_rgb565(&op);
+    if (!*slot.data) *slot.capacity = 0;
+    if (err != XIAOTAI_OK) return err;
+    const int64_t begin = xiaotai_time_us();
+    err = s_display->present(s_display->self, area, *slot.data);
+    const int64_t end = xiaotai_time_us();
+    *dsi_us = end > begin ? end - begin : 0;
+    return err;
+}
+
+static xiaotai_err_t present_video_rect(void *ctx, const xiaotai_live_video_frame_t *src,
+                                        const xiaotai_ui_surface_rect_t *dst, uint16_t bg)
+{
+    if (atomic_load_explicit(&s_state, memory_order_acquire) != LIVE_STATE_READY || !s_display)
+        return XIAOTAI_ERR_INVALID_STATE;
+    const int64_t begin = xiaotai_time_us();
+    xt_ppa_fit_t fit = {.background = bg};
+    int64_t dsi_us = 0;
+    xiaotai_rect_t area;
+    xiaotai_err_t err = ctx ? video_area(src, dst, &area) : XIAOTAI_ERR_INVALID_ARG;
+    if (!err && ctx != video_provider()) err = XIAOTAI_ERR_NOT_SUPPORTED;
+    if (!err) {
+        err = XIAOTAI_ERR_BUSY;
+        if (!atomic_exchange_explicit(&s_present_active, true, memory_order_acquire)) {
+            if (xiaotai_mutex_lock(&s_display_lock, LIVE_DISPLAY_LOCK_WAIT_MS)) {
+                err = submit_video(ctx, src, &area, &fit, &dsi_us);
+                xiaotai_mutex_unlock(&s_display_lock);
+                if (err != XIAOTAI_OK && err != XIAOTAI_ERR_BUSY && err != XIAOTAI_ERR_TIMEOUT &&
+                    err != XIAOTAI_ERR_NOT_SUPPORTED) err = XIAOTAI_FAIL;
+            }
+            atomic_store_explicit(&s_present_active, false, memory_order_release);
+        }
+    }
+    record_video(begin, &fit, dsi_us, err);
+    return err;
+}
+#endif
+
+xiaotai_hal_live_video_presenter_t xiaotai_hal_live_video_presenter(void)
+{
+#ifdef XIAOTAI_VIDEO_PPA
+    if (atomic_load_explicit(&s_state, memory_order_acquire) == LIVE_STATE_READY) {
+        hal_display_strip_provider_t *p = video_provider();
+        if (p) return (xiaotai_hal_live_video_presenter_t){.present_video_rect = present_video_rect, .ctx = p};
+    }
+#endif
+    return (xiaotai_hal_live_video_presenter_t){0};
 }
 
 static bool has_any_key(const xiaotai_input_t *const keys[LIVE_KEY_SLOT_COUNT])
@@ -848,14 +1051,7 @@ xiaotai_err_t xiaotai_hal_live_prepare(uint32_t *available_needs, xiaotai_live_d
         }
     }
 #ifdef XIAOTAI_VIDEO_PPA
-    {
-        const xiaotai_err_t ppa_err = xt_ppa_prewarm();
-        if (ppa_err == XIAOTAI_OK) {
-            ppa_ready = true;
-        } else {
-            XIAOTAI_LOGW("live_display", "hardware PPA prewarm failed: err=%d (using SW)", (int)ppa_err);
-        }
-    }
+    ppa_ready = prepare_ppa();
 #endif
 
     uint32_t needs = xiaotai_hal_needs();
@@ -1090,7 +1286,6 @@ fail:
 }
 
 #ifdef XIAOTAI_HAL_LIVE_TEST
-void xiaotai_hal_live_test_stop(void);
 void xiaotai_hal_live_test_stop(void)
 {
     if (s_accel_owner) return;

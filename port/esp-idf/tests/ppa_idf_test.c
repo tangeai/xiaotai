@@ -5,11 +5,9 @@
  *   2. P0-1: 1/16 scale quantization (480x288 -> 800x480 actual 780x468;
  *      480x854 -> 268x480 actual 240x480) exposes actual_out_w/h, rejects when
  *      require_exact_dst=true, and zeroes uncovered right/bottom bands when
- *      clear_uncovered_dst=true (both via HW ppa_do_fill and CPU fallback + C2M).
- *   3. P0-1: Cache coherency ordering: C2M writeback executes strictly BEFORE
- *      ppa_do_scale_rotate_mirror() whenever flush_dst_before=true or the target
- *      window is partial/unaligned, preventing ESP-IDF ppa_srm.c's DIR_M2C from
- *      discarding CPU-dirty calloc/memset borders; M2C runs after SRM. */
+ *      clear_uncovered_dst=true.
+ *   3. Only private packed cache lines go to IDF. M2C after completion
+ *      covers those lines, never caller-owned borders or source padding. */
 #include "ppa_internal.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai_os_host.h"
@@ -29,9 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-extern void xt_ppa_test_reset(void);
-extern unsigned xt_ppa_test_lock_timeouts(void);
+#include <unistd.h>
 
 struct ppa_client_s {
     ppa_operation_t oper_type;
@@ -62,10 +58,18 @@ static ppa_srm_oper_config_t s_last_srm;
 static esp_err_t s_fill_err = ESP_OK;
 static bool s_dst_is_ext = true;
 
-static bool s_defer, s_contend;
+static bool s_defer, s_sync_fail, s_rotate;
 static unsigned s_submits;
 static esp_err_t s_submit_err;
 static void *s_fill_output;
+static int64_t clock_us, hw_us = 34500;
+#ifndef XIAOTAI_PPA_MOCK_ONLY
+static bool s_contend;
+int64_t __real_xiaotai_time_us(void);
+int64_t __wrap_xiaotai_time_us(void)
+{
+    return clock_us ? clock_us : __real_xiaotai_time_us();
+}
 
 bool __real_xiaotai_mutex_lock(xiaotai_mutex_t *, uint32_t);
 bool __wrap_xiaotai_mutex_lock(xiaotai_mutex_t *lock, uint32_t ms)
@@ -77,6 +81,7 @@ bool __wrap_xiaotai_mutex_lock(xiaotai_mutex_t *lock, uint32_t ms)
     }
     return __real_xiaotai_mutex_lock(lock, ms);
 }
+#endif
 
 esp_err_t ppa_client_register_event_callbacks(ppa_client_handle_t client, const ppa_event_callbacks_t *cbs)
 {
@@ -96,11 +101,19 @@ static void done(ppa_client_handle_t client)
     client->callbacks.on_trans_done(client, NULL, client->data);
 }
 
+#ifdef XIAOTAI_PPA_MOCK_ONLY
+const ppa_srm_oper_config_t *mock_last_srm(void) { return &s_last_srm; }
+unsigned mock_ppa_submits(void) { return s_submits; }
+void mock_ppa_defer(void) { s_defer = true; }
+void mock_ppa_complete(void) { s_defer = false; done(&s_srm_stub); }
+void mock_ppa_sync_fail(bool fail) { s_sync_fail = fail; }
+#else
 static void trace_reset(void)
 {
     s_trace_len = 0U;
     memset(&s_last_srm, 0, sizeof(s_last_srm));
 }
+#endif
 
 static void trace_push(trace_ev_t ev)
 {
@@ -131,6 +144,8 @@ esp_err_t esp_cache_msync(void *addr, size_t size, int flags)
     const size_t align = s_dst_is_ext ? 128U : 64U;
     assert(((uintptr_t)addr & (align - 1U)) == 0U);
     assert(size > 0U && (size & (align - 1U)) == 0U);
+    if (clock_us) clock_us += 7900;
+    if (s_sync_fail) return ESP_FAIL;
     if (flags & ESP_CACHE_MSYNC_FLAG_DIR_C2M) {
         trace_push((trace_ev_t){.kind = EV_C2M, .addr = (uintptr_t)addr, .size = size});
     }
@@ -157,6 +172,7 @@ esp_err_t ppa_register_client(const ppa_client_config_t *config, ppa_client_hand
 esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t ppa_client, const ppa_srm_oper_config_t *config)
 {
     assert(ppa_client == &s_srm_stub && config);
+    if (clock_us) clock_us += hw_us;
     s_last_srm = *config;
     ++s_submits;
     if (s_submit_err) return s_submit_err;
@@ -180,12 +196,28 @@ esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t ppa_client, const ppa_s
     assert(config->out.block_offset_x + new_w <= config->out.pic_w);
     assert(config->out.block_offset_y + new_h <= config->out.pic_h);
 
+#ifdef XIAOTAI_PPA_MOCK_ONLY
+    if (new_w != config->out.pic_w || new_h != config->out.pic_h) {
+        /* SRM invalidates complete cache lines, including neighbouring borders. */
+        assert(s_trace_len);
+        const trace_ev_t clean = s_trace[s_trace_len - 1];
+        assert(clean.kind == EV_C2M && clean.addr == (uintptr_t)config->out.buffer);
+        assert(clean.size >= config->out.pic_w * config->out.pic_h * 2);
+    }
+    s_trace_len = 0;
+#endif
     /* Stamp written pixels with 0x5555 so test can distinguish SRM-written vs untouched/filled. */
     uint16_t *out = (uint16_t *)config->out.buffer;
     for (uint32_t y = 0U; y < new_h; ++y) {
         for (uint32_t x = 0U; x < new_w; ++x) {
+            uint16_t value = 0x5555;
+            if (s_rotate) {
+                assert(config->rotation_angle == PPA_SRM_ROTATION_ANGLE_90);
+                const uint16_t *in = config->in.buffer;
+                value = in[x * config->in.pic_w + new_h - y - 1];
+            }
             out[(size_t)(config->out.block_offset_y + y) * config->out.pic_w +
-                (config->out.block_offset_x + x)] = 0x5555U;
+                (config->out.block_offset_x + x)] = value;
         }
     }
     trace_push((trace_ev_t){
@@ -227,6 +259,7 @@ esp_err_t ppa_do_fill(ppa_client_handle_t ppa_client, const ppa_fill_oper_config
     return ESP_OK;
 }
 
+#ifndef XIAOTAI_PPA_MOCK_ONLY
 static uint16_t *alloc_aligned_buf(size_t bytes, size_t *cap_out, void **raw_out)
 {
     const size_t align = 128U;
@@ -346,16 +379,14 @@ static void test_quantization_uncovered_bands_and_cache_order(void)
     trace_reset();
     op.require_exact_dst = false;
     op.clear_uncovered_dst = true;
-    op.flush_dst_before = false; /* even with false, partial_or_unaligned (780 < 800) forces C2M! */
+    op.flush_dst_before = false;
     op.actual_out_w = &aw;
     op.actual_out_h = &ah;
     assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_OK);
     assert(aw == 780U && ah == 468U);
-    /* Verify strict cache order: C2M BEFORE SRM, then M2C, then right+bottom fills! */
-    assert(s_trace_len >= 5U);
-    assert(s_trace[0].kind == EV_C2M);
-    assert(s_trace[1].kind == EV_SRM && s_trace[1].w == 780U && s_trace[1].h == 468U);
-    assert(s_trace[2].kind == EV_M2C);
+    assert(s_trace_len == 2 && s_trace[0].kind == EV_SRM && s_trace[1].kind == EV_M2C);
+    assert(s_last_srm.out.pic_w == 780 && s_last_srm.out.pic_h == 468);
+    assert(s_trace[1].size == ((780U * 468U * 2 + 127) & ~127U));
     /* Right band (780, 0, 20, 468) and bottom band (0, 468, 800, 12) filled to 0x0000. */
     assert(dst[0] == 0x5555U);
     assert(dst[779] == 0x5555U);
@@ -396,10 +427,10 @@ static void test_quantization_uncovered_bands_and_cache_order(void)
     };
     assert(xt_ppa_srm_rgb565(&portrait) == XIAOTAI_OK);
     assert(aw == 240U && ah == 480U);
-    assert(s_trace[0].kind == EV_C2M);
-    assert(s_trace[1].kind == EV_SRM && s_trace[1].x == 266U && s_trace[1].w == 240U && s_trace[1].h == 480U);
-    assert(s_trace[2].kind == EV_M2C);
-    assert(s_trace[3].kind == EV_FILL && s_trace[3].x == 506U && s_trace[3].w == 28U && s_trace[3].h == 480U);
+    assert(s_trace_len == 2 && s_trace[0].kind == EV_SRM && s_trace[1].kind == EV_M2C);
+    assert(!s_trace[0].x && s_trace[0].w == 240 && s_last_srm.out.pic_w == 240);
+    assert(s_trace[1].size == 240U * 480U * 2);
+    assert(s_trace[1].addr == (uintptr_t)s_last_srm.out.buffer && s_last_srm.out.buffer != dst);
     /* Left/right outer borders untouched, video written in [266..506), uncovered [506..534) zeroed! */
     assert(dst[265U] == 0x2222U);
     assert(dst[266U] == 0x5555U);
@@ -408,14 +439,10 @@ static void test_quantization_uncovered_bands_and_cache_order(void)
     assert(dst[533U] == 0x0000U);
     assert(dst[534U] == 0x2222U);
 
-    /* Case 4: CPU fallback inside clear_uncovered_dst when ppa_do_fill fails -> CPU zero + C2M! */
-    for (size_t i = 0U; i < 800U * 480U; ++i) dst[i] = 0xCAFEU;
-    s_fill_err = ESP_FAIL;
-    trace_reset();
-    assert(xt_ppa_srm_rgb565(&portrait) == XIAOTAI_OK);
-    s_fill_err = ESP_OK;
-    assert(dst[506U] == 0x0000U && dst[533U] == 0x0000U);
-    assert(s_trace[s_trace_len - 1U].kind == EV_C2M);
+    /* Without clearing, the uncovered right edge remains caller-owned. */
+    portrait.clear_uncovered_dst = false;
+    dst[506] = 0xcafe;
+    assert(xt_ppa_srm_rgb565(&portrait) == XIAOTAI_OK && dst[506] == 0xcafe);
 
     /* Case 5: Full-strip aligned 1:1 rotation (live_display_present path) skips redundant C2M. */
     trace_reset();
@@ -439,8 +466,239 @@ static void test_quantization_uncovered_bands_and_cache_order(void)
     assert(xt_ppa_srm_rgb565(&strip_rot) == XIAOTAI_OK);
     assert(s_trace_len == 2U && s_trace[0].kind == EV_SRM && s_trace[1].kind == EV_M2C);
 
+    /* A short rotated tail ends in a partial line owned by staging alone. */
+    xt_ppa_srm_rgb565_t tail = strip_rot;
+    tail.src_pic_w = tail.src_w = tail.dst_pic_h = tail.dst_h = 654;
+    tail.src_stride_bytes = 1308;
+    tail.src_pic_h = tail.src_h = tail.dst_pic_w = tail.dst_w = 26;
+    for (unsigned i = 0; i < 26 * 654; ++i) src[i] = (uint16_t)i;
+    dst[26 * 654] = 0xabcd;
+    s_rotate = true;
+    trace_reset();
+    assert(xt_ppa_srm_rgb565(&tail) == XIAOTAI_OK);
+    assert(s_trace_len == 2 && s_trace[0].kind == EV_SRM && s_trace[1].kind == EV_M2C);
+    assert(s_trace[1].size == 34048 && s_last_srm.out.buffer_size == s_trace[1].size);
+    for (unsigned i = 0; i < 26 * 654; ++i)
+        assert(dst[(653 - i % 654) * 26 + i / 654] == i);
+    assert(dst[26 * 654] == 0xabcd);
+    s_rotate = false;
+    dst[0] = 0x1234;
+    s_sync_fail = true;
+    assert(xt_ppa_srm_rgb565(&tail) == XIAOTAI_FAIL && dst[0] == 0x1234);
+    s_sync_fail = false;
+
+    /* Slow only when software publication is counted. A second slow
+     * operation is suppressed. Never print from the completion callback. */
+    xt_ppa_test_reset();
+    assert(!xt_ppa_prewarm());
+    FILE *capture = tmpfile();
+    const int saved = dup(STDERR_FILENO);
+    assert(capture && saved >= 0 && dup2(fileno(capture), STDERR_FILENO) >= 0);
+    unsetenv("XIAOTAI_HOST_LOG_QUIET");
+    clock_us = 1000000;
+    assert(xt_ppa_srm_rgb565(&tail) == XIAOTAI_OK);
+    uint8_t *owner = tail.dst;
+    tail.dst_owner = &owner;
+    assert(xt_ppa_srm_rgb565(&tail) == XIAOTAI_OK);
+    hw_us = -500; /* a clock correction must not subtract from earlier samples */
+    tail.dst_owner = NULL;
+    assert(!xt_ppa_srm_rgb565(&tail));
+    hw_us = 6000; /* The fast call also contributes to the 2s mean. */
+    clock_us = 3000000;
+    assert(xt_ppa_srm_rgb565(&portrait) == XIAOTAI_OK);
+    clock_us = 0;
+    fflush(stderr);
+    assert(dup2(saved, STDERR_FILENO) >= 0);
+    close(saved);
+    rewind(capture);
+    char line[256];
+    assert(fgets(line, sizeof(line), capture) && strstr(line, "ppa_ms=34 sw_ms=7"));
+    assert(fgets(line, sizeof(line), capture) && strstr(line, "srm n=4 strip_n=3 direct=1 blit_n=1 failed=0"));
+    assert(fgets(line, sizeof(line), capture) && strstr(line, "strip in_bytes=34008 in_copy_us=0 ppa_hw_us=23000 m2c_us=7900 out_copy_us=0"));
+    assert(fgets(line, sizeof(line), capture) && strstr(line, "blit in_bytes=819840 in_copy_us=0 ppa_hw_us=6000 m2c_us=7900 out_copy_us=0"));
+    assert(!fgets(line, sizeof(line), capture));
+    fclose(capture);
+
+    /* Clear only the requested rows even when the bottom edge shares a line. */
+    trace_reset();
+    const xt_ppa_srm_rgb565_t odd_bottom = {
+        .src = (const uint8_t *)src,
+        .src_stride_bytes = 800U * 2U,
+        .src_pic_w = 800U,
+        .src_pic_h = 288U,
+        .src_w = 800U,
+        .src_h = 288U,
+        .dst = (uint8_t *)dst,
+        .dst_capacity = (uint32_t)dst_cap,
+        .dst_pic_w = 800U,
+        .dst_pic_h = 480U,
+        .dst_x = 0U,
+        .dst_y = 0U,
+        .dst_w = 800U,
+        .dst_h = 479U,
+        .flush_dst_before = false,
+        .clear_uncovered_dst = true,
+        .actual_out_w = &aw,
+        .actual_out_h = &ah,
+    };
+    dst[479U * 800U] = 0x1234;
+    assert(xt_ppa_srm_rgb565(&odd_bottom) == XIAOTAI_OK);
+    assert(s_trace_len == 2 && s_trace[1].size == 468U * 800U * 2);
+    assert(!dst[478U * 800U] && dst[479U * 800U] == 0x1234);
+
     free(src_raw);
     free(dst_raw);
+}
+
+static void test_packed_fill_cache_coherency(void)
+{
+    size_t dst_cap = 0U;
+    void *dst_raw = NULL;
+    uint16_t *dst = alloc_aligned_buf(800U * 480U * 2U, &dst_cap, &dst_raw);
+
+    /* Fill into a disposable packed window. Caller borders are never DMA targets. */
+    for (size_t i = 0U; i < 800U * 480U; ++i) dst[i] = 0x2222U;
+    trace_reset();
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 800U, 480U,
+                              100U, 10U, 200U, 20U, 0xF800U) == XIAOTAI_OK);
+    assert(s_trace_len == 2 && s_trace[0].kind == EV_FILL && !s_trace[0].x && !s_trace[0].y);
+    assert(s_trace[0].w == 200 && s_trace[0].h == 20);
+    assert(s_trace[1].kind == EV_M2C && s_trace[1].size == 8064);
+    assert(dst[10U * 800U + 99U] == 0x2222U);
+    assert(dst[10U * 800U + 100U] == 0xF800U);
+    assert(dst[10U * 800U + 299U] == 0xF800U);
+    assert(dst[10U * 800U + 300U] == 0x2222U);
+
+    /* A rejected standalone fill still permits the CPU fallback. */
+    s_fill_err = ESP_FAIL;
+    trace_reset();
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst, dst_cap, 800, 480, 100, 10, 200, 20, 0) == XIAOTAI_OK);
+    assert(dst[8099] == 0x2222 && !dst[8100] && !dst[8299] && dst[8300] == 0x2222);
+    assert(s_trace_len == 0);
+    s_fill_err = ESP_OK;
+
+    /* Full-width fill starting on an unaligned row boundary (y=1 -> off=1600,
+     * 1600 % 128 == 64) shares a line with row 0 only on the caller surface. */
+    trace_reset();
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 800U, 480U,
+                              0U, 1U, 800U, 1U, 0x07E0U) == XIAOTAI_OK);
+    assert(s_trace_len == 2 && s_trace[0].kind == EV_FILL && s_trace[1].kind == EV_M2C);
+    assert(s_trace[1].size == 1664 && dst[799] == 0x2222 && dst[800] == 0x07e0);
+    s_sync_fail = true;
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst, dst_cap, 800, 480, 0, 1, 800, 1, 0) == XIAOTAI_FAIL);
+    assert(dst[800] == 0x07e0);
+    s_sync_fail = false;
+    /* Full-width, cache-line-aligned fill (y=0, h=2 -> 3200 = 25 * 128) skips C2M. */
+    trace_reset();
+    assert(xt_ppa_fill_rgb565((uint8_t *)dst, (uint32_t)dst_cap, 800U, 480U,
+                              0U, 0U, 800U, 2U, 0x001FU) == XIAOTAI_OK);
+    assert(s_trace_len == 2U && s_trace[0].kind == EV_FILL && s_trace[1].kind == EV_M2C);
+
+    free(dst_raw);
+}
+
+static void test_packed_crop(void)
+{
+    /* Source ends at the last active pixel, without trailing row padding. */
+    uint16_t src[3 * 13 + 7];
+    _Alignas(128) uint16_t dst[64];
+    for (unsigned i = 0; i < sizeof(src) / sizeof(*src); ++i) src[i] = 100 + i;
+    for (unsigned i = 0; i < 64; ++i) dst[i] = 0xcafe;
+    uint16_t w = 0, h = 0;
+    xt_ppa_srm_rgb565_t op = {
+        .src = (uint8_t *)src, .src_stride_bytes = 26, .src_pic_w = 13, .src_pic_h = 4,
+        .src_x = 2, .src_y = 1, .src_w = 5, .src_h = 3,
+        .dst = (uint8_t *)dst, .dst_capacity = sizeof(dst), .dst_pic_w = 8, .dst_pic_h = 8,
+        .dst_x = 1, .dst_y = 2, .dst_w = 5, .dst_h = 3, .flush_dst_before = true,
+        .clear_uncovered_dst = true, .actual_out_w = &w, .actual_out_h = &h,
+    };
+    xt_ppa_test_reset();
+    trace_reset();
+    const unsigned allocations = xiaotai_mem_host_allocations(), submits = s_submits;
+    assert(!xt_ppa_srm_rgb565(&op) && w == 5 && h == 3);
+    assert(!s_trace_len && submits == s_submits && allocations == xiaotai_mem_host_allocations());
+    for (unsigned y = 0; y < 8; ++y)
+        for (unsigned x = 0; x < 8; ++x)
+            assert(dst[y * 8 + x] == ((x >= 1 && x < 6 && y >= 2 && y < 5)
+                                      ? src[(y - 1) * 13 + x + 1] : 0xcafe));
+
+    op.ccw_qturns = 1;
+    op.dst_w = 3;
+    op.dst_h = 5;
+    s_rotate = true;
+    assert(!xt_ppa_srm_rgb565(&op) && w == 3 && h == 5);
+    assert(s_last_srm.in.pic_w == 5 && s_last_srm.in.pic_h == 3);
+    assert((uintptr_t)s_last_srm.out.buffer - (uintptr_t)s_last_srm.in.buffer == 128);
+    const uint16_t *packed = s_last_srm.in.buffer;
+    for (unsigned y = 0; y < 3; ++y)
+        for (unsigned x = 0; x < 5; ++x) {
+            assert(packed[y * 5 + x] == src[(y + 1) * 13 + x + 2]);
+            assert(dst[(6 - x) * 8 + y + 1] == packed[y * 5 + x]);
+        }
+    s_rotate = false;
+    s_defer = true;
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_TIMEOUT);
+    memset(src, 0, sizeof(src));
+    assert(packed[0] == 115 && packed[14] == 145);
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_BUSY);
+    assert(allocations + 1 == xiaotai_mem_host_allocations());
+    done(&s_srm_stub);
+    s_defer = false;
+    /* An overlapping unrotated copy still needs a snapshot. */
+    op.ccw_qturns = 0;
+    op.src = op.dst;
+    op.src_pic_w = op.src_pic_h = 8;
+    op.src_stride_bytes = 16;
+    op.dst_w = 5;
+    op.dst_h = 3;
+    assert(!xt_ppa_srm_rgb565(&op) && s_last_srm.in.buffer == packed && s_submits == submits + 3);
+}
+
+static void test_owned_strip(void)
+{
+    static uint16_t src[654 * 120];
+    uint8_t *slot = xiaotai_mem_aligned(XIAOTAI_MEM_BULK, 128, 192000);
+    assert(slot);
+    xt_ppa_srm_rgb565_t op = {
+        .src = (uint8_t *)src, .src_stride_bytes = 1308, .src_pic_w = 654, .src_pic_h = 120,
+        .src_w = 654, .src_h = 120, .dst = slot, .dst_capacity = 192000,
+        .dst_pic_w = 120, .dst_pic_h = 654, .dst_w = 120, .dst_h = 654,
+        .ccw_qturns = 1, .require_exact_dst = true,
+    };
+    for (size_t i = 0; i < 654 * 120; ++i) src[i] = (uint16_t)i;
+    s_rotate = true;
+    trace_reset();
+    op.dst_owner = &slot;
+    assert(!xt_ppa_srm_rgb565(&op));
+    assert(s_last_srm.in.buffer != src && s_last_srm.out.buffer == slot);
+    assert(s_trace_len == 2 && s_trace[1].kind == EV_M2C && s_trace[1].size == 157056);
+    for (size_t i = 0; i < 654 * 120; ++i)
+        assert(((uint16_t *)slot)[(653 - i % 654) * 120 + i / 654] == (uint16_t)i);
+    op.dst_pic_w = 122;
+    assert(!xt_ppa_srm_rgb565(&op) && s_last_srm.out.buffer != slot);
+    op.dst_pic_w = 120;
+    op.flush_dst_before = true;
+    assert(!xt_ppa_srm_rgb565(&op) && s_last_srm.out.buffer != slot);
+    op.flush_dst_before = false;
+    uint8_t *other = NULL;
+    op.dst_owner = &other;
+    assert(!xt_ppa_srm_rgb565(&op) && s_last_srm.out.buffer != slot);
+    op.dst_owner = &slot;
+    op.dst = (uint8_t *)(UINTPTR_MAX - 127U);
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_NOT_SUPPORTED);
+    op.dst = slot;
+    s_rotate = false;
+    s_defer = true;
+    assert(xt_ppa_srm_rgb565(&op) == XIAOTAI_ERR_TIMEOUT && !slot);
+    memset(src, 0, sizeof(src));
+    assert(((const uint16_t *)s_last_srm.in.buffer)[1] == 1);
+    xt_ppa_test_reset();
+    assert(xiaotai_mem_host_outstanding() == 2);
+    s_defer = false;
+    op.dst[0] = 7; /* late DMA still owns the allocation */
+    assert(xt_ppa_prewarm() == XIAOTAI_ERR_BUSY);
+    done(&s_srm_stub);
+    assert(!xt_ppa_prewarm() && xiaotai_mem_host_outstanding() == 1);
 }
 
 static void test_timeout_and_late_done(void)
@@ -500,8 +758,12 @@ int main(void)
     test_timeout_and_late_done();
     test_small_1to1_and_exact_multiples();
     test_quantization_uncovered_bands_and_cache_order();
+    test_packed_crop();
+    test_owned_strip();
+    test_packed_fill_cache_coherency();
     xt_ppa_test_reset();
     assert(xiaotai_mem_host_outstanding() == 0);
     puts("port_ppa_idf: ok");
     return 0;
 }
+#endif
