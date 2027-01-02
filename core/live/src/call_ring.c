@@ -20,7 +20,7 @@ void live_ring_stop_owner(void)
 #if CORE_ANY_CALL
     live_lock_acquire();
     const live_ring_t ring = g_live.call.ring;
-    g_live.call.ring = (live_ring_t){0};
+    g_live.call.ring = (live_ring_t){.prompt = 0};
     live_lock_release();
     if (!ring.prompt) return;
     if (ring.session) (void)ring.mix_cancel(ring.session, ring.prompt);
@@ -189,7 +189,7 @@ xiaotai_err_t live_sess_flush_voip_cancel(void)
     const xiaotai_err_t err = op.cancel(op.session, op.attempt);
     live_lock_acquire();
     if (err != XIAOTAI_ERR_BUSY && g_sess.cancel_pending.attempt == op.attempt)
-        g_sess.cancel_pending = (live_sess_voip_attempt_t){0};
+        g_sess.cancel_pending = (live_sess_voip_attempt_t){.session = NULL};
     live_sess_leave_view_locked();
     live_lock_release();
     return err;
@@ -211,7 +211,7 @@ void live_sess_expire_rejections_locked(void)
 {
     for (unsigned i = 0; i < LIVE_REJECT_CAP; ++i) {
         if (g_sess.reject_pending[i].session && live_sess_deadline_expired(g_sess.reject_deadline_us[i])) {
-            g_sess.reject_pending[i] = (live_sess_voip_rejection_t){0};
+            g_sess.reject_pending[i] = (live_sess_voip_rejection_t){.session = NULL};
             XIAOTAI_LOGW(LIVE_TAG, "invitation rejection expired");
         }
     }
@@ -229,7 +229,7 @@ bool live_sess_retry_rejection_worker(unsigned i)
     if (op.reject(op.session, op.ref, op.reason) == XIAOTAI_ERR_BUSY) return true;
     live_lock_acquire();
     live_sess_voip_rejection_t *slot = &g_sess.reject_pending[i];
-    if (same_rejection(slot, &op)) *slot = (live_sess_voip_rejection_t){0};
+    if (same_rejection(slot, &op)) *slot = (live_sess_voip_rejection_t){.session = NULL};
     live_lock_release();
     return false;
 }
@@ -275,7 +275,7 @@ const char *live_call_resolve_peer_name_locked(const char *peer_id)
 
 static void record_recent_call_locked(xiaotai_ui_call_reason_t reason)
 {
-    xiaotai_ui_recent_call_t entry = {0};
+    xiaotai_ui_recent_call_t entry = {.timestamp_s = 0};
     entry.is_wechat = live_snap_locked()->call_is_wechat ? 1U : 0U;
     if (live_snap_locked()->call.incoming) {
         entry.direction = live_snap_locked()->call.state == XIAOTAI_UI_CALL_TALKING ? (uint8_t)XIAOTAI_UI_CALL_DIR_INCOMING
@@ -360,9 +360,9 @@ static void finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, boo
     bool cancel = false;
     bool check_sys = false;
     bool keep_lease = false;
-    live_sess_voip_rejection_t decline = {0};
+    live_sess_voip_rejection_t decline = {.session = NULL};
     uint64_t rtc_gen = 0U;
-    waiting_rejections_t others = {0};
+    waiting_rejections_t others = EMPTY_WAITING_REJECTIONS;
     bool offline_ring = false;
 #if defined(LIVE_WAITING_CALLS) && CORE_ANY_CALL
     uint64_t promoted = 0;
@@ -399,16 +399,16 @@ static void finish_call_owner(uint64_t gen, xiaotai_ui_call_reason_t reason, boo
             cancel = local && g_sess.outgoing.attempt == gen;
             if (local && live_snap_locked()->call.incoming) decline = g_sess.incoming;
         }
-        g_sess.incoming = (live_sess_voip_rejection_t){0};
+        g_sess.incoming = (live_sess_voip_rejection_t){.session = NULL};
         if (cancel) g_sess.cancel_pending = g_sess.outgoing;
-        g_sess.outgoing = (live_sess_voip_attempt_t){0};
+        g_sess.outgoing = (live_sess_voip_attempt_t){.session = NULL};
         g_live.call.online = 0;
         /* A late dial result may still need the platform terminal candidates. */
         if (g_live.ai.target == AI_EMPTY) {
             memset(g_live.call.dial_ends, 0, sizeof g_live.call.dial_ends);
             g_live.call.next_dial_end = 0U;
         }
-        g_live.call.voip_ref = (xiaotai_cloud_service_voip_ref){0};
+        g_live.call.voip_ref = (xiaotai_cloud_service_voip_ref){.opaque = {0}};
         g_live.call.down = 0;
         g_live.call.orig_video_dir = XIAOTAI_UI_CALL_VIDEO_NONE;
         g_live.call.contact_index_valid = false;
@@ -511,7 +511,7 @@ void live_call_on_ring_timeout(void *ctx)
     const uint64_t gen = (uint64_t)(uintptr_t)ctx;
     bool expired = false;
     live_lock_acquire();
-    live_sess_voip_rejection_t rejection = {0};
+    live_sess_voip_rejection_t rejection = {.session = NULL};
     if (live_call_expire_waiting_locked(gen, &rejection)) {
         live_lock_release();
         live_call_reject_voip_owner(rejection);
@@ -558,7 +558,7 @@ static void link_lost_owner(void *ctx)
     if (end) live_sess_drop_online_rings_locked();
     if (end && live_snap_locked()->call_is_wechat) {
         /* No request can reach the platform now, and this one is void after the next login. */
-        g_sess.incoming = (live_sess_voip_rejection_t){0};
+        g_sess.incoming = (live_sess_voip_rejection_t){.session = NULL};
     } else if (end) {
         if (g_live.call.link_deadline_us == 0) {
             xiaotai_timer_cancel(g_live.call.link_timer_id);
@@ -613,7 +613,7 @@ void live_sess_start_answer_owner(uint64_t gen)
          (send && !(up & (1U << send))) || (receive && !(down & (1U << receive))) ||
          (send && receive && !live_video_duplex(g_live.caps.duplex_mask, send, receive)));
     if (unavailable && live_audio_fallback() && (live_snap_locked()->call_is_wechat || XIAOTAI_FEATURE_CALL)) {
-        live_agree_video_locked((live_call_video_t){0});
+        live_agree_video_locked((live_call_video_t){.up = 0});
         live_view_set_call_video_locked(0);
         unavailable = false;
     }
@@ -683,7 +683,7 @@ void live_sess_start_answer_owner(uint64_t gen)
     const uint64_t ai_ending_gen = live_snap_locked()->ai.generation;
     live_sess_clear_ai_handoff_locked();
     if (ai_was_ending) g_live.ai.handoff_cancel_biz_gen = ai_ending_gen;
-    waiting_rejections_t others = {0};
+    waiting_rejections_t others = EMPTY_WAITING_REJECTIONS;
     decline_all_locked(&others);
     live_publish_locked();
     live_lock_release();
@@ -703,7 +703,7 @@ void live_sess_start_answer_owner(uint64_t gen)
 void live_sess_call_reject_action_owner(uint64_t generation)
 {
     live_lock_acquire();
-    waiting_rejections_t rejected = {0};
+    waiting_rejections_t rejected = EMPTY_WAITING_REJECTIONS;
     if (reject_waiting_locked(generation, &rejected)) {
         live_lock_release();
         send_declines_owner(&rejected);

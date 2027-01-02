@@ -52,7 +52,7 @@ static inline live_call_video_t live_match_video_locked(xiaotai_cloud_service_pe
 #if XIAOTAI_FEATURE_VIDEO_CALL
     uint8_t up, down;
     live_published_video_locked(wechat, &up, &down);
-    live_call_video_t pair = {0};
+    live_call_video_t pair = {.up = 0, .down = 0};
     if (dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDONLY || dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV)
         pair.up = live_preferred_codec(up & live_peer_video_mask(peer.down_video, wechat));
     if (dir == XIAOTAI_CLOUD_SERVICE_VOIP_RECVONLY || dir == XIAOTAI_CLOUD_SERVICE_VOIP_SENDRECV)
@@ -80,7 +80,7 @@ static inline xiaotai_cloud_service_peer_video live_voip_peer_video(
 
 static inline live_call_video_t live_incoming_voip_video_locked(const xiaotai_cloud_service_voip_signal *sig)
 {
-    if (!sig->video) return (live_call_video_t){0};
+    if (!sig->video) return (live_call_video_t){.up = 0, .down = 0};
     return live_match_video_locked(live_voip_peer_video(sig->peer_video, sig->bridge_up, sig->bridge_down),
                                    sig->video_dir, true);
 }
@@ -91,7 +91,7 @@ static inline live_call_video_t live_dial_video_locked(uint8_t action, uint16_t 
     if (!wx && action != XIAOTAI_UI_VIDEO_DIAL && action != XIAOTAI_UI_DEVICE_VIDEO_SENDONLY &&
         action != XIAOTAI_UI_DEVICE_VIDEO_SENDRECV) return (live_call_video_t){.up = 0U, .down = 0U};
     if (wx) {
-        if (index >= g_live.wechat_entry_count) return (live_call_video_t){0};
+        if (index >= g_live.wechat_entry_count) return (live_call_video_t){.up = 0, .down = 0};
         const live_wechat_entry_t *entry = &g_live.wechats[index];
         xiaotai_cloud_service_peer_video peer = entry->peer_video;
         if (entry->video_capable) peer = live_voip_peer_video(peer, entry->bridge_up, entry->bridge_down);
