@@ -69,6 +69,42 @@ xiaotai_err_t xiaotai_hal_live_accel_borrow(xiaotai_hal_live_accel_t *out);
  * ctx after release. */
 xiaotai_err_t xiaotai_hal_live_accel_release(xiaotai_hal_live_accel_t *loan);
 
+/* Optional fused RGB565 transform and presentation for the prepared strip
+ * display. Independent of the fill/blit loan. [renderer] One synchronous,
+ * bounded call per frame at most, serialized with strip presentation and
+ * shared hardware. Never call from an ISR or reenter the renderer.
+ *
+ * Read only src->pixels (width, height, stride_bytes, size and swap_bytes
+ * as in xiaotai_live_video_frame_t). Ignore sequence and token. Rotate by
+ * rotation_deg clockwise (0/90/180/270), then fit the whole picture inside
+ * dst preserving aspect ratio, centred. Fill all remaining pixels of dst
+ * with bg_rgb565 (numeric RGB565). Map logical coordinates and byte order
+ * to the panel once. Never widen or write outside dst, even on failure.
+ *
+ * XIAOTAI_ERR_INVALID_ARG for NULL src/pixels/dst, zero dimensions, bad
+ * rotation, stride < 2 * width, size < stride * height or dst outside the
+ * display (check with wide arithmetic). XIAOTAI_ERR_NOT_SUPPORTED for a
+ * valid but unsupported transform, layout or alignment. Both leave the
+ * display untouched. XIAOTAI_ERR_INVALID_STATE if unprepared, XIAOTAI_ERR_BUSY
+ * on contention, XIAOTAI_ERR_TIMEOUT on deadline, XIAOTAI_FAIL otherwise.
+ * XIAOTAI_OK means every pixel of dst has been submitted synchronously.
+ *
+ * All returns, including BUSY and TIMEOUT, end all access to caller data.
+ * For DMA that can outlive the deadline use private staging, quarantine
+ * in-flight slots until completion and fence late writes against subsequent
+ * presentation (#1356). The caller may immediately release src and redraw. */
+typedef struct {
+    xiaotai_err_t (*present_video_rect)(void *ctx, const xiaotai_live_video_frame_t *src,
+                                        const xiaotai_ui_surface_rect_t *dst, uint16_t bg_rgb565);
+    void *ctx;
+} xiaotai_hal_live_video_presenter_t;
+
+/* [glue] Optional query after prepare, before start. No resources acquired.
+ * Unprepared, headless or unsupported returns an empty record (both NULL).
+ * Pass the operation and ctx (possibly NULL) unchanged to the matching UI
+ * display. Borrowed until display teardown. Drain and reset UI first. */
+xiaotai_hal_live_video_presenter_t xiaotai_hal_live_video_presenter(void);
+
 /* ----------------------------- optional surface presentation at live startup
  *
  * Keep xiaotai_live_display_t, xiaotai_live_video_source_t and their zero

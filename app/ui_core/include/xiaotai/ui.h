@@ -29,6 +29,7 @@
 #include <stdint.h>
 #include "xiaotai/codec.h"
 #include "xiaotai/framework.h"
+#include "xiaotai/live_types.h"
 #include "xiaotai/ui_surface.h"
 #include "xiaotai/port/err.h"
 #include "xiaotai/ui_config.h"
@@ -383,8 +384,9 @@ typedef struct {
 } xiaotai_ui_draw_target_t;
 
 /* What draws behind the controls of a view with XIAOTAI_VIEW_VIDEO (the far
- * end of a video call). Both functions run on the UI task and must neither
- * block nor allocate.
+ * end of a video call). Callbacks run on the UI task and must neither
+ * allocate nor block. Only pending() may opt into the bounded synchronous
+ * presentation call below.
  *
  * One refresh is one pending() followed, when it returned true, by every
  * paint() of that refresh, all before the next pending(). A source may
@@ -443,6 +445,50 @@ typedef struct {
 } xiaotai_ui_video_source_t;
 
 #define XIAOTAI_UI_VIDEO_POLL_MS 10U
+
+/* [glue] After surface registration, before engine init. Bind an optional
+ * synchronous RGB565 presenter to this display. NULL disables it (default).
+ * NOT_FOUND for an unknown display, INVALID_STATE after init. Reset/close
+ * drains calls and forgets the borrowed callback and ctx before teardown.
+ *
+ * [ui] Rotate src clockwise by rotation_deg, fit and centre the entire
+ * picture in logical dst without cropping or stretching, filling unused
+ * space with numeric bg_rgb565.
+ * Never touch pixels outside dst or modify src. No reentry. Return
+ * xiaotai_err_t, not a surface status. Only XIAOTAI_OK confirms the full
+ * rectangle. Retain no caller data on return, even on BUSY or TIMEOUT.
+ * Allow immediate LVGL redraw without late writes. */
+typedef xiaotai_err_t (*xiaotai_ui_video_present_fn_t)(void *ctx, const xiaotai_live_video_frame_t *src,
+                                                      const xiaotai_ui_surface_rect_t *dst, uint16_t bg_rgb565);
+xiaotai_err_t xiaotai_ui_video_presenter_register(uint8_t display, xiaotai_ui_video_present_fn_t present,
+                                                  void *ctx);
+
+/* [ui] Only from the current source's pending(), once per new RGB565 frame.
+ * Borrow src for this call only. Pass a value copy with the desired rotation
+ * and token cleared. The source still releases the original exactly once.
+ * INVALID_ARG for NULL or malformed frame, INVALID_STATE outside this poll
+ * or on reentry. XIAOTAI_ERR_NOT_SUPPORTED without a presenter, RGB565
+ * LVGL strip display or positive theme query for the exact nonempty,
+ * in-bounds video widget. Never bypass sleep or deferred refresh.
+ *
+ * The core serializes with source retirement and LVGL. Drain prior flushes
+ * before presenting, without recursive drawing or holding the source lock.
+ * If not safely idle within a bounded step return BUSY or TIMEOUT. Recheck
+ * the source and exclusivity after draining. Propagate the presenter result.
+ * On OK pending returns true and the core skips placement and invalidation
+ * for this frame only. The source must still support paint for later redraws
+ * of the current picture without retaining borrowed pixels. On error
+ * prepare the same frame for normal pending/paint before release.
+ *
+ * Revoke direct presentation on toast, overlay (including touch feedback),
+ * admitted capture, page, region or source change, or loss of exclusivity,
+ * even without a new frame. On revocation or any drain or presenter error
+ * (including XIAOTAI_ERR_NOT_SUPPORTED), force a full LVGL redraw before
+ * resuming. Keep using normal LVGL while ineligible.
+ * Never bypass capture admission or let a stale flush overwrite a direct
+ * frame. Displays without opt-in keep the ordinary LVGL path unchanged. */
+xiaotai_err_t xiaotai_ui_video_try_present(uint8_t display, const xiaotai_live_video_frame_t *src,
+                                           uint16_t bg_rgb565);
 
 /* [owner] Install the video source of a display for one session generation
  * (0 is invalid): the generation of the session the picture belongs to (a
