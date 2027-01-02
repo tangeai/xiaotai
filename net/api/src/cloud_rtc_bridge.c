@@ -806,7 +806,7 @@ static void transmit_frame(Run *r, xiaotai_rtc_backend_t b, const uint64_t *audi
     int64_t *warning = audio ? &r->next_send_warning : &r->next_video_warning;
     if (err && (!transient || !current(r, r->conn))) {
         XIAOTAI_LOGW("rtc", "send stopped stream_id=%u err=%d sdk=%d", (unsigned)frame->stream, (int)err, detail);
-        r->delivery_failed = true;
+        cloud_rtc_send_stopped(r, b, err, detail);
     } else if (err && xiaotai_time_us() >= *warning) {
         *warning = after_ms(1000);
         XIAOTAI_LOGW("rtc", "frame dropped stream_id=%u err=%d sdk=%d", (unsigned)frame->stream, (int)err, detail);

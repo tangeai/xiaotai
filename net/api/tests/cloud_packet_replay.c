@@ -4,6 +4,7 @@
 #include "xiaotai/framework.h"
 #include "xiaotai/port/os.h"
 #include "xiaotai/rtc_tirtc.h"
+#undef NDEBUG
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -180,6 +181,12 @@ static void uninit(void *ctx)
     (void)ctx;
     assert(stopped && !atomic_exchange(&released, true));
     memset(&up, 0, sizeof up);
+}
+
+xiaotai_rtc_end_t xiaotai_rtc_tirtc_end(int detail)
+{
+    (void)detail;
+    return XIAOTAI_RTC_END_FAILED;
 }
 
 xiaotai_rtc_backend_t xiaotai_rtc_tirtc(const xiaotai_rtc_tirtc_config_t *cfg)
