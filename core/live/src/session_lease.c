@@ -197,6 +197,7 @@ static bool end_room_locked(bool stopping, bool revoked)
 
 live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
 {
+    const int64_t trigger = xiaotai_time_us();
     live_sess_fg_cleanup_t cleanup = {0};
     uint64_t biz_gen = 0U;
     uint64_t rtc_gen = 0U;
@@ -225,6 +226,7 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     const bool revoked = g_live_variant.account == ACCOUNT_REVOKED;
     rtc_gen = g_live.fg_rtc_gen;
     rtc_started = g_live.fg_rtc_started;
+    const bool preempt = g_live.fg_lease.returning && live_snap_locked()->ai.state == XIAOTAI_UI_SESSION_ACTIVE;
     const bool guarded = live_snap_locked()->room.state != XIAOTAI_UI_SESSION_IDLE;
     if (guarded) {
         ++g_sess.view_depth;
@@ -267,6 +269,7 @@ live_sess_fg_cleanup_t live_sess_teardown_fg_activity_owner(void)
     if (rtc_gen != 0U) {
         cleanup.pump = live_sess_stop_pump_if_running(rtc_gen);
         cleanup.media = live_sess_stop_media_for_gen(rtc_gen);
+        if (preempt) live_diag_ai_interrupt(rtc_gen, "preempt", trigger, cleanup.media);
     }
     xiaotai_err_t left_err = XIAOTAI_OK;
     xiaotai_err_t leave_err = XIAOTAI_OK;

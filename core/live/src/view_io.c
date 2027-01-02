@@ -4,6 +4,21 @@
 
 #include "xiaotai/port/log.h"
 
+#if CORE_PASSIVE_LISTEN
+xiaotai_err_t live_view_subscription(const xiaotai_live_cloud_ops_t *ops, xiaotai_cloud_service_session *cs,
+                                     uint64_t rtc, bool on)
+{
+    const int64_t start = xiaotai_time_us();
+    const xiaotai_err_t err = ops->rtc_subscribe_audio
+        ? ops->rtc_subscribe_audio(cs, rtc, LIVE_AUDIO_STREAM_VIEW_DOWN, on) : XIAOTAI_ERR_NOT_SUPPORTED;
+    const int64_t done = xiaotai_time_us();
+    XIAOTAI_LOGI(LIVE_TAG, "view rtc_gen=%llu op=%s stream=%u err=%d t_start=%lld t_done=%lld elapsed_us=%lld",
+                 (unsigned long long)rtc, on ? "subscribe" : "unsubscribe", LIVE_AUDIO_STREAM_VIEW_DOWN,
+                 (int)err, (long long)start, (long long)done, (long long)(done - start));
+    return err;
+}
+#endif
+
 #if XIAOTAI_FEATURE_LIVE_VIEW
 static void view_io_done_job(void *ctx)
 {
@@ -49,9 +64,7 @@ void live_sess_view_exec_io_op(live_ai_io_op_t *op)
         }
         live_lock_release();
 
-        const xiaotai_err_t serr = op->cops.rtc_subscribe_audio
-            ? op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, LIVE_AUDIO_STREAM_VIEW_DOWN, true)
-            : XIAOTAI_ERR_NOT_SUPPORTED;
+        const xiaotai_err_t serr = live_view_subscription(&op->cops, op->cs, op->rtc_gen, true);
 
         live_lock_acquire();
         const bool need_unsub_now = (serr == XIAOTAI_OK) &&
@@ -61,7 +74,7 @@ void live_sess_view_exec_io_op(live_ai_io_op_t *op)
         live_lock_release();
 
         if (need_unsub_now && op->cops.rtc_subscribe_audio) {
-            (void)op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, LIVE_AUDIO_STREAM_VIEW_DOWN, false);
+            (void)live_view_subscription(&op->cops, op->cs, op->rtc_gen, false);
         }
 
         live_lock_acquire();
@@ -81,7 +94,7 @@ void live_sess_view_exec_io_op(live_ai_io_op_t *op)
 
     if (op->kind == LIVE_VIEW_UNSUBSCRIBE) {
         if (op->cops.rtc_subscribe_audio && op->cs && op->rtc_gen != 0U) {
-            (void)op->cops.rtc_subscribe_audio(op->cs, op->rtc_gen, LIVE_AUDIO_STREAM_VIEW_DOWN, false);
+            (void)live_view_subscription(&op->cops, op->cs, op->rtc_gen, false);
         }
         live_lock_acquire();
         const bool match = g_live.fg_rtc_gen == op->rtc_gen;

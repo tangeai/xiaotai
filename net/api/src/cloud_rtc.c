@@ -186,6 +186,14 @@ static xiaotai_err_t room_control(Run *r, xiaotai_rtc_backend_t b, int *detail,
     size_t len;
     xiaotai_err_t e = xiaotai_json_writer_end(&w, &len);
     if (!e) e = b.ops->command(b.self, r->conn, ROOM_WORD, cmd->data, len, detail);
+    /* Capture opens before the queued MIC command. Arm on release, so
+     * the first successful frame may precede the next MIC command. */
+    if (!e && op == MIC && !speaking) {
+        xiaotai_critical_enter(&r->lock);
+        r->nodes.tx_tail = r->audio_q.count;
+        xiaotai_critical_exit(&r->lock);
+        if (!r->nodes.tx_tail) r->nodes.tx_seen = false;
+    }
     if (!e) r->speaking = speaking;
     if (!e && !wire) {
         r->joined = op != LEAVE_ROOM;
@@ -301,11 +309,14 @@ static void execute(Run *r, xiaotai_rtc_backend_t b)
         e = room_control(r, b, &detail, q->op, q->on, 0);
 #endif
     else if (q->op == COMMAND && b.ops->command) {
-#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO && XIAOTAI_FEATURE_AI_TALK
+#if XIAOTAI_FEATURE_AI_TALK
         const Command *out = &r->data->control_command;
-        const bool cut = r->turn && !r->turn->closed &&
-                         turn_method(out->word, out->data, out->size) == TURN_CUT;
+        const bool interrupt = r->nodes.assistant && turn_method(out->word, out->data, out->size) == TURN_CUT;
+        if (interrupt) audio_node_listen(&r->nodes);
+#if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
+        const bool cut = r->turn && !r->turn->closed && interrupt;
         if (cut) turn_discard(r->turn);
+#endif
 #endif
         e = b.ops->command(b.self, r->conn, r->data->control_command.word,
                            r->data->control_command.data, r->data->control_command.size, &detail);
@@ -876,9 +887,18 @@ static void on_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const 
     const int phase = run_phase_get(r);
     if ((phase == DIALING || phase == CONNECTED) && current(r, conn) &&
         size <= XIAOTAI_CLOUD_SERVICE_RTC_COMMAND_MAX) {
+        CloudAudioNodes *nodes = &r->nodes;
+        const TurnMethod method = nodes->assistant ? turn_method(word, data, size) : TURN_OTHER;
+        if (method == TURN_BEGIN) {
+            if (nodes->round_started) nodes->rx_seen = false;
+            nodes->round_started = true;
+            nodes->listening = false;
+        } else if (method == TURN_ROUND_END || method == TURN_CUT) {
+            audio_node_listen(nodes);
+        }
 #if defined(XIAOTAI_LIVE_PACKET_AUDIO) && XIAOTAI_LIVE_PACKET_AUDIO
         bool fence;
-        if (r->turn && !turn_note(r->turn, word, data, size, &fence)) {
+        if (r->turn && !turn_apply(r->turn, method, word, data, size, &fence)) {
             if (r->turn->closed) retire_uplink(r);
             return;
         }
@@ -888,9 +908,7 @@ static void on_command(void *ctx, xiaotai_rtc_conn_t conn, uint32_t word, const 
             r->begin_deadline = after_ms(3000);
         }
 #else
-        if (r->mode == RTC(DIAL) && !r->device && !r->invitation && !r->data->room[0] &&
-            turn_method(word, data, size) == TURN_END)
-            retire_uplink(r);
+        if (method == TURN_END) retire_uplink(r);
 #endif
     }
 #endif
@@ -1138,6 +1156,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             execute(r, b);
         unsigned progress = b.ops->poll ? b.ops->poll(b.self) : 0;
         disconnect_rejected(r, b);
+        audio_nodes_report(&r->nodes, r->generation);
         if (r->expired) {
             r->result = XIAOTAI_ERR_TIMEOUT;
             break;
@@ -1215,6 +1234,7 @@ static void drive(Run *r, xiaotai_rtc_backend_t b)
             request_snapshot(r, b);
 #endif
             cloud_rtc_transmit(r, b);
+            audio_nodes_report(&r->nodes, r->generation);
         }
         if (r->delivery_failed || stopping(r))
             break;
@@ -1633,6 +1653,7 @@ xiaotai_err_t xiaotai_cloud_service_rtc_connect(Session *s, uint64_t generation,
         r->live_formats = formats;
         xiaotai_critical_exit(&r->lock);
 #endif
+        r->nodes.assistant = s->ai_access;
         r->data->access = s->data->access;
         invalidate_access(s);
         run_phase_set(r, PENDING);

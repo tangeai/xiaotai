@@ -655,6 +655,10 @@ xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
         sub_err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, live_session_on_rtc_signal, NULL);
 #endif
 
+#if XIAOTAI_FEATURE_ROOM
+    if (!sub_err)
+        sub_err = XIAOTAI_EVENT_SUBSCRIBE_CONST("cloud.service.room_audio", live_view_room_audio, NULL);
+#endif
 #if CORE_DEVICE_CALL
     if (!sub_err)
         sub_err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_ENDED_DETAIL, call_end_detail, NULL);

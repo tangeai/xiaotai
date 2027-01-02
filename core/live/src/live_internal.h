@@ -155,6 +155,7 @@ void xiaotai_live_get_diagnostics(xiaotai_live_diagnostics_t *out);
 
 /* Internal diagnostics helpers (implemented in live_diagnostics.c). */
 void live_diag_reset(void);
+void live_diag_ai_interrupt(uint64_t rtc, const char *source, int64_t trigger, xiaotai_media_status_t status);
 void live_diag_record_media_failure(uint64_t generation, xiaotai_media_status_t original,
                                     xiaotai_media_status_t cleanup_media, xiaotai_err_t cleanup_cloud,
                                     xiaotai_err_t cleanup_pump);

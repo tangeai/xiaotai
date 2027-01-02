@@ -109,6 +109,8 @@ static void room_command(uint64_t rtc, bool join)
 
 void live_sess_room_ptt_action_owner(uint64_t generation, bool talk)
 {
+    const int64_t trigger = xiaotai_time_us();
+    bool edge = false;
     bool match = false;
     uint64_t rtc_gen = 0U;
     const xiaotai_live_media_ops_t *mops = NULL;
@@ -116,12 +118,14 @@ void live_sess_room_ptt_action_owner(uint64_t generation, bool talk)
     if (g_live.room.phase != ROOM_LEAVING && live_snap_locked()->room.state == XIAOTAI_UI_SESSION_ACTIVE &&
         live_snap_locked()->room.generation == generation) {
         match = true;
+        edge = (live_snap_locked()->ptt != 0) != talk;
         rtc_gen = g_live.fg_rtc_gen;
         mops = live_media_ops();
     }
     live_lock_release();
     if (match && rtc_gen && mops && mops->set_capture) {
         xiaotai_media_status_t status = mops->set_capture(rtc_gen, talk);
+        const int64_t gate = xiaotai_time_us();
         if (status != XIAOTAI_MEDIA_OK) {
             live_sess_fail_room_owner(rtc_gen, "capture", status);
             return;
@@ -134,6 +138,15 @@ void live_sess_room_ptt_action_owner(uint64_t generation, bool talk)
             live_publish_locked();
         }
         live_lock_release();
+        if (match && edge) {
+            /* LISTEN is the local transition after capture has stopped. A
+             * subsequent remote MIC_RESULT can still fail the session. */
+            const int64_t done = talk ? gate : xiaotai_time_us();
+            XIAOTAI_LOGI(LIVE_TAG, "room rtc_gen=%llu %s=%lld %s=%lld elapsed_us=%lld",
+                         (unsigned long long)rtc_gen, talk ? "t_ptt_press" : "t_ptt_release",
+                         (long long)trigger, talk ? "t_gate_open" : "t_listen_confirm",
+                         (long long)done, (long long)(done - trigger));
+        }
         if (match) room_command(rtc_gen, false);
     } else if (match) {
         live_sess_fail_room_owner(rtc_gen, "capture", XIAOTAI_ERR_NOT_SUPPORTED);

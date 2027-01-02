@@ -601,6 +601,7 @@ void live_sess_ai_start_pump_owner(uint64_t rtc_gen)
         return;
     }
     bool activated = false;
+    int64_t start = 0, accepted = 0;
     live_lock_acquire();
     if (live_snap_locked()->ai.generation == biz_gen &&
         g_live.fg_rtc_gen == rtc_gen &&
@@ -611,15 +612,18 @@ void live_sess_ai_start_pump_owner(uint64_t rtc_gen)
         live_view_set_ai_state_locked(XIAOTAI_UI_SESSION_ACTIVE);
         live_view_set_ai_phase_locked(XIAOTAI_UI_AI_LISTENING);
         live_view_set_ai_speaker_locked(XIAOTAI_UI_SPEAKER_NONE);
-        g_live.ai.start_us = xiaotai_time_us();
+        start = g_live.ai.start_us;
+        accepted = xiaotai_time_us();
+        g_live.ai.start_us = accepted;
         live_view_count_rounds_locked();
         live_publish_locked();
         activated = true;
     }
     live_lock_release();
     if (activated) {
-        XIAOTAI_LOGI(LIVE_TAG, "ai start_session accepted: gen=%llu rtc_gen=%llu",
-                     (unsigned long long)biz_gen, (unsigned long long)rtc_gen);
+        XIAOTAI_LOGI(LIVE_TAG, "ai start_session accepted: gen=%llu rtc_gen=%llu t_start=%lld t_accepted=%lld elapsed_us=%lld",
+                     (unsigned long long)biz_gen, (unsigned long long)rtc_gen,
+                     (long long)start, (long long)accepted, (long long)(accepted - start));
     }
 }
 
@@ -653,15 +657,15 @@ static void finish_ai_round_owner(uint64_t biz, uint64_t rtc, bool interrupt)
 {
     /* The owner holds this RTC generation until leave_operation. Never
      * wait for an in-flight output write under the business lock. */
+    const int64_t trigger = interrupt ? xiaotai_time_us() : 0;
+    xiaotai_media_status_t status = XIAOTAI_MEDIA_UNSUPPORTED;
     if (interrupt) {
         const xiaotai_live_media_ops_t *media = live_media_ops();
-        if (media->flush_playback) {
-            const xiaotai_media_status_t status = media->flush_playback(rtc);
-            if (status != XIAOTAI_MEDIA_OK) XIAOTAI_LOGW(LIVE_TAG, "ai flush playback: %d", (int)status);
-        }
+        if (media->flush_playback) status = media->flush_playback(rtc);
     }
     live_lock_acquire();
     const bool current = live_snap_locked()->ai.generation == biz && g_live.fg_rtc_gen == rtc;
+    const bool first = current && interrupt && g_live.ai.phase != AI_CUT;
     if (current) {
         (void)ai_step(&g_live.ai.phase, interrupt ? AI_INTERRUPT : AI_END_ROUND);
         if (interrupt) {
@@ -674,6 +678,9 @@ static void finish_ai_round_owner(uint64_t biz, uint64_t rtc, bool interrupt)
         live_publish_locked();
     }
     live_lock_release();
+    if (first) live_diag_ai_interrupt(rtc, "barge_in", trigger, status);
+    if (interrupt && status != XIAOTAI_MEDIA_OK && status != XIAOTAI_MEDIA_UNSUPPORTED)
+        XIAOTAI_LOGW(LIVE_TAG, "ai flush playback: %d", (int)status);
     /* LISTENING is a protocol state, not a device playout fence. */
     if (current) (void)live_opening_owner(rtc, interrupt ? OPEN_CUT : OPEN_END);
 }

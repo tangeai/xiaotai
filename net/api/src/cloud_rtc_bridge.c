@@ -522,6 +522,7 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
             wire->stream != (audio_explicit || bound ? exp_stream : 1U)) return;
         Frame early = {.data = data, .size = size, .timestamp_ms = wire->timestamp_ms, .key = wire->key};
         if (!cloud_audio_down(down, wire->codec, &early)) return;
+        audio_node_rx(&r->nodes, false);
         if (!ready || r->begin_pending || t->count || !t->admitted) {
             turn_hold(t, &early, wire->stream, wire->codec);
             return;
@@ -549,6 +550,9 @@ void cloud_rtc_on_frame(void *ctx, xiaotai_rtc_conn_t conn, const xiaotai_rtc_fr
             }
             return;
         }
+        /* Packet assistant arrival was already stamped before staging. */
+        if (r->joined || !r->nodes.rx_seen)
+            audio_node_rx(&r->nodes, r->joined);
         if (!r->audio_received) {
             r->audio_received = true;
             XIAOTAI_LOGI("rtc", "first audio rx stream_id=%u bytes=%u", (unsigned)wire->stream, (unsigned)size);
@@ -689,6 +693,7 @@ static void transmit_frame(Run *r, xiaotai_rtc_backend_t b, const uint64_t *audi
     xiaotai_err_t err = b.ops->send ? b.ops->send(b.self, r->conn, frame, data, size, &detail)
                                      : XIAOTAI_ERR_NOT_SUPPORTED;
     if (audio) {
+        if (!err) audio_node_tx_ok(&r->nodes, r->joined);
         if (!r->audio_sent) {
             r->audio_sent = true;
             XIAOTAI_LOGI("rtc", "first audio tx stream_id=%u err=%d sdk=%d", (unsigned)frame->stream, (int)err, detail);
@@ -733,6 +738,8 @@ static void transmit_audio(Run *r, xiaotai_rtc_backend_t b)
         uint64_t ticket;
         if (!cloud_audio_ring_pop(&r->lock, &r->audio_q, r->data->audio_slots, &slot, &ticket)) break;
         transmit_frame(r, b, &ticket, &slot.frame, slot.data, slot.size);
+        /* Already queued at MIC off: the tail belongs to the previous press. */
+        if (r->nodes.tx_tail && !--r->nodes.tx_tail) r->nodes.tx_seen = false;
         xiaotai_mem_free(slot.data);
         cloud_rtc_live_notify();
     }

@@ -274,3 +274,13 @@ if(XIAOTAI_HOST_SANITIZE)
         test_api_features(${bits})
     endforeach()
 endif()
+
+if(XIAOTAI_HOST_SANITIZE)
+    xiaotai_host_test(net_ai_nodes SOURCES rtc_nodes_test.c ${rtc_sources} LINK xiaotai_api
+        INCLUDE ../../rtc/include ../../rtc/tirtc/include ../../../core/media/include TIMEOUT 15)
+    target_compile_definitions(net_ai_nodes PRIVATE XIAOTAI_CLOUD_TIRTC=1 XIAOTAI_LIVE_PACKET_AUDIO=1)
+    target_link_options(net_ai_nodes PRIVATE LINKER:--wrap=xiaotai_event_emit LINKER:--wrap=xiaotai_clock_synced
+        LINKER:--wrap=xiaotai_clock_unix_ms LINKER:--wrap=xiaotai_random)
+    add_test(NAME net_room_nodes COMMAND net_ai_nodes room)
+    set_tests_properties(net_room_nodes PROPERTIES LABELS xiaotai_api TIMEOUT 15)
+endif()
