@@ -230,6 +230,42 @@ static bool target_current(const live_ai_io_op_t *op)
 }
 #endif
 #if XIAOTAI_FEATURE_AI_TALK
+static bool access_current(const live_ai_io_op_t *op)
+{
+    live_lock_acquire();
+    const bool current = ai_start_current_locked(op) && g_live.cloud_session == op->cs &&
+                         g_live.cloud_online && g_live.online_gen == op->online_gen &&
+                         g_live_variant.account != ACCOUNT_REVOKED && op->biz_gen > g_live_variant.account_epoch &&
+                         !live_sess_system_busy_locked();
+    live_lock_release();
+    return current;
+}
+
+/* One retry for a short outage. Keep the original connect timer and BUSY
+ * budget. A coalesced progress wake cannot shorten or restart the backoff. */
+static xiaotai_err_t fetch_access(const live_ai_io_op_t *op, live_busy_wait_t *wait,
+                                  xiaotai_cloud_service_access *access)
+{
+    if (!op->cops.ai_access) return XIAOTAI_OK;
+    xiaotai_err_t err;
+    int64_t started;
+    do {
+        started = xiaotai_time_us();
+        err = op->cops.ai_access(op->cs, access);
+    } while (live_sess_busy_again(wait, err, op, access_current));
+    if (err != XIAOTAI_FAIL && err != XIAOTAI_ERR_TIMEOUT) return err;
+
+    const int64_t now = xiaotai_time_us();
+    if (now - started >= 1000000LL) return err; /* Never repeat a slow request. */
+    const int64_t retry_at = now + 250000LL;
+    do {
+        if (!access_current(op)) return err;
+    } while (live_sess_wait_progress(retry_at, 10U));
+    if (xiaotai_time_us() < retry_at || !access_current(op)) return err;
+    err = op->cops.ai_access(op->cs, access);
+    return !err && !access_current(op) ? XIAOTAI_ERR_INVALID_STATE : err;
+}
+
 static void connect_ai_worker(const live_ai_io_op_t *op)
 {
     live_busy_wait_t wait = {0};
@@ -247,10 +283,7 @@ static void connect_ai_worker(const live_ai_io_op_t *op)
     }
 
     xiaotai_cloud_service_access acc = {0};
-    xiaotai_err_t cerr;
-    do {
-        cerr = op->cops.ai_access ? op->cops.ai_access(op->cs, &acc) : XIAOTAI_OK;
-    } while (live_sess_busy_again(&wait, cerr, op, ai_start_current));
+    xiaotai_err_t cerr = fetch_access(op, &wait, &acc);
     if (cerr != XIAOTAI_OK) {
         post_ai_io_fail(op->biz_gen, op->rtc_gen, "ai_access", cerr, false);
         return;

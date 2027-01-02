@@ -61,6 +61,13 @@ xiaotai_host_test(api SOURCES api_test.c LINK xiaotai_api)
 xiaotai_host_test(net_contacts_sync SOURCES contacts_sync_test.c LINK xiaotai_api pthread TIMEOUT 20)
 target_link_options(net_contacts_sync PRIVATE LINKER:--wrap=xiaotai_mqtt_create
     LINKER:--wrap=xiaotai_event_emit LINKER:--wrap=xiaotai_clock_synced LINKER:--wrap=xiaotai_time_us)
+xiaotai_host_test(net_cloud_call_end SOURCES cloud_call_access_test.c LINK xiaotai_api)
+target_link_options(net_cloud_call_end PRIVATE LINKER:--wrap=xiaotai_clock_synced)
+if(TEST net_cloud_call_end)
+    set_tests_properties(net_cloud_call_end PROPERTIES FAIL_REGULAR_EXPRESSION "END .*http_status=200 code=40400 transport=")
+    add_test(NAME net_cloud_ai_access COMMAND net_cloud_call_end access)
+    set_tests_properties(net_cloud_ai_access PROPERTIES LABELS api TIMEOUT 10)
+endif()
 xiaotai_host_test(net_cloud_unbind SOURCES cloud_unbind_test.c ../src/cloud_recognition.c
     ../src/recognition_json.c LINK xiaotai_api)
 target_compile_definitions(net_cloud_unbind PRIVATE XIAOTAI_CLOUD_RECOGNITION=1)

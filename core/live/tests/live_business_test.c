@@ -3962,6 +3962,7 @@ static void test_device_call_video_profiles(void)
 }
 
 #include "remote_unbind_test.inc"
+#include "ai_access_retry.inc"
 
 typedef struct {
     ai_delivery_t delivery;
@@ -4183,6 +4184,9 @@ int main(int argc, char **argv)
     if (!only || !strcmp(only, "reset_pump")) test_view_reset(VIEW_PUMP);
     if (!only || !strcmp(only, "reset_rollback")) test_view_reset(VIEW_ROLLBACK);
     if (!only || !strcmp(only, "reset_drain")) test_drain_reset(VIEW_DRAIN);
+    if (only && !strcmp(only, "ai_access_retry")) test_ai_access_retry();
+    if (only && !strcmp(only, "ai_access_cancel")) test_ai_access_cancel();
+    if (only && !strcmp(only, "call_remote_end")) test_remote_call_end();
     if (only && !strcmp(only, "call_rollback")) test_device_end_rollback();
     if (only && !strcmp(only, "call_disconnect")) test_device_end_disconnect();
     if (only && !strcmp(only, "call_dial_end")) test_device_end_dial();
