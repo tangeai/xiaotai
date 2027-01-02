@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "source": {
+    "commit": "9b7755b551bcf21c93c5fef6da3eaa0f3541ae7a",
+    "sdk": "ESP-IDF v6.1.1",
+    "profile": "development",
+    "product": "companion",
+    "tirtc": false
+  },
+  "boards": {
+    "lckfb-szpi-esp32s3": {
+      "platform": "esp-idf",
+      "quad_state": [
+        "libxiaotai_desk.a(live_business.c.obj):s_live",
+        "libxiaotai_desk.a(live_business.c.obj):g_live_variant",
+        "libxiaotai_desk.a(view_model.c.obj):s_view",
+        "libxiaotai_desk.a(live_session_ai.c.obj):s_ai_wire_msg",
+        "libxiaotai_desk.a(live_session_ai.c.obj):s_ai_scratch",
+        "libxiaotai_desk.a(live_session_ai.c.obj):s_ai_turn",
+        "libxiaotai_status_panel.a(live_screen.c.obj):s_ui_app_screen",
+        "libxiaotai_companion_ui.a(companion_ui.c.obj):s_state",
+        "libxiaotai_companion_ui.a(companion_ui.c.obj):s_member_stage",
+        "libxiaotai_companion_ui.a(companion_contacts.c.obj):s_recent_stage",
+        "libxiaotai_companion_ui.a(companion_contacts.c.obj):s_contacts_stage"
+      ],
+      "bytes": {
+        "dram_data": 26884,
+        "dram_bss": 43752,
+        "dram_other": 0,
+        "iram": 78147,
+        "rtc": 60,
+        "spm": 0,
+        "psram_bss": 59024,
+        "flash_text": 1740840,
+        "flash_rodata": 3729772,
+        "flash_other": 280,
+        "app_bin": 5576080
+      },
+      "limits": {
+        "internal_ram": {
+          "warn": 1024,
+          "fail": 4096
+        },
+        "flash": {
+          "warn": 16384,
+          "fail": 65536
+        }
+      }
+    },
+    "xmini-c3-v3": {
+      "platform": "esp-idf",
+      "quad_state": [],
+      "bytes": {
+        "dram_data": 14272,
+        "dram_bss": 69320,
+        "dram_other": 0,
+        "iram": 60434,
+        "rtc": 60,
+        "spm": 0,
+        "psram_bss": 0,
+        "flash_text": 1285218,
+        "flash_rodata": 373308,
+        "flash_other": 528,
+        "app_bin": 1733920
+      },
+      "limits": {
+        "internal_ram": {
+          "warn": 512,
+          "fail": 2048
+        },
+        "flash": {
+          "warn": 16384,
+          "fail": 65536
+        }
+      }
+    },
+    "waveshare-esp32p4-touch-lcd-43c-v10": {
+      "platform": "esp-idf",
+      "quad_state": [],
+      "bytes": {
+        "dram_data": 17694,
+        "dram_bss": 98904,
+        "dram_other": 2,
+        "iram": 95958,
+        "rtc": 176,
+        "spm": 178,
+        "psram_bss": 0,
+        "flash_text": 2299084,
+        "flash_rodata": 3945204,
+        "flash_other": 584,
+        "app_bin": 6358880
+      },
+      "limits": {
+        "internal_ram": {
+          "warn": 1024,
+          "fail": 4096
+        },
+        "flash": {
+          "warn": 16384,
+          "fail": 65536
+        }
+      }
+    }
+  }
+}
