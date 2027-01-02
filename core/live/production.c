@@ -297,10 +297,13 @@ void live_profile_scenes(xiaotai_cloud_service_profile_fields *out,
 
     const xiaotai_cloud_service_video_layout absent = {0};
     const bool stream_has_up = out->stream.up_video > XIAOTAI_CLOUD_SERVICE_CODEC_NONE;
+    /* Only uplink LIVE crops the paired 4:3 capture. Calls retain the full
+     * sensor aspect. Rotation is applied once by the profile serializer. */
+    const bool wide_stream = stream_up == XIAOTAI_VIDEO_H264 && caps.up_width == 1280 && caps.up_height == 960;
     out->stream_layout = stream_has_up
                              ? (xiaotai_cloud_service_video_layout){
                                    .up_width = caps.up_width,
-                                   .up_height = caps.up_height,
+                                   .up_height = wide_stream ? 720U : caps.up_height,
                                    .camera_rotation_deg = caps.up_rotation_deg,
                                    .has_video_layout = true,
                                    .has_mirror = true,

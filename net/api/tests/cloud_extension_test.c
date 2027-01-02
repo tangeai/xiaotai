@@ -28,6 +28,7 @@
 #else
 #define EXPECT_RING_S 30
 #endif
+#define PROFILE_CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); abort(); } } while (0)
 #define STRINGIFY_VALUE(x) #x
 #define STRINGIFY_RING(x) STRINGIFY_VALUE(x)
 #define EXPECT_TIMEOUT "\"calling_timeout_sec\":" STRINGIFY_RING(EXPECT_RING_S)
@@ -1745,7 +1746,7 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
         .stream = {2, 2, 2, 3, 0},
         .call = {2, 2, 2, 4, 4},
         .voip = {2, 2, 2, 3, 4},
-        .stream_layout = {.up_width = 1280, .up_height = 960, .camera_rotation_deg = 270,
+        .stream_layout = {.up_width = 1280, .up_height = 720, .camera_rotation_deg = 270,
                           .has_video_layout = true, .has_mirror = true, .hor_mirror = false, .vert_mirror = false},
         .call_layout = {.up_width = 1280, .up_height = 960, .camera_rotation_deg = 270,
                         .has_video_layout = true, .has_mirror = true, .hor_mirror = false, .vert_mirror = false,
@@ -1778,6 +1779,31 @@ static void signal_cases(Session *s, const CS(session_options) *opt, const CS(lo
     assert(xiaotai_json_equals(&doc, xiaotai_json_find(&doc, call, "down_video_mt[0]"), "mjpeg"));
     assert(xiaotai_json_get(&doc, call, "down_video_rotation") == -1);
     assert(xiaotai_json_get(&doc, call, "video_res_mode") == -1);
+    CS(profile_fields) rotated = vp;
+    for (unsigned angle = 0; angle < 360; angle += 90) {
+        rotated.stream_layout.camera_rotation_deg = angle;
+        rotated.call_layout.camera_rotation_deg = angle;
+        rotated.voip_layout.camera_rotation_deg = angle;
+        PROFILE_CHECK(!CS(profile)(s, &rotated));
+        PROFILE_CHECK(!xiaotai_json_parse(http_profile, strlen(http_profile), tokens, 128, &count, &doc));
+        int stream = xiaotai_json_find(&doc, 0, "profiles.stream");
+        PROFILE_CHECK(stream >= 0 && tokens[stream].children == 13);
+        const char *keys[] = {"up_audio_mt", "down_audio_mt", "up_video_mt", "audio_rate", "audio_channels",
+                              "up_audio_streamid", "down_audio_streamid", "up_video_streamid", "aspect_ratio",
+                              "camera_rotation", "object_fit", "hor_mirror", "vert_mirror"};
+        for (unsigned i = 0; i < sizeof keys / sizeof *keys; ++i)
+            PROFILE_CHECK(xiaotai_json_get(&doc, stream, keys[i]) >= 0);
+        PROFILE_CHECK(xiaotai_json_get(&doc, stream, "watch_revoke_v1") < 0);
+        const char *paths[] = {"profiles.stream.aspect_ratio", "profiles.call.aspect_ratio",
+                               "profiles.voip.aspect_ratio"};
+        for (unsigned i = 0; i < 3; ++i) {
+            int ratio = xiaotai_json_find(&doc, 0, paths[i]);
+            const char *expected = angle % 180 ? (i ? "0.75" : "0.5625")
+                                               : (i ? "1.3333333333" : "1.7777777778");
+            PROFILE_CHECK(ratio >= 0 && tokens[ratio].end - tokens[ratio].start == strlen(expected) &&
+                          !memcmp(doc.text + tokens[ratio].start, expected, strlen(expected)));
+        }
+    }
     /* Rotation normalization (90/180/270 preserved, arbitrary angle -> 0) and fill_screen / mirror=true. */
     vp.voip_layout.down_video_rotation_deg = 90;
     vp.voip_layout.hor_mirror = true;
