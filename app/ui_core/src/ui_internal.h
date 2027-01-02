@@ -303,6 +303,12 @@ typedef struct {
     uint32_t frames, slow_frames, max_frame_ms, late_steps, stack_free;
     uint32_t video_stale;
 #if XIAOTAI_UI_LVGL
+    struct {
+        xiaotai_ui_video_present_fn_t present;
+        void *ctx;
+        xiaotai_ui_exclusive_video_rect_fn_t query;
+        bool starting;
+    } video;
     void *lvgl;
     void *refresh_holder;
     uint32_t lvgl_delay;
@@ -506,6 +512,7 @@ int ui_registry_score(const xiaotai_theme_t *theme, const xiaotai_ui_surface_t *
 /* Backend attaches to the opened part. Enter/leave serialize calls into LVGL,
  * including callbacks; they are no-ops on the independent FRAME backend. */
 xiaotai_err_t ui_lvgl_open(ui_display_t *display);
+xiaotai_err_t ui_lvgl_try_present(uint8_t index, const xiaotai_live_video_frame_t *src, uint16_t bg);
 void ui_lvgl_enter(ui_display_t *display);
 void ui_lvgl_leave(const ui_display_t *display);
 void ui_lvgl_close(ui_display_t *display);

@@ -116,7 +116,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     xiaotai_host_test(companion_video_retry SOURCES video_retry_test.c INCLUDE ../src LINK ${companion_e2e_links})
     set_property(TARGET companion_video_retry PROPERTY LINKER_LANGUAGE C)
     foreach(fn xiaotai_time_us xiaotai_framework_active xiaotai_timer_start xiaotai_ui_snapshot
-               xiaotai_companion_ui_sync xiaotai_ui_video_set xiaotai_ui_video_clear)
+               xiaotai_companion_ui_sync xiaotai_ui_video_set xiaotai_ui_video_clear xiaotai_ui_video_try_present)
         target_link_options(companion_video_retry PRIVATE "LINKER:--wrap=${fn}")
     endforeach()
 endif()

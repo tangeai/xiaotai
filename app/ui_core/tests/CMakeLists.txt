@@ -101,3 +101,10 @@ if(UNIX AND NOT CMAKE_CROSSCOMPILING)
         endif()
     endif()
 endif()
+
+if(_xt_have_lvgl9)
+    xiaotai_host_test(ui_video_direct SOURCES ui_video_direct_test.c INCLUDE ../src LINK xiaotai_ui_core)
+    xiaotai_host_test(ui_video_direct_async SOURCES ui_video_direct_test.c ../src/lvgl/ui_lvgl_port.c
+                      INCLUDE ../src LINK xiaotai_ui_core pthread)
+    target_compile_definitions(ui_video_direct_async PRIVATE CONFIG_XIAOTAI_UI_PRESENT_TASK=1)
+endif()
