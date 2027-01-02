@@ -44,9 +44,8 @@ python3 tools/package_validation_firmware.py --board <board-id>
 bash tools/check.sh
 ```
 
-上述完整烧录包的打包命令目前只支持这三块板，要用 `--board` 写明是哪一块：
+上述完整烧录包的打包命令目前只支持这两块板，要用 `--board` 写明是哪一块：
 
-- `lckfb-esp32s3`
 - `lckfb-bk7258`
 - `mgkfb-bk7258`
 

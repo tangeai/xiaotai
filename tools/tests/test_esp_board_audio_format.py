@@ -18,7 +18,6 @@ from firmware.board_registry import find_board, load_boards  # noqa: E402
 
 BOARDS = load_boards(ROOT)
 BK7258_PROJECT = find_board(BOARDS, "lckfb-bk7258").project_path(ROOT)
-SZPI_PROJECT = find_board(BOARDS, "lckfb-esp32s3").project_path(ROOT)
 P4_PROJECTS = tuple(
     find_board(BOARDS, board_id).project_path(ROOT)
     for board_id in (
@@ -76,9 +75,7 @@ endif()
         )
 
     def test_szpi_microphone_reference_layout(self) -> None:
-        board = (ROOT / "boards/lckfb/esp32s3/board_adapter.c").read_text()
-        media = (SZPI_PROJECT / "components/starter_media/src/starter_media.c").read_text()
-        self.assertIn(".capture_layout = XIAOTAI_CAPTURE_MIC_PLAYBACK_REFERENCE", board)
+        media = (ROOT / "platforms/esp-idf/components/starter_media_s3/starter_media.c").read_text()
         self.assertIn("szpi_board_audio_adapter()", media)
         self.assertIn("s_audio_adapter->format", media)
         self.assertIn("XIAOTAI_CAPTURE_MIC_PLAYBACK_REFERENCE", media)
@@ -102,22 +99,11 @@ endif()
         ).read_text()
         self.assertIn("xiaotai_board_camera_adapter_t", contract)
         self.assertIn("void *token", contract)
-        for header_path, media_path, accessor in (
-            (
-                "boards/lckfb/esp32s3/board_adapter.h",
-                str(
-                    SZPI_PROJECT.relative_to(ROOT)
-                    / "components/starter_media/src/starter_media.c"
-                ),
-                "szpi_board_camera_adapter()",
-            ),
-        ):
-            header = (ROOT / header_path).read_text()
-            media = (ROOT / media_path).read_text()
-            self.assertNotIn("camera_fb_t", header)
-            self.assertIn(accessor, media)
-            self.assertIn("s_camera_adapter->acquire", media)
-            self.assertIn("s_camera_adapter->release", media)
+        self.assertNotIn("camera_fb_t", contract)
+        media = (ROOT / "platforms/esp-idf/components/starter_media_s3/starter_media.c").read_text()
+        self.assertIn("szpi_board_camera_adapter()", media)
+        self.assertIn("s_camera_adapter->acquire", media)
+        self.assertIn("s_camera_adapter->release", media)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@
 | 分区 | 引导 `0x0`，分区表 `0x8000`，NVS `0x9000`／`0x6000`，PHY `0xf000`／`0x1000`，OTA 数据 `0x10000`／`0x2000`，`ota_0` `0x20000`、`ota_1` `0x720000`，双槽各 `0x700000` |
 | 构建身份 | `lckfb-esp32s3` / `default` / `esp32s3` / `xiaotai` / `2.1.3+build.131`，ESP-IDF 6.1.1 |
 
-板卡依据见[立创官方说明](https://wiki.lckfb.com/zh-hans/szpi-esp32s3/)及[项目 Hardware IR](../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/hardware-ir.json)。构建证明以上配置已进入本次镜像。当前待测实物的型号、容量和外设仍需逐项确认。
+板卡依据见[立创官方说明](https://wiki.lckfb.com/zh-hans/szpi-esp32s3/)及[项目 Hardware IR](hardware-ir.json)。构建证明以上配置已进入本次镜像。当前待测实物的型号、容量和外设仍需逐项确认。
 
 公开 `v2.1.3` 的同板固件为 `2.1.3+build.130`。初次编译采用仓库原计数器，得到的 build.117 只作编译诊断。以已公开的 build.130 为下限重新分配了 build.131。[同板正式版基线](https://github.com/tangeai/xiaotai/releases/tag/v2.1.3)
 

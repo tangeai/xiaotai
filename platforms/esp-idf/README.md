@@ -37,10 +37,8 @@ Its board-specific BSP, display and audio facts live under `boards/waveshare/`;
 shared family wiring and camera defaults live in `waveshare_p4/board_defaults.h`.
 The original project-local config headers remain compatibility includes.
 
-The LCKFB SZPI ESP32-S3 media and product
-components compile I2C/PCA9557, camera, I2S/codec, display and touch adapters
-from `boards/lckfb/esp32s3/`; AEC, codec transport, session and LVGL page
-policy remain in the shared components.
+The [shared S3 board](../../boards/lckfb/szpi-esp32s3/board.json) selects HAL drivers.
+Regression tests for the retained ESP components live in [tools/](tools/).
 
 LCKFB S3 and Waveshare P4 4.3
 projects use the SDK-neutral `../common/include/xiaotai_board_audio.h`

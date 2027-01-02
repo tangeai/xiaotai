@@ -7,8 +7,9 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[2]
-for name in ("lckfb-esp32s3-xiaotai",):
-    project = root / "firmware/esp-idf/esp32s3" / name
+
+
+def check_sdk():
     sdk = root / "platforms/esp-idf/third_party/tirtc/esp32s3"
     component = root / "platforms/esp-idf/components/tirtc_sdk"
     with tempfile.TemporaryDirectory(prefix="s3-sdk-link-") as directory:
@@ -51,14 +52,18 @@ for name in ("lckfb-esp32s3-xiaotai",):
         with (p / "member.o").open("wb") as output:
             subprocess.run(["ar", "p", str(archive), "crc32.o"], stdout=output, check=True)
         assert "Xtensa" in subprocess.check_output(["readelf", "-h", str(p / "member.o")], text=True)
-    print("PASS: actual S3 component selects the supplied Xtensa TiRTC 2.6.3 archive")
+    return data
+
+
+data = check_sdk()
+print("PASS: actual S3 component selects the supplied Xtensa TiRTC 2.6.3 archive")
 
 for guide, hardware_ir in (
-    (project / "README.md", project / "hardware-ir.json"),
+    (root / "docs/boards/lckfb-esp32s3/README.md", root / "docs/boards/lckfb-esp32s3/hardware-ir.json"),
     (root / "docs/boards/m5stack-cores3-lite/README.md",
      root / "boards/m5stack/cores3-lite/hardware-ir.json"),
 ):
     metadata = json.loads(hardware_ir.read_text())["toolchain"]["tirtc"]
     assert metadata["version"] == "2.6.3", hardware_ir
     assert metadata["archive_sha256"] == hashlib.sha256(data).hexdigest(), hardware_ir
-    assert "TiRTC SDK 2.6.3" in guide.read_text(), guide
+    assert metadata["version"] in guide.read_text(), guide

@@ -13,30 +13,17 @@ import generate_3_0_config as gen  # noqa: E402
 
 
 class BoardRegistryTest(unittest.TestCase):
-    def test_s3_with_display_defaults_to_shared_lua_aquarium(self):
+    def test_szpi_is_only_registered_as_shared_s3(self):
         root = Path(__file__).resolve().parents[2]
-        required = {
-            "CONFIG_STARTER_AQUARIUM=y",
-            "CONFIG_STARTER_LUA_APP=y",
-            "CONFIG_STARTER_DUAL_SCRIPT_APP=y",
-            "CONFIG_STARTER_SCRIPT_CHECKPOINT_AQUARIUM=y",
-            "CONFIG_STARTER_SCRIPT_SCENE_AQUARIUM=y",
-            "CONFIG_STARTER_AQUARIUM_LUA_ONLY=y",
-        }
-        for board in load_boards(root):
-            # 2.x S3 projects only; the 3.0 board tables (schema 2) carry no starter settings or board_config.h.
-            if board.data["target"] != "esp32s3" or board.data["schema_version"] != 1:
-                continue
-            with self.subTest(board=board.id):
-                defaults = set((board.project_path(root) / "sdkconfig.defaults").read_text(encoding="utf-8").splitlines())
-                if "display" in board.data["capabilities"]:
-                    self.assertFalse(required - defaults)
-                    self.assertNotIn("CONFIG_STARTER_SCRIPT_MICROPYTHON=y", defaults)
-                else:
-                    self.assertNotIn("CONFIG_STARTER_AQUARIUM_LUA_ONLY=y", defaults)
+        boards = {board.id: board for board in load_boards(root)}
+        self.assertNotIn("lckfb-esp32s3", boards)
+        board = boards["lckfb-szpi-esp32s3"]
+        self.assertEqual(board.data["schema_version"], 2)
+        self.assertEqual(board.project_dir, registry.GENERIC_APP)
+        self.assertEqual(board.data["profile_model"], "lckfb-esp32s3")
 
     def test_registered_models_match_catalog(self):
-        catalog = {"lckfb-esp32s3": "lckfb-esp32s3",
+        catalog = {"lckfb-szpi-esp32s3": "lckfb-esp32s3",
                    "m5stack-cores3-lite": "m5stack-esp32s3-cores3-lite"}
         root = Path(__file__).resolve().parents[2]
         v2_shared_seen = set()
@@ -51,8 +38,7 @@ class BoardRegistryTest(unittest.TestCase):
                 self.assertEqual(board.project_dir, "firmware/esp-idf/app")
                 v2_shared_seen.add(board.id)
                 continue
-            project = root / board.project_dir
-            if board.id == "m5stack-cores3-lite":
+            if board.id in catalog:
                 self.assertEqual(board.project_dir, "firmware/esp-idf/app")
                 model = catalog.pop(board.id)
                 self.assertEqual(board.data["profile_model"], model)
@@ -61,39 +47,10 @@ class BoardRegistryTest(unittest.TestCase):
                 self.assertIn(f'.profile_model = "{model}"', files["xiaotai_board_gen.c"].decode())
                 self.assertNotIn(board.id, registry.LEGACY_BOARDS)
                 continue
-            cmake = project / ("ap/CMakeLists.txt" if board.data["platform"] == "beken"
-                               else "components/starter_runtime/CMakeLists.txt")
-            if board.id in catalog:
-                self.assertIn(f'set(XIAOTAI_BOARD_MODEL "{catalog.pop(board.id)}")',
-                              cmake.read_text(encoding="utf-8"))
         self.assertEqual(v2_shared_seen,
                          {"lckfb-bk7258", "mgkfb-bk7258", "waveshare-esp32p4-touch-lcd-43c-v10",
                           "waveshare-esp32-c6-touch-amoled-1-8-v2"})
         self.assertFalse(catalog)
-
-    def test_stock_s3_spec_matches_board_driver_configuration(self):
-        root = Path(__file__).resolve().parents[2]
-        for board in load_boards(root):
-            # 2.x S3 projects only; the 3.0 board tables (schema 2) carry no starter settings or board_config.h.
-            if board.data["target"] != "esp32s3" or board.data["schema_version"] != 1:
-                continue
-            with self.subTest(board=board.id):
-                variant, = board.data["variants"]
-                spec = variant["peripherals"]
-                config = (board.manifest_path.parent / "board_config.h").read_text(encoding="utf-8")
-                values = dict(re.findall(r"^#define (\w+) ([^\s]+)", config, re.M))
-                for peripheral, macro in (("display", "BOARD_HAS_COLOR_LCD"),
-                                          ("touch", "BOARD_HAS_TOUCH"),
-                                          ("camera", "BOARD_HAS_CAMERA")):
-                    self.assertEqual(values[macro], str(int(spec[peripheral]["presence"] != "absent")))
-                for field, macro in (("width", "LCD_H_RES"), ("height", "LCD_V_RES"),
-                                     ("color_bits", "LCD_COLOR_BITS")):
-                    self.assertEqual(spec["display"][field], int(values[macro]))
-                self.assertEqual(values["BOARD_CAMERA_FRAME_SIZE"], "FRAMESIZE_QVGA")
-                self.assertEqual((spec["camera"]["width"], spec["camera"]["height"]), (320, 240))
-                for peripheral in ("microphone", "speaker"):
-                    self.assertEqual(spec[peripheral]["sample_rate_hz"],
-                                     int(values["AUDIO_HW_SAMPLE_RATE_HZ"].rstrip("U")))
 
     def test_layout_registry_matches_manifest_schema(self):
         root = Path(__file__).resolve().parents[2]

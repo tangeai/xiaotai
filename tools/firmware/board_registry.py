@@ -20,10 +20,7 @@ COMPANION = "products/companion/product.json"
 
 # Original board ID -> (schema, manifest, project). An entry only grants
 # access while the project remains on the migration allowlist.
-LEGACY_BOARDS = {
-    "lckfb-esp32s3": (1, "boards/lckfb/esp32s3/board.json",
-                     "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"),
-}
+LEGACY_BOARDS: dict[str, tuple[int, str, str]] = {}
 LEGACY_PROJECTS = {path: project for version, path, project in LEGACY_BOARDS.values() if version == 2}
 # C3: 400 KiB SRAM less 16 KiB cache; IDF main D/IRAM is [0x3FC80000, 0x3FCE0000).
 RAM_LIMITS = {"esp32c3": 384 * 1024, "esp32c6": 512 * 1024}

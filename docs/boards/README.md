@@ -6,7 +6,7 @@
 
 [v3.0.0](https://github.com/tangeai/xiaotai/releases/tag/v3.0.0) 正式版（Latest）覆盖十款板。按 3.0 板卡 ID [下载对应文件并核对 SHA-256](../downloads.md#sha-256)，不符时停止。
 
-立创实战派 S3 是同一块板的两个工程。2.x 用 [`lckfb-esp32s3`](lckfb-esp32s3/README.md)，3.0 用 [`lckfb-szpi-esp32s3`](lckfb-szpi-esp32s3/README.md)。下表所列 10 款板对应 11 份清单。
+立创实战派 S3 统一使用 [`lckfb-szpi-esp32s3`](lckfb-szpi-esp32s3/README.md) 构建。旧镜像见 [2.x 存档](lckfb-esp32s3/README.md)。
 
 | 型号与指南 | 硬件识别 | 2.x 归档 | 3.0 板卡 ID | v3.0.0 安装方式 |
 |---|---|---|---|---|

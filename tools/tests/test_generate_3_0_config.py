@@ -1102,7 +1102,7 @@ class BoardCapabilityTests(unittest.TestCase):
     def test_single_file_validation_checks_registered_project_owner(self):
         root, _, c3 = self.native_c3_fixture()
         shutil.copytree(REPO / "boards/schema", root / "boards/schema")
-        for source in (P4_BOARD, MOSAICO_BOARD, REPO / "boards/lckfb/esp32s3/board.json"):
+        for source in (P4_BOARD, MOSAICO_BOARD, REPO / "boards/lckfb/szpi-esp32s3/board.json"):
             with self.subTest(manifest=source):
                 path = root / source.relative_to(REPO)
                 path.parent.mkdir(parents=True)
@@ -1127,7 +1127,7 @@ class BoardCapabilityTests(unittest.TestCase):
             self.assertEqual([e["path"] for e in dispatcher.contract_errors(root, path)], ["/project_dir"])
 
     def test_native_project_aliases_cannot_borrow_another_board(self):
-        path = REPO / "boards/lckfb/esp32s3/board.json"
+        path = REPO / "boards/lckfb/szpi-esp32s3/board.json"
         original = gen.read_json(path)
         profiles = gen.board_registry.load_interaction_profiles(REPO)
         layouts = gen.board_registry.load_layout_profiles(REPO)
@@ -1154,8 +1154,7 @@ class BoardCapabilityTests(unittest.TestCase):
                 directory = root / "boards/vendor" / name
                 directory.mkdir(parents=True)
                 (directory / "README.md").touch()
-                data = gen.read_json(REPO / "boards/lckfb/esp32s3/board.json")
-                data.pop("evidence", None)
+                data = gen.read_json(C3_BOARD)
                 data.update(id=name, project_dir=project)
                 (directory / "board.json").write_text(json.dumps(data))
             with self.assertRaisesRegex(gen.board_registry.ManifestError, "registered by multiple boards"):

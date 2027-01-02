@@ -136,7 +136,7 @@ class AppOnlyFlash(unittest.TestCase):
     def test_szpi_documented_command_takes_the_2x_layout_only(self):
         """实战派的 3.0 和 2.x 用同一张双槽表，早期 3.0 的单应用表要拒绝：照文档原命令执行。"""
         one_app = ROOT / "firmware/esp-idf/common/chips/esp32s3"
-        v2 = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"
+        v2 = ROOT / "tools/tests/fixtures/s3-dual-ota"
         rows = {project: af.read_csv(project / "partitions.csv") for project in (one_app, v2)}
         files = {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
                  "0x10000": "ota_data_initial.bin"}
@@ -168,7 +168,7 @@ class AppOnlyFlash(unittest.TestCase):
                         self.assertIn("not written (protected): 0x0, 0x10000, 0x8000", out.getvalue())
 
     def two_slot_build(self, tmp, app_offset=0x20000):
-        project = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"
+        project = ROOT / "tools/tests/fixtures/s3-dual-ota"
         rows = af.read_csv(project / "partitions.csv")
         build = Path(tmp) / "build"
         build.mkdir()
@@ -359,7 +359,7 @@ class AppOnlyFlash(unittest.TestCase):
 
     def test_single_slot_build_against_dual_slot_board_requires_trial(self):
         """A single-slot build (ota_0 only) must still enter dual-slot trial when the board has ota_0 + ota_1."""
-        project = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"
+        project = ROOT / "tools/tests/fixtures/s3-dual-ota"
         board_rows = af.read_csv(project / "partitions.csv")
         single_ota0 = [row for row in board_rows if row[0] != "ota_1"]
         csv_ota0 = "".join(

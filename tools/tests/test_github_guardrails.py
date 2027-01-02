@@ -233,10 +233,10 @@ class ProtectedPathTests(unittest.TestCase):
             "hal/src/hal.c",
             "core/call/src/call.c",
             "app/desk_console/src/desk.c",
-            "boards/lckfb/esp32s3/board.json",
+            "boards/lckfb/szpi-esp32s3/board.json",
             "products/companion/product.json",
             "docs/product/PRODUCT_REQUIREMENTS.md",
-            "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/main/main.c",
+            "firmware/esp-idf/app/main/main.c",
             "tests/host/foo.c",
         ]
         for path in open_paths:

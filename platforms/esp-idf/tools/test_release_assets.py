@@ -45,21 +45,8 @@ def main() -> None:
     source_dir = REPO / "product/assets/models/nihaoxiaotai/nihaoxiaotai_v9.3_voice_r2_tflite"
     source_model = source_dir / "nihaoxiaotai.tflite"
     source_head = source_dir / "head.h"
-    targets = (
-        PROJECT / "components/starter_voice/model",
-    )
     for path in (source_model, source_head):
         assert path.is_file(), f"missing wake asset: {path.relative_to(REPO)}"
-    for target in targets:
-        build_model = target / "nihaoxiaotai.tflite"
-        build_head = target / "head.h"
-        for path in (build_model, build_head):
-            assert path.is_file(), f"missing wake asset: {path.relative_to(REPO)}"
-        assert digest(source_model) == digest(build_model), \
-            f"wake model source/build copies differ: {target.relative_to(REPO)}"
-        assert digest(source_head) == digest(build_head), \
-            f"wake head source/build copies differ: {target.relative_to(REPO)}"
-
     qr = REPO / "product/assets/qr/wx_xiaotai.png"
     assert qr.is_file(), f"missing WeChat QR asset: {qr.relative_to(REPO)}"
     assert digest(qr) == WECHAT_QR_SHA256, \
@@ -71,9 +58,7 @@ def main() -> None:
     cmake = (REPO / "platforms/esp-idf/components/starter_product/CMakeLists.txt").read_text()
     for relative in WAV_ASSETS:
         assert f'"{relative}"' in cmake, f"audio is not embedded: {relative}"
-    voice_cmake = (PROJECT / "components/starter_voice/CMakeLists.txt").read_text()
     common_voice_cmake = (REPO / "platforms/esp-idf/components/starter_voice/CMakeLists.txt").read_text()
-    assert 'XIAOTAI_STARTER_VOICE_MODEL_DIR' in voice_cmake
     assert 'target_add_binary_data' in common_voice_cmake
     assert 'RENAME_TO "nihaoxiaotai.tflite"' in common_voice_cmake
 

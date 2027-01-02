@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-szpi_tools="$repo_dir/firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/tools"
+esp_tools="$repo_dir/platforms/esp-idf/tools"
 bk7258_tools="$repo_dir/platforms/beken/tools"
 p4_43_tools="$repo_dir/platforms/esp-idf/waveshare_p4/tools"
 
@@ -21,13 +21,12 @@ bash "$bk7258_tools/test_video_pacer.sh"
 
 python3 -m unittest discover -s "$p4_43_tools" -p 'test_*.py'
 
-python3 "$szpi_tools/test_voice_reliability.py"
-python3 "$szpi_tools/test_release_assets.py"
-python3 "$szpi_tools/test_captive_portal_contract.py"
-python3 "$szpi_tools/test_station_identity.py"
-python3 "$szpi_tools/test_voip_task_cleanup.py"
-python3 "$szpi_tools/test_contact_entry.py"
-python3 "$szpi_tools/test_screen_event_lifetime.py"
-bash "$szpi_tools/test_audio_resampler.sh"
-bash "$szpi_tools/test_camera_sensor_policy.sh"
-bash "$szpi_tools/test_jpeg_collector.sh"
+python3 "$esp_tools/test_voice_reliability.py"
+python3 "$esp_tools/test_release_assets.py"
+python3 "$esp_tools/test_captive_portal_contract.py"
+python3 "$esp_tools/test_station_identity.py"
+python3 "$esp_tools/test_voip_task_cleanup.py"
+python3 "$esp_tools/test_contact_entry.py"
+python3 "$esp_tools/test_screen_event_lifetime.py"
+bash "$esp_tools/test_audio_resampler.sh"
+bash "$esp_tools/test_jpeg_collector.sh"

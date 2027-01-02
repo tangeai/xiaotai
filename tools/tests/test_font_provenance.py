@@ -12,8 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class FontProvenance(unittest.TestCase):
     def test_lvgl_looks_up_valid_glyphs_without_returning_unmapped_characters(self):
-        installed = ROOT / ('firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/'
-                            'managed_components/lvgl__lvgl')
+        installed = ROOT / '.tools/lvgl-host-test'
         lvgl = Path(os.environ.get('XIAOTAI_HOST_LVGL', installed))
         if not (lvgl / 'lvgl.h').is_file():
             if 'XIAOTAI_HOST_LVGL' in os.environ:

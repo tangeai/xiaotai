@@ -69,15 +69,6 @@ class FirmwareVersionTests(unittest.TestCase):
             FirmwareVersion.parse("1.2.4-rc.1")
 
     def test_all_board_firmware_versions_use_user_selected_semver(self) -> None:
-        projects = (
-            "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/CMakeLists.txt",
-        )
-        for relative in projects:
-            text = (REPO_ROOT / relative).read_text()
-            match = re.search(r'set\(PROJECT_VER\s+"([^"]+)"\)', text)
-            self.assertIsNotNone(match, relative)
-            self.assertRegex(match.group(1), rf"^{SEMVER.pattern}$", relative)
-
         repo_version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
         self.assertEqual(str(read_board_version(REPO_ROOT, "waveshare-esp32p4-touch-lcd-43c-v10")),
                          repo_version)
@@ -123,7 +114,7 @@ class FirmwareVersionTests(unittest.TestCase):
 
     def dispatch(self, *, release=False, dry_run=False, return_code=0):
         args = SimpleNamespace(list_boards=False, validate=False, all=False,
-                               board="lckfb-esp32s3", variant=None,
+                               board="fixture", variant=None,
                                release=release, dry_run=dry_run, keep_going=False)
         board = SimpleNamespace(id=args.board, data={"platform": "esp-idf"},
                                 default_variant=lambda: "default")
@@ -325,13 +316,12 @@ class FirmwareVersionTests(unittest.TestCase):
     def test_read_board_version_does_not_edit_project_or_profile(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            project = root / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai"
+            manifest = root / "boards/lckfb/szpi-esp32s3/board.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_bytes((REPO_ROOT / manifest.relative_to(root)).read_bytes())
+            (root / "VERSION").write_text("1.0.0\n")
             profile = root / "platforms/esp-idf/components/starter_runtime/src"
-            project.mkdir(parents=True)
             profile.mkdir(parents=True)
-            (project / "CMakeLists.txt").write_text(
-                'set(PROJECT_VER "1.0.0")\n', encoding="utf-8"
-            )
             profile_file = profile / "starter_runtime.c"
             profile_file.write_text(
                 '"board_model":"waveshare-esp32p4-touch-lcd-43c-v10"},'
@@ -342,7 +332,7 @@ class FirmwareVersionTests(unittest.TestCase):
             )
 
             self.assertEqual(
-                str(read_board_version(root, "lckfb-esp32s3")),
+                str(read_board_version(root, "lckfb-szpi-esp32s3")),
                 "1.0.0",
             )
             updated = profile_file.read_text(encoding="utf-8")
@@ -362,7 +352,7 @@ class FirmwareVersionTests(unittest.TestCase):
             counter.write_text("0\n")
             (project / "CMakeLists.txt").write_text('set(PROJECT_VER "1.0.1")\n')
             args = SimpleNamespace(list_boards=False, validate=False, all=False,
-                board="lckfb-esp32s3", variant=None, release=True,
+                board="fixture", variant=None, release=True,
                 dry_run=False, keep_going=False)
             board = SimpleNamespace(id=args.board, data={"platform": "esp-idf"},
                                     default_variant=lambda: "default")

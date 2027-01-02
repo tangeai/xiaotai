@@ -1,13 +1,18 @@
 """S3 public drain status must include queued and worker-held final speech."""
+import json
 import re
 import unittest
 from test_s3_product_regressions import MEDIA, ROOT, function, run_c
 from test_esp_ai_playout import run_media_c as run_c
 
 def playback_fixture(source):
-    board = (ROOT / 'boards/lckfb/esp32s3/board_config.h').read_text()
-    constants = '\n'.join(line for line in board.splitlines()
-        if line.startswith(('#define AUDIO_I2S_DMA_', '#define AUDIO_HW_SAMPLE_RATE_HZ')))
+    board = json.loads((ROOT / "boards/lckfb/szpi-esp32s3/board.json").read_text())
+    i2s = board["wiring"]["buses"]["i2s"]
+    constants = f"""
+#define AUDIO_I2S_DMA_DESC_NUM {i2s['dma_descriptors']}U
+#define AUDIO_I2S_DMA_FRAME_NUM {i2s['dma_frames']}U
+#define AUDIO_HW_SAMPLE_RATE_HZ {board['peripherals']['speaker']['sample_rate_hz']}U
+"""
     state = r'''
 #define portENTER_CRITICAL(p) ((void)(p))
 static void (*playback_unlock_hook)(void);

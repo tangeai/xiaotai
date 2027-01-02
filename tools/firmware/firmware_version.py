@@ -154,12 +154,8 @@ def read_board_version(root: Path, board_id: str) -> FirmwareVersion | str:
 
     Schema 2 (3.0) boards always resolve their current version from repository
     root VERSION, keeping BK7258_BASELINES strictly as the frozen 2.x migration
-    reference. Legacy schema 1 boards continue reading their per-project files.
+    reference. Legacy Beken boards may still carry a per-project version.
     """
-    projects = {
-        "lckfb-esp32s3":
-            "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai",
-    }
     if _has_v2_board_manifest(root, board_id):
         return read_repo_version(root)[0]
     if board_id in ("lckfb-bk7258", "mgkfb-bk7258"):
@@ -169,11 +165,4 @@ def read_board_version(root: Path, board_id: str) -> FirmwareVersion | str:
             if match is None:
                 raise ValueError(f"cannot locate firmware version in {path}")
             return FirmwareVersion.parse(match.group(1))
-    if board_id in projects:
-        path = root / projects[board_id] / "CMakeLists.txt"
-        match = re.search(r'set\(PROJECT_VER\s+"([^"]+)"\)',
-                          path.read_text(encoding="utf-8"))
-        if match is None:
-            raise ValueError(f"cannot locate firmware version in {path}")
-        return FirmwareVersion.parse(match.group(1))
     raise ValueError(f"no firmware version source registered for {board_id}")

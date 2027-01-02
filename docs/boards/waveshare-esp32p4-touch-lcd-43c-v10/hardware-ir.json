@@ -39,8 +39,8 @@
     },
     {
       "id": "lckfb-reference",
-      "kind": "reference-project",
-      "location": "../../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai",
+      "kind": "reference-code",
+      "location": "../lckfb-esp32s3/hardware-ir.json",
       "revision": "ES7210 TDM MIC1+MIC3 回采 AEC 参考实现（S3 板实测通过）"
     },
     {

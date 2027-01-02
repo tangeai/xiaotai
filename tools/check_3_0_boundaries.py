@@ -1418,11 +1418,6 @@ def weak_declaration(body, match):
 # #733 身份与框架存储的 KV 直接依赖，只减不增。
 EXISTING_KV = {"core/identity/src/identity_internal.h", "core/identity/include/xiaotai/preferences.h",
                "common/framework/src/framework.c", "common/framework/src/settings.c"}
-# #156 旧相机策略头的两个使用方，只减不增。
-LEGACY_CAMERA_USERS = {
-    "boards/lckfb/esp32s3/board_adapter.c",
-    "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/tools/test_camera_sensor_policy.c",
-}
 # #935 仅 live_display.c 仍直接引用 PPA 私有头，只减不增。
 PPA_BACKEND = "port/esp-idf/ppa_internal.h"
 
@@ -1467,9 +1462,7 @@ def source_edges(name, lines, private_headers, *, baseline=False):
             continue
         raw = match[1].replace("\\", "/")
         target = posixpath.normpath(posixpath.join(posixpath.dirname(name), raw))
-        if name in LEGACY_CAMERA_USERS and raw == "starter_media_camera_policy.h":
-            yield "CR-01", lineno, raw
-        elif name in EXISTING_KV and raw == "xiaotai/port/kv.h":
+        if name in EXISTING_KV and raw == "xiaotai/port/kv.h":
             yield "CR-01", lineno, raw
         elif name == "hal/src/live_display.c" and (raw == "../../" + PPA_BACKEND or
                                                    (baseline and raw == "ppa_internal.h")):
@@ -1612,9 +1605,6 @@ def check_sources(root: Path, *, policy=None, index=None, baseline_ref: str | No
                     continue
 
                 # CR-01 / CR-03：依赖矩阵与启动装配检查
-                if (name in LEGACY_CAMERA_USERS and header == raw_header == "starter_media_camera_policy.h"
-                        and header in index and index[header].module == "firmware"):
-                    continue  # counted by source_edges against the trusted branch
                 if (name in EXISTING_KV and header == raw_header == "xiaotai/port/kv.h") or (
                     name == "hal/src/live_display.c" and header == PPA_BACKEND and raw_header == "../../" + PPA_BACKEND
                 ):

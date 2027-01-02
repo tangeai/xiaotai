@@ -154,16 +154,16 @@ def verify_downloads(release, read_asset):
             raise ValueError(f"public download does not match metadata for {image.name}")
 
 
-def _released_esp_singleton(board_id, boards):
-    board = next((b for b in boards if b.id == board_id), None)
-    return (board is not None and board.released and board.data["schema_version"] == 2
+def _esp_singleton(board):
+    return (board.data["schema_version"] == 2
             and board.data["variants"] == [{"name": "default", "default": True}]
             and board.data["platform"] == "esp-idf")
 
 
 def _legacy_row_key(tag, board_id, name, boards):
     """Read 2.x singleton variants from the index, never from a new upload."""
-    if not _released_esp_singleton(board_id, boards) or version_key(tag)[0] != 2:
+    board = next((b for b in boards if b.id == board_id), None)
+    if not board or not board.released or not _esp_singleton(board) or version_key(tag)[0] != 2:
         return None
     catalog = Path(__file__).with_name("legacy_download_variants.json")
     variant = json.loads(catalog.read_text(encoding="utf-8")).get(board_id)
@@ -172,23 +172,24 @@ def _legacy_row_key(tag, board_id, name, boards):
     return None
 
 
-def _retired_anchor(anchor, boards):
-    """The publisher replaces rows, not anchors. Never alias a registered ID."""
-    if any(board.id == anchor for board in boards):
-        return None
+def _retired_anchors(boards):
+    """Only hand an archived row to its successor once that board can publish."""
+    registered = {board.id: board for board in boards}
     catalog = Path(__file__).with_name("legacy_download_anchors.json")
-    entry = json.loads(catalog.read_text(encoding="utf-8")).get(anchor)
-    if entry and _released_esp_singleton(entry["board_id"], boards):
-        return entry
-    return None
+    for anchor, entry in json.loads(catalog.read_text(encoding="utf-8")).items():
+        successor = registered.get(entry["board_id"])
+        if anchor not in registered and successor and _esp_singleton(successor):
+            yield anchor, (successor.id if successor.released else anchor, entry["identity"])
 
 
 def read_page(page, boards):
     rows = {}
+    anchors = dict(_retired_anchors(boards))
+    expected = {board.id for board in boards if board.released}
+    expected.update(board_id for board_id, _ in anchors.values())
     for section in page.split(HISTORY_START, 1)[0].split('<a id="')[1:]:
         anchor = section.split('"></a>', 1)[0]
-        retired = _retired_anchor(anchor, boards)
-        board_id = retired["board_id"] if retired else anchor
+        board_id, archived_identity = anchors.get(anchor, (anchor, None))
         # Only the first H2 after the anchor belongs to this board.
         section = section.split("\n## ", 2)
         if len(section) >= 2:
@@ -204,10 +205,10 @@ def read_page(page, boards):
             version = version_key(tag)
             require_build_identity(identity)
             key = filenames(tag, boards).get(name)
-            if retired:
+            if archived_identity:
                 # Only the archived row can predate the handover. Later rows use current names.
-                if version <= version_key("v" + retired["identity"].split("+")[0]):
-                    archived = identity == retired["identity"] and name == f"{tag}_{anchor}_merged.bin"
+                if version <= version_key("v" + archived_identity.split("+")[0]):
+                    archived = identity == archived_identity and name == f"{tag}_{anchor}_merged.bin"
                     key = (board_id, "default") if archived else None
             elif key is None:
                 key = _legacy_row_key(tag, board_id, name, boards)
@@ -216,7 +217,7 @@ def read_page(page, boards):
                     or release_url != f"{RELEASE_ROOT}/tag/{tag}"):
                 raise ValueError(f"invalid or duplicate download row for {board_id}")
             rows[key] = (tag, name, identity, label, release_label, row[0])
-    if {key[0] for key in rows} != {board.id for board in boards if board.released}:
+    if {key[0] for key in rows} != expected:
         raise ValueError("download page must cover every registered board")
     if page.count(HISTORY_START) != 1 or page.count(HISTORY_END) != 1:
         raise ValueError("expected one stable history section on each download page")

@@ -218,7 +218,7 @@
     {
       "id": "thingconnect-workspace",
       "kind": "managed-device-kit-generation",
-      "location": "../../../../docs/boards/lckfb-esp32s3/README.md",
+      "location": "README.md",
       "revision": "Generated from ESP32 Device Kit 1.1.1; Doctor resolves the managed Kit and the self-contained TiRTC SDK 2.3.0"
     }
   ],
@@ -244,7 +244,7 @@
     "tirtc": {
       "platform": "espressif-esp32s3",
       "version": "2.6.3",
-      "sdk_path": "../../../../platforms/esp-idf/third_party/tirtc/esp32s3",
+      "sdk_path": "../../../platforms/esp-idf/third_party/tirtc/esp32s3",
       "build_contract": "manifest/build-contract.env",
       "archive_sha256": "d6c6176aa845df1153e02ff043d4f640e8e73e823e15b267631e14e639d35fe9",
       "required_config": {

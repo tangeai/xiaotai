@@ -133,8 +133,8 @@ class S3PartitionContract(unittest.TestCase):
                       (project / "generated" / gen.CMAKE_NAME).read_text(encoding="utf-8"))
 
     def test_declared_table_is_the_one_2x_installed(self):
-        """只换应用的升级沿用板上那张表，所以生成的表和 2.x 工程的必须逐行相同。"""
-        legacy = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/partitions.csv"
+        """只换应用的升级沿用板上那张表，所以生成的表和 2.x 存档分区表必须逐行相同。"""
+        legacy = ROOT / "tools/tests/fixtures/s3-dual-ota/partitions.csv"
         self.assertEqual(af.read_csv(legacy), TABLE_2X)
         self.assert_dual_slot_project(self.staged(sample(), "out"))
 

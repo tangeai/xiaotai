@@ -76,7 +76,6 @@ def run(name: str, body: str, sources=()):
                    "-I", str(REPO / "product/include"),
                    "-I", str(REPO / "platforms/esp-idf/components/starter_runtime/include"),
                    "-I", str(REPO / "platforms/esp-idf/components/starter_media_common/include"),
-                   "-I", str(ROOT / "components/starter_media/include"),
                    "-I", str(REPO / "platforms/esp-idf/components/starter_voice/include"),
                    "-I", str(REPO / "platforms/esp-idf/components/starter_tirtc/include"),
                    str(temp / "test.c"), *(str(source_path(p)) for p in sources),
@@ -609,7 +608,7 @@ int main(void) {
 #define portEXIT_CRITICAL(x) ((void)0)
 ''' + typedef + r'''
 static starter_media_audio_diagnostics_t s_audio_diag_acc, s_audio_diag;
-''' + function("components/starter_media/src/starter_media.c", "update_audio_diagnostics") + r'''
+''' + function("components/starter_media_s3/starter_media.c", "update_audio_diagnostics") + r'''
 int main(void) {
     starter_aec_output_t f={0};
     for (unsigned i=0; i<32; ++i) {

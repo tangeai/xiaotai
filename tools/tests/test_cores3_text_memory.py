@@ -1,4 +1,4 @@
-"""Compile actual board-selected caption storage and inspect its ELF sections.
+"""Compile shared caption storage and inspect its ELF sections.
 
 Host section attributes model ESP-IDF's external BSS contract, not PSRAM/cache
 hardware. The native firmware ELF must also be inspected after an IDF build.
@@ -11,35 +11,10 @@ from pathlib import Path
 from test_s3_product_regressions import ROOT, function
 
 SOURCE = ROOT / "platforms/esp-idf/components/starter_product/src/starter_product.c"
-PROJECTS = {
-    "lckfb": "esp32s3/lckfb-esp32s3-xiaotai",
-}
-
-
-def board_defines(directory, board, variant="ili9342c"):
-    wrapper = ROOT / "firmware/esp-idf" / PROJECTS[board] / "components/starter_product/CMakeLists.txt"
-    (directory / "stub.c").write_text("int unused;\n")
-    (directory / "CMakeLists.txt").write_text('''
-cmake_minimum_required(VERSION 3.19)
-project(caption_storage C)
-macro(idf_component_register)
-  set(COMPONENT_LIB caption_storage)
-  add_library(${COMPONENT_LIB} STATIC "${CMAKE_CURRENT_SOURCE_DIR}/stub.c")
-endmacro()
-function(target_add_binary_data)
-endfunction()
-''' + f'set(XIAOTAI_BOARD_VARIANT {variant})\ninclude("{wrapper}")\n' + '''
-get_target_property(defines ${COMPONENT_LIB} COMPILE_DEFINITIONS)
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/defines.txt" "${defines}")
-''')
-    subprocess.run(["cmake", "-S", str(directory), "-B", str(directory / "build")],
-                   check=True, capture_output=True, text=True)
-    return (directory / "build/defines.txt").read_text().split(";")
 
 
 class CaptionMemory(unittest.TestCase):
-    def compile_case(self, directory, board, variant="ili9342c", external_bss=True):
-        defines = board_defines(directory, board, variant)
+    def compile_case(self, directory, external_bss=True):
         source = SOURCE.read_text()
         # Keep production preprocessor guards, declarations and their capacities.
         start = source.index("static char s_last_history_subtitle")
@@ -77,31 +52,29 @@ int main(void) {
         result = subprocess.run([
             "cc", "-std=c11", "-O0", "-Wall", "-Werror",
             f"-DCONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY={int(external_bss)}",
-            *(f"-D{define}" for define in defines), str(directory / "caption.c"),
+            str(directory / "caption.c"),
             "-o", str(directory / "caption")], capture_output=True, text=True)
         return result
 
-    def test_lckfb_text_stays_in_internal_bss(self):
-        for board, variant in (("lckfb", "default"),):
-            with self.subTest(board=board, variant=variant), tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp)
-                result = self.compile_case(path, board, variant)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                subprocess.run([str(path / "caption")], check=True)
-                symbols = subprocess.check_output(["objdump", "-t", str(path / "caption")], text=True)
-                for name, size in (("s_ai_history", 2048), ("s_ai_display", 2304)):
-                    row = next(line.split() for line in symbols.splitlines() if line.endswith(" " + name))
-                    self.assertEqual(int(row[-2], 16), size)
-                    self.assertEqual(row[-3], ".bss")
-                row = next(line.split() for line in symbols.splitlines()
-                           if line.endswith(" s_last_history_subtitle"))
+    def test_caption_text_stays_in_internal_bss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            result = self.compile_case(path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            subprocess.run([str(path / "caption")], check=True)
+            symbols = subprocess.check_output(["objdump", "-t", str(path / "caption")], text=True)
+            for name, size in (("s_ai_history", 2048), ("s_ai_display", 2304)):
+                row = next(line.split() for line in symbols.splitlines() if line.endswith(" " + name))
+                self.assertEqual(int(row[-2], 16), size)
                 self.assertEqual(row[-3], ".bss")
+            row = next(line.split() for line in symbols.splitlines()
+                       if line.endswith(" s_last_history_subtitle"))
+            self.assertEqual(row[-3], ".bss")
 
-    def test_other_boards_do_not_require_external_bss_for_text(self):
-        for board in ("lckfb",):
-            with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
-                result = self.compile_case(Path(tmp), board, external_bss=False)
-                self.assertEqual(result.returncode, 0, result.stderr)
+    def test_caption_text_without_external_bss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.compile_case(Path(tmp), external_bss=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

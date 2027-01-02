@@ -8,7 +8,7 @@
 
 工程是各板共用的 [`firmware/esp-idf/app`](../../../firmware/esp-idf/app/CMakeLists.txt)，S3 的依赖和 `sdkconfig` 默认值在 [`firmware/esp-idf/common/chips/esp32s3`](../../../firmware/esp-idf/common/chips/esp32s3)。
 
-编译、烧录和实板记录见[板卡使用说明](../../../docs/boards/lckfb-szpi-esp32s3/README.md)。同一块板的 2.x 清单 [`boards/lckfb/esp32s3`](../esp32s3/README.md) 和 2.x 工程不动，两套各编各的。
+编译、烧录和实板记录见[板卡使用说明](../../../docs/boards/lckfb-szpi-esp32s3/README.md)。3.1 仅登记共享工程。旧固件见[2.x 历史说明](../../../docs/boards/lckfb-esp32s3/README.md)。
 
 | 项 | 内容 |
 |---|---|

@@ -13,7 +13,7 @@ body:
       label: 板卡 ID / Board ID
       description: 选择你正在使用的开发板（与实物型号和 PCB 版本核对）
       options:
-        - lckfb-esp32s3 (立创·实战派 ESP32-S3, PCB V1.0.1)
+        - lckfb-szpi-esp32s3 (立创·实战派 ESP32-S3, PCB V1.0.1)
         - lckfb-bk7258 (立创·实战派 BK7258)
         - waveshare-esp32p4-touch-lcd-43c-v10 (微雪 ESP32-P4-WIFI6-Touch-LCD-4.3, PCB V1.0)
         - m5stack-cores3-lite (M5Stack CoreS3-Lite, ILI9342C)

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_check_3_0_boundaries import BOARD, PRODUCT, PROFILES, REPO, boundaries, policy_fixture, write  # noqa: E402
+from test_check_3_0_boundaries import BOARD, PRODUCT, PROFILES, REPO, boundaries, add_legacy_policy, policy_fixture, write  # noqa: E402
 
 # 用真实目录和公开头路径建最小工程。仅构造空头，避免引入传递依赖或改写归属表。
 # Exercise every remaining assembly header until the last one is retired.
@@ -746,7 +746,8 @@ class ExceptionPolicy(Fixture):
         self.rejected(entries)
 
     def test_legacy_directories(self):
-        directories = [(1165, "boards/lckfb/esp32s3/")]
+        directories = [(1165, "boards/example/legacy/")]
+        add_legacy_policy(self.root, directories[0][1])
         entries = [dict(rule="CR-05" if path.startswith("boards/") else "CR-01",
                         path=path, issue=i, reason="旧工程或板级适配", remove_when="迁入共享工程")
                    for i, path in directories]

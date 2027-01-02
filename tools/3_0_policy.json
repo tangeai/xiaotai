@@ -56,15 +56,5 @@
     "reason": "跨芯片驱动使用统一日志入口，不依赖原厂日志实现。",
     "issue": 733,
     "remove_when": "依赖检查按 port_base 统一处理日志头，无需逐头放行。"
-  },
-  {
-    "id": "legacy-boards-156",
-    "category": "legacy_dir",
-    "scope": {
-      "path": "boards/lckfb/esp32s3/"
-    },
-    "reason": "仅允许旧工程或板级适配按目录关联原迁移事项，具体例外仍受存量台账约束。",
-    "issue": 1165,
-    "remove_when": "旧实现迁出且目录级例外已清零，或该目录已删除。"
   }
 ]

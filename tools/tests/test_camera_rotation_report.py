@@ -20,13 +20,13 @@ EXPECTED_MODELS = {"lckfb": "lckfb-esp32s3"}
 
 
 def selected_defines(board):
-    paths = {"lckfb": "esp32s3/lckfb-esp32s3-xiaotai"}
-    cmake = (ROOT / "firmware/esp-idf" / paths[board] / "components/starter_runtime/CMakeLists.txt").read_text()
-    definitions = re.findall(r'(XIAOTAI_(?:BOARD_\w+|FIRMWARE_FAMILY))=("[^"\n]+"|\d+(?:\.\d+)?)', cmake)
-    definitions.extend([("XIAOTAI_BOARD_MODEL", re.search(r'set\(XIAOTAI_BOARD_MODEL ("[^"]+")\)', cmake)[1]),
-                        ("XIAOTAI_FIRMWARE_FAMILY", '"xiaotai"')])
-    return "#define CONFIG_IDF_TARGET_ESP32P4 0\n" + "".join(
-        f"#define {name} {value}\n" for name, value in definitions)
+    # Replay the 2.x VoIP presentation separately from the shared board's sensor rotation.
+    return f"""#define CONFIG_IDF_TARGET_ESP32P4 0
+#define XIAOTAI_BOARD_MODEL "{EXPECTED_MODELS[board]}"
+#define XIAOTAI_FIRMWARE_FAMILY "xiaotai"
+#define XIAOTAI_BOARD_VOIP_CAMERA_ROTATION 270
+#define XIAOTAI_BOARD_VOIP_CONTAIN_ASPECT_RATIO 1.3333333333
+"""
 
 
 FAKES = r'''
@@ -105,7 +105,7 @@ static int platform_client_request_timeout(int service,const char *url,
 def requests(board, build_number=112, camera=True, screen=(320, 240), declared=True):
     source = RUNTIME.read_text()
     build = "" if build_number is None else f"#define XIAOTAI_PROFILE_BUILD_NUMBER {build_number}\n"
-    manifest_board = {"lckfb": "lckfb/esp32s3"}.get(board)
+    manifest_board = {"lckfb": "lckfb/szpi-esp32s3"}.get(board)
     codec = ""
     if manifest_board and declared:
         manifest = json.loads((ROOT / "boards" / manifest_board / "board.json").read_text())
@@ -233,7 +233,7 @@ int main(void) {
 '''
         for board, degrees in (("waveshare/esp32p4-touch-lcd-43c", 90),
                                ("waveshare/esp32-p4-wifi6-touch-lcd-3-5", 270),
-                               ("m5stack/cores3-lite", 180)):
+                               ("lckfb/szpi-esp32s3", 0), ("m5stack/cores3-lite", 180)):
             manifest = json.loads((ROOT / "boards" / board / "board.json").read_text(encoding="utf-8"))
             turns = manifest["wiring"]["devices"]["camera"]["rotation"]
             self.assertEqual(turns, degrees // 90, board)

@@ -12,9 +12,6 @@ P4_CONSOLE = ROOT / "platforms/esp-idf/components/starter_console/src/starter_co
 P4_START = ROOT / "platforms/esp-idf/main/app_main.c"
 P4_SDK = ROOT / "platforms/esp-idf/components/starter_tirtc/src/starter_tirtc.c"
 P4_PLATFORM = ROOT / "platforms/esp-idf/components/platform_client/src/platform_client.c"
-S3_CONSOLE_CMAKE = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/components/starter_console/CMakeLists.txt"
-S3_CONFIG_CMAKE = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/components/runtime_config/CMakeLists.txt"
-S3_MAIN_CMAKE = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/main/CMakeLists.txt"
 
 
 class SerialEndpointOverride(unittest.TestCase):
@@ -141,13 +138,6 @@ int main(void) {{
         self.assertNotIn(".service_endpoint = endpoint_err", p4_start)
         self.assertIn('"tirtc-srv", s_services.tirtc', P4_PLATFORM.read_text())
         self.assertIn("TIRTC_OPT_SERVICE_ENDPOINT, config->service_endpoint", P4_SDK.read_text())
-
-    def test_lckfb_s3_uses_the_same_console_storage_and_boot_path(self):
-        self.assertIn("platforms/esp-idf/components/starter_console/CMakeLists.txt",
-                      S3_CONSOLE_CMAKE.read_text())
-        self.assertIn("platforms/esp-idf/components/runtime_config/CMakeLists.txt",
-                      S3_CONFIG_CMAKE.read_text())
-        self.assertIn("platforms/esp-idf/main/CMakeLists.txt", S3_MAIN_CMAKE.read_text())
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ import unittest
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-MEDIA = ROOT / "firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/components/starter_media"
+MEDIA = ROOT / "platforms/esp-idf/components/starter_media_s3"
 
 
 class RawRecognitionCaptureTest(unittest.TestCase):
@@ -102,7 +102,6 @@ int main(void) {
             source_path.write_text(source)
             subprocess.run([
                 "cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
-                "-I" + str(MEDIA / "include"),
                 "-I" + str(ROOT / "platforms/esp-idf/components/starter_media_common/include"),
                 "-I" + str(ROOT / "product/include"),
                 str(source_path), str(ROOT / "platforms/esp-idf/components/starter_media_common/src/starter_raw_recognition.c"),
@@ -112,31 +111,26 @@ int main(void) {
             subprocess.run([str(program)], check=True)
 
     def test_lckfb_capture_wiring_preserves_aec_call_and_wake_feed(self):
-        source = (MEDIA / "src/starter_media.c").read_text()
+        source = (MEDIA / "starter_media.c").read_text()
         for call in ("starter_raw_recognition_feed(&raw_recognition",
                      "starter_media_observe_pcm(s_recognition_raw_pcm",
                      "starter_aec_process_capture(capture_bytes, &clean)",
                      "starter_voice_feed_pcm16k(clean.pcm_16k"):
             self.assertTrue(call in source, call)
-        lckfb = (MEDIA / "CMakeLists.txt").read_text()
-        self.assertIn("XIAOTAI_S3_RAW_RECOGNITION=1", lckfb)
 
     def test_runtime_enables_recognition_only_for_declared_boards(self):
         runtime=(ROOT/'platforms/esp-idf/components/starter_runtime/src/starter_runtime.c').read_text()
         start = runtime.index("    product_snapshot_reset();", runtime.index("esp_err_t starter_runtime_start("))
         wiring = runtime[start:runtime.index("    /* 必须", start)]
-        for name in ("lckfb-esp32s3-xiaotai", "unknown"):
-            directory = ROOT / "firmware/esp-idf/esp32s3" / name
-            config = (directory / 'components/starter_runtime/CMakeLists.txt').read_text() if directory.exists() else ''
-            enabled = 'XIAOTAI_BOARD_HAS_RECOGNITION=1' in config
-            with self.subTest(board=name), tempfile.TemporaryDirectory() as tmp:
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as tmp:
                 src = pathlib.Path(tmp) / 'gate.c'
                 src.write_text('#include <string.h>\n#define CONFIG_IDF_TARGET_ESP32S3 1\n'
                     '#define XIAOTAI_BOARD_MODEL "renamed-board"\n'
                     + ('#define XIAOTAI_BOARD_HAS_RECOGNITION 1\n' if enabled else '')
                     + 'static int calls; void starter_recognition_init(void){calls++;}\n'
                     'void product_snapshot_reset(void){} int main(void){\n' + wiring
-                    + f'return calls != {int(name != "unknown")};}}')
+                    + f'return calls != {int(enabled)};}}')
                 exe = pathlib.Path(tmp) / 'gate'
                 subprocess.run(['cc',str(src),'-o',str(exe)],check=True)
                 subprocess.run([str(exe)],check=True)

@@ -55,7 +55,7 @@ flowchart TB
 
 [公共基础](common/)提供事件总线、日志、存储等机制。[装配入口](assembly/live_start.c)连接各模块。ESP-IDF、Beken、Linux 分别使用 `firmware/esp-idf/app/`、`firmware/beken/app/`、`firmware/linux/app/`，不在工程内复制产品策略。
 
-维护 2.x 时看[旧产品运行时](product/README.md)、[旧平台接口](platforms/common/README.md)和[旧 S3 工程](firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/ARCHITECTURE.md)。3.0 仍使用部分[共享资源](product/assets/)和平台依赖，迁移前先查构建引用。
+维护 2.x 时看[旧产品运行时](product/README.md)、[旧平台接口](platforms/common/README.md)和[旧 S3 说明](docs/boards/lckfb-esp32s3/README.md)。3.0 仍使用部分[共享资源](product/assets/)和平台依赖，迁移前先查构建引用。
 
 ## 会话与媒体生命周期
 

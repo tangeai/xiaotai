@@ -152,7 +152,7 @@ Admission belongs to the current token, or session-request identity. Cancellatio
 
 Entry points are `starter_media_prepare_ai_preroll`, `call_ring_task`, and `service_ai_media_admission`.
 
-Regressions: `tools/tests/test_wake_ack_overlap.py`, `tools/tests/test_wake_audio_boundary.py`, and [test_voice_reliability.py](../../firmware/esp-idf/esp32s3/lckfb-esp32s3-xiaotai/tools/test_voice_reliability.py) in the legacy LCKFB S3 project.
+Regressions: `tools/tests/test_wake_ack_overlap.py`, `tools/tests/test_wake_audio_boundary.py`, and [test_voice_reliability.py](../../platforms/esp-idf/tools/test_voice_reliability.py) in the legacy LCKFB S3 project.
 
 On hardware, test fast and slow networks, maximum volume and reverberation, the first word after acknowledgment, and repeated cancellation/retry.
 

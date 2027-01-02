@@ -1,1 +1,0 @@
-../../../../../../../platforms/esp-idf/components/starter_media_s3/starter_jpeg_collector.h

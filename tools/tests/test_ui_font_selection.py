@@ -33,25 +33,11 @@ class FontSelection(unittest.TestCase):
             self.assertLessEqual(result_y + viewport_h, 222)
 
     def test_board_layout_matches_manifest(self):
-        for board in ('boards/lckfb/esp32s3/board.json',
-                      'boards/m5stack/cores3-lite/board.json'):
-            manifest = json.loads((ROOT / board).read_text())
-            if manifest['schema_version'] == 2:
-                _, product = gen.validate(ROOT, ROOT / board, ROOT / 'products/companion/product.json')
-                layout = product['interaction']['layout']
-                if manifest['id'] == 'm5stack-cores3-lite':
-                    self.assertEqual(layout, 'compact')
-                    files = gen.render(ROOT, ROOT / board, ROOT / 'products/companion/product.json')
-                    self.assertRegex(files[gen.HEADER_NAME].decode(),
-                                     r'(?m)^#define XIAOTAI_PRODUCT_LAYOUT\s+"compact"$')
-                    continue
-                # Compare the resolved replacement with the retained 2.x wrapper.
-                project = ROOT / 'firmware/esp-idf/esp32s3' / manifest['id']
-            else:
-                layout = manifest['variants'][0]['layout_profile']
-                project = ROOT / manifest['project_dir']
-            wrapper = project / 'components/starter_product/CMakeLists.txt'
-            self.assertIn(f'set(XIAOTAI_STARTER_PRODUCT_LAYOUT_PROFILE {layout})', wrapper.read_text())
+        for board in ("boards/lckfb/szpi-esp32s3/board.json", "boards/m5stack/cores3-lite/board.json"):
+            with self.subTest(board=board):
+                files = gen.render(ROOT, ROOT / board, ROOT / "products/companion/product.json")
+                self.assertRegex(files[gen.HEADER_NAME].decode(),
+                                 r'(?m)^#define XIAOTAI_PRODUCT_LAYOUT\s+"compact"$')
 
     def test_layout_selects_declared_font_or_none(self):
         layouts = json.loads((ROOT / 'product/interaction/profiles.json').read_text())['layouts']

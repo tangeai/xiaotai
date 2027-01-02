@@ -4,30 +4,15 @@ set -euo pipefail
 project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$project_dir/tools/repository.sh"
 repo_dir="$(xiaotai_find_repository_root "$project_dir")"
-media_source="$project_dir/components/starter_media/src/starter_media.c"
+media_source="$project_dir/components/starter_media_s3/starter_media.c"
 media_common="$repo_dir/platforms/esp-idf/components/starter_media_common"
 aec_source="$media_common/src/starter_aec.c"
 aec_header="$media_common/include/starter_aec.h"
 resampler_source="$media_common/src/starter_audio_resampler.c"
 resampler_header="$media_common/include/starter_audio_resampler.h"
-manifest="$project_dir/components/starter_media/idf_component.yml"
-lock_file="$project_dir/dependencies.lock"
-component_cmake="$project_dir/components/starter_media/CMakeLists.txt"
-board_config="$repo_dir/boards/lckfb/esp32s3/board_config.h"
-
 media_compact="$(tr -d '[:space:]' < "$media_source")"
 aec_compact="$(tr -d '[:space:]' < "$aec_source")"
 header_compact="$(tr -d '[:space:]' < "$aec_header")"
-cmake_compact="$(tr -d '[:space:]' < "$component_cmake")"
-board_compact="$(tr -d '[:space:]' < "$board_config")"
-
-if ! rg -q 'version:[[:space:]]*"==2\.4\.7"' "$manifest" ||
-   ! sed -n '/espressif\/esp-sr:/,/^  [^ ]/p' "$lock_file" |
-       rg -q 'version:[[:space:]]*2\.4\.7'; then
-    echo "FAIL: Espressif esp-sr must be reproducibly pinned to 2.4.7" >&2
-    exit 1
-fi
-
 for token in \
     'STARTER_AEC_SAMPLE_RATE_HZ=16000' \
     'STARTER_AEC_TRANSPORT_RATE_HZ=8000' \
@@ -91,21 +76,6 @@ for token in \
         exit 1
     fi
 done
-
-for token in \
-    '#defineAUDIO_HW_SAMPLE_RATE_HZ16000U' \
-    '#defineAUDIO_MCLK_MULTIPLE256U'; do
-    if [[ "$board_compact" != *"$token"* ]]; then
-        echo "FAIL: missing board audio clock invariant: $token" >&2
-        exit 1
-    fi
-done
-
-if [[ "$cmake_compact" != *'starter_media_common/CMakeLists.txt'* ||
-      "$cmake_compact" != *'esp-sr'* ]]; then
-    echo "FAIL: starter_media must compile and link the esp-sr AEC adapter" >&2
-    exit 1
-fi
 
 if rg -q 's_playback_active|STARTER_AEC_REFERENCE_SLOT[[:space:]]*=[[:space:]]*0' \
         "$media_source" "$aec_header"; then

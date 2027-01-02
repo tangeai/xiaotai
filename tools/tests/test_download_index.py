@@ -85,7 +85,11 @@ def release(tag="v2.1.6", boards=(("lckfb-esp32s3", "merged", 170),)):
 class DownloadIndexTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Publication replays use the catalog as it was before the 2.x handover.
         cls.boards = load_boards(ROOT)
+        historical = copy.deepcopy(next(b for b in cls.boards if b.id == "lckfb-szpi-esp32s3"))
+        historical.data.update(id="lckfb-esp32s3", status="released")
+        cls.boards.append(historical)
         cls.pages = (index_fixture("默认", "发布说明"),
                      index_fixture("Default", "Release notes"))
 
@@ -114,7 +118,7 @@ class DownloadIndexTests(unittest.TestCase):
 
     def test_repository_indexes_agree(self):
         chinese, english = (
-            read_page((ROOT / path).read_text(encoding="utf-8"), self.boards)
+            read_page((ROOT / path).read_text(encoding="utf-8"), load_boards(ROOT))
             for path in INDEX_PATHS
         )
         self.assertEqual(chinese[1], english[1])
@@ -217,11 +221,25 @@ class DownloadIndexTests(unittest.TestCase):
         old.data.update(id="lckfb-esp32s3", status="bring-up")
         with self.assertRaises(ValueError):
             read_page(page, boards + [old])
-        for invalid in (dict(status="bring-up"), dict(schema_version=1), dict(platform="beken"),
+        for invalid in (dict(schema_version=1), dict(platform="beken"),
                         dict(variants=[dict(name="default", default=True), dict(name="other", default=False)]),
                         dict(variants=[dict(name="other", default=True)])):
             with self.subTest(invalid=invalid), patch.dict(successor.data, invalid), self.assertRaises(ValueError):
                 read_page(page, boards)
+
+    def test_archived_row_is_read_only_during_successor_bring_up(self):
+        pages, boards, successor = self.retired_s3_index()
+        successor.data["status"] = "bring-up"
+        old_id = "lckfb-esp32s3"
+        self.assertEqual(set(read_page(pages[0], boards)[0]), {(old_id, "default")})
+        for board_id in (old_id, successor.id):
+            with self.assertRaisesRegex(ValueError, "unknown or duplicate"):
+                validate_release("v3.0.0", release("v3.0.0", ((board_id, "merged", 181),)), boards)
+        for invalid in (pages[0].replace("build.180", "build.181"),
+                        pages[0].replace("2.1.6", "3.0.0"),
+                        pages[0].replace(old_id, successor.id)):
+            with self.assertRaises(ValueError):
+                read_page(invalid, boards)
 
     def test_partial_release_and_idempotent_rerun(self):
         stable = self.checked(release())

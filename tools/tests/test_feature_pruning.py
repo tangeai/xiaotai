@@ -127,10 +127,9 @@ class FeaturePruning(unittest.TestCase):
         board["capabilities"].remove("aec")
         del board["peripherals"]["microphone"], board["peripherals"]["speaker"]
         # The generic wiring schema requires an audio device before P4 runs.
-        # Use the registered non-generic S3 project for this unwired copy.
+        # An external native draft can exercise product admission without shared wiring.
         del board["wiring"]
-        native = BOARD.parents[1] / "esp32s3/board.json"
-        board["project_dir"] = json.loads(native.read_text(encoding="utf-8"))["project_dir"]
+        board["project_dir"] = PROJECT.relative_to(ROOT).as_posix()
         path = self.root / "board.json"
         path.write_text(json.dumps(board), encoding="utf-8")
         path.with_name("README.md").touch()

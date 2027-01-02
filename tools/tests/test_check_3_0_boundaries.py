@@ -89,6 +89,14 @@ def register(root, **entries):
     write(root, boundaries.HEADER_TABLE, json.dumps(table))
 
 
+def add_legacy_policy(root, directory):
+    policy = json.loads((root / boundaries.POLICY_FILE).read_text())
+    policy.append(dict(id="fixture-legacy", category="legacy_dir", scope=dict(path=directory),
+                       issue=1165, reason="模拟旧板", remove_when="板级适配迁出"))
+    write(root, boundaries.POLICY_FILE, json.dumps(policy))
+    subprocess.run(["git", "add", boundaries.POLICY_FILE], cwd=root, check=True)
+
+
 def policy_fixture(root):
     write(root, "tools/3_0_policy.json", (REPO / "tools/3_0_policy.json").read_text())
     for args in (("init", "-q", "-b", "candidate"), ("add", "tools/3_0_policy.json"),
@@ -1310,18 +1318,17 @@ add_library(xiaotai_hal STATIC src/live_display.c)
                               ["port/esp-idf", "port/beken"])
 
     def test_legacy_camera_header_cannot_spread(self):
-        path = "boards/lckfb/esp32s3/board_adapter.c"
+        path = "boards/example/legacy/board_adapter.c"
         code = '#include "starter_media_camera_policy.h"\n'
         write(self.root, "firmware/demo/include/starter_media_camera_policy.h")
         write(self.root, path, code)
         self.git("add", ".")
         self.git("commit", "-qm", "legacy camera contract")
         self.git("update-ref", "refs/remotes/origin/3.1", "HEAD")
-        self.assertFalse(boundaries.check_sources(self.root))
-        write(self.root, path, code * 2)
+        self.assertEqual([(f.path, f.line) for f in boundaries.check_sources(self.root)], [(path, 1)])
         write(self.root, "boards/demo/board/other.c", code)
         self.assertCountEqual([(f.path, f.line) for f in boundaries.check_sources(self.root)],
-                              [(path, 2), ("boards/demo/board/other.c", 1)])
+                              [(path, 1), ("boards/demo/board/other.c", 1)])
 
     def test_policy_applies_to_generated_and_platform_paths(self):
         for name in ("net/esp-idf/a.c", "net/beken/b.c", "net/unknown/x.c",
@@ -1455,7 +1462,8 @@ add_library(xiaotai_hal STATIC src/live_display.c)
         self.assertIn("禁止新增、替换或重新引入", out)
 
     def test_directory_entry_matches_only_own_rule_and_rejects_dormant(self):
-        d = "boards/lckfb/esp32s3/"
+        d = "boards/example/legacy/"
+        add_legacy_policy(self.root, d)
         write(self.root, "core/call/include/xiaotai/call.h", "#pragma once\n")
         write(self.root, d + "main/a.c", '#include "xiaotai/call.h"\nvoid f(void) { TiRtcUninit(); }\n')
         cr01_only = [{

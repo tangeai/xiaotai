@@ -4,7 +4,6 @@ ILI9342 is native 320x240; ST7789 is native 240x320. esp_lvgl_port applies
 its rotation configuration at registration, overwriting board initialization.
 """
 import json
-import re
 import unittest
 
 from test_s3_product_regressions import ROOT, function, run_c
@@ -13,9 +12,19 @@ from test_s3_product_regressions import ROOT, function, run_c
 class S3DisplayGeometryTest(unittest.TestCase):
     def check_registration(self, board, swap, mirror_x, mirror_y):
         source = (ROOT / "platforms/esp-idf/components/starter_product/src/starter_product.c").read_text()
-        config = (ROOT / "boards" / board / "board_config.h").read_text()
-        # Keep real board constants; only hardware SDK includes are stubbed.
-        config = re.sub(r"^#(?:include|pragma).*$", "", config, flags=re.M)
+        manifest = json.loads((ROOT / "boards" / board / "board.json").read_text())
+        panel = manifest["peripherals"]["display"]
+        cfg = manifest["wiring"]["devices"]["display"]
+        config = f"""
+#define LCD_H_RES {panel['width']}
+#define LCD_V_RES {panel['height']}
+#define LCD_NATIVE_H_RES 240
+#define LCD_NATIVE_V_RES 320
+#define LCD_DRAW_LINES {cfg['transfer_pixels'] // panel['width']}
+#define LCD_SWAP_XY {int(cfg['swap_xy'])}
+#define LCD_MIRROR_X {int(cfg['mirror_x'])}
+#define LCD_MIRROR_Y {int(cfg.get('mirror_y', False))}
+"""
         run_c(r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -109,7 +118,7 @@ int main(void) {
         self.assertEqual(board["wiring"]["devices"]["camera"]["rotation"], 2)
 
     def test_lckfb_native_portrait_keeps_existing_landscape_transform(self):
-        self.check_registration("lckfb/esp32s3", True, True, False)
+        self.check_registration("lckfb/szpi-esp32s3", True, True, False)
 
     def test_cores3_rotated_touch_corners_match_display_without_overflow(self):
         board = ROOT / "boards/m5stack/cores3-lite"
