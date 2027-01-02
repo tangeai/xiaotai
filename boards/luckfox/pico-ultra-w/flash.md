@@ -16,11 +16,7 @@
 | `update.img` | 解压[幸狐官方底包](https://drive.google.com/file/d/1Wo6tgt87K7lm7Wf-PU910qxi_0KgFcHN/view?usp=sharing)。确认文件名为 `Luckfox_Pico_Ultra_W_EMMC_250607.zip` | 交给 SocToolKit，包含引导、内核、驱动和 Buildroot 系统 |
 | `xiaotai-ultra-w.zip` | 在 Linux 上[准备构建环境](download/README.md#从源码编译)，运行 `python3 tools/build_rv1106.py`。将 `port/linux/rv1106/dist/` 下的 ZIP 复制到 Windows | 解压后运行 `install.cmd` |
 
-| 文件 | 字节数 | SHA-256 |
-|---|---:|---|
-| [v3.0.0_luckfox-pico-ultra-w_usb.zip](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_luckfox-pico-ultra-w_usb.zip) | 3,738,050 | `eb532c591ec1bd8ee69d6694a5a0ea6435eb590942fda52df10ec7f12b33bd24` |
-
-正式版首装包与本地构建的 `xiaotai-ultra-w.zip` 任选其一，均不含整机镜像。下载[v3.0.0_SHA256SUMS.txt](https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_SHA256SUMS.txt) 核对正式版。
+发布版首装包与本地构建的 `xiaotai-ultra-w.zip` 任选其一，均不含整机镜像。在[发布页](https://github.com/tangeai/xiaotai/releases)选择版本，从同一版本下载 `v<version>_luckfox-pico-ultra-w_usb.zip` 和 `v<version>_SHA256SUMS.txt`。`<version>` 为去掉开头 `v` 的发布标签。
 
 解压前用 `Get-FileHash -Algorithm SHA256` 计算 ZIP 的摘要。下载的首装包请对照同页校验清单中对应文件名的 SHA-256，本地包请对照本次构建的摘要。校验不符时停止。
 
@@ -72,7 +68,7 @@
 
 看到 `CA-ready` 后继续。原版 250607 可能没有这个文件。若缺少，请先由系统维护者将审核过的 PEM 格式 CA 证书集配置到上述路径。文件须归 root 所有，权限为 `0644`，不能含私钥。安装程序只读取已有证书，缺失时会停止。
 
-1. 等待正常开机，再确认 ADB 显示 `device`。双击 `install.cmd`，按 **Y**。出现 **Success** 后重新上电。使用正式版时核对版本 `3.0.0`。
+1. 等待正常开机，再确认 ADB 显示 `device`。双击 `install.cmd`，按 **Y**。出现 **Success** 后重新上电。使用发布版首装包时，确认设备显示的版本号与所选的 `<version>` 一致。
 2. 在表情首页左滑到时钟，右滑返回。连接 2.4 GHz Wi-Fi，按提示绑定。点表情发起一次 AI 对话，检查首句、字幕和音量。
 
 安装器只接受全新的官方 250607 系统，核对原厂文件后复用板上运行库。下次启动停用原厂 SSH、Telnet、SMB、RTSP 预览、测试音和重复的校时服务，保留 USB 调试。
