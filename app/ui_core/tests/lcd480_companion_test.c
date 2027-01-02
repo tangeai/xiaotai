@@ -12,7 +12,14 @@
 #include "xiaotai/ui_live.h"
 #include "lvgl.h"
 
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
+#include <stdlib.h>
+#include "xiaotai/theme_lcd_config.h"
+
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%d: %s\n", __LINE__, #expr); abort(); } } while (0)
 #include <stdio.h>
 #include <string.h>
 
@@ -22,6 +29,7 @@ static unsigned posts;
 static uint16_t width, height;
 static uint32_t now;
 static xiaotai_signal_t done;
+static unsigned left_flushes, right_flushes;
 static uint16_t screen[480][800];
 static const xiaotai_product_policy_t policy = {.branding.network_defaults = {
     .has_timezone_offset = true, .timezone_offset_min = 480}};
@@ -71,6 +79,8 @@ xiaotai_err_t replay_peer(uint64_t revision, uint16_t i, xiaotai_ui_wechat_conta
 static xiaotai_err_t present(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels)
 {
     assert(w && h && h <= 32 && x + w <= width && y + h <= height);
+    if (x < 640) ++left_flushes;
+    else ++right_flushes;
     for (unsigned i = 0; i < h; ++i)
         memcpy(&screen[y + i][x], pixels + i * w, w * sizeof(*pixels));
     return XIAOTAI_OK;
@@ -413,16 +423,28 @@ static void contacts(void)
 }
 
 static unsigned acquired, returned;
+static bool waiting;
+static uint32_t sequence = 1, presented;
+static xiaotai_err_t direct_result;
+
+static xiaotai_err_t direct(void *ctx, const xiaotai_live_video_frame_t *src,
+                            const xiaotai_ui_surface_rect_t *dst, uint16_t bg)
+{
+    CHECK(!ctx && !src->token && src->sequence == sequence && src->rotation_deg == 0 && bg == 0x10a3);
+    CHECK(!dst->x && !dst->y && dst->width == 640 && dst->height == 480);
+    ++presented;
+    return direct_result;
+}
 static uint16_t video[] = {0xf800, 0xf800, 0x07e0, 0x07e0, 0x001f, 0x001f, 0xffff, 0xffff};
 
 static bool acquire(void *ctx, uint32_t previous, xiaotai_live_video_frame_t *frame)
 {
     (void)ctx;
-    if (previous) return false;
+    if (waiting || previous == sequence) return false;
     assert(acquired == returned);
     ++acquired;
     *frame = (xiaotai_live_video_frame_t){.pixels = (const uint8_t *)video, .size = sizeof video,
-        .width = 4, .height = 2, .stride_bytes = 8, .sequence = 1, .token = video};
+        .width = 4, .height = 2, .stride_bytes = 8, .sequence = sequence, .token = video};
     return true;
 }
 
@@ -431,6 +453,144 @@ static void release(void *ctx, const xiaotai_live_video_frame_t *frame)
     (void)ctx;
     assert(frame->token == video && acquired == returned + 1);
     ++returned;
+}
+
+static void sidebar(unsigned keys)
+{
+    ui_display_t *d = ui_display_at(0);
+    control_t rows[8];
+    ui_lvgl_enter(d);
+    CHECK(d->theme->controls(d->theme_state, rows, 8) == keys);
+    for (unsigned i = 0; i < keys; ++i) {
+        const control_t c = rows[i];
+        CHECK(c.index == i && c.x == 648 && c.width == 144);
+        if (i + 1 == keys) CHECK(c.y == 384 && c.height == 84);
+        else {
+            CHECK(c.height == (XIAOTAI_THEME_LCD_LARGE_TEXT ? 66 : 68));
+            CHECK(c.y == 132 + (int)i * (XIAOTAI_THEME_LCD_LARGE_TEXT ? 74 : 78));
+            CHECK(c.y + c.height <= 372);
+        }
+        CHECK(has_label(lv_screen_active(), page()->actions[i].label));
+    }
+    ui_lvgl_leave(d);
+}
+
+static bool exclusive(void)
+{
+    ui_display_t *d = ui_display_at(0);
+    xiaotai_ui_surface_rect_t area;
+    const bool ok = d->video.query && d->video.query(d->theme_state, &area);
+    if (ok) CHECK(!area.x && !area.y && area.width == 640 && area.height == 480);
+    return ok;
+}
+
+static void full_width_video(void)
+{
+    CHECK(page()->flags & XIAOTAI_VIEW_VIDEO);
+    CHECK(!exclusive() && !has_label(lv_screen_active(), "正在等待对方画面…"));
+    CHECK(screen[100][0] == 0xf800 && screen[100][width - 1] == 0x07e0);
+    const control_t mic = control("companion.call.mic_toggle", 0);
+    const control_t rotate = control("companion.call.rotate", 1);
+    const control_t hangup = control("companion.call.hangup", 2);
+    CHECK(mic.y == rotate.y && rotate.y == hangup.y && hangup.y > height / 2);
+    CHECK(mic.x + mic.width <= rotate.x && rotate.x + rotate.width <= hangup.x);
+    CHECK(hangup.x + hangup.width <= width && hangup.y + hangup.height <= height);
+}
+
+static void wide_video(void)
+{
+    CHECK(exclusive() && !presented);
+    ++sequence;
+    left_flushes = 0;
+    step();
+    CHECK(presented == 1 && !left_flushes);
+    /* A pointer overlay can arrive without a view or another video frame. */
+    lv_obj_t *tip = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(tip, 24, 24);
+    lv_obj_set_pos(tip, 20, 20);
+    lv_obj_update_layout(tip);
+    CHECK(!exclusive());
+    step();
+    CHECK(left_flushes && screen[100][0] == 0xf800);
+    lv_obj_delete(tip);
+    step();
+    CHECK(exclusive());
+    ++sequence;
+    direct_result = XIAOTAI_ERR_BUSY;
+    video[0] = 0x1f;
+    step();
+    CHECK(presented == 2 && screen[100][0] == 0x1f);
+    direct_result = XIAOTAI_OK;
+    video[0] = 0xf800;
+    ++sequence;
+    step();
+    CHECK(presented == 3);
+}
+
+static void wide_calls(void)
+{
+    snap.call = (xiaotai_ui_call_t){.generation = 85, .state = XIAOTAI_UI_CALL_TALKING,
+                                    .video_dir = XIAOTAI_UI_CALL_VIDEO_SENDRECV};
+    snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_SENDRECV;
+    snap.call_video_rotation = 0;
+    snap.call_is_wechat = true;
+    strcpy(snap.call.peer, "一二三四五六七八九十");
+    waiting = true;
+    refresh();
+    sidebar(3);
+    CHECK(!strcmp(page()->actions[1].label, "摄像头已开"));
+    CHECK(!strcmp(page()->actions[2].label, "挂断"));
+    CHECK(!exclusive() && has_label(lv_screen_active(), "正在等待对方画面…"));
+    CHECK(has_label(lv_screen_active(), "..."));
+    waiting = false;
+    step();
+    CHECK(!has_label(lv_screen_active(), "正在等待对方画面…"));
+    CHECK(screen[100][0] == 0xf800 && screen[100][639] == 0x07e0 && screen[100][640] != 0x07e0);
+    wide_video();
+    snap.call_is_wechat = false;
+    refresh();
+    sidebar(4);
+    CHECK(!strcmp(page()->actions[2].label, "旋转画面"));
+    snap.call_camera_off = snap.call_mic_muted = true;
+    refresh();
+    sidebar(4);
+    CHECK(!strcmp(page()->actions[1].label, "摄像头已关") && !strcmp(page()->actions[0].label, "麦克风已关"));
+    CHECK(screen[140][720] == 0x5e5e && screen[218][720] == 0x5e5e);
+    snap.call_camera_off = snap.call_mic_muted = false;
+    refresh();
+    left_flushes = right_flushes = 0;
+    now += 1000;
+    step();
+    CHECK(!left_flushes && right_flushes && exclusive());
+    const control_t mic = control("companion.call.mic_toggle", 0);
+    left_flushes = 0;
+    touch(mic, true);
+    CHECK(!left_flushes && exclusive());
+    touch(mic, false);
+    CHECK(!left_flushes && exclusive());
+    snap.call_video_dir = snap.call.video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+    refresh();
+    sidebar(3);
+    CHECK(!strcmp(page()->actions[1].label, "旋转画面"));
+    snap.call = (xiaotai_ui_call_t){0};
+    snap.call_video_dir = 0;
+    snap.call_is_wechat = false;
+    snap.view = (xiaotai_ui_session_t){.state = XIAOTAI_UI_SESSION_ACTIVE, .generation = 86};
+    snap.view_video = true;
+    refresh();
+    CHECK(page()->kind == XIAOTAI_VIEW_CALL && !strcmp(page()->id, "live.view"));
+    CHECK(has_label(lv_screen_active(), "实时查看"));
+    sidebar(1);
+    ++sequence;
+    step();
+    CHECK(presented == 4 && exclusive());
+    snap.view_talkback = true;
+    refresh();
+    sidebar(2);
+    CHECK(!strcmp(page()->actions[0].label, "结束对讲") && !strcmp(page()->actions[1].label, "关闭查看"));
+    snap.view = (xiaotai_ui_session_t){0};
+    snap.view_video = snap.view_talkback = false;
+    refresh();
 }
 
 static void calls(void)
@@ -502,15 +662,16 @@ static void calls(void)
     refresh();
     assert((page()->flags & XIAOTAI_VIEW_VIDEO) && page()->action_count == 3);
     assert(acquired == leases + 1 && returned == acquired);
-    assert(screen[height * 2 / 5][width * 2 / 5] == 0xf800);
+    assert(screen[height * 2 / 5][(width == 800 ? 640 : width) * 2 / 5] == 0xf800);
+    if (width == 480 && height == 320) full_width_video();
     tap(control("companion.call.rotate", 1));
     sent(before++, XIAOTAI_UI_CALL_VIDEO_ROTATE, 74);
     snap.call_video_rotation = 1;
     snap.call.video_dir = snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_SENDRECV;
     refresh();
     assert(page()->action_count == 4 && acquired == leases + 2 && returned == acquired);
-    assert(screen[height * 2 / 5][width * 2 / 5] == 0x001f);
-    assert(!screen[height / 2][width / 8]);
+    assert(screen[height * 2 / 5][(width == 800 ? 640 : width) * 2 / 5] == 0x001f);
+    CHECK(screen[height / 2][width / 8] == (width == 800 ? 0x10a3 : 0));
     tap(control("companion.call.hangup", 3));
     sent(before++, XIAOTAI_UI_HANGUP, 74);
     snap.call = (xiaotai_ui_call_t){0};
@@ -518,7 +679,7 @@ static void calls(void)
     refresh();
     expect("home");
     assert(!ui_display_at(0)->scene.video && returned == acquired && acquired == leases + 2);
-    assert(screen[height * 2 / 5][width * 2 / 5] != 0x001f);
+    assert(screen[height * 2 / 5][(width == 800 ? 640 : width) * 2 / 5] != 0x001f);
 }
 
 static void enter_room(void)
@@ -831,6 +992,7 @@ static void run(uint16_t w, uint16_t h, bool has_touch)
         assert(!xiaotai_companion_ui_configure(&(xiaotai_companion_ui_config_t){
             .full_ui_capable = true, .has_touch = false}));
     assert(!xiaotai_companion_ui_install(&panel, &source));
+    if (w == 800) CHECK(!xiaotai_ui_video_presenter_register(0, direct, NULL));
     static const xiaotai_module_t ui = {.name = "ui", .init = xiaotai_engine_ui_init, .start = xiaotai_engine_ui_start};
     static const xiaotai_module_t theme = {.name = "theme", .init = xiaotai_engine_theme_lcd480_init};
     static const xiaotai_module_t *const mods[] = {&ui, &theme};
@@ -845,6 +1007,7 @@ static void run(uint16_t w, uint16_t h, bool has_touch)
         captions();
         expressions();
         contacts();
+        if (w == 800) wide_calls();
         calls();
         home();
         forms();
@@ -869,6 +1032,10 @@ static void touch_home(uint16_t w, uint16_t h, const char *theme, bool menu_only
     const xiaotai_live_display_t panel = {.width = w, .height = h, .strip_rows = 4,
         .present = present, .poll = poll_input};
     assert(!xiaotai_live_ui_install(&panel));
+    if (menu_only) {
+        const xiaotai_live_video_source_t source = {.acquire = acquire, .release = release};
+        CHECK(!xiaotai_live_video_ui_install(&source));
+    }
     xiaotai_live_ui_provider_t provider;
     assert(!xiaotai_live_ui_companion_bind(NULL, NULL, &provider));
     xiaotai_application_t app;
@@ -885,6 +1052,11 @@ static void touch_home(uint16_t w, uint16_t h, const char *theme, bool menu_only
     assert(!strcmp(info.theme, theme) && !info.theme_refused && info.ready && info.awake);
     if (menu_only) {
         assigned_menu();
+        snap.call = (xiaotai_ui_call_t){.state = XIAOTAI_UI_CALL_TALKING, .generation = 99,
+                                        .video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY};
+        snap.call_video_dir = XIAOTAI_UI_CALL_VIDEO_RECVONLY;
+        refresh();
+        full_width_video();
         xiaotai_framework_reset();
         provider.cleanup();
         xiaotai_live_ui_reset();

@@ -15,7 +15,9 @@ bool ui_lvgl_port_ready(lv_display_t *root);
  * before any other call on the display part and before its buffers change
  * hands. A port that sends strips from a task of its own may still be sending
  * the last one when the refresh returns. */
-void ui_lvgl_port_settle(lv_display_t *root);
+xiaotai_err_t ui_lvgl_port_settle(lv_display_t *root);
+/* Bounded fence only. Never run timers, render or recycle a borrowed strip. */
+xiaotai_err_t ui_lvgl_port_drain(lv_display_t *root);
 /* LVGL was shut down after its last display closed: whatever the port had
  * registered with it (a draw unit) is gone. */
 void ui_lvgl_port_reset(void);

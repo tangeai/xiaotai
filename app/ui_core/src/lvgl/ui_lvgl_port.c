@@ -340,6 +340,15 @@ static void present_worker(void *arg)
     xiaotai_task_exit();
 }
 
+static void finish_strip(lv_display_t *root, port_display_state_t *st)
+{
+    st->in_flight = false;
+    /* Async is unrotated RGB565. The worker has restored byte order. */
+    preview_store(st->job_display, &st->job_lv_area, st->job_src.pixels, 2U, false, st->job_err);
+    present_result(st->job_display, st, &st->job_lv_area, st->job_err);
+    lv_display_flush_ready(root);
+}
+
 static void wait_inflight(lv_display_t *root, port_display_state_t *st)
 {
     if (!st || !st->async_active || !st->in_flight) return;
@@ -354,11 +363,7 @@ static void wait_inflight(lv_display_t *root, port_display_state_t *st)
         reported = true;
     }
     if (reported) report_flush(st, flush_ms());
-    st->in_flight = false;
-    /* Async is unrotated RGB565. The worker has restored byte order. */
-    preview_store(st->job_display, &st->job_lv_area, st->job_src.pixels, 2U, false, st->job_err);
-    present_result(st->job_display, st, &st->job_lv_area, st->job_err);
-    lv_display_flush_ready(root);
+    finish_strip(root, st);
 }
 
 static void flush_wait_cb(lv_display_t *root)
@@ -679,15 +684,33 @@ bool ui_lvgl_port_ready(lv_display_t *root)
     return true;
 }
 
-void ui_lvgl_port_settle(lv_display_t *root)
+xiaotai_err_t ui_lvgl_port_drain(lv_display_t *root)
 {
-    if (!root) return;
+    port_display_state_t *st = lv_display_get_driver_data(root);
+    ui_display_t *display = lv_display_get_user_data(root);
+    if (!st || !display || st->rendering) return XIAOTAI_ERR_BUSY;
+#if XIAOTAI_UI_PRESENT_TASK
+    if (st->in_flight) {
+        if (!xiaotai_signal_take(&st->done, XIAOTAI_UI_VIDEO_POLL_MS)) return XIAOTAI_ERR_TIMEOUT;
+        finish_strip(root, st);
+        if (st->job_err) return st->job_err;
+    }
+#endif
+    if (st->failed || st->deferred || !ui_lvgl_port_ready(root)) return XIAOTAI_ERR_BUSY;
+    const xiaotai_ui_surface_t *desc = &display->surface;
+    return desc->ops.flush ? ui_surface_status_to_err(desc->ops.flush(desc->ctx, XIAOTAI_UI_VIDEO_POLL_MS))
+                           : XIAOTAI_OK;
+}
+
+xiaotai_err_t ui_lvgl_port_settle(lv_display_t *root)
+{
+    if (!root) return XIAOTAI_ERR_INVALID_ARG;
     port_display_state_t *st = lv_display_get_driver_data(root);
 #if XIAOTAI_UI_PRESENT_TASK
     wait_inflight(root, st);
 #endif
     ui_display_t *display = lv_display_get_user_data(root);
-    if (!display || !st) return;
+    if (!display || !st) return XIAOTAI_ERR_INVALID_STATE;
     const xiaotai_ui_surface_t *desc = &display->surface;
     const xiaotai_err_t err = desc->ops.flush ? ui_surface_status_to_err(desc->ops.flush(desc->ctx, 1000U))
                                               : XIAOTAI_OK;
@@ -701,6 +724,7 @@ void ui_lvgl_port_settle(lv_display_t *root)
             count_error(display);
         }
     }
+    const bool retry = st->failed || st->deferred;
     if (st->failed) {
         st->redraws = st->redraws < MAX_REDRAWS ? st->redraws + 1 : 0;
         st->failed = false;
@@ -710,6 +734,7 @@ void ui_lvgl_port_settle(lv_display_t *root)
     st->deferred = false;
     if (err != XIAOTAI_ERR_BUSY) st->presented = false;
     preview_publish(display, err == XIAOTAI_OK);
+    return retry ? XIAOTAI_ERR_BUSY : err;
 }
 
 void ui_lvgl_port_reset(void) {}

@@ -76,7 +76,7 @@ typedef struct {
     const char *own_words, *own_hint;
     char view_hint[96];
     uint8_t speaker;
-    bool home, calendar, scenery, view_words, view_said;
+    bool home, calendar, scenery, view_words, view_said, sidebar;
 } lcd_layer_t;
 
 /* A value that moves over a short time, stepped from the theme's tick: LVGL's

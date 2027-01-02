@@ -11,7 +11,9 @@ typedef struct {
     void *pixels_raw;
     uint16_t *pixels;
     uint32_t pixels_capacity;
-    uint16_t width, height;
+    uint16_t width, height, background;
+    uint8_t display;
+    xiaotai_live_video_frame_t original; /* packed, owned pixels for a later redraw */
     uint16_t pic_x, pic_y, pic_w, pic_h;
     uint32_t sequence;
     bool valid, call;
@@ -19,7 +21,8 @@ typedef struct {
     bool last_used_sw;
     uint8_t rotation_steps;
     int64_t stat_window_us;
-    uint32_t stat_frames;
+    uint32_t stat_frames, stat_direct_frames;
+    uint64_t stat_direct_us_sum;
     uint32_t stat_hw_frames;
     uint32_t stat_sw_frames;
     uint64_t stat_hw_us_sum;

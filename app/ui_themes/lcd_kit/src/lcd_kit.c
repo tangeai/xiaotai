@@ -240,6 +240,12 @@ static void build(lcd_state_t *s, lcd_layer_t *out, const xiaotai_ui_layer_t *la
         lv_obj_set_style_border_color(out->content, lv_color_hex(LCD_OUTLINE), 0);
         lv_obj_set_style_border_width(out->content, 1, 0);
         lv_obj_add_flag(out->content, LV_OBJ_FLAG_CLICKABLE);
+    } else if (out->sidebar) {
+        const int32_t x = box.width - 160;
+        out->content = lcd_panel(out->root, (lcd_box_t){x, 0, 160, box.height}, 0x161b22, LV_OPA_COVER, 0);
+        if (!out->content || !lcd_panel(out->content, (lcd_box_t){0, 0, 1, box.height},
+                                       LCD_SURFACE_HIGH, LV_OPA_COVER, 0)) goto failed;
+        box.width = 160;
     } else if (!out->home) {
         /* The content is a panel of its own even where it fills the screen:
          * it settles into place while background and video stay put. */
@@ -265,7 +271,7 @@ static void build(lcd_state_t *s, lcd_layer_t *out, const xiaotai_ui_layer_t *la
     } else {
         const xiaotai_view_kind_t kind = view->kind == XIAOTAI_VIEW_CUSTOM ? XIAOTAI_VIEW_NOTICE : view->kind;
         if (lcd_pages_matches(kind)) out->pages = lcd_pages_open(s, out, kind, index);
-        if (kind == XIAOTAI_VIEW_CODE && !out->pages) goto failed;
+        if ((kind == XIAOTAI_VIEW_CODE || out->sidebar) && !out->pages) goto failed;
         if (!out->pages && !lcd_form_build(s, out, index, kind)) fallback_layout(s, out, overlay);
     }
     if (!overlay && s->variant && s->variant->page_built) {
@@ -285,6 +291,8 @@ static void update_video(lcd_state_t *s, lcd_layer_t *out, bool requested)
     const xiaotai_err_t err = bind_video(s, true);
     if (!requested || err != XIAOTAI_OK) { park_video(s); return; }
     if (lv_obj_get_parent(s->video) != out->root) lv_obj_set_parent(s->video, out->root);
+    if (s->layout.width >= 800 && s->layout.height >= 480 && s->layout.width > s->layout.height)
+        lv_obj_set_width(s->video, s->layout.width - (out->sidebar ? 160 : 0));
     /* The variant owns the position, including any inset on this page. */
     lv_obj_move_to_index(s->video, out->background ? 1 : 0);
     lcd_visible(s->video, true);
@@ -324,7 +332,11 @@ static void render_layer(lcd_state_t *s, const xiaotai_ui_layer_t *layer, const 
         return;
     }
     const bool desk = i == XIAOTAI_LAYER_PAGE && lcd_home_desk(&layer->view);
-    const bool fresh = !out->root || (layer->changed & XIAOTAI_CHANGED_IDENTITY) || desk != out->calendar;
+    const bool sidebar = i == XIAOTAI_LAYER_PAGE && layer->view.kind == XIAOTAI_VIEW_CALL &&
+                         (layer->view.flags & XIAOTAI_VIEW_VIDEO) && s->video &&
+                         s->layout.width >= 800 && s->layout.height >= 480 && s->layout.width > s->layout.height;
+    const bool fresh = !out->root || (layer->changed & XIAOTAI_CHANGED_IDENTITY) ||
+                       desk != out->calendar || sidebar != out->sidebar;
     bool arrived = false;
     if (fresh) {
         /* Another page, not the same one rebuilt: only that eases in. */
@@ -338,6 +350,7 @@ static void render_layer(lcd_state_t *s, const xiaotai_ui_layer_t *layer, const 
          * and mark the screen again; once at the end does for all of them. A
          * template may measure what it builds, so it goes on as usual. */
         lv_obj_enable_style_refresh(layer->view.kind == XIAOTAI_VIEW_CUSTOM);
+        out->sidebar = sidebar;
         build(s, out, layer, i);
         if (!out->root) {
             lv_obj_enable_style_refresh(true);

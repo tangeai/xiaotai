@@ -35,6 +35,8 @@ typedef struct {
     xiaotai_ui_surface_t surface;
     xiaotai_ui_pointer_ops_t pointer;
     bool has_pointer;
+    xiaotai_ui_video_present_fn_t presenter;
+    void *presenter_ctx;
 } ui_surface_slot_t;
 
 static ui_surface_slot_t s_surfaces[UI_SURFACES_MAX];
@@ -134,6 +136,16 @@ xiaotai_err_t xiaotai_ui_surface_register(const xiaotai_ui_surface_t *surface,
         s_surfaces[idx].has_pointer = false;
     }
     if (out_index) *out_index = (uint8_t)idx;
+    return XIAOTAI_OK;
+}
+
+xiaotai_err_t xiaotai_ui_video_presenter_register(uint8_t index, xiaotai_ui_video_present_fn_t present,
+                                                  void *ctx)
+{
+    if (g_ui.initialized || (atomic_load(&accesses) & UI_CLOSING)) return XIAOTAI_ERR_INVALID_STATE;
+    if (index >= s_surface_count) return XIAOTAI_ERR_NOT_FOUND;
+    s_surfaces[index].presenter = present;
+    s_surfaces[index].presenter_ctx = present ? ctx : NULL;
     return XIAOTAI_OK;
 }
 
@@ -599,6 +611,10 @@ xiaotai_err_t xiaotai_engine_ui_init(void)
         ui_display_t *display = &g_ui.displays[i];
         display->driver.external = external.registered;
         display->surface = s_surfaces[i].surface;
+#if XIAOTAI_UI_LVGL
+        display->video.present = s_surfaces[i].presenter;
+        display->video.ctx = s_surfaces[i].presenter_ctx;
+#endif
         display->pointer_ops = s_surfaces[i].pointer;
         display->has_pointer = s_surfaces[i].has_pointer;
         display->host.index = (uint8_t)i;
@@ -674,9 +690,14 @@ static xiaotai_err_t bind_display(ui_display_t *display)
         if (err != XIAOTAI_OK) return err;
     }
     ui_lvgl_enter(display);
+    display->video.starting = true;
 #endif
     display->driver.start_stage = "theme.start_failed";
     err = theme->start(&display->host, &display->theme_state);
+#if XIAOTAI_UI_LVGL
+    display->video.starting = false;
+    if (err) display->video.query = NULL;
+#endif
     if (err != XIAOTAI_OK) {
         display->theme_state = NULL;
 #if XIAOTAI_UI_LVGL

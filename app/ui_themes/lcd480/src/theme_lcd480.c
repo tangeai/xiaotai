@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "xiaotai/theme_lcd480.h"
 #include "lcd480_background.h"
+#include "src/core/lv_obj_draw_private.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 #include "xiaotai/port/mem.h"
 #include "xiaotai/theme_lcd.h"
@@ -11,6 +12,8 @@ typedef struct {
     xiaotai_theme_lcd_variant_t variant;
     void *kit;
     lv_image_dsc_t background, video;
+    lv_obj_t *widget, *waiting;
+    bool split, covered, received;
 } lcd480_t;
 
 /* Forward lifecycle callbacks with the opaque handle returned by the kit. */
@@ -19,8 +22,61 @@ static void *kit_state(void *state)
     return state ? ((lcd480_t *)state)->kit : NULL;
 }
 
+static void waiting_state(lcd480_t *s)
+{
+    if (s->waiting) lv_obj_set_flag(s->waiting, LV_OBJ_FLAG_HIDDEN, !s->split || s->received);
+}
+
+/* The source is installed before its first frame. The image stays attached
+ * while parked, so a replacement source can reset this state off-page. */
+static void frame_event(lv_event_t *event)
+{
+    lcd480_t *s = lv_event_get_user_data(event);
+    s->received = lv_event_get_code(event) == LV_EVENT_READY;
+    waiting_state(s);
+}
+
+static bool covered(lv_obj_t *layer, const lv_area_t *area)
+{
+    for (uint32_t i = 0; layer && i < lv_obj_get_child_count(layer); ++i) {
+        lv_obj_t *obj = lv_obj_get_child(layer, (int32_t)i);
+        if (!lv_obj_is_visible(obj)) continue;
+        lv_area_t bounds;
+        lv_obj_get_coords(obj, &bounds);
+        int32_t ext = lv_obj_get_ext_draw_size(obj);
+        if (lv_obj_has_flag(obj, LV_OBJ_FLAG_OVERFLOW_VISIBLE) ||
+            (bounds.x1 - ext <= area->x2 && bounds.x2 + ext >= area->x1 &&
+             bounds.y1 - ext <= area->y2 && bounds.y2 + ext >= area->y1)) return true;
+    }
+    return false;
+}
+
+static bool exclusive(void *state, xiaotai_ui_surface_rect_t *out)
+{
+    const lcd480_t *s = state;
+    if (!s || s->video.header.w != 800 || s->video.header.h != 480 ||
+        !s->split || s->covered || !s->received || !lv_obj_is_visible(s->widget) ||
+        !lv_obj_has_flag(s->waiting, LV_OBJ_FLAG_HIDDEN)) return false;
+    lv_display_t *display = lv_obj_get_display(s->widget);
+    lv_area_t bounds;
+    lv_obj_get_coords(s->widget, &bounds);
+    if (bounds.x1 || bounds.y1 || bounds.x2 + 1 != s->video.header.w - 160 ||
+        bounds.y2 + 1 != s->video.header.h || lv_display_get_screen_prev(display) ||
+        covered(lv_display_get_layer_top(display), &bounds) ||
+        covered(lv_display_get_layer_sys(display), &bounds)) return false;
+    *out = (xiaotai_ui_surface_rect_t){0, 0, bounds.x2 + 1, bounds.y2 + 1};
+    return true;
+}
+
 static void render(void *state, const xiaotai_ui_scene_t *scene)
 {
+    lcd480_t *s = state;
+    if (s && scene && s->waiting) {
+        s->split = scene->page.present && scene->page.view.kind == XIAOTAI_VIEW_CALL &&
+                   (scene->page.view.flags & XIAOTAI_VIEW_VIDEO);
+        s->covered = !scene->video || scene->overlay.present || scene->toast.present;
+        waiting_state(s);
+    }
     xiaotai_theme_lcd_render(kit_state(state), scene);
 }
 
@@ -142,6 +198,18 @@ static void *video_region(void *self, const xiaotai_ui_host_t *host, void *paren
     lv_obj_set_pos(widget, area.x, area.y);
     lv_obj_set_size(widget, area.width, area.height);
     lv_obj_remove_flag(widget, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    if (desc->width >= 800 && desc->height >= 480 && desc->width > desc->height) {
+        s->widget = widget;
+        s->waiting = lv_label_create(widget);
+        if (!s->waiting || !lv_obj_add_event_cb(widget, frame_event, LV_EVENT_READY, s) ||
+            !lv_obj_add_event_cb(widget, frame_event, LV_EVENT_CANCEL, s) ||
+            xiaotai_ui_host_exclusive_video_rect(host, exclusive)) return NULL;
+        lv_label_set_text_static(s->waiting, "正在等待对方画面…");
+        lv_obj_set_style_text_color(s->waiting, lv_color_hex(0x9aa5b1), 0);
+        lv_obj_set_style_text_font(s->waiting, lv_obj_get_style_text_font(parent, 0), 0);
+        lv_obj_center(s->waiting);
+        waiting_state(s);
+    }
     return widget;
 }
 
