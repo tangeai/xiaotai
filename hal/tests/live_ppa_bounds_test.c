@@ -184,6 +184,7 @@ int main(void)
     uint32_t needs = 0U;
     xiaotai_live_display_t out = {0};
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(!xiaotai_hal_live_video_presenter().present_video_rect && !xiaotai_hal_live_video_presenter().ctx);
 
     xiaotai_hal_live_accel_t loan = {0}, empty = {0}, invalid = {.ctx = &needs};
     assert(xiaotai_hal_live_accel_borrow(&invalid) == XIAOTAI_ERR_INVALID_ARG);
@@ -346,6 +347,7 @@ int main(void)
     assert(xiaotai_hal_live_accel_borrow(&invalid) == XIAOTAI_ERR_INVALID_STATE);
     warmup = XIAOTAI_FAIL;
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(!xiaotai_hal_live_video_presenter().present_video_rect && !xiaotai_hal_live_video_presenter().ctx);
     assert(xiaotai_hal_live_accel_borrow(&loan) == XIAOTAI_ERR_NOT_SUPPORTED);
     assert(!loan.ops.fill && !loan.ops.blit && !loan.ctx);
     assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_OK);
@@ -358,6 +360,7 @@ int main(void)
     assert(xiaotai_hal_live_accel_borrow(&loan) == XIAOTAI_ERR_INVALID_STATE);
     selected = NULL;
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK && !out.present);
+    assert(!xiaotai_hal_live_video_presenter().present_video_rect && !xiaotai_hal_live_video_presenter().ctx);
     assert(xiaotai_hal_live_accel_borrow(&loan) == XIAOTAI_ERR_NOT_SUPPORTED);
     xiaotai_hal_live_test_stop();
     puts("hal_live_ppa_bounds: ok");

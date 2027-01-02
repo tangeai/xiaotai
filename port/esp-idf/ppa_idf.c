@@ -487,7 +487,47 @@ xiaotai_err_t xt_ppa_prewarm(void)
     return err;
 }
 
-xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
+/* Use one fixed-point factor for both axes. The hardware truncates
+ * each product independently, so centre the resulting integer picture. */
+static bool fit_scale(const xt_ppa_srm_rgb565_t *op, uint32_t target_x, uint32_t target_y,
+                      float *scale, uint32_t *w, uint32_t *h)
+{
+    if (!op->dst_owner || *op->dst_owner != op->dst || op->dst_x || op->dst_y ||
+        op->dst_w != op->dst_pic_w || op->dst_h != op->dst_pic_h) return false;
+    const uint32_t unit = PPA_LL_SRM_SCALING_FRAG_MAX;
+    const uint32_t qx = target_x * unit / op->src_w, qy = target_y * unit / op->src_h;
+    const uint32_t q = qx < qy ? qx : qy;
+    if (!q || q >= PPA_LL_SRM_SCALING_INT_MAX * unit) return false;
+    *scale = (float)q / unit;
+    *w = op->src_w * q / unit;
+    *h = op->src_h * q / unit;
+    return *w && *h && *w <= target_x && *h <= target_y;
+}
+
+static xiaotai_err_t prepare_borders(const xt_ppa_srm_rgb565_t *op, ppa_srm_oper_config_t *cfg,
+                                     uint32_t w, uint32_t h)
+{
+    const uint32_t dx = op->dst_pic_w - w, dy = op->dst_pic_h - h;
+    if (!dx && !dy) return XIAOTAI_OK;
+    const uint32_t left = (dx + op->fit->reverse_x) / 2, top = (dy + op->fit->reverse_y) / 2;
+    cfg->out.pic_w = op->dst_pic_w;
+    cfg->out.pic_h = op->dst_pic_h;
+    cfg->out.block_offset_x = left;
+    cfg->out.block_offset_y = top;
+    uint16_t *row = (uint16_t *)op->dst;
+    for (unsigned y = 0; y < op->dst_pic_h; ++y, row += op->dst_pic_w) {
+        const bool inside = y >= top && y < top + h;
+        const unsigned end = inside ? left : op->dst_pic_w;
+        for (unsigned x = 0; x < end; ++x) row[x] = op->fit->background;
+        if (inside)
+            for (unsigned x = left + w; x < op->dst_pic_w; ++x) row[x] = op->fit->background;
+    }
+    /* IDF invalidates whole lines before SRM. Publish every CPU-written
+     * border, including lines shared with the DMA window, before that. */
+    return map_esp_err(esp_cache_msync(op->dst, cfg->out.buffer_size, ESP_CACHE_MSYNC_FLAG_DIR_C2M));
+}
+
+static xiaotai_err_t validate_srm(const xt_ppa_srm_rgb565_t *op)
 {
     if (!op || !op->src || !op->dst) return XIAOTAI_ERR_INVALID_ARG;
     if (op->src_w == 0U || op->src_h == 0U || op->dst_w == 0U || op->dst_h == 0U) return XIAOTAI_ERR_INVALID_ARG;
@@ -510,7 +550,13 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
     if (dst_pic_bytes == 0ULL || dst_pic_bytes > (uint64_t)op->dst_capacity) {
         return XIAOTAI_ERR_INVALID_SIZE;
     }
+    return XIAOTAI_OK;
+}
 
+xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
+{
+    xiaotai_err_t err = validate_srm(op);
+    if (err != XIAOTAI_OK) return err;
     const bool sideways = (op->ccw_qturns == 1U || op->ccw_qturns == 3U);
     const uint32_t target_for_x = sideways ? op->dst_h : op->dst_w;
     const uint32_t target_for_y = sideways ? op->dst_w : op->dst_h;
@@ -518,8 +564,12 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
     float scale_y = 1.0f;
     uint32_t scaled_x = 0U;
     uint32_t scaled_y = 0U;
-    if (!compute_srm_scale(op->src_w, target_for_x, &scale_x, &scaled_x) ||
-        !compute_srm_scale(op->src_h, target_for_y, &scale_y, &scaled_y)) {
+    if (op->fit) {
+        if (!fit_scale(op, target_for_x, target_for_y, &scale_x, &scaled_x, &scaled_y))
+            return XIAOTAI_ERR_NOT_SUPPORTED;
+        scale_y = scale_x;
+    } else if (!compute_srm_scale(op->src_w, target_for_x, &scale_x, &scaled_x) ||
+               !compute_srm_scale(op->src_h, target_for_y, &scale_y, &scaled_y)) {
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
     const uint32_t actual_out_w = sideways ? scaled_y : scaled_x;
@@ -532,7 +582,7 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
         return XIAOTAI_ERR_NOT_SUPPORTED;
     }
 
-    xiaotai_err_t err = acquire();
+    err = acquire();
     if (err != XIAOTAI_OK) return err;
 
     if (!valid_dst_buffer(op->dst, op->dst_capacity)) {
@@ -541,12 +591,13 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
     }
 
     /* IDF cleans the packed input and invalidates output before DMA.
-     * Only an explicitly detachable, full strip owns its rounded tail.
+     * Only an explicitly detachable strip or fit owns its rounded tail.
      * Borrowed surfaces (even perfectly aligned ones) remain staged. */
     const int64_t stage_start = xiaotai_time_us();
     const size_t row_bytes = op->src_w * 2U;
     const size_t active = actual_out_w * actual_out_h * 2U;
-    const size_t aligned = align_up_sz(active, dst_cache_alignment(op->dst));
+    const size_t destination = op->fit ? (size_t)op->dst_pic_w * op->dst_pic_h * 2U : active;
+    const size_t aligned = align_up_sz(destination, dst_cache_alignment(op->dst));
     if ((uintptr_t)op->dst > UINTPTR_MAX - aligned) {
         xiaotai_mutex_unlock(&s_ppa_lock);
         return XIAOTAI_ERR_NOT_SUPPORTED;
@@ -561,11 +612,15 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
         xiaotai_mutex_unlock(&s_ppa_lock);
         return XIAOTAI_OK;
     }
-    const bool direct = owner && *owner == op->dst && op->require_exact_dst &&
-                        !op->flush_dst_before && !op->dst_x && !op->dst_y &&
-                        actual_out_w == op->dst_pic_w && actual_out_h == op->dst_pic_h &&
+    const bool exact_strip = op->require_exact_dst && !op->flush_dst_before && !op->dst_x && !op->dst_y &&
+                             actual_out_w == op->dst_pic_w && actual_out_h == op->dst_pic_h;
+    const bool direct = owner && *owner == op->dst && (exact_strip || op->fit) &&
                         aligned <= op->dst_capacity && esp_ptr_external_ram(op->dst) &&
                         esp_ptr_external_ram(op->dst + aligned - 1U);
+    if (op->fit && !direct) {
+        xiaotai_mutex_unlock(&s_ppa_lock);
+        return XIAOTAI_ERR_NOT_SUPPORTED;
+    }
     uint8_t *output;
     uint32_t capacity;
     const size_t input = row_bytes * op->src_h;
@@ -579,8 +634,10 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
     }
     /* Even aligned inputs are borrowed and reusable on timeout. IDF cleans
      * pic_w * block_h pixels, so keep both the copy and pitch tightly packed. */
+    const int64_t copy_start = op->fit ? xiaotai_time_us() : 0;
     copy_rows(s_storage, row_bytes, src, op->src_stride_bytes, row_bytes, op->src_h);
-    const ppa_srm_oper_config_t cfg = {
+    if (op->fit) op->fit->in_copy_us = stage_us(copy_start, xiaotai_time_us());
+    ppa_srm_oper_config_t cfg = {
         .in = {
             .buffer = s_storage,
             .pic_w = op->src_w,
@@ -607,10 +664,21 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
         .mode = PPA_TRANS_MODE_NON_BLOCKING,
     };
 
+    if (op->fit) {
+        err = prepare_borders(op, &cfg, actual_out_w, actual_out_h);
+        if (err != XIAOTAI_OK) {
+            xiaotai_mutex_unlock(&s_ppa_lock);
+            return err;
+        }
+    }
     const int64_t start = xiaotai_time_us();
     const esp_err_t submit = ppa_do_scale_rotate_mirror(s_srm_client, &cfg);
     err = finish_dma(submit);
     const int64_t finish = xiaotai_time_us();
+    if (op->fit) {
+        op->fit->hw_us = stage_us(start, finish);
+        if (submit == ESP_ERR_INVALID_ARG || submit == ESP_ERR_INVALID_SIZE) err = XIAOTAI_ERR_NOT_SUPPORTED;
+    }
     /* Discard speculative reads after completion, before any CPU copy. */
     if (err == XIAOTAI_OK && dst_cache_alignment(output))
         err = map_esp_err(esp_cache_msync(output, capacity, ESP_CACHE_MSYNC_FLAG_DIR_M2C));
@@ -628,7 +696,7 @@ xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
     report_dma(submit == ESP_OK ? "srm_sync" : "srm_submit", stage_start, start, finish, err);
     /* The renderer requires an exact strip even if no provider was found.
      * Counting by owner would hide precisely those misses. */
-    record_srm(op->require_exact_dst, input, stage_start, start, finish, synced, end, direct, err);
+    if (!op->fit) record_srm(op->require_exact_dst, input, stage_start, start, finish, synced, end, direct, err);
     xiaotai_mutex_unlock(&s_ppa_lock);
     return err;
 }

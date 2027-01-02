@@ -2595,6 +2595,7 @@ static void run_rotation_and_st7701_e2e(void)
 
 int main(void)
 {
+    assert(!xiaotai_hal_live_video_presenter().present_video_rect && !xiaotai_hal_live_video_presenter().ctx);
 #if LIVE_DISPLAY_MODE == 0
     run_headed_full();
 #elif LIVE_DISPLAY_MODE == 1
@@ -2616,5 +2617,6 @@ int main(void)
 #else
 #error "Unknown LIVE_DISPLAY_MODE"
 #endif
+    assert(!xiaotai_hal_live_video_presenter().present_video_rect && !xiaotai_hal_live_video_presenter().ctx);
     return 0;
 }

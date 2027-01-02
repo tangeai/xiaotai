@@ -120,5 +120,9 @@ esp_err_t ppa_register_client(const ppa_client_config_t *config, ppa_client_hand
 esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t ppa_client, const ppa_srm_oper_config_t *config);
 #ifdef XIAOTAI_PPA_MOCK_ONLY
 const ppa_srm_oper_config_t *mock_last_srm(void);
+unsigned mock_ppa_submits(void);
+void mock_ppa_defer(void);
+void mock_ppa_complete(void);
+void mock_ppa_sync_fail(bool fail);
 #endif
 esp_err_t ppa_do_fill(ppa_client_handle_t ppa_client, const ppa_fill_oper_config_t *config);

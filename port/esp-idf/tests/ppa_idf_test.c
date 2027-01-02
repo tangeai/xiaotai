@@ -109,6 +109,10 @@ static void done(ppa_client_handle_t client)
 
 #ifdef XIAOTAI_PPA_MOCK_ONLY
 const ppa_srm_oper_config_t *mock_last_srm(void) { return &s_last_srm; }
+unsigned mock_ppa_submits(void) { return s_submits; }
+void mock_ppa_defer(void) { s_defer = true; }
+void mock_ppa_complete(void) { s_defer = false; done(&s_srm_stub); }
+void mock_ppa_sync_fail(bool fail) { s_sync_fail = fail; }
 #else
 static void trace_reset(void)
 {
@@ -204,6 +208,16 @@ esp_err_t ppa_do_scale_rotate_mirror(ppa_client_handle_t ppa_client, const ppa_s
     assert(config->out.block_offset_x + new_w <= config->out.pic_w);
     assert(config->out.block_offset_y + new_h <= config->out.pic_h);
 
+#ifdef XIAOTAI_PPA_MOCK_ONLY
+    if (new_w != config->out.pic_w || new_h != config->out.pic_h) {
+        /* SRM invalidates complete cache lines, including neighbouring borders. */
+        assert(s_trace_len);
+        const trace_ev_t clean = s_trace[s_trace_len - 1];
+        assert(clean.kind == EV_C2M && clean.addr == (uintptr_t)config->out.buffer);
+        assert(clean.size >= config->out.pic_w * config->out.pic_h * 2);
+    }
+    s_trace_len = 0;
+#endif
     /* Stamp written pixels with 0x5555 so test can distinguish SRM-written vs untouched/filled. */
     uint16_t *out = (uint16_t *)config->out.buffer;
     for (uint32_t y = 0U; y < new_h; ++y) {
