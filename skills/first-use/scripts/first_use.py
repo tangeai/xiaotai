@@ -339,12 +339,17 @@ def check(root: Path, catalog: dict[str, Any], plan: dict[str, Any], out: Path |
             return 1, [*lines, f"仓库{step}报错：" + "".join(reason).replace(str(root), ".")]
     header = (generated / gen.HEADER_NAME).read_text(encoding="utf-8")
     got, ui = defines(header), plans.resolved(catalog, plan, board)
+    policy = (generated / gen.POLICY_NAME).read_text(encoding="utf-8")
+    # product_policy_codegen 将两个枚举相邻写入策略初始化器。
+    pair = re.search(r"^\s*(XIAOTAI_DISPLAY_CONTENT_[A-Z_]+),\s*(XIAOTAI_LAYOUT_[A-Z_]+),", policy, re.M)
+    if pair:
+        got["display_content"], got["layout"] = pair.groups()
     expected = {"XIAOTAI_PRODUCT_ID": data["id"], "XIAOTAI_BOARD_ID": board["id"], "XIAOTAI_PRODUCT_HOME": data["home"],
                 "XIAOTAI_PRODUCT_FEATURES": ",".join(sorted(view["features"])), "XIAOTAI_PRODUCT_INTERACTION": ui[0],
-                "XIAOTAI_PRODUCT_LAYOUT": ui[1], "XIAOTAI_PRODUCT_VOICE_CONTROL": str(ui[2]),
+                "layout": "XIAOTAI_LAYOUT_" + ui[1].upper(), "XIAOTAI_PRODUCT_VOICE_CONTROL": str(ui[2]),
                 "XIAOTAI_PRODUCT_RING_TIMEOUT_S": str(data["arbitration"]["ring_timeout_s"])}
     if "display_content" in data["interaction"]:
-        expected["XIAOTAI_PRODUCT_DISPLAY_CONTENT"] = data["interaction"]["display_content"]
+        expected["display_content"] = "XIAOTAI_DISPLAY_CONTENT_" + data["interaction"]["display_content"].upper()
     if "XIAOTAI_PRODUCT_FEATURES" in got:
         got["XIAOTAI_PRODUCT_FEATURES"] = ",".join(sorted(filter(None, got["XIAOTAI_PRODUCT_FEATURES"].split(","))))
     wrong = [f"{key}：应为 {value}，实际 {got.get(key, '没有')}" for key, value in expected.items() if got.get(key) != value]
