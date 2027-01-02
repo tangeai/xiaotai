@@ -22,7 +22,6 @@
 #define XIAOTAI_PRODUCT_FEATURES       "ai_talk,call,wechat,room"
 #define XIAOTAI_AP_GUIDE_PROMPT        "ap_provisioning_guide_8k.wav"
 #define XIAOTAI_PRODUCT_INTERACTION    "touch-full"
-#define XIAOTAI_PRODUCT_LAYOUT         "compact"
 #define XIAOTAI_PRODUCT_VOICE_CONTROL  1
 #define XIAOTAI_PRODUCT_RING_TIMEOUT_S 30
 #define XIAOTAI_FEATURE_REMOTE_CONTROL 0

@@ -636,7 +636,6 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
         ("PRODUCT_FEATURES", c_string(",".join(product["features"]))),
         ("AP_GUIDE_PROMPT", c_string(product["ap_guide_prompt"])),
         ("PRODUCT_INTERACTION", c_string(interaction["profile"])),
-        ("PRODUCT_LAYOUT", c_string(interaction["layout"])),
         *defaults,
     )
     config = plugin.render(board, c_string) if plugin is not None else PlatformConfig()
@@ -669,8 +668,6 @@ def render(root: Path, board_path: Path, product_path: Path, *, tirtc=False,
     if (not legacy or "keys" in physical_board or "display_content" in interaction
             or {"count", "full_ui_capable"} & display.keys()):
         values += tuple(board_codegen.capability_values(physical_board))
-    if "display_content" in interaction:
-        values += (("PRODUCT_DISPLAY_CONTENT", c_string(interaction["display_content"])),)
     if not legacy:
         # Boot entries can consume generated configuration, but cannot include
         # the framework policy contract. Project the same normalized field.

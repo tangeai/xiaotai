@@ -682,7 +682,8 @@ python3 tools/check_3_0_boundaries.py
 
 ## 二次开发怎么读取结果
 
-- 生成的 `xiaotai_product_config.h` 中，`XIAOTAI_BOARD_DISPLAY_COUNT` 表示物理屏数，`XIAOTAI_BOARD_FULL_UI_CAPABLE` 为 1、0 或 -1，分别表示支持、受限或未知。显式选择的内容由 `XIAOTAI_PRODUCT_DISPLAY_CONTENT` 提供。保留原格式的旧目标未启用新字段时，不要假定这些宏存在。
+- 生成的 `xiaotai_product_config.h` 中，`XIAOTAI_BOARD_DISPLAY_COUNT` 表示物理屏数，`XIAOTAI_BOARD_FULL_UI_CAPABLE` 为 1、0 或 -1，分别表示支持、受限或未知。保留原格式的旧目标未启用新字段时，不要假定这些宏存在。
+- 显示内容和布局从 `xiaotai_product_policy_gen.h` 的类型化产品策略读取，分别对应 `XIAOTAI_DISPLAY_CONTENT_*` 和 `XIAOTAI_LAYOUT_*` 枚举。
 - 板级适配可配合 [HAL 头文件](../../hal/include/xiaotai/hal.h) 使用 `XIAOTAI_BOARD_DISPLAY_FLAGS`。先判断是否有显示对象，有屏时再用 `XIAOTAI_DISPLAY_SCREEN_COUNT(desc.flags)` 解码屏数。完整界面能力通过 `XIAOTAI_DISPLAY_FULL_UI_MASK` 读取，两个能力位均未设置时表示未知。
 - `XIAOTAI_BOARD_KEY_COUNT` 是物理键声明数，包含不可读键。按 `keys` 数组从 0 编号，`XIAOTAI_BOARD_KEY_0_NAME` 是首键物理名，`XIAOTAI_BOARD_KEY_0_LOGICAL` 是逻辑名。兼任主键时逻辑名为 `XIAOTAI_KEY_NAME_MAIN`，不可读时为 `XIAOTAI_KEY_NAME_NONE`。数组序号不代表 GPIO 编号。
 - 界面层只通过已注册的动作提交意图，按业务状态绘制内容。选用 `eyes` 或 `custom` 后，仍需提供相应的渲染实现。双屏按逻辑画布分区绘制，在实物上核对左右顺序、镜像、色彩和刷新同步。触屏还要确认坐标，按键要确认启动时已按住的键先松开才生效，无屏设备要确认提示音与语音唤醒。

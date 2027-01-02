@@ -1308,7 +1308,8 @@ class GuideExamplesTest(unittest.TestCase):
                 files = gen.render(REPO, board, product)
                 header = files[gen.HEADER_NAME].decode()
                 self.assertRegex(header, rf"XIAOTAI_BOARD_DISPLAY_COUNT\s+{count}\b")
-                self.assertRegex(header, rf'XIAOTAI_PRODUCT_DISPLAY_CONTENT\s+"{content}"')
+                self.assertNotIn("XIAOTAI_PRODUCT_DISPLAY_CONTENT", header)
+                self.assertIn(f"XIAOTAI_DISPLAY_CONTENT_{content.upper()},", files[gen.POLICY_NAME].decode())
                 source = board.with_suffix(".c")
                 source.write_bytes(files["xiaotai_board_gen.c"])
                 board_smoke.compile_board(REPO, source, board.parent)
@@ -1336,8 +1337,7 @@ class Bk7258GenerationTests(unittest.TestCase):
             self.assertIn('.role = "volume_up"', code)
             self.assertIn("XIAOTAI_DISPLAY_FULL_UI_LIMITED", code)
             board_smoke.compile_board(REPO, out / "xiaotai_board_gen.c", out)
-            header = (out / gen.HEADER_NAME).read_text()
-            self.assertRegex(header, r'XIAOTAI_PRODUCT_DISPLAY_CONTENT\s+"eyes"')
+            self.assertIn("XIAOTAI_DISPLAY_CONTENT_EYES,", (out / gen.POLICY_NAME).read_text())
             probe = out / "probe.c"
             probe.write_text("""
 #include "xiaotai/hal.h"
@@ -2561,12 +2561,13 @@ class ByleGenerationTests(unittest.TestCase):
 
 
 class RepositoryTargets(unittest.TestCase):
-    def test_product_config_omits_unused_plugins_macro(self):
+    def test_product_config_omits_retired_macros(self):
         for name, board, product, _ in gen.all_jobs(REPO, check=True):
             with self.subTest(board=name):
                 files = gen.render(REPO, board, product)
-                for output in (gen.HEADER_NAME, gen.CMAKE_NAME):
-                    self.assertNotIn(b"XIAOTAI_PRODUCT_PLUGINS", files[output], output)
+                for output in (gen.HEADER_NAME, gen.CMAKE_NAME, gen.POLICY_NAME):
+                    for field in ("PLUGINS", "DISPLAY_CONTENT", "LAYOUT"):
+                        self.assertNotIn(f"XIAOTAI_PRODUCT_{field}".encode(), files[output], output)
 
     def test_committed_outputs_match_manifests(self):
         code, out = quiet_main(["--all", "--check"])
@@ -3061,9 +3062,9 @@ class Negatives(unittest.TestCase):
     def test_headless_profile_cannot_restore_pruned_panel_through_layout(self):
         product = dict(HOST_PRODUCT, interaction={"profile": "headless-key", "layout": "large"})
         self.write(HOST_BOARD, product)
-        header = gen.render(self.root, self.board, self.product)[gen.HEADER_NAME].decode()
-        self.assertNotRegex(header, "XIAOTAI_NEED_(DISPLAY|TOUCH)")
-        self.assertRegex(header, r'XIAOTAI_PRODUCT_LAYOUT\s+"none"')
+        files = gen.render(self.root, self.board, self.product)
+        self.assertNotRegex(files[gen.HEADER_NAME].decode(), "XIAOTAI_NEED_(DISPLAY|TOUCH)")
+        self.assertIn(b"XIAOTAI_LAYOUT_NONE,", files[gen.POLICY_NAME])
 
     def test_unwired_pruned_inputs_require_voice_and_drop_touch_need(self):
         board = dict(HOST_BOARD, keys=[])
