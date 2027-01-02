@@ -178,7 +178,9 @@ static void voip_owner(const xiaotai_cloud_service_voip_signal *sig)
             live_sess_finish_call_owner(gen, XIAOTAI_UI_CLOUD_FAILED, true);
             return;
         }
-        if (!match_answer_locked(sig->video, sig->video_dir, sig->peer_video)) {
+        const xiaotai_cloud_service_peer_video peer =
+            live_voip_peer_video(sig->peer_video, sig->bridge_up, sig->bridge_down);
+        if (!match_answer_locked(sig->video, sig->video_dir, peer)) {
             live_lock_release();
             live_sess_finish_call_owner(gen, XIAOTAI_UI_MEDIA_FAILED, true);
             return;

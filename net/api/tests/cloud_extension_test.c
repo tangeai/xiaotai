@@ -2327,6 +2327,73 @@ static void domain_room_cases(Session *s)
     domain_room = false;
 }
 
+#define BRIDGE_CHECK(expr) do { \
+    if (!(expr)) { fprintf(stderr, "WeChat bridge %d: %s\n", __LINE__, #expr); abort(); } \
+} while (0)
+
+static void outgoing_bridge_cases(Session *s)
+{
+    CS(contact) rows[4];
+    CS(contact_stats) stats;
+    response = "{\"code\":200,\"data\":{\"contacts\":["
+               "{\"type\":\"voip\",\"device_id\":\"a\",\"wx_user_openid\":\"openid_secret_bridge\"},"
+               "{\"type\":\"voip\",\"device_id\":\"b\",\"video_capable\":false},"
+               "{\"type\":\"voip\",\"device_id\":\"c\",\"profiles\":{\"voip\":{}}},"
+               "{\"type\":\"voip\",\"device_id\":\"d\",\"profiles\":{\"voip\":{"
+               "\"up_video_mt\":\"none\",\"down_video_mt\":\"none\"}}}]}}";
+    BRIDGE_CHECK(!CS(contacts)(s, rows, 4, &stats) && stats.wechat == 4);
+    CS(wechat_entry) entry;
+    CS(profile_fields) profile = {.version = "3.0.0", .chip = "model", .board = "board"};
+    expected_profiles = "\"voip\":{";
+    const struct {
+        uint8_t up, down, requested, agreed;
+        const char *fields;
+    } cases[] = {
+        {CODEC(MJPEG), CODEC(NONE), VOIP(SENDONLY), VOIP(SENDONLY), ""},
+        {CODEC(NONE), CODEC(MJPEG), VOIP(RECVONLY), VOIP(RECVONLY), ""},
+        {CODEC(H264), CODEC(MJPEG), VOIP(SENDONLY), VOIP(SENDONLY), ""},
+        {CODEC(H264), CODEC(MJPEG), VOIP(SENDONLY), VOIP(AUDIO), "\"wx_caller_camera_status\":1,"},
+        {CODEC(H264), CODEC(MJPEG), VOIP(SENDRECV), VOIP(AUDIO), "\"profiles\":{\"voip\":{}},"},
+        {CODEC(H264), CODEC(MJPEG), VOIP(SENDRECV), VOIP(SENDONLY), "\"wx_listener_camera_status\":1,"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        response = "{\"code\":200}";
+        profile.voip = (CS(profile_scene)){.op = XIAOTAI_CLOUD_SERVICE_PROFILE_REPLACE,
+            .up_video = cases[i].up, .down_video = cases[i].down};
+        BRIDGE_CHECK(!CS(profile)(s, &profile));
+        for (unsigned j = 1; j < 4; ++j) {
+            BRIDGE_CHECK(!CS(wechat_contact_get)(s, j, &entry));
+            BRIDGE_CHECK(!entry.bridge_up && !entry.bridge_down);
+        }
+        BRIDGE_CHECK(!CS(wechat_contact_get)(s, 0, &entry));
+        BRIDGE_CHECK(entry.bridge_up == cases[i].up && entry.bridge_down == cases[i].down);
+        char reply[96], frame[384];
+        snprintf(reply, sizeof reply, "{\"code\":200,\"data\":{\"call_id\":\"dial-%zu\"}}", i);
+        response = reply;
+        const unsigned before = wx_count;
+        BRIDGE_CHECK(!CS(voip_call_by_ref)(s, entry.ref, cases[i].requested, 300 + i));
+        snprintf(frame, sizeof frame, "{\"channel\":\"wx\",\"type\":\"callee_answered\",\"payload\":{"
+                 "\"wx_from\":\"fixture\",\"wx_call_id\":\"dial-%zu\",\"wx_room_id\":\"room-%zu\",%s"
+                 "\"wx_room_type\":\"video\",\"peer_id\":\"agent\",\"token\":\"access\"}}", i, i, cases[i].fields);
+        message(online_client, false, frame);
+        wait_count(&wx_count, before + 1);
+        BRIDGE_CHECK(wx.kind == VOIP(ANSWERED) && wx.attempt == 300 + i && wx.video_dir == cases[i].agreed);
+        if (cases[i].agreed != VOIP(AUDIO)) {
+            Access access;
+            BRIDGE_CHECK(wx.bridge_up == entry.bridge_up && wx.bridge_down == entry.bridge_down);
+            BRIDGE_CHECK(!CS(voip_access)(s, wx.ref, &access));
+            response = "{\"code\":200}";
+            if (!i) profile.voip = (CS(profile_scene)){.op = XIAOTAI_CLOUD_SERVICE_PROFILE_CLEAR};
+            BRIDGE_CHECK(!CS(profile)(s, &profile));
+            BRIDGE_CHECK(CS(voip_access)(s, wx.ref, &access) == XIAOTAI_ERR_INVALID_STATE);
+            BRIDGE_CHECK(!CS(wechat_contact_get)(s, 0, &entry));
+            if (!i) BRIDGE_CHECK(!entry.bridge_up && !entry.bridge_down);
+        }
+        BRIDGE_CHECK(!CS(voip_cancel)(s, 300 + i));
+    }
+    expected_profiles = response = NULL;
+}
+
 static void incoming_bridge_cases(Session *s, unsigned *arrivals)
 {
     static const struct {
@@ -4379,6 +4446,7 @@ void cloud_extension_test(const char *only)
     atomic_store(&mock_has_external, false);
     expected_id = NULL;
 
+    outgoing_bridge_cases(s);
     /* v3 Contract Extension: Multi-WeChat opaque routing (0 wx_* leak),
      * open-room create/join empty password, and server bind code exp passthrough. */
     response = "{\"code\":200,\"data\":{\"contacts\":["
@@ -4459,7 +4527,9 @@ void cloud_extension_test(const char *only)
 
     /* Re-login invalidates previous opaque wechat_ref. */
     response = NULL;
+    BRIDGE_CHECK(!CS(wechat_contact_get)(s, 0, &we0) && we0.bridge_up && we0.bridge_down);
     assert(!CS(online_stop)(s));
+    BRIDGE_CHECK(!CS(wechat_contact_get)(s, 0, &we0) && !we0.bridge_up && !we0.bridge_down);
     const char stopped_frame[] = "{\"type\":\"callers_update\"}";
     assert(!cloud_signal(s, PRESENCE_NOTIFY, stopped_frame, sizeof stopped_frame - 1));
     assert(updates == 5);

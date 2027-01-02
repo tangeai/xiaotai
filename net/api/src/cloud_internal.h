@@ -28,7 +28,7 @@ typedef struct {
 typedef struct {
     uint64_t id, attempt;
     bool strict_call_id_only;
-    uint8_t video_dir; /* Outgoing request, or incoming direction tied to a bridge profile. */
+    uint8_t video_dir; /* Outgoing request, or bound direction tied to a bridge profile. */
     char call[65], openid[65], room[129], app[65], model[65];
     InvitationData *data;
 } Invitation;
@@ -64,7 +64,7 @@ typedef struct {
 enum { CLOUD_WECHAT_CACHE_CAP = 64 };
 typedef struct {
     xiaotai_cloud_service_voip_contact contact;
-    bool video_capable;
+    bool video_capable, offer_absent;
     xiaotai_cloud_service_peer_video peer_video;
 } WechatCacheEntry;
 typedef struct {
