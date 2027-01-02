@@ -619,6 +619,22 @@ xiaotai_err_t xiaotai_ui_post_wifi_local(const xiaotai_ui_request_t *request,
     return HAS_LOCAL_UI ? post_impl(request, false, profile) : XIAOTAI_ERR_NOT_SUPPORTED;
 }
 
+#if CORE_DEVICE_CALL
+/* Detail is optional. Cache only an explicit peer close for the current
+ * device call. The ordinary terminal event still owns teardown. */
+static void call_end_detail(const xiaotai_event_t *event, void *ctx)
+{
+    (void)ctx;
+    const xiaotai_cloud_service_rtc_ended_event *detail = event->data;
+    if (!detail || event->size != sizeof *detail || detail->event.state != XIAOTAI_CLOUD_SERVICE_RTC_ENDED ||
+        detail->event.result || detail->reason != XIAOTAI_CLOUD_SERVICE_RTC_END_REMOTE) return;
+    live_lock_acquire();
+    if (g_live.call.rtc_gen && g_live.call.rtc_gen == detail->event.generation && !live_snap_locked()->call_is_wechat)
+        g_live.call.remote_end_rtc_gen = detail->event.generation;
+    live_lock_release();
+}
+#endif
+
 xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
 {
     if (!config) return XIAOTAI_ERR_INVALID_ARG;
@@ -639,6 +655,10 @@ xiaotai_err_t xiaotai_live_register(const xiaotai_live_config_t *config)
         sub_err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_SIGNAL, live_session_on_rtc_signal, NULL);
 #endif
 
+#if CORE_DEVICE_CALL
+    if (!sub_err)
+        sub_err = xiaotai_event_subscribe(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_ENDED_DETAIL, call_end_detail, NULL);
+#endif
     if (sub_err != XIAOTAI_OK && sub_err != XIAOTAI_ERR_INVALID_STATE) {
         return sub_err;
     }

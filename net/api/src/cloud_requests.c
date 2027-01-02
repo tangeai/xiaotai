@@ -16,6 +16,11 @@ static xiaotai_err_t business_result(xiaotai_err_t err, const xiaotai_api_result
                ? XIAOTAI_OK : err;
 }
 
+static bool call_end(Operation op)
+{
+    return op == HANGUP || op == CANCEL || op == REJECT_CALL;
+}
+
 static bool scene_without_video(xiaotai_cloud_service_profile_scene scene, bool previous, bool published)
 {
     if (scene.op == XIAOTAI_CLOUD_SERVICE_PROFILE_OMIT)
@@ -229,6 +234,11 @@ static xiaotai_err_t request(Session *s, const Input *a, Request *r)
     e = cloud_session_request(s, &api, service(s, "call"), paths[a->op], get ? NULL : r->json,
                               get ? 0 : len, &r->result);
     e = business_result(e, &r->result);
+    /* Both sides may finish the same room. Only a complete END reply can
+     * confirm it is gone. Keep normal access invalidation on this path. */
+    if (call_end(a->op) && e == XIAOTAI_FAIL && !r->result.transport && r->result.status == 200 &&
+        r->result.has_code && r->result.code == 40400)
+        e = XIAOTAI_OK;
     // This transport buffer is internal. A remote body that cannot fit
     // cannot be repaired by increasing a caller's output capacity.
     if (e == XIAOTAI_ERR_INVALID_SIZE)
@@ -273,7 +283,7 @@ static xiaotai_err_t invoke(Session *s, Input a)
     const int64_t start = xiaotai_time_us();
     xiaotai_err_t e = request(s, &a, r);
     const xiaotai_api_result_t *res = &r->result;
-    if (a.op == HANGUP || a.op == CANCEL || a.op == REJECT_CALL) {
+    if (call_end(a.op)) {
         if (e)
             XIAOTAI_LOGW("cloud", "END %s http_status=%d code=%lld transport=%d err=%d",
                          paths[a.op], res->status, (long long)res->code, (int)res->transport, (int)e);
@@ -704,6 +714,16 @@ xiaotai_err_t xiaotai_cloud_service_ai_access(Session *s, xiaotai_cloud_service_
     if (e != XIAOTAI_OK && business_result(e, &r) == XIAOTAI_OK)
         e = cloud_decode_ai(w->body, r.body_bytes, &w->access);
     e = response_error(e, &r);
+    /* Reserve FAIL for an interrupted transfer or a temporary token miss.
+     * A failed credential refresh must never replay the rejected request. */
+    if (e == XIAOTAI_FAIL || e == XIAOTAI_ERR_TIMEOUT) {
+        const bool interrupted = r.transport == XIAOTAI_FAIL || r.transport == XIAOTAI_ERR_TIMEOUT;
+        const bool business = !r.transport && r.status == 200 && r.has_code;
+        if ((r.status >= 400 && r.status < 500) || (business && r.code != -1))
+            e = XIAOTAI_ERR_NOT_ALLOWED;
+        else if (!interrupted && !business)
+            e = XIAOTAI_ERR_INVALID_RESPONSE;
+    }
     if (!e) {
         s->voip_access_id = 0;
         s->data->access_room[0] = 0;

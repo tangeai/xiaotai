@@ -281,6 +281,7 @@ typedef struct {
     live_busy_wait_t access_wait;
     xiaotai_video_mode_t video_mode;
     uint64_t rtc_gen;
+    uint64_t remote_end_rtc_gen;
     /* Worker completion slot, consumed once on the owner under live_lock. */
     uint64_t info_ready_rtc;
     uint64_t info_biz_gen;

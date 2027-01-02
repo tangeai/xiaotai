@@ -337,6 +337,8 @@ void live_call_prepare_end_locked(uint64_t gen)
     const xiaotai_ui_call_t *call = &live_snap_locked()->call;
     if (call->generation != gen || call->state == XIAOTAI_UI_CALL_IDLE || live_snap_locked()->call_is_wechat ||
         !g_live.call_room[0]) return;
+    /* The user can press hangup between the peer detail and ENDED. */
+    if (g_live.call.rtc_gen && g_live.call.remote_end_rtc_gen == g_live.call.rtc_gen) return;
     if (call->state == XIAOTAI_UI_CALL_RINGING) {
         live_sess_add_call_notice(LIVE_NOTICE_REJECT, g_live.cloud_session, g_live.cloud_ops.call_reject,
                                   g_live.call_room);

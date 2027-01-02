@@ -32,6 +32,40 @@ static void test_device_end_rollback(void)
     }
 }
 
+static void test_remote_call_end(void)
+{
+    enum { PEER, STALE, LOCAL, LOCAL_AFTER_PEER, CONCURRENT, DELETED };
+    for (unsigned scene = PEER; scene <= DELETED; ++scene) {
+        boot_call_end(5000);
+        const uint64_t gen = talk_with("peer-end");
+        const xiaotai_cloud_service_rtc_event ended = {
+            .generation = g_cloud.last_rtc_gen, .state = XIAOTAI_CLOUD_SERVICE_RTC_ENDED};
+        if (scene == CONCURRENT)
+            end_while_platform_waits(CALL_HANGUP, XIAOTAI_UI_HANGUP, gen, XIAOTAI_UI_LOCAL_HANGUP);
+        if (scene == DELETED || scene == CONCURRENT) {
+            const xiaotai_cloud_service_call_signal sig = {
+                .online_generation = 1, .kind = XIAOTAI_CLOUD_SERVICE_ROOM_CANCEL, .room_id = "peer-end"};
+            END_CHECK(!xiaotai_live_feed_call_signal(&sig));
+        } else {
+            xiaotai_cloud_service_rtc_ended_event detail = {
+                .event = ended, .reason = scene == LOCAL ? XIAOTAI_CLOUD_SERVICE_RTC_END_LOCAL
+                                                         : XIAOTAI_CLOUD_SERVICE_RTC_END_REMOTE};
+            if (scene == STALE) ++detail.event.generation;
+            END_CHECK(!xiaotai_event_emit(XIAOTAI_EVENT_CLOUD_SERVICE_RTC_ENDED_DETAIL, NULL, &detail, sizeof detail));
+            settle();
+            END_CHECK(snap_now().call.state == XIAOTAI_UI_CALL_TALKING);
+            if (scene == LOCAL_AFTER_PEER) view_post(XIAOTAI_UI_HANGUP, gen);
+        }
+        END_CHECK(!xiaotai_live_feed_rtc_event(&ended));
+        END_CHECK(!xiaotai_live_feed_rtc_event(&ended));
+        if (scene == CONCURRENT) platform_answers();
+        settle();
+        END_CHECK(call_idle() && xiaotai_lease_idle());
+        check_device_end(0, 0, scene == LOCAL || scene == STALE || scene == CONCURRENT);
+        finish_call_end();
+    }
+}
+
 static void test_device_end_disconnect(void)
 {
     for (unsigned failed = 0; failed < 2; ++failed) {

@@ -330,6 +330,7 @@ void live_sess_continue_ai_with_lease_owner(uint64_t gen)
     live_view_set_ai_elapsed_s_locked(0U);
     live_view_set_no_memory_locked(0U);
     xiaotai_cloud_service_session *cs = g_live.cloud_session;
+    const uint64_t online_gen = g_live.online_gen;
     xiaotai_live_cloud_ops_t cops = g_live.cloud_ops;
     const bool has_cloud = g_live.has_cloud_ops && cs != NULL;
     const xiaotai_live_media_ops_t *mops = live_media_ops();
@@ -411,6 +412,7 @@ void live_sess_continue_ai_with_lease_owner(uint64_t gen)
 
         live_ai_io_op_t op = {
             .kind = LIVE_AI_IO_CONNECT,
+            .online_gen = online_gen,
             .biz_gen = gen,
             .rtc_gen = rtc_gen,
             .cs = cs,
