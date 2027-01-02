@@ -8,8 +8,29 @@ extern "C" {
 #endif
 
 #define XIAOTAI_CODEC_API_VERSION_MAJOR 1U
-#define XIAOTAI_CODEC_API_VERSION_MINOR 4U
+#define XIAOTAI_CODEC_API_VERSION_MINOR 5U
 #define XIAOTAI_CODEC_API_VERSION_PATCH 0U
+
+/* Optional v1.5 guarantees in xiaotai_chip_cap_t.features only. Both default
+ * to zero. Reject non-mode and unknown bits in mode as before.
+ * Bit 10 requires XIAOTAI_CODEC_JPEG_ENCODE for submit. Bit 11 requires
+ * XIAOTAI_CODEC_H264_ENCODE and XIAOTAI_CODEC_H264_CONFIG for submit_h264.
+ * The guarantees are independent. With the corresponding
+ * bit set, the port must end all CPU, DMA, ISR and callback access to input
+ * and info before every return from that call, including errors.
+ * The caller may reuse or release input and info immediately after
+ * submit or submit_h264 returns.
+ * Borrow original input directly only for codec major 1, minor >= 5 with
+ * the matching bit and after checking alignment, packed stride, length
+ * and non-overlap with output. Otherwise use staging and retain the
+ * normal stream ownership rules.
+ * A port advertising the guarantee must not reject input or change
+ * semantics based on its memory domain. The port must perform any staging
+ * or cache synchronization required by hardware or DMA before returning.
+ * Only input and info are covered. After successful submission, output and
+ * job remain outstanding until wait or cancel returns OK, even on timeout. */
+#define XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT (1U << 10)
+#define XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT (1U << 11)
 
 /* Select one advertised mode bit per stream. */
 #define XIAOTAI_CODEC_JPEG_ENCODE 1U
@@ -41,7 +62,7 @@ typedef struct {
      * NULL, bad mode/geometry/quality: INVALID_ARG. Short config or frame
      * exceeding limit: INVALID_SIZE. Unsupported format/profile: NOT_SUPPORTED.
      * Failure leaves both outputs unchanged. Use stream submit/wait/cancel/
-     * close unchanged, including timeout and buffer ownership rules. */
+     * close with the optional v1.5 input guarantee above. */
     xiaotai_err_t (*open_jpeg)(const xiaotai_stream_config_t *config, uint32_t quality,
                                xiaotai_stream_t **out, uint32_t *alignment);
 } xiaotai_codec_jpeg_ops_t;
@@ -113,7 +134,8 @@ typedef struct {
      * and wait/cancel timeouts do not advance or reset the count.
      * Misaligned input/output address: INVALID_ARG. Misaligned output
      * capacity: INVALID_SIZE. Borrow separate payloads until wait or cancel
-     * succeeds. Base open stream or stopping: INVALID_STATE.
+     * succeeds, subject to the v1.5 input guarantee above.
+     * Base open stream or stopping: INVALID_STATE.
      * Queue full or close with pending jobs: BUSY.
      * On any close failure retain stream and jobs for reaping and retry. */
     xiaotai_err_t (*submit_h264)(xiaotai_stream_t *stream, const uint8_t *input,

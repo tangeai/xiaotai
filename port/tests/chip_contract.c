@@ -209,6 +209,18 @@ TABLE(codec, 7);
 TABLE(codec_jpeg, 8);
 TABLE(codec_aec, 9);
 TABLE(codec_h264, 11);
+CHECK_LAYOUT(XIAOTAI_CODEC_API_VERSION_MINOR == 5U, "current codec minor version");
+CHECK_LAYOUT(XIAOTAI_CODEC_API_VERSION_MINOR >= 5U &&
+             XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT == (1U << 10) &&
+             XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT == (1U << 11),
+             "codec 1.5 input lifetime guarantees");
+CHECK_LAYOUT((XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT & XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT) == 0 &&
+             ((XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT | XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT) &
+              (XIAOTAI_CODEC_JPEG_ENCODE | XIAOTAI_CODEC_JPEG_DECODE | XIAOTAI_CODEC_H264_ENCODE |
+               XIAOTAI_CODEC_H264_DECODE | XIAOTAI_CODEC_AEC | XIAOTAI_CODEC_DENOISE |
+               XIAOTAI_CODEC_ROTATE90_COVER | XIAOTAI_CODEC_JPEG_QUALITY |
+               XIAOTAI_CODEC_AEC_CONFIG | XIAOTAI_CODEC_H264_CONFIG)) == 0,
+             "independent guarantees must not overlap modes or controls");
 CHECK_LAYOUT(XIAOTAI_STREAM_API_VERSION_MINOR >= 2U && XIAOTAI_FORMAT_YUV420_PAIRED == 8U &&
              XIAOTAI_CODEC_API_VERSION_MINOR >= 4U && XIAOTAI_CODEC_H264_CONFIG == 512U &&
              XIAOTAI_CODEC_H264_ENCODE == 4U && offsetof(xiaotai_codec_h264_ops_t, base) == 0 &&
@@ -1161,6 +1173,13 @@ static int test_jpeg_quality(void)
     REQUIRE(chip_check_cap(&cap, id, 2) == XIAOTAI_ERR_NOT_SUPPORTED);
     ops.stream.submit = submit;
     REQUIRE(chip_check_cap(&cap, id, 2) == XIAOTAI_OK);
+    cap.minor = 4;
+    cap.features = XIAOTAI_CODEC_JPEG_ENCODE | XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor = 5;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_OK);
+    cap.features = XIAOTAI_CODEC_JPEG_DECODE | XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
 
     xiaotai_stream_config_t c = {sizeof(c), 0, XIAOTAI_CODEC_JPEG_ENCODE,
                                   XIAOTAI_FORMAT_YUYV, 16, 16, 0, 0};
@@ -1173,6 +1192,8 @@ static int test_jpeg_quality(void)
     REQUIRE(ops.open_jpeg(&c, 1, &stream, &alignment) == XIAOTAI_ERR_INVALID_SIZE);
     c.struct_size++;
     c.mode |= XIAOTAI_CODEC_JPEG_QUALITY;
+    REQUIRE(ops.open_jpeg(&c, 1, &stream, &alignment) == XIAOTAI_ERR_INVALID_ARG);
+    c.mode = XIAOTAI_CODEC_JPEG_ENCODE | XIAOTAI_CODEC_JPEG_INPUT_DONE_ON_SUBMIT;
     REQUIRE(ops.open_jpeg(&c, 1, &stream, &alignment) == XIAOTAI_ERR_INVALID_ARG);
     c.mode = XIAOTAI_CODEC_JPEG_ENCODE;
     c.width = 15;
@@ -1527,6 +1548,17 @@ static int test_h264_config(void)
     REQUIRE(chip_check_cap(&cap, id, 4) == XIAOTAI_ERR_NOT_SUPPORTED);
     ops.submit_h264 = submit_h264;
     REQUIRE(chip_check_cap(&cap, id, 4) == XIAOTAI_OK);
+    cap.features |= XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.minor = 5;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_OK);
+    cap.features &= ~XIAOTAI_CODEC_H264_CONFIG;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    cap.features |= XIAOTAI_CODEC_H264_CONFIG;
+    ops.submit_h264 = NULL;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    ops.submit_h264 = submit_h264;
+    REQUIRE(chip_check_cap(&cap, id, 0) == XIAOTAI_OK);
     REQUIRE(test_h264_cadence(&ops, 3) == 0);
     REQUIRE(test_h264_cadence(&ops, 1) == 0);
 
@@ -1539,6 +1571,8 @@ static int test_h264_config(void)
     REQUIRE(ops.open_h264(&c, &a, &s, &in, &out) == XIAOTAI_ERR_INVALID_SIZE);
     a.struct_size++;
     c.mode |= XIAOTAI_CODEC_H264_CONFIG;
+    REQUIRE(ops.open_h264(&c, &a, &s, &in, &out) == XIAOTAI_ERR_INVALID_ARG);
+    c.mode = XIAOTAI_CODEC_H264_ENCODE | XIAOTAI_CODEC_H264_INPUT_DONE_ON_SUBMIT;
     REQUIRE(ops.open_h264(&c, &a, &s, &in, &out) == XIAOTAI_ERR_INVALID_ARG);
     c.mode = XIAOTAI_CODEC_H264_ENCODE;
     a.fps = 0;
