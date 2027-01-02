@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "camera_fixture.h"
+#include "video_test_check.h"
 #include "../src/encoder.h"
 #include <pthread.h>
 #include <stdatomic.h>
@@ -52,7 +53,7 @@ static xiaotai_err_t throttle_fill(xiaotai_camera_frame_t *frame)
     }
     const size_t idx = throttle_script_pos++;
     if (throttle_req_key_gen != 0U && idx == throttle_req_key_at) {
-        assert(xiaotai_media_request_key(throttle_req_key_gen) == XIAOTAI_MEDIA_OK);
+        CHECK(xiaotai_media_request_key(throttle_req_key_gen) == XIAOTAI_MEDIA_OK);
     }
     frame->captured_us = throttle_script[idx];
     return XIAOTAI_OK;
@@ -62,7 +63,7 @@ static xiaotai_frame_result_t throttle_sink(uint64_t g, const xiaotai_media_fram
 {
     (void)g;
     assert(f->format == XIAOTAI_FRAME_H264);
-    assert(throttle_delivered_count < sizeof(throttle_delivered_ms) / sizeof(throttle_delivered_ms[0]));
+    CHECK(throttle_delivered_count < sizeof(throttle_delivered_ms) / sizeof(throttle_delivered_ms[0]));
     throttle_delivered_ms[throttle_delivered_count] = f->timestamp_ms;
     throttle_delivered_key[throttle_delivered_count] = f->key;
     ++throttle_delivered_count;
@@ -83,20 +84,20 @@ static void run_throttle_case(uint64_t gen, const int64_t *stamps_us, size_t cou
         .formats = XIAOTAI_CAMERA_YUV422, .max_width = 320, .max_height = 240, .max_fps = 45,
     };
     const xiaotai_media_config_t cfg = {.video = XIAOTAI_VIDEO_H264};
-    assert(!xiaotai_media_prepare(gen, &cfg) && !xiaotai_media_start(gen));
+    CHECK(!xiaotai_media_prepare(gen, &cfg) && !xiaotai_media_start(gen));
     const int64_t deadline = xiaotai_time_us() + 3000000LL;
     while (!atomic_load(&throttle_script_done)) {
-        assert(xiaotai_time_us() < deadline);
+        CHECK(xiaotai_time_us() < deadline);
         (void)xiaotai_media_take(gen, XIAOTAI_FRAME_VIDEO, throttle_sink);
         xiaotai_delay_ms(1);
     }
     while (xiaotai_media_take(gen, XIAOTAI_FRAME_VIDEO, throttle_sink) == XIAOTAI_FRAME_OK) {}
     xiaotai_media_diagnostics_t d = {0};
-    assert(!xiaotai_media_get_diagnostics(gen, &d));
-    assert(d.raw_frames == count && d.video_drops == 0U);
-    assert(xiaotai_media_stop(gen, 0) == XIAOTAI_MEDIA_OK);
-    assert(borrowed == returned && loans == releases && opens == closes);
-    assert(throttle_encoded_count == throttle_delivered_count);
+    CHECK(!xiaotai_media_get_diagnostics(gen, &d));
+    CHECK(d.raw_frames == count && d.video_drops == 0U);
+    CHECK(xiaotai_media_stop(gen, 0) == XIAOTAI_MEDIA_OK);
+    CHECK(borrowed == returned && loans == releases && opens == closes);
+    CHECK(throttle_encoded_count == throttle_delivered_count);
     on_camera_fill = NULL;
     throttle_mode = false;
 }
@@ -121,7 +122,7 @@ static xiaotai_err_t encode(media_encoder_t *e, const xiaotai_camera_frame_t *ra
     assert(e == &codec && (raw->format == XIAOTAI_CAMERA_YUV422 || raw->format == XIAOTAI_CAMERA_YUV420_PAIRED) &&
            loans == releases);
     if (throttle_mode) {
-        assert(throttle_encoded_count < sizeof(throttle_encoded_us) / sizeof(throttle_encoded_us[0]));
+        CHECK(throttle_encoded_count < sizeof(throttle_encoded_us) / sizeof(throttle_encoded_us[0]));
         throttle_encoded_us[throttle_encoded_count] = raw->captured_us;
         throttle_encoded_key[throttle_encoded_count] = force;
         ++throttle_encoded_count;
@@ -426,24 +427,25 @@ int main(void)
     assert(borrowed == returned && loans == releases);
 
     /* Issue #160 P1-1: chip-neutral timestamp-based H.264 frame-rate throttling. */
-    /* 1. 45 fps sensor stream (45 frames over 1s, 22222 us apart) -> throttled to 15..20 fps. */
-    int64_t fps45[45];
-    for (size_t i = 0; i < 45; ++i) fps45[i] = 1000000LL + (int64_t)i * 22222LL;
+    /* Four admissions every nine ticks. Three two-tick gaps consume
+     * the advance, then the fourth interval must span three ticks. */
+    int64_t fps45[90];
+    for (size_t i = 0; i < 90; ++i) fps45[i] = 1000000LL + (int64_t)i * 1000000 / 45;
     stop_in_encode = false;
-    run_throttle_case(5, fps45, 45);
-    assert(throttle_encoded_count >= 15 && throttle_encoded_count <= 20);
-    for (size_t i = 1; i < throttle_encoded_count; ++i) {
-        assert(throttle_encoded_us[i] > throttle_encoded_us[i - 1]);
-        assert(throttle_encoded_us[i] - throttle_encoded_us[i - 1] >= 50000LL);
-        assert(throttle_delivered_ms[i] > throttle_delivered_ms[i - 1]);
+    run_throttle_case(5, fps45, 90);
+    fprintf(stderr, "LIVE 45 Hz: %zu frames in 2 s\n", throttle_encoded_count);
+    CHECK(throttle_encoded_count == 40 && throttle_delivered_count == 40);
+    for (size_t i = 0; i < throttle_encoded_count; ++i) {
+        CHECK(throttle_encoded_us[i] == fps45[9 * (i / 4) + 2 * (i % 4)]);
+        CHECK(throttle_delivered_ms[i] == throttle_encoded_us[i] / 1000);
     }
 
     /* 2. 10 fps low-rate stream (10 frames, 100000 us apart) -> 0 frames dropped by throttle. */
     int64_t fps10[10];
     for (size_t i = 0; i < 10; ++i) fps10[i] = 2000000LL + (int64_t)i * 100000LL;
     run_throttle_case(6, fps10, 10);
-    assert(throttle_encoded_count == 10);
-    for (size_t i = 0; i < 10; ++i) assert(throttle_encoded_us[i] == fps10[i]);
+    CHECK(throttle_encoded_count == 10);
+    for (size_t i = 0; i < 10; ++i) CHECK(throttle_encoded_us[i] == fps10[i]);
 
     /* 3. Monotonic clock wrap-around / backward jump -> admits immediately and resumes pacing. */
     const int64_t wrap_seq[5] = {5000000LL, 5022222LL, 100000LL, 122222LL, 166666LL};
@@ -453,19 +455,20 @@ int main(void)
     assert(throttle_encoded_us[1] == 100000LL);
     assert(throttle_encoded_us[2] == 166666LL);
 
-    /* 4. P2-3: xiaotai_media_request_key() during throttled frames MUST NOT be consumed by
-     *    dropped frames; the very next admitted frame MUST be forced IDR, then resume P-frame. */
-    const int64_t key_seq[7] = {
-        3000000LL, 3022222LL, 3044444LL, 3066666LL, 3088888LL, 3111110LL, 3133332LL,
+    /* A skipped key request survives until the next two-tick admission.
+     * A long stall earns no credit for a duplicate or a one-tick burst. */
+    const int64_t key_seq[] = {
+        3000000, 3022222, 3044444, 3066666, 3088888, 3500000, 3500000, 3522222, 3544444,
     };
     throttle_req_key_gen = 8U;
-    throttle_req_key_at = 1U; /* Throttled frame #1 (delta 22.2ms < 50ms) */
-    run_throttle_case(8, key_seq, 7);
+    throttle_req_key_at = 1U;
+    run_throttle_case(8, key_seq, sizeof key_seq / sizeof *key_seq);
     throttle_req_key_gen = 0U;
-    assert(throttle_encoded_count == 3);
-    assert(throttle_encoded_us[0] == 3000000LL && throttle_encoded_key[0] && throttle_delivered_key[0]);
-    assert(throttle_encoded_us[1] == 3066666LL && throttle_encoded_key[1] && throttle_delivered_key[1]);
-    assert(throttle_encoded_us[2] == 3133332LL && !throttle_encoded_key[2] && !throttle_delivered_key[2]);
+    CHECK(throttle_encoded_count == 5);
+    CHECK(throttle_encoded_us[0] == 3000000 && throttle_encoded_key[0] && throttle_delivered_key[0]);
+    CHECK(throttle_encoded_us[1] == 3044444 && throttle_encoded_key[1] && throttle_delivered_key[1]);
+    CHECK(throttle_encoded_us[2] == 3088888 && !throttle_encoded_key[2] && !throttle_delivered_key[2]);
+    CHECK(throttle_encoded_us[3] == 3500000 && throttle_encoded_us[4] == 3544444);
 
     /* 5. YUV420_PAIRED MJPEG also enforces 125 ms (8 fps) pacing even without decode_audio. */
     pictures = 0U;

@@ -30,7 +30,5 @@ typedef struct {
 } media_encoder_ops_t;
 const media_encoder_ops_t *media_encoder_for(xiaotai_video_mode_t mode);
 
-/* Camera worker only. The optional packet staging area is owned by the
- * encoder until close and never aliases the scaled input or HAL packet. */
-enum { MEDIA_VIDEO_STAGE_BYTES = 16 * 1024 };
-void media_video_scaled(uint32_t us, uint8_t *staging);
+/* Camera worker only. HAL now borrows the private scaled input. */
+void media_video_scaled(uint32_t us);
