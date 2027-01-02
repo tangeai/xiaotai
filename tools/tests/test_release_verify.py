@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from firmware import app_only_flash, board_registry, irisfw_package, product_build, release_payloads, release_verify
 from firmware.esp_image_identity import VALIDATION_CHIPS
 
-EXCLUDED = {"lckfb-esp32s3", "ace86s-baseboard-v3", "lckfb-szpi-esp32s31"}
+EXCLUDED = {"ace86s-baseboard-v3", "lckfb-szpi-esp32s31"}
 
 
 def esp_image(target, version, extra=b""):
