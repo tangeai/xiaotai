@@ -8,6 +8,14 @@
 #include <stdint.h>
 #include "xiaotai/port/err.h"
 
+/* Fit into a complete, independently detachable packed destination.
+ * Reversed axes put an odd spare pixel at the native leading edge. */
+typedef struct {
+    uint16_t background;
+    bool reverse_x, reverse_y;
+    int64_t in_copy_us, hw_us;
+} xt_ppa_fit_t;
+
 typedef struct {
     const uint8_t *src;
     uint32_t src_stride_bytes; /* must be even (>= src_x * 2 + src_w * 2) */
@@ -34,6 +42,11 @@ typedef struct {
     bool clear_uncovered_dst;  /* fill quantized right/bottom uncovered bands inside dst rect black */
     uint16_t *actual_out_w;    /* optional out: actual quantized width written by SRM */
     uint16_t *actual_out_h;    /* optional out: actual quantized height written by SRM */
+    /* Optional exclusive allocation. Only a direct DMA still in flight on
+     * return clears *dst_owner and transfers ownership to the backend.
+     * The owner pointer itself is never retained. NULL always stages. */
+    uint8_t **dst_owner;
+    xt_ppa_fit_t *fit; /* optional, synchronous input and timing output */
 } xt_ppa_srm_rgb565_t;
 
 xiaotai_err_t xt_ppa_prewarm(void);
@@ -42,3 +55,8 @@ xiaotai_err_t xt_ppa_fill_rgb565(uint8_t *dst, uint32_t dst_capacity,
                                  uint16_t pic_w, uint16_t pic_h,
                                  uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                                  uint16_t color_rgb565);
+
+#ifdef XIAOTAI_PPA_TEST
+void xt_ppa_test_reset(void);
+unsigned xt_ppa_test_lock_timeouts(void);
+#endif

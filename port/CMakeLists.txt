@@ -55,7 +55,7 @@ if(ESP_PLATFORM)
         idf_component_register(
             SRCS "${dir}/esp-idf/panel_idf.c"
             PRIV_INCLUDE_DIRS "${dir}/include" "${dir}/common" "${dir}/esp-idf/include"
-            PRIV_REQUIRES esp_lcd esp_driver_gpio esp_driver_spi esp_hw_support)
+            PRIV_REQUIRES esp_lcd esp_driver_gpio esp_driver_spi esp_hw_support esp_timer)
         if(CONFIG_SOC_MIPI_DSI_SUPPORTED)
             target_sources(${COMPONENT_LIB} PRIVATE "${dir}/esp-idf/dsi_idf.c")
         endif()

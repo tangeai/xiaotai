@@ -17,19 +17,45 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <string.h>
 
-extern void xiaotai_hal_live_test_stop(void);
+#include "../assembly/hal_display_strip.h"
 
 static unsigned s_ppa_srm_calls;
 static unsigned s_ppa_fill_calls;
 static xt_ppa_srm_rgb565_t s_last_op;
 static xiaotai_err_t s_present_err = XIAOTAI_OK;
 static unsigned s_present_calls;
+static _Alignas(128) uint8_t strip[4096];
+static uint8_t *slot;
+static const void *presented;
+static bool busy, detach;
+static size_t slot_capacity;
+static int panel;
+
+static xiaotai_err_t offer_strip(void *self, size_t bytes, hal_display_strip_t *out)
+{
+    assert(self == &panel);
+    assert(bytes <= sizeof(strip));
+    if (busy) return XIAOTAI_ERR_BUSY;
+    slot = strip;
+    slot_capacity = sizeof(strip);
+    *out = (hal_display_strip_t){.data = &slot, .capacity = &slot_capacity};
+    return XIAOTAI_OK;
+}
 static uint16_t s_present_first_px;
 
 static unsigned warnings;
-static bool lock_busy, slow_ppa;
+static bool lock_busy, slow_ppa, fallback;
+static int64_t clock_us;
+int64_t __real_xiaotai_time_us(void);
+int64_t __wrap_xiaotai_time_us(void)
+{
+    if (!clock_us) return __real_xiaotai_time_us();
+    if (fallback) clock_us += 3000;
+    return clock_us;
+}
 bool __real_xiaotai_mutex_lock(xiaotai_mutex_t *, uint32_t);
 bool __wrap_xiaotai_mutex_lock(xiaotai_mutex_t *lock, uint32_t ms)
 {
@@ -44,7 +70,7 @@ bool __wrap_xiaotai_mutex_lock(xiaotai_mutex_t *lock, uint32_t ms)
 bool __wrap_xiaotai_log_enabled(uint8_t level, const char *tag)
 {
     if (level == XIAOTAI_LOG_LEVEL_WARN && !strcmp(tag, "live_display")) ++warnings;
-    return false;
+    return level == XIAOTAI_LOG_LEVEL_WARN;
 }
 
 static bool active;
@@ -54,7 +80,14 @@ xiaotai_err_t xt_ppa_prewarm(void) { return warmup; }
 
 xiaotai_err_t xt_ppa_srm_rgb565(const xt_ppa_srm_rgb565_t *op)
 {
-    if (slow_ppa) xiaotai_os_host_advance_us(75000);
+    assert(!busy);
+    if (detach) {
+        assert(op->dst_owner == &slot && *op->dst_owner == op->dst);
+        *op->dst_owner = NULL;
+        return XIAOTAI_ERR_TIMEOUT;
+    }
+    if (slow_ppa) clock_us += 75000;
+    if (fallback) return XIAOTAI_ERR_TIMEOUT;
     ++s_ppa_srm_calls;
     s_last_op = *op;
     /* Mark dst with src[0] so we can detect if s_strip was modified. */
@@ -84,12 +117,14 @@ static xiaotai_err_t disp_open(void *self, xiaotai_display_handles_t *handles)
 static xiaotai_err_t disp_present(void *self, const xiaotai_rect_t *area, const void *pixels)
 {
     (void)self; (void)area;
+    presented = pixels;
     ++s_present_calls;
     s_present_first_px = ((const uint16_t *)pixels)[0];
     return s_present_err;
 }
 
 static const xiaotai_display_t s_disp = {
+    .self = &panel,
     .desc = {
         .width = 64U,
         .height = 32U,
@@ -102,6 +137,33 @@ static const xiaotai_display_t s_disp = {
 };
 
 static const xiaotai_display_t *selected = &s_disp;
+
+static xiaotai_err_t other_present(void *self, const xiaotai_rect_t *area, const void *pixels)
+{
+    (void)self; (void)area; (void)pixels;
+    return XIAOTAI_ERR_NOT_SUPPORTED;
+}
+
+static void check_provider_identity(const xiaotai_display_t *view)
+{
+    hal_display_strip_t loan;
+    xiaotai_display_t other = *view;
+    other.present = other_present;
+    assert(hal_display_strip_acquire(&other, 128, &loan) == XIAOTAI_ERR_NOT_SUPPORTED && !loan.data);
+    hal_display_strip_provider_t rejected = {.display = &other, .acquire = offer_strip};
+    other.present = NULL;
+    hal_display_strip_register(&rejected);
+    assert(hal_display_strip_acquire(&other, 128, &loan) == XIAOTAI_ERR_NOT_SUPPORTED && !loan.data);
+    other = *view;
+    other.self = NULL;
+    hal_display_strip_register(&rejected);
+    assert(hal_display_strip_acquire(&other, 128, &loan) == XIAOTAI_ERR_NOT_SUPPORTED && !loan.data);
+    /* A duplicate registration cannot retire the original on rollback. */
+    rejected.display = view;
+    hal_display_strip_register(&rejected);
+    hal_display_strip_unregister(&rejected);
+    assert(!hal_display_strip_acquire(view, 128, &loan) && loan.data == &slot);
+}
 
 static const xiaotai_display_t *board_display(void *ctx, size_t idx)
 {
@@ -117,9 +179,12 @@ const xiaotai_board_ops_t *xiaotai_board_selected(void)
 
 int main(void)
 {
+    xiaotai_display_t view = s_disp;
+    selected = &view;
     uint32_t needs = 0U;
     xiaotai_live_display_t out = {0};
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(!xiaotai_hal_live_video_presenter().present_video_rect && !xiaotai_hal_live_video_presenter().ctx);
 
     xiaotai_hal_live_accel_t loan = {0}, empty = {0}, invalid = {.ctx = &needs};
     assert(xiaotai_hal_live_accel_borrow(&invalid) == XIAOTAI_ERR_INVALID_ARG);
@@ -198,12 +263,32 @@ int main(void)
     assert(s_ppa_srm_calls == 0 && warnings == before + 1);
     lock_busy = false;
     xiaotai_os_host_advance_us(2000000);
+    FILE *capture = tmpfile();
+    const int saved = dup(STDERR_FILENO);
+    assert(capture && saved >= 0 && dup2(fileno(capture), STDERR_FILENO) >= 0);
+    clock_us = 1000000;
     slow_ppa = true;
     assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_OK);
     assert(warnings == before + 2);
     assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_OK);
     assert(warnings == before + 2); /* repeated slow frames are rate limited */
-    slow_ppa = false;
+    for (unsigned i = 3; i < 64; ++i)
+        assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_OK);
+    assert(warnings == before + 2);
+    fallback = true;
+    assert(out.present(0, 0, 16, 4, strip_b) == XIAOTAI_OK && s_present_first_px == 0xbbbb);
+    assert(warnings == before + 3);
+    fallback = slow_ppa = false;
+    clock_us = 0;
+    fflush(stderr);
+    assert(dup2(saved, STDERR_FILENO) >= 0);
+    close(saved);
+    rewind(capture);
+    char line[256];
+    assert(fgets(line, sizeof(line), capture) && strstr(line, "ppa_ms=75 sw_ms=0 present_ms=0"));
+    assert(fgets(line, sizeof(line), capture) && strstr(line, "ppa_ms=78 sw_ms=3 present_ms=3"));
+    assert(!fgets(line, sizeof(line), capture));
+    fclose(capture);
     s_ppa_srm_calls = 0;
     s_present_err = XIAOTAI_ERR_TIMEOUT;
     assert(out.present(0U, 0U, 16U, 4U, strip_a) == XIAOTAI_ERR_TIMEOUT);
@@ -219,6 +304,37 @@ int main(void)
     assert(out.present(0U, 0U, 16U, 4U, strip_b) == XIAOTAI_OK);
     assert(s_ppa_srm_calls == 2U && s_present_first_px == 0xBBBBU);
 
+    hal_display_strip_provider_t provider = {.display = &s_disp, .acquire = offer_strip};
+    hal_display_strip_register(&provider);
+    hal_display_strip_register(&provider);
+    check_provider_identity(&view);
+    s_present_err = XIAOTAI_ERR_TIMEOUT;
+    assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_ERR_TIMEOUT);
+    assert(presented == strip && s_last_op.dst == strip && s_last_op.dst_owner == &slot);
+    unsigned submitted = s_present_calls;
+    busy = true;
+    assert(out.present(0, 0, 16, 4, strip_b) == XIAOTAI_ERR_BUSY);
+    assert(s_present_calls == submitted && strip[0] == 0xaa && s_ppa_srm_calls == 3);
+    busy = false;
+    s_present_err = XIAOTAI_OK;
+    assert(!out.present(0, 0, 16, 4, strip_b) && s_present_calls == submitted + 1);
+    detach = true;
+    s_present_err = XIAOTAI_ERR_TIMEOUT;
+    assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_ERR_TIMEOUT);
+    assert(!slot && !slot_capacity && presented != strip && strip[0] == 0xbb && s_present_first_px == 0xaaaa);
+    hal_display_strip_unregister(&provider);
+    hal_display_strip_t retired;
+    assert(hal_display_strip_acquire(&view, 128, &retired) == XIAOTAI_ERR_NOT_SUPPORTED && !retired.data);
+    detach = false;
+    const void *fallback_strip = presented;
+    s_present_err = XIAOTAI_ERR_BUSY;
+    assert(out.present(0, 0, 16, 4, strip_b) == XIAOTAI_ERR_BUSY);
+    assert(presented == fallback_strip && s_present_first_px == 0xaaaa && s_ppa_srm_calls == 4);
+    s_present_err = XIAOTAI_OK;
+    submitted = s_present_calls;
+    assert(!out.present(0, 0, 16, 4, strip_b));
+    assert(presented == fallback_strip && !s_last_op.dst_owner);
+    assert(s_present_calls == submitted + 2 && s_present_first_px == 0xbbbb && s_ppa_srm_calls == 5);
     assert(xiaotai_hal_live_accel_release(&loan) == XIAOTAI_OK);
     assert(!loan.ops.fill && !loan.ops.blit && !loan.ctx);
     assert(xiaotai_hal_live_accel_release(&copy) == XIAOTAI_ERR_INVALID_STATE);
@@ -231,10 +347,11 @@ int main(void)
     assert(xiaotai_hal_live_accel_borrow(&invalid) == XIAOTAI_ERR_INVALID_STATE);
     warmup = XIAOTAI_FAIL;
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK);
+    assert(!xiaotai_hal_live_video_presenter().present_video_rect && !xiaotai_hal_live_video_presenter().ctx);
     assert(xiaotai_hal_live_accel_borrow(&loan) == XIAOTAI_ERR_NOT_SUPPORTED);
     assert(!loan.ops.fill && !loan.ops.blit && !loan.ctx);
     assert(out.present(0, 0, 16, 4, strip_a) == XIAOTAI_OK);
-    assert(s_ppa_srm_calls == 2U && s_present_first_px == 0xAAAAU);
+    assert(s_ppa_srm_calls == 5U && s_present_first_px == 0xAAAAU);
     xiaotai_hal_live_test_stop();
     /* A successful warmup alone cannot authorize a loan. */
     warmup = XIAOTAI_OK;
@@ -243,6 +360,7 @@ int main(void)
     assert(xiaotai_hal_live_accel_borrow(&loan) == XIAOTAI_ERR_INVALID_STATE);
     selected = NULL;
     assert(xiaotai_hal_live_prepare(&needs, &out) == XIAOTAI_OK && !out.present);
+    assert(!xiaotai_hal_live_video_presenter().present_video_rect && !xiaotai_hal_live_video_presenter().ctx);
     assert(xiaotai_hal_live_accel_borrow(&loan) == XIAOTAI_ERR_NOT_SUPPORTED);
     xiaotai_hal_live_test_stop();
     puts("hal_live_ppa_bounds: ok");

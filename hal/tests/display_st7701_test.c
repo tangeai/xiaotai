@@ -21,6 +21,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Standalone panel tests reuse the hardware doubles without the engine. */
+#ifdef XIAOTAI_HAL_STRIP_TEST
+#include <unistd.h>
+#include "hal_display_strip.h"
+#include "xiaotai/board_ops.h"
+#include "xiaotai/hal_live.h"
+#include "ppa_internal.h"
+#include "driver/ppa.h"
+
+static xiaotai_display_t view;
+static const xiaotai_display_t *board_display(void *ctx, size_t index)
+{
+    (void)ctx;
+    return index == 0 ? &view : NULL;
+}
+
+const xiaotai_board_ops_t *xiaotai_board_selected(void)
+{
+    static const xiaotai_board_ops_t ops = {.display = board_display};
+    return &ops;
+}
+#endif
+
 static int s_dsi_tok, s_disp_tok, s_job_tok, s_rst_tok, s_bl_gpio_tok, s_pwm_tok;
 static struct {
     int dsi_live, disp_live, rst_live, bl_gpio_live, pwm_live;
@@ -287,8 +310,6 @@ typedef struct {
     bool fail_frame_ready;
 } first_frame_bind_ctx_t;
 
-static void check_idle_cleanup(const xiaotai_display_t *disp);
-
 static xiaotai_err_t first_frame_binder(void *arg, const xiaotai_display_handles_t *handles, bool *released)
 {
     first_frame_bind_ctx_t *ctx = (first_frame_bind_ctx_t *)arg;
@@ -322,13 +343,13 @@ static xiaotai_err_t first_frame_binder(void *arg, const xiaotai_display_handles
         /* Bottom-right 2x2 alone still does not unlock */
         assert(ctx->disp->present(ctx->disp->self, &bottom_right_2x2, pixels) == XIAOTAI_OK);
         assert(g.bl_gpio_write_count == 0u && g.pwm_live == 0 && g.bl_pin_level == 1);
-        assert(xiaotai_mem_host_outstanding() == 0);
+        assert(xiaotai_mem_host_outstanding() == 1);
         /* Single full-screen present triggers st7701_frame_ready() after 4-chunk submit */
         g.expected_frame = ctx->full_pixels;
         g.next_y = 0u;
         assert(ctx->disp->present(ctx->disp->self, &full_rect, ctx->full_pixels) == XIAOTAI_OK);
         assert(g.next_y == 800u && g.submit_count == 5u && g.bl_gpio_write_count == 1u);
-        check_idle_cleanup(ctx->disp);
+        assert(xiaotai_mem_host_outstanding() == 1); /* rollback releases it */
     }
     *released = true;
     return XIAOTAI_FAIL;
@@ -360,7 +381,7 @@ static void check_region_cache(const xiaotai_display_t *disp, uint16_t *pixels)
     }
 }
 
-/* A small UI update reuses the video strip once and returns it to the heap. */
+/* Only an explicit display blank releases the idle high-water allocation. */
 static void check_idle_cleanup(const xiaotai_display_t *disp)
 {
     const xiaotai_rect_t patch = {0, 0, 1, 1};
@@ -370,6 +391,8 @@ static void check_idle_cleanup(const xiaotai_display_t *disp)
     g.expected_frame = NULL;
     assert(disp->present(disp->self, &patch, &pixel) == XIAOTAI_OK);
     assert(xiaotai_mem_host_allocations() == allocations);
+    assert(xiaotai_mem_host_outstanding() == 1);
+    assert(disp->set_backlight(disp->self, 0) == XIAOTAI_OK);
     assert(!g.job_live && xiaotai_mem_host_outstanding() == 0);
 }
 
@@ -403,6 +426,220 @@ static void check_cached_strip_growth_oom(const xiaotai_display_t *disp, uint16_
     assert(memcmp(g.dma_source, pixels, g.dma_bytes) == 0);
     check_idle_cleanup(disp);
 }
+
+#ifdef XIAOTAI_HAL_STRIP_TEST
+static const xiaotai_ui_surface_rect_t video_rect = {80, 0, 640, 480};
+
+static void check_video_errors(xiaotai_hal_live_video_presenter_t p, xiaotai_live_video_frame_t src)
+{
+    const unsigned before = g.submit_count, hw = mock_ppa_submits();
+    const xiaotai_ui_surface_rect_t *dst = &video_rect;
+    assert(p.present_video_rect(NULL, &src, dst, 0) == XIAOTAI_ERR_INVALID_ARG);
+    assert(p.present_video_rect(p.ctx, NULL, dst, 0) == XIAOTAI_ERR_INVALID_ARG);
+    assert(p.present_video_rect(p.ctx, &src, NULL, 0) == XIAOTAI_ERR_INVALID_ARG);
+    xiaotai_live_video_frame_t bad[7];
+    for (unsigned i = 0; i < 7; ++i) bad[i] = src;
+    bad[0].pixels = NULL;
+    bad[1].width = 0;
+    bad[2].height = 0;
+    bad[3].rotation_deg = 360;
+    bad[4].width = UINT16_MAX;
+    bad[5].size--;
+    bad[6].stride_bytes = UINT32_MAX;
+    bad[6].size = UINT32_MAX;
+    for (unsigned i = 0; i < 7; ++i)
+        assert(p.present_video_rect(p.ctx, &bad[i], dst, 0) == XIAOTAI_ERR_INVALID_ARG);
+    const xiaotai_ui_surface_rect_t invalid[] = {{0,0,0,1}, {0,0,1,0}, {65535,0,2,2},
+                                                {0,65535,2,2}, {161,0,640,480}, {0,1,640,480}};
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+        assert(p.present_video_rect(p.ctx, &src, &invalid[i], 0) == XIAOTAI_ERR_INVALID_ARG);
+    const xiaotai_ui_surface_rect_t tiny = {0,0,19,14};
+    assert(p.present_video_rect(p.ctx, &src, &tiny, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    view.desc.pixel = XIAOTAI_PIXEL_RGB888;
+    assert(p.present_video_rect(p.ctx, &src, dst, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    view.desc.pixel = XIAOTAI_PIXEL_RGB565;
+    view.desc.flags |= XIAOTAI_DISPLAY_EVEN_AREAS;
+    const xiaotai_ui_surface_rect_t odd = {0,1,640,479};
+    assert(p.present_video_rect(p.ctx, &src, &odd, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    view.desc.flags &= ~XIAOTAI_DISPLAY_EVEN_AREAS;
+    --src.stride_bytes;
+    assert(p.present_video_rect(p.ctx, &src, dst, 0) == XIAOTAI_ERR_NOT_SUPPORTED);
+    mock_ppa_sync_fail(true);
+    ++src.stride_bytes;
+    assert(p.present_video_rect(p.ctx, &src, dst, 0) == XIAOTAI_FAIL);
+    mock_ppa_sync_fail(false);
+    assert(g.submit_count == before && mock_ppa_submits() == hw);
+}
+
+static void check_video_timeout(xiaotai_hal_live_video_presenter_t p, xiaotai_live_video_frame_t src,
+                                const xiaotai_live_display_t *live)
+{
+    const xiaotai_ui_surface_rect_t *dst = &video_rect;
+    const uint8_t *original = src.pixels;
+    unsigned submits = g.submit_count;
+    uint8_t *heap = malloc(src.size);
+    assert(heap);
+    memset(heap, 0x37, src.size);
+    src.pixels = heap;
+    mock_ppa_defer();
+    const int64_t start = xiaotai_time_us();
+    assert(p.present_video_rect(p.ctx, &src, dst, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(xiaotai_time_us() - start >= 90000 && xiaotai_time_us() - start < 500000);
+    free(heap);
+    const ppa_srm_oper_config_t delayed = *mock_last_srm();
+    src.pixels = original;
+    assert(p.present_video_rect(p.ctx, &src, dst, 0) == XIAOTAI_ERR_BUSY);
+    assert(g.submit_count == submits && ((const uint8_t *)delayed.in.buffer)[0] == 0x37);
+    memset(delayed.out.buffer, 0x11, delayed.out.buffer_size);
+    const uint16_t patch[4] = {1,2,3,4};
+    assert(!live->present(0, 0, 2, 2, patch) && g.dma_source != delayed.out.buffer);
+    assert(((const uint8_t *)delayed.out.buffer)[0] == 0x11);
+    mock_ppa_complete();
+    assert(!p.present_video_rect(p.ctx, &src, dst, 0));
+
+    heap = malloc(src.size);
+    assert(heap);
+    memset(heap, 0x74, src.size);
+    src.pixels = heap;
+    g.force_wait_err = g.force_cancel_err = XIAOTAI_ERR_TIMEOUT;
+    assert(p.present_video_rect(p.ctx, &src, dst, 0) == XIAOTAI_ERR_TIMEOUT);
+    assert(g.job_live && g.last_wait_ms >= 990 && g.last_wait_ms <= 1000);
+    free(heap);
+    src.pixels = original;
+    submits = g.submit_count;
+    const unsigned hw = mock_ppa_submits();
+    assert(p.present_video_rect(p.ctx, &src, dst, 0) == XIAOTAI_ERR_BUSY);
+    assert(live->present(0, 0, 2, 2, patch) == XIAOTAI_ERR_BUSY);
+    assert(!view.set_backlight(view.self, 0));
+    assert(g.job_live && g.last_wait_ms == 0 && g.submit_count == submits && mock_ppa_submits() == hw);
+    assert(g.dma_source == mock_last_srm()->out.buffer && g.dma_source[307200] == 0 && g.dma_source[307680] == 0x55);
+    const unsigned allocations = xiaotai_mem_host_allocations();
+    g.force_wait_err = g.force_cancel_err = XIAOTAI_OK;
+    assert(!p.present_video_rect(p.ctx, &src, dst, 0));
+    assert(xiaotai_mem_host_allocations() == allocations + 1 && !g.job_live);
+}
+
+static void check_video(const xiaotai_live_display_t *live)
+{
+    const xiaotai_hal_live_video_presenter_t p = xiaotai_hal_live_video_presenter();
+    assert(p.present_video_rect && p.ctx);
+    static uint16_t pixels[239][323];
+    for (unsigned y = 0; y < 239; ++y)
+        for (unsigned x = 0; x < 323; ++x) pixels[y][x] = (uint16_t)(y * 323 + x);
+    xiaotai_live_video_frame_t src = {
+        .pixels = (uint8_t *)pixels, .size = sizeof(pixels), .stride_bytes = sizeof(*pixels),
+        .width = 321, .height = 239, .swap_bytes = true,
+    };
+    const unsigned before = g.submit_count, hw = mock_ppa_submits();
+    const void *cached = NULL;
+    FILE *capture = tmpfile();
+    const int saved = dup(STDERR_FILENO);
+    assert(capture && saved >= 0 && dup2(fileno(capture), STDERR_FILENO) >= 0);
+    unsetenv("XIAOTAI_HOST_LOG_QUIET");
+    for (unsigned i = 0; i < 4; ++i) {
+        src.rotation_deg = 90 * i;
+        assert(!p.present_video_rect(p.ctx, &src, &video_rect, 0x13b7));
+        const ppa_srm_oper_config_t *s = mock_last_srm();
+        assert(mock_ppa_submits() == hw + i + 1 && g.submit_count == before + i + 1);
+        assert(g.dma_bytes == 614400 && g.dma_source == s->out.buffer);
+        assert(g.last_area.x == 0 && g.last_area.y == 80 && g.last_area.width == 480 && g.last_area.height == 640);
+        assert(!cached || cached == g.dma_source);
+        cached = g.dma_source;
+        assert(s->in.buffer != src.pixels && s->in.pic_w == 321 && s->byte_swap);
+        for (unsigned y = 0; y < src.height; ++y)
+            assert(!memcmp((const uint16_t *)s->in.buffer + 321 * y, pixels[y], 642));
+        assert(s->rotation_angle == 3 - i && !s->mirror_x && !s->mirror_y && !s->rgb_swap);
+        const unsigned q = i % 2 ? 23 : 31;
+        assert(s->scale_x == q / 16.0f && s->scale_x == s->scale_y);
+        /* Round down the logical origin, then map 270 degrees CCW. */
+        const unsigned w = i % 2 ? 461 : 463, h = i % 2 ? 343 : 621;
+        const unsigned left = (481 - w) / 2, top = (640 - h) / 2;
+        assert(s->out.block_offset_x == left && s->out.block_offset_y == top);
+        for (unsigned y = 0; y < 640; ++y)
+            for (unsigned x = 0; x < 480; ++x) {
+                const bool inside = x - left < w && y - top < h;
+                assert(((const uint16_t *)g.dma_source)[y * 480 + x] == (inside ? 0x5555 : 0x13b7));
+            }
+    }
+    xiaotai_os_host_advance_us(2000000);
+    assert(p.present_video_rect(p.ctx, NULL, &video_rect, 0) == XIAOTAI_ERR_INVALID_ARG);
+    fflush(stderr);
+    assert(dup2(saved, STDERR_FILENO) >= 0);
+    close(saved);
+    rewind(capture);
+    char line[256];
+    unsigned logs = 0;
+    while (fgets(line, sizeof(line), capture)) {
+        if (!strstr(line, "direct_video")) continue;
+        ++logs;
+        assert(strstr(line, "n=5 ") && strstr(line, "in_copy_us=") && strstr(line, "ppa_hw_us="));
+        assert(strstr(line, "dsi_us=") && strstr(line, "total_us=") && strstr(line, "err=1"));
+    }
+    assert(logs == 1);
+    fclose(capture);
+    /* The 90-degree board view puts the odd remainder on native top.
+     * Test both the smallest hardware step and an exact, borderless fit. */
+    view.desc.rotation = 1;
+    src.rotation_deg = 0;
+    const xiaotai_ui_surface_rect_t small = {11, 25, 21, 15};
+    assert(!p.present_video_rect(p.ctx, &src, &small, 0x95ac));
+    const ppa_srm_oper_config_t *s = mock_last_srm();
+    assert(s->rotation_angle == PPA_SRM_ROTATION_ANGLE_90 && s->scale_x == 1.0f / 16);
+    assert(s->out.block_offset_x == 0 && s->out.block_offset_y == 1);
+    assert(g.last_area.x == 25 && g.last_area.y == 768 && g.dma_bytes == 21 * 15 * 2);
+    const uint16_t *out = (const uint16_t *)g.dma_source;
+    for (unsigned i = 0; i < 21 * 15; ++i)
+        assert(out[i] == (i < 15 || i % 15 == 14 ? 0x95ac : 0x5555));
+    xiaotai_live_video_frame_t exact = src;
+    exact.width = 320;
+    exact.height = 224;
+    exact.swap_bytes = false;
+    const xiaotai_ui_surface_rect_t fit = {0, 0, 640, 448};
+    assert(!p.present_video_rect(p.ctx, &exact, &fit, 0xffff));
+    assert(s->scale_x == 2.0f && s->scale_y == 2.0f && !s->byte_swap);
+    assert(g.dma_source == cached && g.dma_bytes == 640 * 448 * 2);
+    assert(g.dma_source[0] == 0x55 && g.dma_source[g.dma_bytes - 1] == 0x55);
+    view.desc.rotation = 3;
+    check_video_errors(p, src);
+    check_video_timeout(p, src, live);
+}
+
+static void check_panel_view(const xiaotai_display_t *panel, const xiaotai_display_t *other)
+{
+    /* Generated boards publish a value copy with their own descriptor flags. */
+    view = *panel;
+    view.desc.flags |= XIAOTAI_DISPLAY_FULL_UI_CAPABLE;
+    uint32_t needs = 0;
+    xiaotai_live_display_t live = {0};
+    assert(!xiaotai_hal_live_prepare(&needs, &live) && live.strip_rows == 120);
+    static uint16_t pixels[800 * 120];
+    unsigned submits = g.submit_count;
+    for (unsigned y = 0; y < 480; y += 120) {
+        assert(!live.present(0, y, 800, 120, pixels));
+        const ppa_srm_oper_config_t *srm = mock_last_srm();
+        assert(srm->in.buffer != pixels && srm->out.buffer == g.dma_source);
+        ++submits;
+        assert(g.submit_count == submits && g.dma_bytes == sizeof(pixels));
+        assert(g.dma_source[0] == 0x55 && g.dma_source[sizeof(pixels) - 1] == 0x55);
+    }
+    hal_display_strip_t slot, second;
+    assert(!hal_display_strip_acquire(&view, sizeof(pixels), &slot) && *slot.data == g.dma_source);
+    xiaotai_display_t copy = *other;
+    assert(copy.self != view.self && copy.present == view.present);
+    assert(!hal_display_strip_acquire(&copy, 128, &second) && *second.data != *slot.data);
+    assert(!copy.set_backlight(copy.self, 0) && !*second.data && *slot.data == g.dma_source);
+    copy.self = NULL;
+    assert(hal_display_strip_acquire(&copy, 128, &second) == XIAOTAI_ERR_NOT_SUPPORTED && !second.data);
+    copy = view;
+    copy.present = NULL;
+    assert(hal_display_strip_acquire(&copy, 128, &second) == XIAOTAI_ERR_NOT_SUPPORTED && !second.data);
+    check_video(&live);
+    assert(!view.set_backlight(view.self, 0));
+    xiaotai_hal_live_test_stop();
+    xt_ppa_test_reset();
+    assert(!xiaotai_mem_host_outstanding());
+}
+#endif
 
 int main(void)
 {
@@ -456,6 +693,10 @@ int main(void)
     g.open_pending = false;
     g.disp_open_err = XIAOTAI_OK;
 
+#ifdef XIAOTAI_HAL_STRIP_TEST
+    hal_display_strip_t slot;
+    assert(hal_display_strip_acquire(disp, 128, &slot) == XIAOTAI_ERR_NOT_SUPPORTED && !slot.data);
+#endif
     /* Successful open holds active-low backlight HIGH (OFF) via GPIO before first frame */
     xiaotai_display_handles_t handles;
     memset(&handles, 0xA5, sizeof(handles));
@@ -493,6 +734,15 @@ int main(void)
     assert(g.pwm_live == 0 && g.bl_gpio_live == 1 && g.bl_pin_level == 1);
 
     static uint16_t full_pixels[480 * 800];
+    const xiaotai_rect_t tail = {454, 73, 26, 654};
+    const unsigned before = xiaotai_mem_host_allocations();
+    for (unsigned i = 0; i < 100; ++i) {
+        full_pixels[0] = (uint16_t)i;
+        assert(disp->present(disp->self, &tail, full_pixels) == XIAOTAI_OK);
+        assert(xiaotai_mem_host_allocations() == before + 1);
+        assert(xiaotai_mem_host_outstanding() == 1 && g.dma_bytes == 34008u);
+        assert(!memcmp(g.dma_source, full_pixels, g.dma_bytes));
+    }
     check_region_cache(disp, full_pixels);
     xiaotai_rect_t bottom_band = {0, 798, 480, 2};
     assert(disp->present(disp->self, &bottom_band, full_pixels) == XIAOTAI_OK);
@@ -522,9 +772,37 @@ int main(void)
     assert(disp->set_backlight(disp->self, 101) == XIAOTAI_ERR_INVALID_ARG);
     assert(disp->set_backlight(disp->self, 60) == XIAOTAI_OK && g.last_ppm == 400000u);
     assert(disp->set_backlight(disp->self, 0) == XIAOTAI_OK && g.last_ppm == 1000000u);
+    assert(xiaotai_mem_host_outstanding() == 0);
     assert(disp->set_backlight(disp->self, 100) == XIAOTAI_OK && g.last_ppm == 0u);
-    assert(xiaotai_mem_host_outstanding() == 1);
+    assert(xiaotai_mem_host_outstanding() == 0);
 
+#ifdef XIAOTAI_HAL_STRIP_TEST
+    /* Only the adapter's own slot can feed a single transfer directly. */
+    assert(hal_display_strip_acquire(disp, 0, &slot) == XIAOTAI_ERR_NOT_SUPPORTED && !slot.data);
+    assert(hal_display_strip_acquire(disp, 192001, &slot) == XIAOTAI_ERR_NOT_SUPPORTED && !slot.data);
+    assert(!hal_display_strip_acquire(disp, 192000, &slot) && slot.data && *slot.capacity == 192000 && *slot.data);
+    const unsigned count = xiaotai_mem_host_allocations();
+    const xiaotai_rect_t band = {120, 0, 120, 654};
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(!hal_display_strip_acquire(disp, 157056, &slot));
+        memset(*slot.data, (int)i, 156960);
+        assert(!disp->present(disp->self, &band, *slot.data));
+        assert(g.dma_source == *slot.data && g.dma_source[0] == i);
+    }
+    assert(xiaotai_mem_host_allocations() == count);
+    g.force_wait_err = g.force_cancel_err = XIAOTAI_ERR_TIMEOUT;
+    assert(disp->present(disp->self, &band, *slot.data) == XIAOTAI_ERR_TIMEOUT);
+    assert(hal_display_strip_acquire(disp, 192000, &slot) == XIAOTAI_ERR_BUSY && !slot.data);
+    assert(g.dma_source[0] == 3 && xiaotai_mem_host_outstanding() == 1);
+    g.force_wait_err = g.force_cancel_err = XIAOTAI_OK;
+    assert(!hal_display_strip_acquire(disp, 192000, &slot) && *slot.data);
+    assert(xiaotai_mem_host_allocations() == count + 1);
+    g.force_wait_err = g.force_cancel_err = XIAOTAI_ERR_TIMEOUT;
+    assert(disp->present(disp->self, &band, *slot.data) == XIAOTAI_ERR_TIMEOUT);
+    assert(!disp->set_backlight(disp->self, 0) && xiaotai_mem_host_outstanding() == 1);
+    g.force_wait_err = g.force_cancel_err = XIAOTAI_OK;
+    assert(!disp->set_backlight(disp->self, 0) && !xiaotai_mem_host_outstanding());
+#endif
     /* Double-failure lock 1 (wait TIMEOUT + cancel TIMEOUT):
      * Must return error immediately without infinite wait, lock state, retain
      * the private DMA buffer untouched after caller overwrites/frees pixels,
@@ -546,6 +824,8 @@ int main(void)
     const uint16_t expected[] = {1, 2, 3, 4};
     assert(memcmp(g.dma_source, expected, sizeof(expected)) == 0);
 
+    assert(disp->set_backlight(disp->self, 0) == XIAOTAI_OK);
+    assert(xiaotai_mem_host_outstanding() == 1);
     /* Locked state rejects new present() non-blockingly without calling submit() */
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_ERR_BUSY);
     assert(g.submit_count == submits_before + 1u && g.last_wait_ms == 0u && g.job_live == 1);
@@ -589,7 +869,7 @@ int main(void)
     assert(disp->open(disp->self, NULL) == XIAOTAI_OK && g.job_live == 0);
     assert(xiaotai_mem_host_outstanding() == 0);
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK && g.job_live == 0);
-    assert(xiaotai_mem_host_outstanding() == 0);
+    assert(xiaotai_mem_host_outstanding() == 1);
 
     /* Wait timeout where cancel() succeeds releases strip immediately (no lock, no leak). */
     g.force_wait_err = XIAOTAI_ERR_TIMEOUT;
@@ -597,7 +877,7 @@ int main(void)
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_ERR_TIMEOUT);
     assert(g.job_live == 0 && xiaotai_mem_host_outstanding() == 0);
     g.force_wait_err = XIAOTAI_OK;
-    assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK && xiaotai_mem_host_outstanding() == 0);
+    assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK && xiaotai_mem_host_outstanding() == 1);
 
     /* Submit error and job result error both clean up strip cleanly. */
     g.submit_err = XIAOTAI_FAIL;
@@ -640,7 +920,7 @@ int main(void)
     const uint32_t before_retry = xiaotai_mem_host_allocations();
     assert(disp->present(disp->self, &area, pixels) == XIAOTAI_OK && g.job_live == 0);
     assert(xiaotai_mem_host_allocations() == before_retry + 1u);
-    assert(xiaotai_mem_host_outstanding() == 0);
+    check_idle_cleanup(disp);
 
     check_cached_strip_growth_oom(disp, full_pixels);
 
@@ -716,6 +996,9 @@ int main(void)
     assert(xiaotai_display_st7701_create(&cfg, &disp_full_cap) == XIAOTAI_OK && disp_full_cap != NULL);
     assert(disp_full_cap->desc.render == XIAOTAI_RENDER_FULL);
     assert(disp_full_cap->open(disp_full_cap->self, NULL) == XIAOTAI_OK);
+#ifdef XIAOTAI_HAL_STRIP_TEST
+    assert(hal_display_strip_acquire(disp_full_cap, 128, &slot) == XIAOTAI_ERR_NOT_SUPPORTED && !slot.data);
+#endif
     assert(disp_full_cap->set_backlight(disp_full_cap->self, 50) == XIAOTAI_OK);
     assert(g.pwm_live == 0 && g.bl_pin_level == 1);
 
@@ -777,6 +1060,9 @@ int main(void)
     assert(disp_rtl->present(disp_rtl->self, &v_left, full_pixels) == XIAOTAI_OK);
     assert(g.pwm_live == 1 && g.bl_gpio_live == 0 && g.last_ppm == 200000u);
     check_idle_cleanup(disp_rtl);
+#ifdef XIAOTAI_HAL_STRIP_TEST
+    check_panel_view(disp_rtl, disp);
+#endif
 
     puts("hal_display_st7701: ok");
     return 0;
